@@ -392,6 +392,8 @@ switch, the Getting Started typewriter, the chrome arrivals, the scheme backdrop
 floating surfaces, the focus sweep, the Settings rail and its previews, the effect scope and the
 expanded effect table, the sidebar's expanded/icons/collapsed modes, and use the captured images.
 
+Commits: bf27130
+
 ## DOCS-23
 
 **The v0.9.0 changelog records the instrumentation release** - release-time: write
