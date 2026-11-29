@@ -952,14 +952,13 @@ on the palette background (the palette is `[u8;3]` through the FFI -
 representation change, not just a draw-time alpha; the window flag itself shipped with v0.8.6's
 whole-window opacity); blur is platform-native (a compositor rule behind a Wayland/X11 window, DWM
 acrylic on Windows, a visual effect view on macOS) and would sit behind a capability check with an
-opaque fallback. The palette-background half is not started because no row needs it and the cost is
-unmeasured; the probe that starts it: a transparent Godot window with the terminal drawn at 0.97
-alpha on each platform, measuring text contrast on the composited result (WCAG, not the token's own
-ratio) and cost per frame. The whole-window half shipped in v0.8.6 (**Window fit: opacity and inner
+opaque fallback. Scheduled for v0.13.0: carry the palette background's alpha through the FFI RGBA
+representation at 0.97, check text contrast on the composited result (WCAG, not the token's own
+ratio) and cost per frame on each platform, and add native blur behind a capability check with an
+opaque fallback. The whole-window half shipped in v0.8.6 (**Window fit: opacity and inner
 padding**): `Window.transparent` plus a faded `Workspace` root, hidden where the display server
-reports no transparency. What remains here is the palette background's own alpha (the `[u8;3]`
-representation change above, so the grid fades to the desktop without fading text and chrome) and
-compositor blur.
+reports no transparency. The grid fades to the desktop without fading text and chrome; compositor
+blur follows the native path.
 
 ## TERM-58
 
@@ -977,8 +976,8 @@ the oldest line the alacritty grid holds, and the grid is always built by `TermG
 only in the SQLite store (bounded by `History lines`, up to 100,000) and only the History search
 reads them; a restore feeds the newest `history_lines` rows back into the same 10k grid and drops
 the rest. Fix direction: a paged, read-only history surface that queries `HistoryStore` by line
-number - not a larger grid cap, which is the per-pane memory bound the cap exists to keep. Evidence
-to start: a user needs a line FTS finds but the viewport cannot scroll to.
+number - not a larger grid cap, which is the per-pane memory bound the cap exists to keep. Scheduled
+for v0.9.5.
 
 ## TERM-60
 
@@ -1009,13 +1008,12 @@ are unaffected because neither edits the child's buffer. Clicking in the command
 is the same class with a lower risk - a move is non-destructive - but it still needs the command
 boundary and it must send Up/Down, whose meaning in a multi-line buffer is the child's binding, not
 a protocol, so a click can land the edit in a recalled history entry; it is not queued because the
-shells' edit-command binding (see the v0.9.5 Keybindings row) already edits the exact buffer. What
-would start it: the v0.9.5 shell-integration row's OSC 133 marks, plus a design where the action is
-explicit (a context-menu `Delete word`, not a bare chord), the selection lies wholly inside the
-command span, and the primitive is Backspace times the selected *characters* rather than a shell
-kill word - then a probe across bash, zsh and fish in emacs mode showing the delete removes exactly
-the highlight. Even then a program can echo the marks itself, so the action stays a heuristic and
-must be described as one.
+shells' edit-command binding (see the v0.9.5 Keybindings row) already edits the exact buffer.
+Scheduled for v0.9.5 after TERM-48: an explicit context-menu `Delete word` (not a bare chord) only
+when the selection lies wholly inside an OSC 133 command span; the primitive is Backspace once per
+selected *character*, not a shell kill word. A probe across bash, zsh and fish in emacs mode must
+show the delete removes exactly the highlight. A program can echo the marks itself, so the action
+stays a heuristic and must be described as one.
 
 ## TERM-61
 
@@ -1025,8 +1023,8 @@ closing or quitting with any terminal open raises the confirmation even at an id
 v0.7.0 item's documented fallback). If that proves noisy in use, the fix is a Windows-side
 direct-child snapshot (`CreateToolhelp32Snapshot` + `Process32NextW`, the raw-extern pattern
 `pin_library`/`win_peer` already use) compared against the shell pid - conservative in the other
-direction (a background child counts) but far closer than "any live shell". No change until it is
-observed to annoy; the safe half is already in place.
+direction (a background child counts) but far closer than "any live shell". Scheduled for v0.13.0:
+the close confirmation consumes the snapshot, and the safe fallback remains when it cannot be read.
 
 ## TERM-62
 
@@ -1038,9 +1036,10 @@ escape-string guard in front of each until the scan row above lands). The second
 because the line parser must commit lines the grid does not expose as text (bare-CR stashes, ConPTY
 cursor-row moves, the `gpty_state` declaration), so removing it means deriving lines from the grid's
 damage and history, or tapping one parser, and the replacement has to pass the existing `LineParser`
-tests. Evidence to start: the v0.9.0 hot-path timers, or a profile that attributes the `engine.rs`
-feed span between the two parses; act only if the line parser is more than a quarter of the feed.
-Supporting analysis: `TEMP/simd-opportunities.md`.
+tests. Scheduled for v0.9.0 after TERM-24: the hot-path timers or a profile attributes the
+`engine.rs` feed span between the two parses. At a quarter of the feed or less, close 🚫 with the
+number; otherwise derive lines from grid damage/history or tap one parser, keeping the existing
+`LineParser` tests. Supporting analysis: `TEMP/simd-opportunities.md`.
 
 ## TERM-63
 
@@ -1048,6 +1047,7 @@ Supporting analysis: `TEMP/simd-opportunities.md`.
 text band is rebuilt one character at a time, and every row re-reads the same cache** gates on
 `draw_bench` `forced_us` down 15% at 200x60; if that gate misses, the next step is
 `get_row_runs(row)` in Rust returning flat `starts`/`texts`/`fg`/`flags` per damaged row, so
-GDScript keeps only `draw_string`/`draw_rect`. Do not start without that number: the current
-per-cell work is a known, bounded cost and moving run segmentation adds an FFI payload to every
+GDScript keeps only `draw_string`/`draw_rect`. Scheduled for v0.9.1 as TERM-25's fallback: if
+`forced_us` misses the 15 % gate, implement `get_row_runs(row)`; if it meets the gate, close 🚫. The
+current per-cell work is known and bounded, and moving run segmentation adds an FFI payload to every
 damaged row. Supporting analysis: `TEMP/gdscript-opportunities.md`.

@@ -53,6 +53,12 @@ When adding or re-prioritizing rows, follow this strict precedence:
 
 Ties break toward the smaller item.
 
+- **Future is a gate, not a parking lot:** a row stays in `future.md` only when its start depends on
+  an external event it names: an upstream engine or release fix, a user report or demand, a
+  recurrence of a measured failure, a platform capability, or a reversed architecture non-goal. A
+  row with a chosen fix and no such dependency is scheduled in the earliest release whose theme it
+  fits, even if its tests or edge cases are not written. "Not fully designed" alone is not a gate.
+
 ## Handoff
 
 A plan handed to another agent is an execution spec: signatures, paths, edge cases, exact commands and the acceptance check - never code or prose bodies. The reader has the repository, and a pasted body is re-read on every later turn and stale the moment the code moves. Quote only a load-bearing literal - a message, a wire key, a search token, a section that must be exact - and name paths and symbols for the rest.

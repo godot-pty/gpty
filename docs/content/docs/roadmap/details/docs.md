@@ -397,14 +397,16 @@ expanded effect table, the sidebar's expanded/icons/collapsed modes, and use the
 **The v0.9.0 changelog records the instrumentation release** - release-time: write
 `docs/content/docs/changelog/v0.9.0.md`, link it from `CHANGELOG.md`, cover the diagnostics pane,
 the timer registry, the power-source rules, the idle render loop, the gated budget and the hot-path
-scans, and capture the pane as `v0.9.0_<n>.png`.
+scans, the benchmark statistics and `draw_bench` repeats, the PTY feed's second parse, and the
+hidden-workspace agent measurement; capture the pane as `v0.9.0_<n>.png`.
 
 ## DOCS-24
 
 **The v0.9.1 changelog records the rendering work** - release-time: write
 `docs/content/docs/changelog/v0.9.1.md`, link it from `CHANGELOG.md`, cover the default shell, the
 exit footer and restart, the drawn attributes, box/block/braille drawing, the font fallback chain
-and the per-pane font fix, and capture them as `v0.9.1_<n>.png`.
+and the per-pane font fix, the TERM-25 fallback that moves row-run segmentation to Rust when the
+gate misses, and capture them as `v0.9.1_<n>.png`.
 
 ## DOCS-25
 
@@ -468,14 +470,19 @@ the policies, the CI/test fixes, the release profile and dev linker, the CI cach
 split, the macOS runner gating, the tooling-script smoke, the dependency-duplicate audit, the
 session tooling (the stamped/narrowable local gate, the roadmap tool, the tooling help contract),
 the capture-gate self-test and parallel check, the PTY writer-dead refusal and the input-refusal doc
-seam.
+seam, the review ledger and its gate, and the per-state capture annotation sidecar.
 
 ## DOCS-31
 
 **The v0.9.5 changelog records the ergonomics work** - release-time: write
 `docs/content/docs/changelog/v0.9.5.md`, link it from `CHANGELOG.md`, and cover input, sensitive
 workspaces, clipboard and links, shell integration, notifications, pane rearrangement and
-keybindings, project workspaces and recent directories.
+keybindings, project workspaces and recent directories. Pane rearrangement includes the minimized
+pane's reclaimed grid space, sidebar marker and status count; the Float/Dock actions, title-bar drag
+and edge/corner resize, z-order/raise and saved float rect/z-order; and the covered-pane pause. Name
+the `pane-minimized` and `pane-floating` captures rather than re-deriving them. The changelog also
+covers scrollback older than the grid cap, deleting a double-clicked word, optional event sounds,
+and the Settings defaults tooltip/reset state.
 
 ## DOCS-32
 
@@ -764,10 +771,100 @@ Commits: aaf3d22, 6a49564
 
 **The v0.8.9 changelog records the performance release** - release-time: write
 `docs/content/docs/changelog/v0.8.9.md`, link it from `CHANGELOG.md`, and cover the Performance
-section, the three presets and the derived Custom, the renderer override and the restart flow, the
-measured cold/warm numbers, the vault graph's MSAA/render-scale/glow/fog rows, low-processor mode,
-and the moved frame cap and V-Sync. Use the captured `settings-performance` image and the preset
-table from GUI-189 rather than re-deriving them.
+section, the three presets and the derived Custom, the renderer override, the graph scale/preview
+and FSR, the restart flow (including the AppImage/`.app` launch target and the stripped engine args),
+the measured cold/warm numbers and `draw_bench` repeats, the vault graph's
+MSAA/render-scale/glow/fog rows, low-processor mode, the unfocused and minimized frame cap and what
+pauses with it, the active-costs line (window opacity, ambient effect, scrollback), the
+V-Sync/frame-cap hints, the status-bar FPS toggle, the launch-flag line in the renderer diagnosis,
+and the moved frame cap and V-Sync. Use the v0.8.9 close-out captures (GUI-199:
+`settings-performance`, `settings-performance-costs`, `settings-performance-launch`,
+`v089-performance-preview`, `restart-dialog`, plus `v089-graph-upscale` when GUI-192 ships) and the
+preset table from GUI-189 rather than re-deriving them.
 
 Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
 index and the release page agree on the linked version.
+
+## DOCS-60
+
+**The v0.8.8 changelog records the UI consistency pass** - release-time: write
+`docs/content/docs/changelog/v0.8.8.md`, link it from `CHANGELOG.md`, and cover the `UiWidgets`
+factory and its gate, the aligned Settings and pane-settings rows, the toggle/radio vocabulary and
+the radio group's one-tab-stop keyboard contract, the Settings rail's measured width and icon mode,
+the sidebar's two-arrow step, the Shortcuts cards below Appearance, the About page and Markdown
+panes' mono code path, the empty-workspace guide, the search strip's close button, the four
+atmosphere presets, the agent badge's contrast plate, and the titlebar's app mark, wordmark and
+workspace pill. Use the v0.8.8 close-out captures (GUI-198: `settings`, `settings-rail`, `sidebar`,
+`pane-empty-states`, `ui-scale-125`, `v088-settings-atmosphere`, `v088-badge-contrast`,
+`v088-titlebar-workspace`, `v088-pane-settings`, `v088-shortcuts`) rather than re-deriving them.
+
+Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
+index and the release page agree on the linked version.
+
+## DOCS-61
+
+**The v0.8.10 changelog records the atmosphere release** - release-time: write
+`docs/content/docs/changelog/v0.8.10.md`, link it from `CHANGELOG.md`, and cover the
+accent/smoke/blueprint shaders, the reactive shape+tone split and the three new shapes, the agent
+aura, the Reasoning/Inspector turn cards and tool chips, the audio waveform, the workspace arrival,
+the rail/sidebar width tween, the divider badge, the cursor fade and edge shadow, the dissolve, and
+the three pre-v0.9 guardrails.
+Use the v0.8.10 captures and the measured effect costs rather than re-deriving them.
+
+Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
+index and the release page agree on the linked version.
+
+## DOCS-62
+
+**The v0.12.0 changelog records the knowledge-base follow-ups** - release-time: write
+`docs/content/docs/changelog/v0.12.0.md`, link it from `CHANGELOG.md`, and cover the heading-anchor
+fixes, related-note suggestions, user-customizable templates (daily notes are one use, defaults
+decided at pickup), the moved-note link-weight re-link, and shared graph nodes. Capture the shipped
+vault, template and graph states as `v0.12.0_<n>.png`. Acceptance: `python3 scripts/docs-check` and
+`./scripts/build-docs --check` pass; the changelog index and the release page agree on the version.
+
+## DOCS-63
+
+**The v0.12.1 changelog records the Markdown authoring work** - release-time: write
+`docs/content/docs/changelog/v0.12.1.md`, link it from `CHANGELOG.md`, and cover the lint, toolbar,
+outline, find-in-note, image rendering, table editor, wikilink autocomplete, preview depth, editor
+conveniences and the near-cap paused preview. Capture the authoring surface as `v0.12.1_<n>.png`.
+Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
+index and the release page agree on the version.
+
+## DOCS-64
+
+**The v0.13.0 changelog records the platform and media depth** - release-time: write
+`docs/content/docs/changelog/v0.13.0.md`, link it from `CHANGELOG.md`, and cover the narrowed
+Windows media build, hardware decode, `libdav1d`, FFI fuzzing, the X11 focus fix, ConPTY
+passthrough, Windows foreground-job detection and translucent/blurred backgrounds. Capture the
+platform/media surfaces as `v0.13.0_<n>.png`. Acceptance: `python3 scripts/docs-check` and
+`./scripts/build-docs --check` pass; the changelog index and the release page agree on the version.
+
+## DOCS-65
+
+**The v0.14.0 changelog records the agent backends work** - release-time: write
+`docs/content/docs/changelog/v0.14.0.md`, link it from `CHANGELOG.md`, and cover the mid-protocol
+failure stderr, the host-tools bridge, OpenAI-compatible HTTP, and provider-specific adapters.
+Capture the Inspector/Reasoning backend surface as `v0.14.0_<n>.png`. Acceptance: `python3
+scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog index and the release
+page agree on the version.
+
+## DOCS-66
+
+**The v0.14.1 changelog records the agent-observability work** - release-time: write
+`docs/content/docs/changelog/v0.14.1.md`, link it from `CHANGELOG.md`, and cover blocked/waiting
+state, no-integration harnesses, state streaming, the attention queue, turn cost/context,
+retry/fallback, the session title, the session list, transcript view, subscription limits, pane
+identity and the subagent count chip. Use the v0.14.1 captures. Acceptance: `python3
+scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog index and the release
+page agree on the version.
+
+## DOCS-67
+
+**The v0.14.2 changelog records the program-status work** - release-time: write
+`docs/content/docs/changelog/v0.14.2.md`, link it from `CHANGELOG.md`, and cover OSC 7501 parsing
+and bounds, the capability answer, primary device attributes, `paneStatus` program details, the
+blocked title bar and inactive attention. Use DOCS-51's agent-state page and the v0.14.2 captures.
+Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
+index and the release page agree on the version.

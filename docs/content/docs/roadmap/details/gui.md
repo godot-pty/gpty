@@ -3359,8 +3359,19 @@ and silently shows the source - replace that fail-soft with a visible notice and
 the render is present, fenced blocks emit the inline `[code]` tag
 (`crates/gpty-gdext/src/markdown.rs:228-232` for spans, `:490-503` for blocks), so use `[codeblock]`
 for a fence and theme a mono font plus a code background in `UiTheme`; level-1 headings already emit
-`[font_size=26]` (`:586-594`) and need a visible size/rule rather than a raw hash. Add a
-`test_docs_viewer.gd` fixture containing `# H1`, `### H3` and a fenced block, and assert
+`[font_size=26]` (`:586-594`) and need a visible size/rule rather than a raw hash. The mono family
+is set once in `UiTheme.build()`: `var mono := SystemFont.new()`,
+`mono.font_names = PackedStringArray(["monospace", "DejaVu Sans Mono", "Liberation Mono", "Menlo",
+"Consolas"])`, `mono.antialiasing = TextServer.FONT_ANTIALIASING_GRAY`, then
+`t.set_font("mono_font", "RichTextLabel", mono)`. No mono TTF is bundled (`godot/assets/fonts/`
+holds only `Phosphor-Regular.ttf`), so a `SystemFont` is the no-new-asset answer; the normal UI font
+stays Godot's default. The five existing `add_theme_font_size_override("mono_font_size", ...)`
+calls stay (`docs_viewer.gd:98`, `wiki_pane.gd:476`, `reasoning_pane.gd:229,535`,
+`inspector_pane.gd:104,107`, `code_viewer.gd:240`): they scale code text with each pane's font size
+and are not a family duplicate. `test_ui_theme.gd` asserts `_theme.get_font("mono_font",
+"RichTextLabel")` is a `SystemFont` whose first family is `monospace`, and the `settings-about`
+capture shows the fence in mono. Add a `test_docs_viewer.gd` fixture containing `# H1`, `### H3` and
+a fenced block, and assert
 `get_parsed_text()` contains the heading and code text without `# ` or backticks. Syntax
 highlighting and footnotes stay in v0.12's **Preview depth** row.
 
@@ -3385,13 +3396,42 @@ pressed state is the command palette's `_selected_row_box` with a 2 px accent le
 (`ui_theme.gd:188-197`, `:316-323`), and pane chrome uses `ICON_BUTTON` (`:271-276`). Add
 `godot/scenes/ui/ui_widgets.gd` (`class_name UiWidgets`) as the one constructor set:
 `button(text, icon, variant)`, `icon_button`, `rail_button`, `toggle`, `radio_group`, `option`,
-`setting_field`, `group_card`. One button style: `SURFACE_RAISED` plus a 1 px `BORDER` at rest, the
-accent wash and accent border on hover, a 2 px contact shadow at rest, and a pressed state that
-drops the label 1 px and removes the shadow - the visual click. `RAIL_ROW`'s leading edge is retired
-for buttons (the palette's `SELECTED_ROW` cursor keeps it). Migrate every `Button.new()` site,
-delete the per-site styleboxes, and make `Icons.icon_button` delegate to the factory. Test: a
-scene-tree walk asserts every `Button` under `godot/scenes` carries the factory's meta/theme;
+`setting_field`, `group_card`. One button style lives in `ui_theme.gd`'s `_button_box(state)`, which
+`OptionButton` already copies (`:104-107`), so the two controls cannot drift. Normal and hover:
+`SURFACE_RAISED` plus a 1 px `BORDER`, the accent wash and accent border on hover, and a 2 px
+contact shadow (`shadow_size = 2`, `shadow_offset = Vector2(0, 2)`,
+`shadow_color = UiPalette.active().SHADOW`). Pressed, disabled and focus keep the same
+`shadow_size`/`shadow_offset` with `shadow_color.a = 0`, so the extent (and therefore the minimum
+size) never changes; pressed additionally sets `content_margin_top + 1` and
+`content_margin_bottom - 1`, which drops the label centre 1 px. Disabled and focus keep the normal
+margins, and focus is an overlay on the normal box, so it must not draw a second shadow. Do not
+adjust margins in `button()`: a top-only change alters the control's minimum height and shifts the
+rows below it. Invariant: every state in `_button_states()` has the same
+`_button_box(state).get_minimum_size()` and `content_margin_top + content_margin_bottom`;
+`test_ui_theme.gd` asserts it. `RAIL_ROW`'s leading edge is retired for buttons (the palette's
+`SELECTED_ROW` cursor keeps it). Migrate every `Button.new()` site, delete the per-site styleboxes,
+and make `Icons.icon_button` delegate to the factory. `button()` sets `meta(&"ui_widgets", true)`;
+its `variant` is the default style or `UiTheme.SELECTED_ROW`, and `ShortcutGuide._hero_keycap`
+(`shortcut_guide.gd:387`; `:36-40` is the constants block) and `CommandPalette._make_row`
+(`command_palette.gd:297`, variation at `:305`) become factory sites - both keep their child labels,
+`custom_minimum_size`, `focus_mode`, `toggle_mode` and press wiring. Test: a scene-tree walk asserts
+every `Button` under `godot/scenes` carries the factory meta; `test_ui_widgets.gd` covers the
+equal-size invariant, both migrated sites, one Tab stop (`KeyboardFocus.tab_components` returns one
+component containing the three options), arrow selection with wrap, and distinct accessible names;
 captures `settings-rail` and `sidebar` show one treatment.
+
+`radio_group(labels: PackedStringArray, selected: int, on_selected: Callable) -> HBoxContainer`
+builds one `ButtonGroup` of `toggle_mode` buttons with `accessibility_name = <label>`. `selected`
+is clamped to `0..labels.size()-1`; empty `labels` returns an empty HBox; `on_selected` fires only
+on an arrow/pointer selection, never during construction. Exactly one option (the selected one) has
+`FOCUS_ALL`; every other has `FOCUS_NONE`, so Tab enters and leaves the group once. Each option's
+`focus_neighbor_left`/`focus_neighbor_right` points at the previous/next option with wrap, and
+`focus_entered` selects (guard the initial build), so Left/Right move focus and selection together;
+a pointer press moves the tab stop. Do not claim an AT radio role: 4.7.2's AccessKit adapter carries
+only the name snapshot (`godot/scenes/ui/accessibility.gd:38-46`), so the field's Label names the
+group and `button_pressed` carries the selection. The selected option uses the pressed accent wash,
+not per-corner segmented styleboxes; hover/focus polish is the one style's accent wash and focus
+border.
 
 ## GUI-140
 
@@ -3399,33 +3439,75 @@ captures `settings-rail` and `sidebar` show one treatment.
 factory is only half the rule while `OptionButton.new()`, `CheckBox.new()`, `CheckButton.new()`,
 `LineEdit.new()` and `SpinBox.new()` stay scattered (`settings_panel.gd` alone has 39 `Button.new()`
 and 29 option/check/spin sites). Add the remaining builders (`toggle`, `radio_group`, `option`,
-`text_field`, `number_field`, `section_header`, `group_card`, `setting_field`) and migrate every
-construction site under `godot/scenes/{ui,terminal,panes}`; `option` is only for lists longer than
-four or numeric presets, binary settings use `toggle`, and a 2-4 choice enum uses a horizontal
-`radio_group`. Add `scripts/check-ui-widgets` in the `check-theme-tokens` shape (reads only, exits 1
-on a violation) that fails a control constructor outside `ui_widgets.gd` unless the line carries
-`# widgets-ok: <why>`, and call it from `scripts/ci-check` beside the theme-token step. Test: the
-gate against a violating and a clean fixture, a radio group emitting its selected index, and a
-master toggle disabling its children.
+`text_field`, `number_field`, `section_header`, `group_card`, `setting_field`, `scroll_area`,
+`text_area`, `color_picker`) and migrate every construction site under
+`godot/scenes/{ui,terminal,panes}`; `option` is only for lists longer than four or numeric presets,
+a 2-4 choice enum uses a horizontal `radio_group`, and `toggle` constructs a `CheckButton`
+everywhere (retire `CheckBox` for settings: `settings_panel.gd:722,1525,1646,2216`,
+`terminal_pane.gd:2579`, `media_pane.gd:164,712`). `master_toggle` returns that same CheckButton.
+
+`scroll_area(horizontal := false) -> ScrollContainer` disables horizontal scrolling unless asked
+and expands vertically; `text_area(min_height := 0.0) -> TextEdit` applies the optional floor;
+`color_picker(color: Color) -> ColorPickerButton` is the one construction. Migrate the 14
+`ScrollContainer.new()` sites (`command_palette.gd:96`, `pane_settings_panel.gd:112`,
+`settings_panel.gd:355,644`, `sidebar.gd:145,613,1045,1144,1284`, `terminal_pane.gd:685`,
+`workspace.gd:540,3960`, `reasoning_pane.gd:59`, `wiki_pane.gd:375`; a site that scrolls
+horizontally passes `true`), the five `TextEdit.new()` sites (`inspector_pane.gd:443`,
+`terminal_pane.gd:2558`, `app_dialog.gd:207`, `settings_panel.gd:1721,1953`) and the four
+`ColorPickerButton.new()` sites (`settings_panel.gd:1377`, `terminal_pane.gd:2590,2620,2625`).
+
+Add `scripts/check-ui-widgets` in the `check-theme-tokens` shape (reads only, exits 1 on a
+violation) that fails `Button`, `OptionButton`, `CheckBox`, `CheckButton`, `LineEdit`, `SpinBox`,
+`TextEdit`, `ScrollContainer` or `ColorPickerButton` construction outside `ui_widgets.gd` unless the
+line carries `# widgets-ok: <why>`, and call it from `scripts/ci-check` beside the theme-token step.
+`Label` and plain containers (`VBoxContainer`, `HBoxContainer`, `GridContainer`, `MarginContainer`,
+`PanelContainer`, `HSeparator`) stay raw: they are presentation, not interactive controls; say so
+in the script docstring. `PaneBody.empty_state` (`pane_body.gd:115`) already is the one empty
+surface from GUI-46/47 and constructs no gated control, so add no second helper and no exemption.
+Test: the gate against a violating and a clean fixture, `toggle` returning a CheckButton, a radio
+group emitting its selected index with one Tab stop and distinct accessible names, and a master
+toggle disabling its children.
 
 ## GUI-141
 
 **Settings rows are one aligned grid, two short fields per band** - every `_add_*` builds its own
 `HBox` label+control, so the control's x differs per row (`settings_panel.gd:711-760`,
 `:1493-1700`); only Shortcuts uses a grid (`:1816`). Add
-`UiWidgets.setting_field(label, control, wide)` and pack a section into bands: a per-section label
-column measured from its widest label and clamped 96-180 px, two half-width fields per band, a wide
-field alone. A field is wide when its measured label width plus the control's
+`UiWidgets.setting_field(label, control, wide) -> HBoxContainer` and pack a section into bands: a
+per-section label column measured from its widest label and clamped 96-180 px, two half-width
+fields per band, a wide field alone. A field is wide when its measured label width plus the control's
 `custom_minimum_size.x` plus the field separation exceeds half the available content width;
 otherwise it is half-width. This is measured, not a hand table (at the design card the half-column
 control budget is about 170 px). Below 720 px card width every field is wide (the preview already
 hides below 800, `PREVIEW_MIN_CARD_WIDTH`). Migrate the simple rows in System, Terminal, Appearance
 (excluding Motion and Effects) and Reasoning; Motion and Effects are rebuilt on this builder in the
 next row; leave the colour table, reactive table, command list, shortcut cards and About body as
-full-width blocks. Drop the repeated in-content section title (the rail already names it) and keep
-the sticky Reset. Keep each label discoverable for v0.9's rail-search row. Test: one x per control
+full-width blocks.
+
+The same builder reaches each pane's own settings card: every `_build_pane_settings_ui` places its
+rows through `UiWidgets.setting_field(label, control, true)`, and at the 380x420 card
+(`pane_settings_panel.gd:17`) the `< 720 px` rule makes every field wide, so one clamped 96-180 px
+label column replaces the ragged HBoxes. One shared
+`PaneBody._add_setting_row(parent, label, control) -> HBoxContainer` calls the factory; delete the
+six duplicates in `file_tree.gd:296`, `cli_view_pane.gd:355`, `code_viewer.gd:318`,
+`media_pane.gd:735`, `wiki_pane.gd:2265` and `inspector_pane.gd:496`. `inspector_pane.gd:395` uses
+the return for its command hint, so the shared method returns the row. `TerminalPane._make_row`
+(`:2683`) stays the debounce wrapper and returns the label it reads from `setting_label_node`; its
+three colour callers (`:2592,2622,2627`) keep working.
+
+Drop the repeated in-content section title (the rail already names it) and keep the sticky Reset.
+`_create_section` (`settings_panel.gd:605`) already builds the sticky title + reset header, and
+`SectionHelp` is attached only in the sidebar (`sidebar.gd:397`), so Settings gains no second help
+strip and no `UiWidgets.section_bar`. Reset stays always enabled in this row; the modified-state
+indicator is GUI-195.
+
+`setting_field` stamps `setting_label`, `setting_control` and `setting_label_node` metas on the
+row; GUI-166 searches the built section trees for them, with no label-text parsing and no second
+keyword table. Test: one x per control
 column in a section, two fields per band where declared, no horizontal clip at the 800x500 floor
-(`test_small_window.gd`), and the preview still shows on Appearance at the design size.
+(`test_small_window.gd`), and the preview still shows on Appearance at the design size. New
+`test_pane_settings_panel.gd` builds a FileTree and a Terminal card at 380x420, asserts one
+label-column x across rows, no horizontal clipping, and the three row metas.
 
 ## GUI-142
 
@@ -3433,8 +3515,10 @@ column in a section, two fields per band where declared, no horizontal clip at t
 is one `OptionButton` with Off/Subtle/Full plus per-kind pickers (`settings_panel.gd:953-1010`);
 Effects uses an intensity `OptionButton` whose Off is the only off switch, an effect picker, a scope
 picker and reactive rows (`:1055-1130`). On the `setting_field` builder from the previous row,
-replace each with a `CheckButton` master first, then horizontal radios: Motion on/off writes
-`cfg_motion` (`OFF` versus the last non-off level, `SUBTLE` by default), radios choose Subtle/Full,
+replace each with a `CheckButton` master first, then `UiWidgets.radio_group` radios (GUI-139), so
+Motion and Effects inherit its one-tab-stop, arrow-key contract and its selected accent wash; do
+not build a second radio style. Motion on/off writes `cfg_motion` (`OFF` versus the last non-off
+level, `SUBTLE` by default), radios choose Subtle/Full,
 and the kind pickers disable when off; Effects on/off writes `cfg_effect_intensity` the same way,
 radios offer the five `UiEffects.AMBIENT_IDS`, Intensity (Subtle/Full), and Scope (Panes, Panes and
 sidebar, Sidebar only), and the reactive table disables when off. No new settings key; the panel
@@ -3450,12 +3534,22 @@ label ("Appearance") needs about 70 px plus padding, and the narrow mode still c
 (`clip_text`, `:378`). Set one measured text width clamped 96-116 px; add a `SettingsRailModeBtn` at
 the top of the rail that swaps the text rows for a 48 px icon column (`ICONS_WIDTH`, the sidebar's),
 persisted as `settings_rail` (0 text, 1 icons, default 0, clamped on load and save beside
-`sidebar_mode` in `settings_manager.gd:346-390`); each section gets a Phosphor glyph in `Icons`
-(gear, terminal-window, palette, brain, tree-structure, command, keyboard, info - use the nearest
-existing constant where the font has none) and keeps its accessible name and tooltip. The content
-column gains the difference; the preview still hides below `PREVIEW_MIN_CARD_WIDTH`. Test: text rail
-at or under 116 px at the design card, icon rail 48 px, the selected glyph is accent, the mode
-survives a reload, and every section is keyboard-reachable in both modes.
+`sidebar_mode` in `settings_manager.gd:346-390`); each section gets a Phosphor glyph in `Icons` and
+keeps its accessible name and tooltip, from this closed map: system `SETTINGS`, terminal
+`TERMINAL_WINDOW`, appearance `PALETTE`, reasoning `BRAIN`, concepts `TREE_STRUCTURE`, commands
+`COMMAND`, shortcuts `KEYBOARD`, about `INFO`. Add the seven constants beside `SETTINGS`
+(`icons.gd:119`): `TERMINAL_WINDOW = "\uEAE8"`, `PALETTE = "\uE6C8"`, `BRAIN = "\uE74E"`,
+`TREE_STRUCTURE = "\uE67C"`, `COMMAND = "\uE1C4"`, `KEYBOARD = "\uE2D8"`, `INFO = "\uE2CE"`; the
+bundled Phosphor 2.1 Regular has all eight. `SettingsRailModeBtn` uses one
+`Icons.COLLAPSE`/`Icons.EXPAND` caret, not `UiWidgets.arrow_pair` (the pair is GUI-144's three-mode
+sidebar state machine; this rail is binary), and names its state in the accessible name and
+tooltip. The content column gains the difference; the preview still hides below
+`PREVIEW_MIN_CARD_WIDTH`. Test: text rail at or under 116 px at the design card, icon rail 48 px,
+the selected glyph is accent, the mode survives a reload, and every section is keyboard-reachable
+in both modes. `test_icons.gd` iterates
+`load("res://scenes/ui/icons.gd").get_script_constant_map()` and asserts
+`Icons.font_resource.has_char(value.unicode_at(0))` for every one-character constant, naming the
+constant on failure.
 
 ## GUI-144
 
@@ -3482,8 +3576,10 @@ Shortcuts tab is a `VBox` of a muted caption and a bare two-column `GridContaine
 (`settings_panel.gd:1807-1845`), so the groups read as one block; `SETTINGS_SECTIONS` puts
 `shortcuts` seventh, just above `about` (`:17-18`), and the section repeats its own "Keyboard
 Shortcuts" heading (`:1791-1798`). Wrap each group in `UiWidgets.group_card` (the `RAISED_PANEL`
-card the empty guide's groups use) and keep `SHORTCUT_CHORD_WIDTH` alignment; move `shortcuts`
-immediately after `appearance` in both `SETTINGS_SECTIONS` and the build order, and update
+card the empty guide's groups use) and keep `SHORTCUT_CHORD_WIDTH` alignment. The cards fill the
+content column of the Shortcuts VBox, so their widths already agree; do not add per-group counts or
+a second width rule. Move `shortcuts` immediately after `appearance` in both `SETTINGS_SECTIONS`
+and the build order, and update
 `test_small_window.gd:64-80`; drop the duplicate heading and keep the immediate-free rebuild
 (`remove_child` plus `free`). Test: the group tests in `test_settings_panel.gd` read
 `GridContainer`s inside cards (the `_row_chord` descendant search already does), the section order
@@ -4147,10 +4243,9 @@ already lives in the grid (`TerminalPane._get_selected_text`), and the add form 
 saving a command you just ran means retyping it from memory - the same friction the saved-commands
 row was filed for. Fix: when the active terminal holds a selection, the form's Command field starts
 from it, one line through `SavedCommandStore.clean_command` and capped at the same 1024 characters;
-with no selection the field stays empty, so the common case is unchanged. Not built with the v0.8.1
-row because that row's contract is the store and the palette section, and the palette takes the
-keyboard as it opens - the grid's selection is the only thing that survives it, so this needs its
-own seam and its own test.
+with no selection the field stays empty, so the common case is unchanged. Scheduled for v0.9.5: the
+v0.8.1 row's contract is the store and the palette section, so this row owns the selection seam and
+its test.
 
 ## GUI-183
 
@@ -4159,15 +4254,13 @@ fans every drained envelope out to the receivers in the *source's* workspace, hi
 included (their PTYs stay alive by design), so an OMP session streaming reasoning into `omp` while
 the user sits in `git` is work the visible workspace pays for: the Reasoning pane appends each delta
 and hands the accumulated turn to `MarkdownView.set_markdown`, which coalesces at `RENDER_DELAY` but
-still re-parses the turn (up to `reasoning_max_turn_bytes`, 64 KiB by default). Not measured - the
-2026-11-09 workspace-switch investigation timed the switch only, and the reasoning-pane costs that
-were measured are the ones already fixed (the cap checks and the per-delta UTF-8 encoding). Evidence
-to start: a per-frame `Time.get_ticks_usec()` histogram over ~10 s while sitting in a second
-workspace with an OMP session streaming in the first, routing on against off, using the windowed
-timing recipe in `skill://gpty-live-gui-smoke`; any frame over the pane's work budget with the
-workspace hidden makes this a fix (drop hidden receivers from the per-event fan-out and deliver a
-coalesced turn on show, or drive them at the pane's own cadence), and a clean histogram closes it
-with a number instead of a guess.
+still re-parses the turn (up to `reasoning_max_turn_bytes`, 64 KiB by default). Scheduled for
+v0.9.0: the 2026-11-09 workspace-switch investigation timed only the switch, so run the per-frame
+`Time.get_ticks_usec()` histogram over ~10 s while sitting in a second workspace with an OMP session
+streaming in the first, routing on against off, using the windowed timing recipe in
+`skill://gpty-live-gui-smoke`. If no frame exceeds the pane's work budget with the workspace hidden,
+close ✅ with the number; otherwise drop hidden receivers from the per-event fan-out and deliver a
+coalesced turn on show, or drive them at the pane's own cadence.
 
 ## GUI-184
 
@@ -4178,11 +4271,9 @@ check `ACCENT`, `SUCCESS`, `DANGER` and `WARNING` against `SURFACE_RAISED`, whic
 so a user-set mid-tone or light bar can drop a badge below 4.5:1 with nothing noticing - the row
 that closed the badge's colour-only defect measured 4.80:1 as the tightest shipped pair and assumed
 the default bar. The badge also reads its own role from `UiPalette.active()` at draw time, so it has
-no idea what is behind it. Evidence to start: a configured bar colour that measurably hides a state
-(the pair falls under 4.5:1 and the capture shows it), or a report of one. Fix direction, undecided
-by design: either paint the badge on a small `SURFACE_RAISED` plate so its contrast is
-self-contained, or derive a fallback tint from the bar's actual luminance - the plate costs 22x18 of
-chrome and keeps the palette contract, the fallback keeps the transparency the title bar has today.
+no idea what is behind it. Scheduled for v0.8.8: paint the badge on a small `SURFACE_RAISED` plate
+so its contrast is self-contained and the palette contract holds; the plate costs 22x18 of chrome.
+Test the tightest pair on a light and a mid-tone title bar and capture `v088-badge-contrast`.
 
 ## GUI-185
 
@@ -4192,8 +4283,8 @@ window is not focused; gPTY already emits them (`agent.*`, `state.declared`) and
 notifications row owns the visual half, while the app owns no chrome audio today (the media pane's
 sound is pane content). The study book's sound chapter supplies the recipe with no assets: one short
 envelope per event (a falling square for failure, an arpeggio for completion), synthesized into an
-`AudioStreamGenerator` or a cached PCM buffer - never a per-keystroke blip. Fix direction, design at
-pickup: `Settings → Notifications → Sounds`, default off, with completion and completion-plus-errors
+`AudioStreamGenerator` or a cached PCM buffer - never a per-keystroke blip. Scheduled for v0.9.5:
+`Settings → Notifications → Sounds`, default off, with completion and completion-plus-errors
 as the two opt-in sets and an optional "only while the window is unfocused"; bounded duration, a cap
 on concurrent voices, no files, no network, a silent or headless device is a no-op, and no sound
 carries terminal output. Tests: the default is off; a setting change plays only its events; headless
@@ -4205,10 +4296,20 @@ constructs no stream.
 v0.8.7 backdrop: the gradient is the terminal's own ground, and `PaneEffects` paints an opaque
 ground of its own (`set_ground`, then the static quad or the half-resolution buffer's `ColorRect`),
 so with an effect on the Effects picker the backdrop setting draws nothing. Evidence to start: a
-user asks for both. Fix direction: hand `PaneEffects` the two stops; the static shaders already read
-the quad's interpolated `COLOR.rgb` as `base`, so a per-vertex-coloured quad carries the gradient
-through CRT, while the animated grain path renders into a `SubViewport` whose ground is a single
-`ColorRect` and needs the gradient drawn in that buffer.
+user asks for both. Fix direction (chosen): hand `PaneEffects` the two stops and let every effect
+layer over them. `set_ground(color: Color)` becomes `set_ground(top: Color, bottom: Color)`; the
+pane's `_sync_effects` passes the backdrop's two stops, and `wants_backdrop()` is true when the
+backdrop is Gradient or an effect is on. The static path draws a two-vertex-colour quad
+(`draw_polygon` with `PackedColorArray([top, top, bottom, bottom])`) instead of
+`draw_rect(rect, _ground)`, so `crt`, `vignette`, `dither` and GUI-200's `blueprint` read the
+interpolated `COLOR.rgb` their `base` already uses. The animated path replaces the buffer's
+`ColorRect` ground with a `TextureRect` carrying a 1x256 `GradientTexture2D` of the same two stops,
+so `grain`, `aurora` and GUI-200's `smoke` render over it. The Settings `BACKDROP_HINT` sentence
+"an ambient effect paints its own ground instead" becomes "Gradient carries under an ambient
+effect; the effect adds its tint above it." Tests: `test_pane_effects` asserts both ground colours
+reach the static quad and the buffer texture, and that an effect with Flat paints the exact flat
+background; captures `effect-gradient-static` (crt) and `effect-gradient-animated` (aurora),
+pinned.
 
 ## GUI-187
 
@@ -4218,10 +4319,17 @@ borderless dialog is an embedded `Window` and its panel is drawn inside that win
 sub-viewport, so the part of the shadow outside the panel rect is clipped; the `file-dialog` capture
 shows the dialog's surface and top rim and no halo on the page, while the palette, cards and toasts
 are ordinary Controls and do cast it. Evidence to start: a user or a screenshot review finds dialogs
-still reading as pasted on. Fix direction: size the window with a transparent margin and hold an
-inner elevated card (a `PanelContainer` inset by 10 px, the window's own panel set to
-`StyleBoxEmpty`), or draw the shadow from an overlay behind the window's rect; both need a check
-that a transparent embedded window composites the page behind it.
+still reading as pasted on. Fix direction (chosen): draw the shadow in the parent viewport, behind
+the embedded window, rather than enlarging the window with a transparent margin.
+`AppDialog._adopt` and `AppDialog.picker` add a `Panel` `DialogShadow` to `dialog.get_parent()`,
+inserted directly before the dialog, carrying the one `FLOATING_PANEL` elevation (8 px shadow at
+(2, 4), 1 px top-rim override). It follows the embedded window's `position` and `size` (embedder
+coordinates) on `dialog.moved`, `dialog.resized` and `dialog.visibility_changed`, hides with the
+dialog and frees on `dialog.tree_exiting`; the engine's `FileDialog` column is neither wrapped nor
+reparented, and the window is not made transparent. Acceptance: the `file-dialog` capture shows the
+halo on the page outside the card, the dialog's content rect is unchanged, a move/resize keeps the
+shadow registered, and no new focus stop exists. Tests: `test_app_dialog` asserts the shadow
+exists, tracks a move and is freed with the dialog; `ui-capture-check` covers the file-dialog state.
 
 ## GUI-188
 
@@ -4235,13 +4343,32 @@ wins at launch. But `SettingsManager.apply_to_terminal` broadcasts the global `c
 `settings_changed`, and `Workspace._on_settings_changed` walks every pane, so the next unrelated
 settings save resets the live pane to the global value; a layout save after that captures the
 reset value. The pane settings panel has no `max_fps` row (its gather dict omits the key), so the
-only writers are `paneSet` and a file - both promised a value that does not hold. Fix direction:
-either mark the key global-broadcast-only (`file: false, ipc: false`, the
-`effect_intensity`/`backdrop` precedent in the same table) and let `paneSettings` stop advertising
-it, or keep the per-pane override and re-apply the pane's own value after the broadcast. Tests:
-`paneSet` a pane's `max_fps` to 30, `SettingsManager.save_settings()`, and assert the pane still
-reads 30 (override) or that `paneSet` refused with a reason; `paneSettings` and the test agree on
-the flags.
+only writers are `paneSet` and a file - both promised a value that does not hold. Fix direction
+(chosen): keep the pane's own value as the grid's sync cap and the global `cfg_max_fps` as the
+render cap (`Engine.max_fps`) that supplies the pane's default. Do not mark the key `file: false,
+ipc: false` and do not remove it from `paneSet`.
+
+**Global path.** `SettingsManager.apply_to_terminal` removes `"max_fps"` from its dictionary and
+calls `body.set_global_max_fps(cfg_max_fps)` after `apply_settings`. `PaneBody` gains
+`func set_global_max_fps(_v: int) -> void: pass`; `TerminalPane` overrides it. The five
+`apply_to_terminal` callers (`terminal_manager.gd:87,374`, `workspace.gd:369,395,2241`) need no
+change.
+
+**Pane path.** `TerminalPane` gains `var _max_fps_override := -1`. `apply_settings` captures
+`max_fps` when the incoming dictionary carries it (`_max_fps_override = int(settings["max_fps"])`
+before `super.apply_settings`; `paneSet`, a layout restore and `apply_pane_settings` are the only
+remaining carriers). `set_global_max_fps(v)` assigns
+`max_fps = v if _max_fps_override < 0 else _max_fps_override`.
+
+**Save path.** `_get_layout_state` (`terminal_pane.gd:849`) emits `"max_fps"` only when
+`_max_fps_override >= 0`; an inheriting pane saves no key and inherits again on restore. Update the
+export's docstring to name the two caps (grid sync here, `Engine.max_fps` global).
+
+Tests: `paneSet` a pane's `max_fps` to 30, change `cfg_max_fps`, `save_settings()`, and assert the
+pane still reads 30 and its layout state carries 30; a fresh pane with no key follows the global cap
+and its layout state omits `max_fps`. `paneSettings` still advertises the key, and the test and
+schema agree on the flags. The pane popup gains no `max_fps` row in this row; the key stays
+IPC/layout-settable, now honestly.
 
 ## GUI-189
 
@@ -4266,19 +4393,28 @@ master toggles, and the rail entry joins GUI-143's icon map. Do not work this ro
 The rows are `PerfPresetOpt` (Quality / Balanced / Memory saver / Custom), `RendererOpt` with
 `RendererRunningLabel`/`RendererPendingLabel`, `GraphMsaaOpt` (Off/2×/4×/8×), `GraphScaleOpt`
 (100/75/50 %), `GlowCb`, `FogCb`, the `FpsOpt` moved from System, `VsyncOpt` (On/Adaptive/Off),
-`LowProcessorCb` and `LowProcessorSleepSpin` (1-20 ms, value = µs/1000, disabled when the box is
-off). The running line reuses `RendererInfo.about_text()`; the About tab's
-`godot/scenes/ui/settings_panel.gd:1775` line remains the independent record.
+`LowProcessorCb`, `LowProcessorSleepSpin` (1-20 ms, value = µs/1000, disabled when the box is off)
+and `ShowFpsCb` ("FPS in the status bar", default on). GUI-191 adds `UnfocusedFpsOpt` directly
+after the sleep row in the same power block. Every Performance row carries a muted impact tag from
+the closed vocabulary `GPU`, `VRAM`, `CPU`, `Power`, `Restart`: `UiWidgets.setting_field` gains an
+optional `badge := ""` parameter (existing callers unchanged) that appends the Label after the
+control, with a tooltip naming the resource in words. The map: `renderer` "GPU · VRAM · Restart";
+`graph_msaa`, `graph_scale`, `glow`, `fog` "GPU"; `vsync`, `fps`, `low_processor`, `unfocused_fps`
+"Power"; `show_fps` "CPU"; the sleep spin shares its parent's "Power". The running line reuses
+`RendererInfo.about_text()`; the About tab's `godot/scenes/ui/settings_panel.gd:1775` line remains
+the independent record.
 
 **Store.** `godot/scenes/autoloads/settings_manager.gd` gains `cfg_renderer` (validated against
 `forward_plus`/`mobile`/`gl_compatibility`, unknown falls back), `cfg_graph_msaa` (0-3 =
 Off/2×/4×/8×, default 1), `cfg_graph_scale` (50/75/100, default 100), `cfg_graph_glow` and
 `cfg_graph_fog` (both true), `cfg_low_processor` (false), `cfg_low_processor_sleep_usec` (clamped
-1000-20000, default 6900) and `cfg_vsync` (`VSYNC_ENABLED`/`ADAPTIVE`/`DISABLED`, default ENABLED).
-Each gets the `_as_*` read and the `_save_settings_file` write; the frame cap keeps its existing key
-and only its control moves. `PERF_PRESETS` is the one table, and `active_perf_preset()` compares the
-stored values against it on every settings change; `custom` when none matches. No preset is stored,
-so an edited row cannot leave a preset label lying.
+1000-20000, default 6900), `cfg_vsync` (`VSYNC_ENABLED`/`ADAPTIVE`/`DISABLED`, default ENABLED,
+clamped 0-2, key `"vsync"`) and `cfg_show_fps` (true, key `"show_fps"`). Each gets the `_as_*` read
+and the `_save_settings_file` write; the frame cap keeps its existing key and only its control
+moves. Neither the frame cap, V-Sync, `ShowFpsCb` nor GUI-191's `cfg_unfocused_fps` is a preset
+column. `PERF_PRESETS` is the one table, and `active_perf_preset()` compares the stored values
+against it on every settings change; `custom` when none matches. No preset is stored, so an edited
+row cannot leave a preset label lying.
 
 `RENDERER_DEFAULT` is `forward_plus`, and a test asserts it equals `godot/project.godot`'s
 `renderer/rendering_method`; a release that changes the default also migrates the stored value (the
@@ -4311,12 +4447,21 @@ startup file is read before any script can repair it. It removes the file when t
 project default, so an untouched install pins nothing. It is called from `save_settings()` and once
 from `_on_init()` after `load_settings()` (never from `_save_settings_file`, which sidebar folds
 use). All three values keep the existing Windows fallback chain and the macOS/Linux paths. The row
-is honest about the running state: `cfg_renderer !=
-RenderingServer.get_current_rendering_method()` shows "Restart to apply"; if the engine falls back
-again after a restart, the label says "Requested X; this machine runs Y" rather than repeating the
-instruction forever. On a software rasterizer (`RendererInfo.is_software`) the running line carries
+is honest about the running state. `_startup_renderer_requested` is read once in `_on_init()`,
+before `_write_renderer_override()`, from `ConfigFile.parse(_read_text("user://override.cfg"))`
+(empty when the file is absent or unparseable). `RendererInfo.launch_override(args)` returns
+`{kind, flag, value}` for the first `--rendering-method`/`--rendering-driver` in either
+`--flag value` or `--flag=value` form (empty when none), and `launch_override_now()` calls it with
+`OS.get_cmdline_args()`. `RendererInfo.pending_text(configured, current, startup_requested,
+override)` decides the label: when the configured and running methods differ and the startup request
+equals the configured one with no launch flag, the line says "Requested X; this machine runs Y" (a
+real engine fallback); otherwise it says "Restart to apply"; a non-empty launch override always
+appends " - this launch is overridden by <flag> <value>", and `RendererRunningLabel` names the flag
+in its running line. On a software rasterizer (`RendererInfo.is_software`) the running line carries
 the existing warning and the tooltip points at Compatibility; the menu does not auto-switch. The
-tooltip carries the three measured costs and the bloom/MSAA losses. Glow is
+tooltip carries the three measured costs and the bloom/MSAA losses. Mobile's hint reads "a lighter
+GPU/VRAM pipeline for integrated and Apple-silicon GPUs; no glow. 592 MB warm with one pane (0.8.5
+bake-off; BUILD-149 replaces these figures)." Glow is
 disabled while `RendererInfo.supports_glow()` is false; the gate at
 `godot/scenes/ui/vault_graph_3d.gd:483` stays the single source of truth. The reflection and shadow
 atlas rows are deliberately absent: Godot 4.7 allocates the reflection atlas only when a
@@ -4326,11 +4471,12 @@ renders; gPTY has no probe and its only light disables shadows
 surface that uses them, measured first.
 
 **Live apply.** `Workspace._on_settings_changed()` and `_ready` call
-`_apply_performance_settings()`: `OS.low_processor_usage_mode`, its `_sleep_usec`, and
+`_apply_performance_settings()`: `OS.low_processor_usage_mode`, its `_sleep_usec`,
 `DisplayServer.window_set_vsync_mode(cfg_vsync)` unless `--disable-vsync` is on the command line
-(the bench flag keeps winning; `VsyncOpt` is disabled with that reason), then the existing
-`_apply_fps_setting()` at `godot/scenes/terminal/workspace.gd:451`. `VaultGraph3D._ensure_scene`
-maps `cfg_graph_msaa` to the `Viewport.MSAA_*` constants and sets
+(the bench flag keeps winning; `VsyncOpt` is disabled with that reason), `StatusBar.set_fps_visible
+(cfg_show_fps)` and the existing `_apply_fps_setting()` at
+`godot/scenes/terminal/workspace.gd:451`, whose effective value GUI-191 makes focus-aware.
+`VaultGraph3D._ensure_scene` maps `cfg_graph_msaa` to the `Viewport.MSAA_*` constants and sets
 `_viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR` plus
 `_viewport.scaling_3d_scale = cfg_graph_scale / 100.0`; the overlay stays full-resolution, only the
 3D buffer scales. `_apply_style` gates glow on `cfg_graph_glow` and sets
@@ -4340,13 +4486,43 @@ open graph without a rebuild; the method sets MSAA/scale and calls `_apply_style
 and is safe before `_ensure_scene` (the style is stored).
 
 **Panel and edges.** The panel calls `_sync_performance_rows()` in `NOTIFICATION_VISIBILITY_CHANGED`
-and after the debounce/control writes, like `_sync_motion_rows`, so an externally changed setting or
-a pending renderer is current when the section opens. `RendererRunningLabel` autowraps
-(`TextServer.AUTOWRAP_WORD_SMART`) so a long adapter name does not widen the card, and the controls
-go through `UiWidgets` so GUI-140's gate covers them. The low-processor sleep hint names TERM-23's
-input-latency gate; the switch is the user-facing half of GUI-147, which owns the loop and the
-project default. The full frame/time/memory/power readout is GUI-146; this section only names the
-running renderer and the pending state.
+and after the debounce/control writes, like `_sync_motion_rows`, so an externally changed setting, a
+pending renderer, a hint and the cost line are current when the section opens.
+`RendererRunningLabel` autowraps (`TextServer.AUTOWRAP_WORD_SMART`) so a long adapter name does not
+widen the card, and the controls go through `UiWidgets` so GUI-140's gate covers them. The full
+frame/time/memory/power readout is GUI-146; this section only names the running renderer and the
+pending state.
+
+**V-Sync and frame-cap hints.** A `PerfVsyncHint` Label (autowrap, muted) sits under `VsyncOpt`.
+When `cfg_vsync != VSYNC_DISABLED`, `cfg_max_fps > 0`, the window's screen rate is known and
+`cfg_max_fps` exceeds it, it reads "V-Sync holds the window to the display's N Hz; the M FPS cap
+cannot be reached." When `cfg_vsync == VSYNC_DISABLED`, `cfg_max_fps == 0` and `not
+cfg_low_processor`, it reads "V-Sync is off and the cap is unlimited: the window redraws as fast as
+the GPU allows." Otherwise it is empty and hidden. It is rebuilt in `_sync_performance_rows()`; a
+monitor move while the section is open lands on the next show. The dropdown keeps three modes and
+deliberately omits `VSYNC_MAILBOX`: it is a platform-forced mode with no uncapped input path to
+pipeline, and `RendererInfo.vsync_label` still names it in the startup line when a platform reports
+it.
+
+**Readability and active costs.** The sleep hint reads "N ms sleep ≈ at most M idle wakeups/s; a
+longer sleep saves more power and adds up to that much latency to the first frame after input."
+(`M = round(1000 / N)`); its tooltip keeps TERM-23's input-latency gate. A `PerfActiveCosts` Label
+below `PerfPresetOpt` names the passes paid for outside this section: window opacity below 100 %
+(System), the ambient effect and its rate when animated (Appearance), and the scrollback rows per
+pane (Terminal). It reads `Active: <parts joined by "; ">.` - e.g. "Active: scrollback 10000 rows
+per pane (Terminal)." The Terminal section's history row gains a muted `HistoryMemoryHint` under
+`HistorySpin`: "Each pane keeps up to N scrollback rows in memory and on disk; halving this halves
+that cost. The renderer's share is on the Performance tab." `ShowFpsCb` toggles the status bar's FPS
+segment (and the software note that rides it) through `StatusBar.set_fps_visible`; the clock keeps
+its 1 Hz timer and `_refresh_status_bar()` keeps its frame work, so this is a customization, not a
+power lever. The low-processor switch is the user-facing half of GUI-147, which owns the loop and
+the project default.
+
+**Scope boundaries.** No Recommend/Detect-preset button: an adapter name and total RAM do not
+predict which renderer is faster, and the measured table is the recommendation. Bilinear stays the
+only 3D upscaling mode here; the FSR variant is GUI-192. The preview column stays Appearance-only;
+the live graph preview is GUI-193. Once CORE-24 exposes the OS power source, an "on battery ->
+Memory saver" toggle belongs at the top of the preset block; it is not in this row.
 
 **Frame cap move.** The System section drops `_add_fps_control` and its reset lines; Performance
 gains both. `test_settings_panel.gd:123` (`test_system_reset_restores_system_settings`) loses the
@@ -4354,21 +4530,32 @@ max-fps assertion, and a Performance reset test asserts it. The row lands after 
 the pane `max_fps` precedence; this is the global row only.
 
 **Tests and gates.** New `godot/tests/unit/test_settings_performance.gd` covers preset computation,
-renderer validation and the override write/remove, the pending label, the reset, and the
-low-processor apply. `godot/tests/integration/test_vault_graph_3d.gd` asserts the viewport's MSAA,
-scale, glow and fog follow the settings. `test_workspace_settings.gd` asserts the OS flags and vsync
-(restoring the globals in teardown). `test_settings_panel.gd` asserts the section exists and the FPS
-row moved. `godot/tests/bench/ui_capture.gd` gains a `settings-performance` state
-(`tab: "Performance"`, `scroll_to` a lower row) plus a `settings-performance-150` state at 150 % UI
-scale (the pending label must wrap, not widen the card), the existing System state is recaptured
-because the FPS row moved, and `scripts/ui-capture-check` proves both Performance captures repeat.
+renderer validation, the four `pending_text` states, the override write/remove, the two V-Sync hint
+rules, the sleep-rate text, the active-costs line with and without opacity/effect, the badge
+vocabulary, the reset, `cfg_show_fps` and the low-processor apply. The override's read and remove
+use the same in-memory seam as its write: `_read_text`/`_write_text` already exist on
+`BasePersistenceManager`, a `_remove_text` joins them (remove the resolved path, ignore a missing
+file), and `_MockSettingsManager` overrides all three against `MockAutoloads`. The test asserts a
+non-default renderer writes `MockAutoloads.get_store("text:user://override.cfg")` and the default
+removes the mock key; no per-test cleanup stands between the suite and the developer's real file.
+`godot/tests/integration/test_vault_graph_3d.gd` asserts the viewport's MSAA, scale, glow and fog
+follow the settings. `test_workspace_settings.gd` asserts the OS flags, vsync and the
+`set_fps_visible` push (restoring the globals in teardown). `test_settings_panel.gd` asserts the
+section exists, the FPS row moved, the `ShowFpsCb` reset and the history hint. `test_status_bar.gd`
+adds hide/show and clock-kept assertions. `godot/tests/bench/ui_capture.gd` gains a
+`settings-performance` state (`tab: "Performance"`, `scroll_to` a lower row) plus a
+`settings-performance-150` state at 150 % UI scale (the pending label must wrap, not widen the
+card), the existing System state is recaptured because the FPS row moved, and
+`scripts/ui-capture-check` proves both Performance captures repeat. The Performance state does not
+seed opacity or effect values: its active-costs line shows the scrollback part, which is enough to
+prove the line.
 `scripts/smoke_pane_api.py` gains a renderer-override launch (seed `user://override.cfg`, launch,
 parse the `[renderer]` line) and joins the Linux and Windows renderer-smoke steps, so the startup
 file is proven by a real launch, not only by the unit test. BUILD-149 owns the numbers in the hints;
 BUILD-72 owns the budget table. `README.md` and `docs/content/docs/agents/testing.md` stop calling
-`--rendering-driver opengl3` the
-only opt-in; the Settings row is the documented one, the flags remain the launch override. Acceptance
-is `./scripts/gut-check`, `./scripts/ui-capture` + `./scripts/ui-capture-check`, `./scripts/ci-check`,
+`--rendering-driver opengl3` the only opt-in; the Settings row is the documented one, the flags
+remain the launch override. Acceptance is `./scripts/gut-check`, `./scripts/ui-capture` +
+`./scripts/ui-capture-check`, `./scripts/ci-check`,
 `python3 scripts/docs-check` and `./scripts/build-docs --check`, plus a manual launch that shows the
 section, changes the live graph, and survives a renderer restart.
 
@@ -4383,20 +4570,760 @@ followed by `get_tree().quit()` - races the single-instance socket: the IPC serv
 GUI while the first listens (`crates/gpty-ipc/src/server.rs:417`, `SocketState::Live`), so a fast
 child can refuse the live name and exit, leaving no GUI at all.
 
-The design: a `RestartBtn` shown only while a startup setting is pending. On press,
-`save_settings()` writes the override file and the workspace's `_exit_tree`
-(`godot/scenes/terminal/workspace.gd:516`) saves the workspace store, then a detached relaunch
-starts after the old process exits. Unix and macOS use `/bin/sh -c 'sleep 1; exec "$0"' <exe>`;
-Windows uses `cmd.exe` with a one-second delay and a quoted `start`. The new instance reads
-`user://override.cfg` and needs no renderer argument. The confirmation names what the restart costs:
-every pane's shell is closed; the layout restores, the processes do not. A running command, an
-unsaved editor buffer or an agent turn is lost, so Restart now is not the default. If a platform's
-detached spawn proves unreliable, add a bounded socket-bind retry behind a private `--gpty-restart`
-argument, never by
-weakening the live-socket refusal: the refusal is what keeps two listeners from orphaning each
-other.
+**Button and consent.** `RestartBtn` is not inline beside `RendererOpt`: it joins the Performance
+section's sticky header (`_add_section_reset`'s `reset_host` HBox, outside the scroll, left of
+Reset), is visible only while a startup setting is pending, reads "Restart now", and its tooltip is
+"Close every pane and start gPTY again with the pending settings". `Workspace.request_restart()`
+guards on `_quit_asking`, then calls `_ask_running_then(_all_pane_bodies(), func(): _restart_now(),
+Callable(), "Restarting", true, "Restart anyway")`. `_ask_running_then` gains a trailing
+`ok_text := "Close anyway"` parameter; it sets `dialog.ok_button_text = ok_text` and replaces the
+hardcoded "Close anyway?" sentence in the body with "<ok_text>?", so existing callers are unchanged
+and the restart's dialog names the panes and running commands (the GUI-62 grammar) under a "Restart
+anyway" answer. A clean workspace skips the dialog, exactly as a close does. Every pane's shell is
+closed; the layout restores, the processes do not, so Restart now is not the default.
 
-Acceptance: a relaunch on Linux under X11 and Wayland, the Windows `windows` job smoke, and a manual
-macOS launch; the panes restore; no orphaned second listener exists; and the new process's
-`[renderer]` startup line names the chosen method. Depends on GUI-189. No `Commits:` line until the
-work lands.
+**Save, then spawn.** On consent `_restart_now()` calls `SettingsManager.save_settings()` (which
+writes the override file) and `_save()` (the workspace store), then spawns the detached process and
+quits with `get_tree().quit()`; `_exit_tree()` still runs and its duplicate save is harmless. If
+`OS.create_process` returns a PID `<= 0`, show "gPTY could not start a new process. Close this
+window and launch gPTY again." and do not quit.
+
+**Launch target and arguments.** Linux relaunches `OS.get_environment("APPIMAGE")` when it is
+non-empty, else `OS.get_executable_path()`: an AppImage's executable path points inside the
+temporary `/tmp/.mount_*` directory that disappears on exit. macOS relaunches the bundle with
+`/usr/bin/open -n -a <bundle> --args ...` when the executable path contains `.app/Contents/MacOS/`
+(the path through the first `.app`), else the Unix form. Windows and the Unix fallback use the
+executable path. Forward only `OS.get_cmdline_user_args()` (the args after `--`) plus
+`--gpty-restart`; never forward `OS.get_cmdline_args()`, so a launch-time `--rendering-method` or
+`--rendering-driver` cannot silently undo the Settings choice. gPTY has no app-specific
+engine-style args today; a future one joins this list explicitly. Exact Unix command:
+`OS.create_process("/bin/sh", ["-c", "sleep 1; exec \"$@\"", "sh", <exe>] +
+OS.get_cmdline_user_args() + ["--gpty-restart"])`. Exact Windows command: build
+`timeout /t 1 /nobreak >nul & start "" "<exe>"` plus each user arg and `"--gpty-restart"` quoted,
+and pass it as `cmd.exe /c <line>`.
+
+**Deterministic handoff.** The one-second delay stays: it lets the old process finish `_exit_tree`
+and its store writes. The bounded retry is standard on every restart, not a fallback:
+`crates/gpty-ipc/src/server.rs` gains `pub async fn serve_retrying(&self, timeout: Duration) ->
+io::Result<()>`, which retries `serve()` only while the error kind is `AlreadyExists`, sleeping
+100 ms between attempts and returning the last error after `timeout`.
+`crates/gpty-gdext/src/ipc.rs` calls it with a 10-second wait when `std::env::args()` contains
+`--gpty-restart`, else `serve()`; the live-socket refusal and its "Another gPTY window is already
+running - this one will close." reason are unchanged after the window expires, so the refusal still
+keeps two listeners from orphaning each other.
+
+**Tests and acceptance.** `crates/gpty-ipc` gains a bounded-refusal test: with a live socket,
+`serve_retrying(300 ms)` returns `AlreadyExists` after at least the wait and under 2 s.
+`scripts/smoke_pane_api.py` gains a two-instance case: B launched with `--gpty-restart` while A
+listens waits; when A exits inside the window B serves the socket, and with A alive past the window
+B records the live-socket refusal and exits. Acceptance: a relaunch on Linux under X11 and Wayland
+from both a plain binary and an AppImage, the Windows `windows` job smoke, and a manual macOS `.app`
+launch; the panes restore; no orphaned second listener exists; and the new process's `[renderer]`
+startup line names the chosen method. Depends on GUI-189. No `Commits:` line until the work lands.
+
+## GUI-191
+
+**A background window drops to its own frame cap and stops animating** - found 2026-11-28 while
+reviewing the v0.8.9 plan. `Workspace._notification` (`godot/scenes/terminal/workspace.gd:503-509`)
+handles only `NOTIFICATION_RESIZED` and `NOTIFICATION_WM_CLOSE_REQUEST`, and `_apply_fps_setting()`
+(`:451`) applies the same cap whether or not the window is frontmost. With `cfg_max_fps = 0`
+(Unlimited, the default at `godot/scenes/autoloads/settings_manager.gd:75`) and V-Sync off, the loop
+spins while gPTY sits behind another window or minimized. Animated surfaces keep waking it:
+`PaneEffects` runs an animated entry's `Timer` at 30 Hz (`grain`/`aurora` in
+`godot/scenes/ui/ui_effects.gd`), `AgentBadge._process` redraws while a `working`/`needs-attention`
+state is shown (`godot/scenes/ui/agent_badge.gd:115`), and the vault graph animates while unsettled
+(`godot/scenes/ui/vault_graph_3d.gd:901`). Cursor blink is deliberately left alone: at the capped
+rate it is two redraws a second, which does not justify a third gate.
+
+**Store.** `godot/scenes/autoloads/settings_manager.gd` gains `cfg_unfocused_fps: int = 30`, key
+`"unfocused_fps"`, allowed set `[0, 30, 15, 5]`; `0` means Unchanged. Load with `_as_int(d,
+"unfocused_fps", 30)` and map any value outside the set to 30 (a hand-edited value the picker cannot
+show falls back to the default, never to itself). It is not in `PERF_PRESETS`: like the frame cap
+and V-Sync, it is a display preference and stays out of the quality preset. The Performance
+section's reset restores 30.
+
+**UI.** `UnfocusedFpsOpt` in the Performance section's power block, directly after
+`LowProcessorSleepSpin`, items `Unchanged`, `30`, `15`, `5`, `name = "UnfocusedFpsOpt"`, tooltip
+`The frame cap while gPTY is behind another window or minimized. Unchanged keeps the normal cap.`
+The row goes through `UiWidgets` like every GUI-189 row and carries the `Power` impact badge from
+GUI-189's map.
+
+**Apply.** `Workspace` gains `_backgrounded := false`, `_set_backgrounded(on: bool)` (idempotent:
+stores the flag and calls `_apply_fps_setting()`) and `_sync_background_state()`: `var minimized :=
+DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED` then
+`_set_backgrounded(minimized or not DisplayServer.window_is_focused())`. Call it from
+`_notification` on `NOTIFICATION_APPLICATION_FOCUS_IN`, `NOTIFICATION_APPLICATION_FOCUS_OUT` and
+`NOTIFICATION_WM_SIZE_CHANGED`. A headless run, where `window_is_focused()` can answer false, must
+not land in the background state: the size handler sets backgrounded only when the mode is minimized
+and otherwise clears it only when `DisplayServer.window_is_focused()` is true; the focus handlers
+follow the notification they received. `_backgrounded` starts false, so no headless test is affected
+unless it calls `_set_backgrounded` itself.
+
+**Effective cap.** `_effective_fps() -> int` resolves the focused base exactly as
+`_apply_fps_setting()` does today (`cfg_max_fps == -1` -> `DisplayRate.current_rate()` as an int, 0
+when the rate is unknown; otherwise `cfg_max_fps`). When `_backgrounded and cfg_unfocused_fps > 0`,
+it returns `cfg_unfocused_fps` if the base is 0, else `mini(base, cfg_unfocused_fps)`.
+`_apply_fps_setting()` becomes `Engine.max_fps = _effective_fps()`, so a display-rate move and a
+settings change both reach the focus-aware value through the one function.
+
+**Pause animated surfaces.** Each node handles the engine's application-focus notifications itself,
+so hidden workspaces and panes need no walk:
+- `PaneEffects._notification`: focus out stops `_timer`; focus in calls `_sync_clock()`. A
+`var _backgrounded := false` joins the clock gate, and `_sync_clock()` refuses to start the timer
+while it is true, so a settings change in the background cannot restart the clock.
+- `AgentBadge._notification`: focus out `set_process(false)`; focus in calls
+`_refresh_animation()`. `_refresh_animation()` includes `not _backgrounded` in its start condition,
+so `show_state()` while backgrounded keeps the phase-0 silhouette and no clock.
+- `VaultGraph3D._notification`: focus out calls `_pause_for_hidden()`; focus in calls
+`_resume_from_hidden()` only when `is_visible_in_tree()`, because a focus-in must not resume a graph
+in a hidden workspace. `_hidden_paused` already carries the settled/unsettled split.
+
+**Tests.** `godot/tests/integration/test_workspace_settings.gd` covers `_effective_fps` with
+`cfg_max_fps` 60 / 15 / 0 and `cfg_unfocused_fps` 15 / 30 / 0, focused and backgrounded, plus
+`_set_backgrounded(true)` landing in `Engine.max_fps`; it restores `Engine.max_fps`, `cfg_max_fps`
+and `cfg_unfocused_fps` in teardown. `godot/tests/unit/test_pane_effects.gd` asserts an animated
+effect's timer stops on `NOTIFICATION_APPLICATION_FOCUS_OUT` and restarts on `IN`.
+`godot/tests/unit/test_agent_badge.gd` asserts a `working` badge does not process while backgrounded
+and does after focus-in. `godot/tests/integration/test_vault_graph_3d.gd` asserts focus-out sets
+`render_target_update_mode == SubViewport.UPDATE_DISABLED` and focus-in restores a render request.
+
+Screenshot: *The Performance section's power rows, including the unfocused cap*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+**Dependency.** After GUI-189, whose section owns the row and whose apply path gains
+`_effective_fps()`; GUI-191 does not alter the presets. Independent of GUI-190. No screenshot
+capture of its own: the shared `settings-performance` capture covers it.
+
+## GUI-192
+
+**The vault graph's render scale can upscale with FSR where Forward+ supports it** - GUI-189
+hardcodes `Viewport.SCALING_3D_MODE_BILINEAR` for the 75 % and 50 % graph scales
+(`godot/scenes/ui/vault_graph_3d.gd`, the `_ensure_scene` apply), because Bilinear is the one mode
+both renderers accept. Godot 4.7 exposes `Viewport.SCALING_3D_MODE_FSR` on Forward+ only, and the
+orbital rings and link edges are the thin geometry a downscaled buffer softens first.
+
+Scheduled for v0.8.9: capture the 75 % and 50 % presets on Forward+ first. If the rings or edges are
+not visibly softer than 100 % at the same size, close 🚫 and add no setting. If they are, add a
+Performance row `GraphUpscaleOpt` (Bilinear/FSR) that the presets do not set, keep Compatibility on
+Bilinear with the renderer named as the disabled reason, and record the FSR frame-time delta on the
+same scene.
+
+## GUI-193
+
+**The Settings preview can show the vault graph at the chosen render scale** - the right-hand sample
+column is Appearance-only (`SettingsPanel.PREVIEW_SECTIONS` holds `appearance`), so the Performance
+section's Graph MSAA and Graph scale rows are tuned without a picture of what they change. A live
+orbital sample would close that gap the way the transition and effect samples close theirs.
+
+Two constraints make it non-trivial. The sample must render a fixed scratch graph, never the user's
+vault: opening a vault from a settings preview would put note content and file IO behind a tab
+switch, which the preview's current samples deliberately avoid. And it must settle inside the
+capture harness's budget, because GUI-189's `settings-performance` capture would otherwise wait on a
+3D scene that is still moving.
+
+Scheduled for v0.8.9: reuse `SettingsPreview`'s one-column slot and a `VaultGraph3D` with a fixture
+note set, hidden and paused on every section but Performance; never open the user's vault. The
+sample must settle inside the capture harness's budget; capture `v089-performance-preview` and add
+no per-frame cost while Settings is closed.
+
+## GUI-194
+
+**The Settings rail and sidebar change width in one frame** - found 2026-11-28 while reviewing
+v0.8.8. GUI-143 changes the Settings rail between its measured text width (96-116 px) and the 48 px
+icon column; GUI-144 changes the sidebar between 180/48/24 px. Both assign the width outright, so
+the content column and every terminal tile reflow on one frame even when Motion is Subtle. The fix
+is a width tween over `UiMotion.ARRIVAL_MS` when `UiMotion.enabled()`, snapping when it is Off
+(GUI-119's rule). Constraint that makes it non-trivial: a terminal tile resizes its grid on every
+intermediate width, so the tween must coalesce the grid resize to its final value (the existing
+resize debounce in `TerminalPane._process`) or the paint gain is spent on PTY resizes; prove it with
+`draw_bench` (BUILD-125) before landing. Scheduled for v0.8.10 after BUILD-125: coalesce the terminal
+grid resize to the final width and capture `settings-rail-width`.
+
+## GUI-195
+
+**Settings rows do not say their default, and Reset is live at defaults** - GUI-141's sticky Reset
+is always enabled, and a row's default is invisible until it is reset. Per-row defaults are
+providers, not one table: palette colours resolve through `UiPalette.active()`, terminal defaults
+through the load path, and each section reset assigns literals
+(`godot/scenes/ui/settings_panel.gd:409-530`). The fix has two halves: `setting_field` takes an
+optional `default_text` provider whose value the tooltip appends as `Default: <value>`; and each
+section's reset exposes `has_non_default() -> bool` built from the same keys its reset writes, so
+Reset disables at defaults and accents after a write. GUI-166's search index is the place to hang
+the key list so one table serves search and reset. Scheduled for v0.9.5 after GUI-166.
+
+## GUI-196
+
+**Appearance opens with four one-click atmosphere presets** - a fresh profile has `cfg_backdrop =
+BACKDROP_FLAT`, `cfg_effect_intensity = OFF` and `cfg_motion = SUBTLE`, and the v0.8.6/0.8.7 visual
+layer is scattered across Motion, Effects and each Wiki pane's graph picker
+(`settings_manager.gd:103,109,110,117`), so the first launch still reads as flat rectangles plus a
+keycap guide. Put a labelled row of four presets at the top of Appearance, before
+`_add_appearance_control` (`settings_panel.gd:464-466`), built with the `UiWidgets` button factory
+(GUI-139), not raw `Button`s.
+
+Exact labels and tooltips: "Minimal" / "Flat ground, no effect, quiet motion."; "Gradient & Depth" /
+"Scheme gradient with a soft vignette."; "Phosphor CRT" / "Gradient under CRT scanlines."; "Aurora"
+/ "Gradient under the accent-tinted aurora ribbons." A closed `ATMOSPHERE_PRESETS` table in
+`settings_panel.gd` maps each to five writes: Minimal -> Flat, `crt`, Off, Subtle, `"default"`;
+Gradient & Depth -> Gradient, `vignette`, Subtle, Subtle, `"default"`; Phosphor CRT -> Gradient,
+`crt`, Subtle, Subtle, `"default"`; Aurora -> Gradient, `aurora`, Subtle, Subtle, `"planetary"`.
+Scope is untouched. Buttons are actions, not a selected radio: there is no active-preset setting and
+no "Custom" state, and the tooltip says "Writes these settings now; the controls below show the
+result." One `save_settings()` per click, then sync the backdrop/effect/motion/theme pickers and
+`_preview.play_effect()`.
+
+The graph theme needs an app default: `SettingsManager.cfg_wiki_graph_theme: String = "default"`,
+key `"wiki_graph_theme"`, loaded `GraphTheme.normalize(_as_string(d, "wiki_graph_theme",
+"default"))`, saved beside `backdrop`, and restored by the Appearance reset. A "Link map theme:" row
+beside the presets offers `GraphTheme.LABELS` and writes the key. `WikiPane`'s `@export var
+graph_theme` becomes `""` (inherit); `_effective_graph_theme()` returns the pane value when
+non-empty else the app default, both `apply_graph_theme` calls (`wiki_pane.gd:784,2100`) use it, and
+`_get_layout_state` emits `graph_theme` only when non-empty. The pane picker gains a first item `""`
+labelled "App default"; `PaneTypes.WIKI_SETTINGS["graph_theme"]["values"]` becomes
+`WIKI_GRAPH_THEME_VALUES := [""] + GraphTheme.IDS`, with `WIKI_GRAPH_THEME_LABELS[""] = "App
+default"`. Existing layouts carrying `"default"` stay explicit.
+
+Tests: `test_settings_panel` asserts each preset writes the five keys and syncs the rows, and the
+Appearance reset restores the theme key and the four values; `test_settings_manager` round-trips the
+new key; `test_wiki_pane` asserts inherit vs explicit and the layout round-trip; any test that
+expects a fresh pane's `graph_theme` to be `"default"` moves to `""` (the effective theme is still
+default). `test_ipc_dispatch_contract` still sets `"planetary"` on a pane. Acceptance: four clicks
+reproduce the four rows; a new pane follows the app theme; a pane's own choice wins; the preset row
+is one line at the design card.
+
+## GUI-197
+
+**The titlebar carries the app mark, its wordmark, and the active workspace** - `WindowChrome.build`
+still draws a plain `Label` text "gpty" at x=10 on a `ColorRect` (`window_chrome.gd:56-78`), so the
+top 30 px of every borderless/fullscreen window reads as placeholder chrome and the active workspace
+has no titlebar presence. Replace the label with a left brand cluster (all children `mouse_filter =
+IGNORE`, so the bar's drag input stays): a 16x16 `TextureRect` `AppMark` from `res://icon.png`; a
+`Label` `AppWordmark` text `"gPTY"` at `UiTokens.FS_BODY` in the theme foreground; and a
+`PanelContainer` `WorkspacePill` using a new `UiTheme.PILL` variation (`StyleBoxFlat` on
+`SURFACE_RAISED`, `UiTokens.RADIUS`, no shadow, content margins `SPACE_LG`/2) holding
+`WorkspaceName` at `FS_CAPTION`, max width 220 px, ellipsis, tooltip `"Workspace: <name>"`,
+`accessibility_name = "Workspace <name>"`, `A11y.LIVE_POLITE`.
+
+`WindowChrome.set_workspace(name: String)` sets the pill text, tooltip and accessible name and hides
+it at `""`; `Workspace._update_workspace_ui()` calls it with `str(_active_workspace().get("name",
+""))` (the hook that already runs on switch, create, close and rename), guarded for a call before
+`build`. `titlebar.resized` hides the pill below 420 px and the wordmark below 260 px; the window
+controls keep their reserve and the bar adds no focus stop
+(`KeyboardFocus.reachable_children(_controls)` unchanged).
+
+Tests: `test_window_chrome` asserts the wordmark is `"gPTY"`, the mark texture is non-null,
+`set_workspace("Work")` shows the pill with that text, `set_workspace("")` hides it, the narrow
+widths hide the pill/wordmark, and the drag path still receives the bar's input. Capture
+`titlebar-workspace`.
+
+## GUI-198
+
+**The v0.8.8 close-out recaptures the consolidated product** - the v0.8.8 surfaces ship across
+GUI-136..145, GUI-184, GUI-196 and GUI-197, so the release's screenshots must come from the
+consolidated build, not the 0.8.6/0.8.7 set. After those rows land, recapture the release states
+(`settings`, `settings-rail`, `settings-about`, `pane-settings`, `sidebar`, `shortcuts`,
+`pane-empty-states`, `ui-scale-125`, first launch) and add `v088-settings-atmosphere`,
+`v088-badge-contrast`,
+`v088-titlebar-workspace`, `v088-pane-settings`, `v088-shortcuts` to
+`godot/tests/bench/ui_capture.gd`.
+
+Pin every animation a capture depends on (`pin_arrival`, `PaneEffects.pin`, `pin_focus_sweep`,
+`SettingsPreview.pin_effect`/`pin_motion`); the atmosphere state sets the preset values directly
+rather than clicking the buttons, so the frame is stable. Use `scripts/screenshot-gpty` window grabs
+for the chrome states and the app viewport for the deterministic states; save `v0.8.8_<n>.png` under
+`docs/static/images/`, list each under Screenshots on
+`docs/content/docs/roadmap/screenshots/v0.8.md` with a caption naming the row and every numbered
+box.
+
+Audit: `--audit-focus` and `--audit-accessibility` on the ten surfaces report `unaccounted=0`,
+`unnamed=0`, `escape overlay ... closed=true`, and `reached == focusable` except the known
+concept-editor first-member count; no `SCRIPT ERROR`. The badge state uses a light title-bar colour
+and audits `unaccounted=0`, `unnamed=0`. `scripts/ui-capture-check` passes every changed state.
+DOCS-60 consumes the captures.
+
+## GUI-199
+
+**The v0.8.9 close-out recaptures the Performance release** - GUI-189..193 and BUILD-125/BUILD-149
+add the Performance section, the graph scale and preview, the restart flow and the background cap;
+the release's screenshots must show that build, not the 0.8.6/0.8.7 set. Recapture
+`settings-performance` (preset, renderer diagnosis, V-Sync/frame-cap, active costs),
+`settings-performance-costs`, `settings-performance-launch` (one launch-override state),
+`v089-performance-preview` and `restart-dialog`; add `v089-graph-upscale` only if GUI-192 ships. The
+dialog state is staged through a capture-only seam that builds it without calling `request_restart`,
+spawning a process or quitting.
+
+Pin the status bar's FPS/memory capture mode, `SettingsPreview.pin_effect` and any arrival; the
+Performance controls are read-only in the capture, so no PTY resize is staged. Save `v0.8.9_<n>.png`
+under `docs/static/images/`, list each under Screenshots on the v0.8 page with a caption naming
+GUI-189/GUI-190/GUI-191/GUI-192/GUI-193/BUILD-125/BUILD-149; include the graph preview in the
+focus/accessibility audit; `scripts/ui-capture-check` passes; the audit on the Performance section
+reports `unaccounted=0`; no `SCRIPT ERROR`. DOCS-59 consumes the captures.
+
+## GUI-200
+
+**Every ambient shader takes the active accent, and smoke and blueprint join the table** - found
+2026-11-28 while planning v0.8.10: `aurora.gdshader` hardcodes teal/emerald, so a warm scheme or a
+light theme gets a foreign tint, and the ambient table has no light-mode ground. Add
+`UiEffects.accent_color() -> Color` (returns `UiPalette.active().color("ACCENT")`);
+`PaneEffects.configure`/`paint` set an `accent` uniform on the static and animated materials, so a
+palette switch reaches the next frame.
+
+The aurora shader gains `uniform vec3 accent` and replaces its `mix(vec3(0.10, 0.45, 0.55),
+vec3(0.25, 0.75, 0.55), UV.y)` tint with `mix(accent, accent * 1.35, clamp(UV.y, 0.0, 1.0))`,
+keeping the 0.12 amplitude and the `strength`/`phase` contract. New
+`godot/shaders/effects/smoke.gdshader`: canvas_item, `uniform float strength`, `uniform float
+phase`, `uniform vec3 accent`; two octaves of value noise drifting upward, deterministic from
+`phase`, amplitude 0.08 at Full. Table entry "Atmospheric mist", `animated: true`, `hz: 30`,
+`budget_ms_1080p`/`budget_ms_4k` 0.05. New `godot/shaders/effects/blueprint.gdshader`: a static fine
+dot grid with paper grain, `uniform float strength`, `uniform vec3 accent`, `uniform vec2 quad_px`,
+`uniform float cell_px`; entry "Blueprint grid", `animated: false`, `hz: 0`, budgets 0, hint names
+light mode.
+
+`AMBIENT_IDS` becomes `["crt", "grain", "vignette", "aurora", "smoke", "dither", "blueprint"]`;
+`PaneTypes.TERMINAL_SETTINGS["effect"]["values"]` is the identical literal (the `test_ui_effects`
+seam). `effect_bench.gd` adds both shaders to `SHADERS` and its usage string; GUI-209 records the
+measurements. Tests: `test_ui_effects` for ids/table/schema; `test_pane_effects` asserts the accent
+uniform reaches both paths; the capture run compiles both shaders. Acceptance: with a Gruvbox or Ayu
+palette the aurora tint is that scheme's accent, not teal; smoke stays under text legibility at
+Full; blueprint is legible in light mode and costs no frame when idle; captures `effect-smoke` and
+`effect-blueprint`.
+
+## GUI-201
+
+**A reactive rule picks a shape and a tone, and three shapes join the table** - the reactive table
+still fixes one tone per cue (`tint` is always red, `pulse` accent, `particles` green) and offers no
+shape that reads at the pane edge without a wash. Split shape from meaning: `UiEffects.TONES :=
+["ACCENT", "SUCCESS", "WARNING", "DANGER"]` with title-case `TONE_LABELS`; each `REACTIVE` entry
+becomes `{"label", "kind", "default_tone", "hint"}`: `tint` (DANGER), `pulse` (ACCENT), `particles`
+(SUCCESS), plus `edge_sweep` (ACCENT), `smoke_puff` (ACCENT) and `corner_flare` (WARNING).
+`REACTIVE_IDS` lists all six in that order.
+
+A stored rule becomes `{"shape": String, "tone": String}`. `sanitize_reactive` still accepts a
+legacy string (the shape with its `default_tone`) and normalizes both forms to the dictionary; an
+unknown shape or tone drops the rule; the 8-rule cap and control-character checks stay.
+`reactive_for(name) -> Dictionary` returns `{}` or `{"shape", "tone"}`; `tone_color(tone: String)`
+reads `UiPalette.active().color(tone)`.
+
+Conforming callers: `Workspace._flash_concept` calls `body.flash_effect(rule["shape"],
+rule["tone"])`; `TerminalPane.flash_effect(shape, tone)`/`pin_effect_cue(shape, tone)`;
+`PaneEffects.flash(shape, tone)`, `flash_at(shape, tone, now_ms)`, `pin_cue(shape, tone, phase :=
+0.35)`, `_start_cue(shape, tone)`; `SettingsPreview.play_cue(shape, tone)` and
+`pin_effect(cue_shape, cue_tone)`. Draw: tint and the Motion-Off still border use the tone; pulse
+uses the tone; particles set `_particles.color` at flash time rather than at pool creation.
+`edge_sweep` is a 2 px border segment travelling a full turn in 420 ms; `smoke_puff` is the pooled
+`CPUParticles2D` pattern with 12 soft radial particles drifting up for 1.2 s; `corner_flare` is a
+48x48 radial `GradientTexture2D` bloom at the top-right fading out. Every shape is chrome-only,
+never text ink, and shares the existing 334 ms rate limit.
+
+Settings: each rule row gets a shape `OptionButton` and a tone `OptionButton`; Test plays the pair;
+Add seeds `{"shape": "pulse", "tone": "ACCENT"}`. `REACTIVE_HINT` becomes "Cue a pane when one of
+its concepts matches: choose a shape and a tone. A pane cues at most three times a second." Tests:
+`test_ui_effects` legacy/dict sanitize, unknown shape/tone, `reactive_for`; `test_pane_effects` pins
+each shape's final frame; `test_settings_panel` builds two pickers per row and Test passes the pair.
+Captures `cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success`,
+`cue-corner-flare-warning`.
+
+## GUI-202
+
+**Agent state breathes on the pane frame, not only in the 16 px badge** - in a six-pane grid the
+titlebar badge is a 16 px mark; a working turn or a waiting agent is invisible from the grid until
+the eye finds that mark. Add an optional pane-frame aura driven by the same `AgentBadge` state:
+`SettingsManager.cfg_agent_aura: bool = true`, key `"agent_aura"`, loaded as `var raw =
+d.get("agent_aura", true); cfg_agent_aura = raw if raw is bool else true`, saved beside it, and
+restored by the Appearance reset. Appearance > Effects gains a CheckButton "Agent aura" with the
+hint "A border breath while an agent works, and an amber pulse when it needs attention; off at
+Motion Off." The four atmosphere presets do not touch it.
+
+`TerminalPane` draws the aura in the existing `_overlay` `_draw` (the focus border at
+`terminal_pane.gd:1712`): `working` is a 1 px accent border with alpha `0.18 + 0.17 * sin(phase *
+TAU * 0.5)`; `needs-attention` is a 1 px warning border with alpha `0.45 + 0.35 * sin(phase * TAU *
+1.2)` plus a 24x24 warning corner flare at the top-right. It draws nothing while the pane has focus
+(the focus border owns the frame), at Motion Off, or when the setting is off. `_aura_allowed()`
+gates the phase: the setting, `UiMotion.enabled()`, `_badge_state in ["working",
+"needs-attention"]`, `is_visible_in_tree()`, `get_window().has_focus()`, and
+`DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MINIMIZED`; a 30 Hz accumulator queues
+one redraw while allowed and resets the phase to 0 when it stops. `pin_agent_aura(phase)` freezes
+the phase and repaints for a capture.
+
+Tests: a terminal-pane test asserts each false gate stops the clock and the off state draws nothing,
+and `pin_agent_aura` is deterministic; captures `agent-aura-working` and `agent-aura-attention` with
+a synthetic badge state and a pinned phase. Acceptance: a six-pane grid shows the working breath
+without touching text, the aura stops when the window loses focus or minimizes, and no timer runs at
+Motion Off.
+
+## GUI-203
+
+**Reasoning and Inspector turns read as cards, with tool chips and an arrival** - a turn is one flat
+`MarkdownView` inside a `FoldableContainer`; a `tool.call` is currently ignored by
+`ReasoningPane.receive_agent_event`, so the agent's tool use never reaches the GUI, and Inspector's
+thinking is a bare second `MarkdownView`. Add two shared builders to `UiWidgets`: `turn_card(title:
+String) -> PanelContainer` (the `RAISED_PANEL` surface, one title row, a content body) and
+`tool_chip(name: String, state: String) -> PanelContainer` (state "running"/"done"/"error" maps to
+ACCENT/SUCCESS/DANGER; accessible name "Tool <name>, <state>"; tooltip carries the call id).
+
+Reasoning: the turn record gains `tools: Array[Dictionary]` (`id`, `name`, `state`).
+`receive_agent_event` handles `tool.call` (append or replace by `tool_call_id`, state "running") and
+`tool.finished` (match the id, state "error" or "done"); tool calls never join the Markdown text
+stream. The fold's content becomes a `turn_card` with a `HFlowContainer` of chips above the
+`MarkdownView`, capped at 8 chips plus a "+N" label; the live turn's card title carries the existing
+status. `_start_turn` calls `UiMotion.arrive(fold, UiMotion.ARRIVAL_MS, 0.0)` (alpha only; a
+position rise inside a `Container` would fight layout); captures pin it with `pin_arrival`.
+
+Inspector: `_thinking_display` is wrapped in a `turn_card("Thinking")`, hidden when empty, and the
+answer's `MarkdownView` gets the same alpha-only arrival on `_start_turn`. Tests:
+`test_reasoning_pane` feeds `tool.call`/`tool.finished`/`agent.settled` envelopes and asserts chip
+text/state, the id match and the 8-chip cap; `test_inspector_pane` asserts the thinking card's
+visibility and title; captures `reasoning-tools`, `reasoning-turn-live`, `inspector-thinking`.
+Acceptance: a tool call appears as a chip while it runs and flips to its result without re-parsing
+the completed turns' Markdown.
+
+## GUI-204
+
+**Audio-only media draws the waveform it plays** - an audio-only `MediaPane` shows a filename and
+the word "Audio" over an otherwise empty surface, although the decoded PCM is already in hand
+(`_feed_audio`, `media_pane.gd:478`). Add `godot/scenes/panes/audio_scope.gd`, `class_name
+AudioScope extends Control`: `static func peaks(samples: PackedFloat32Array, channels: int, bars:
+int) -> PackedFloat32Array` buckets per-frame absolute maxima, `bars` clamped 16..96;
+`push_peaks(p)` into a ring of 96; `_draw` draws mirrored vertical bars on a 1 px baseline, `bar_w =
+max(2, floor(width / bars) - 2)`, accent ink at 0.9 alpha; no text; `accessibility_name = "Audio
+waveform"`; no focus stop.
+
+`set_playing(on)` runs a 30 Hz redraw accumulator only while on and `is_visible_in_tree()`;
+`_process` stops the redraw when paused or hidden; `pin_peaks(p)` freezes a capture and
+`MediaPane.pin_audio_scope(p)` forwards to it for the harness. `MediaPane` adds the scope below the
+placeholder title/hint and shows it only for audio-only files (video, idle and error hide it).
+`_feed_audio` calls `_scope.push_peaks(AudioScope.peaks(data, channels, 96))` once per decoded chunk
+before pushing the generator buffer; pause keeps the last frame, seek/reset clears it. Tests:
+`test_media_pane` covers pure bucketing on known samples, the bar clamp, video hiding it and pause
+stopping redraws; capture `media-audio` uses `pin_peaks`, never a decode. Acceptance: a
+`.flac`/`.ogg` plays with a moving waveform, and an idle/paused pane costs no redraw.
+
+## GUI-205
+
+**A workspace switch arrives instead of cutting** - `_switch_workspace` calls
+`_apply_active_workspace_view`, which shows the new grid and hides the old one in one frame; every
+other spatial change has a transition, but Ctrl+1..9 still hard-cuts. End `_switch_workspace(idx)`
+with `UiMotion.arrive(_grid, 90.0, 0.0)` when `UiMotion.enabled()`; the outgoing grid is hidden in
+the same frame (a true crossfade would render two live grids for 90 ms and double the switch's frame
+cost). At Motion Off the arrival is one frame. No transition on the first view (there is no previous
+grid), and the current guard/order stays: the arrival is a display-only tween after the layout.
+
+Pin: `UiMotion.pin_arrival(_grid, progress)`; capture `workspace-arrival` with two workspaces at
+0.5. `switch_bench` still measures the switch after the layout; the tween must not block it or keep
+the old grid processing. Tests: a workspace test asserts only the active grid is visible, the new
+grid carries the arrival meta, Motion Off leaves modulate 1 immediately, and a switch during an
+arrival kills the old tween. Acceptance: a Ctrl+1..9 switch fades the new grid in over 90 ms with
+the terminal text still; a second switch mid-arrival settles the previous tween before starting the
+next.
+
+## GUI-206
+
+**A divider drag shows the split it is about to commit** - a divider drag moves the line and nothing
+else: the hover is a 2 px accent band, and the committed split is only visible after release. Add
+`TerminalManager.divider_drag_moved(axis: String, line: int)`, emitted by
+`TileDrag._preview_edge_drag` after the preview line is computed and once from `begin_line_drag`.
+`DividerHandles` owns a hidden `PanelContainer` `DragBadge` (RAISED_PANEL, `FS_CAPTION`, mouse and
+focus ignored) with one `Label`; on start/move it shows at the divider midpoint, offset 12 px along
+the axis, clamped inside the grid, and hides on finish. It fades 80 ms through `UiMotion`, instant
+at Off.
+
+Text: `"%d %%  ·  %d×%d"` with `ratio = roundi(100.0 * line / PaneTypes.GRID)` and the cols×rows of
+the terminal pane under the pointer, computed by `TerminalPane.preview_grid_size(px: Vector2) ->
+Vector2i` from the existing `_grid_for_size` maths (`terminal_pane.gd:718-728`) on the pane body's
+preview size (the wrapper rect minus its title bar); no PTY resize. If no terminal is under the
+pointer, show the ratio only. `pin_divider_drag(ratio: int, cols: int, rows: int)` stages the badge
+for a capture; state `divider-drag` with a two-pane grid. Tests: `test_divider_handles` covers the
+pure format, the preview size, hidden when not dragging and no tab stop; `test_terminal_pane`
+asserts the preview size matches the fitted grid. Acceptance: the badge reads the same ratio the
+release commits, and the drag still snaps in whole grid units.
+
+## GUI-207
+
+**The cursor fades and scrolled history gets an edge shadow** - `_cursor_visible` toggles the block
+on and off in one frame (`terminal_pane.gd:1073,1717`), and a scrolled-back pane only shows the two
+small `ScrollHints` chevrons. Add `_cursor_alpha` (starts 1.0): on each blink toggle the target is 0
+or 1, and `_process` moves the alpha by `delta / minf(0.08, cursor_blink_speed * 0.25)`; when
+`UiMotion.enabled()` is false the alpha snaps. `_draw_cursor` multiplies the cursor colour's alpha
+by it and skips the draw below 0.01. `pin_cursor_blink(alpha)` freezes a mid-fade capture; the
+harness already disables blinking at `ui_capture.gd:697`, so ordinary captures stay opaque.
+
+`ScrollHints` gains `var edge_shadow := false`, `set_edge_shadow(on)`, and draws a 12 px gradient on
+a side only while `_shown[side]` is true: 12 one-pixel horizontal lines from `Color(SHADOW, 0.35)`
+at the edge to transparent, bottom mirrored; no texture allocation. The shadow follows the chevron's
+`UiMotion` ramp, instant at Off, and `_draw` runs only when `edge_shadow`. `TerminalPane` sets
+`_scroll_hints.edge_shadow = true` at its `ScrollHints.attach` site (`terminal_pane.gd:706`); other
+panes keep false. Tests: `test_cursor_blink` asserts the alpha reaches 0/1 and snaps at Off;
+`test_scroll_hints` draws only with the flag and the side's `_shown`, and no other pane opts in.
+Capture `scrollback-hints`. Acceptance: the block fades without moving grid text, and a scrolled
+terminal shows a soft edge on the side with history only.
+
+## GUI-208
+
+**A pane can dissolve through a noise veil** - `PaneTransitions` offers alpha, scale and slide; a
+dissolve needs a channel of its own. Add `godot/shaders/effects/dissolve_veil.gdshader`: `uniform
+vec3 ground`, `uniform float progress`, `uniform float softness`, `uniform float grain_px`, `uniform
+vec2 quad_px`; 2D value noise at `UV * quad_px / grain_px`; `mask = smoothstep(progress - softness,
+progress + softness, noise)`; output `Color(ground, mask)`.
+
+`PaneTransitions.ANIMATIONS["dissolve"] = {"label": "Dissolve", "kinds": ["create", "close"],
+"channels": ["wipe"], "params": [duration_ms default 180 (40-600), softness default 0.35 (0.05-0.8),
+grain_px default 3 (1-12)]}`. The `create`/`close` runners add a full-rect `ColorRect` veil
+(mouse/focus ignored, `ShaderMaterial`, ground `UiPalette.active().SURFACE`) as the wrapper's top
+child, tweening `progress` 1→0 for create and 0→1 for close; `_finish`/`_snap`/`_prune` free the
+veil. No SubViewport, snapshot or readback. `pin(progress)` sets the in-flight entry's veil progress
+so a capture is the shipped curve; at Motion Off or `none`, no veil and the wrapper frees/snaps at
+once.
+
+Tests: `test_pane_transitions` covers registry validity, veil added/freed on both kinds, endpoints
+and `pin(0.5)`, and no veil at Off; capture `pane-dissolve` at 0.5. Acceptance: create and close
+both read as a noise dissolve, the pane's input is inert from the first close frame, and the
+settings picker lists Dissolve without a new panel branch.
+
+## GUI-209
+
+**The v0.8.10 catalog is pinned, measured, and captured** - the pre-v0.9 close-out. GUI-194's
+rail/sidebar width tween adds its own capture seam and the `settings-rail-width` state. Every effect
+and cue is reachable only through its table entry: `UiEffects.AMBIENT` carries `smoke` and `blueprint`
+with `budget_ms_1080p`/`budget_ms_4k`; `UiEffects.REACTIVE` carries all six shapes;
+`PaneTransitions.ANIMATIONS` carries `dissolve`. `effect_bench.gd` runs `smoke` and `blueprint` at
+1080p and 4K on Forward+ and Compatibility (the existing `Effect frame cost` invocations); record
+the raw baseline→effect (delta) cells in `docs/content/docs/agents/testing.md` and set animated
+budgets to 0.05 ms (the table's positive floor) and static to 0.
+
+Pins and captures: every new animated surface has its seam (`PaneEffects.pin`, `pin_cue`,
+`PaneTransitions.pin`, `pin_arrival`, `pin_agent_aura`, `pin_audio_scope`, `pin_divider_drag`,
+`pin_cursor_blink`, `pin_width_tween`); `ui_capture.gd` adds only the v0.8.10 states
+`effect-gradient-static`, `effect-gradient-animated`, `effect-smoke`, `effect-blueprint`,
+`cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success`, `cue-corner-flare-warning`,
+`agent-aura-working`, `agent-aura-attention`, `reasoning-tools`, `reasoning-turn-live`,
+`inspector-thinking`, `media-audio`, `workspace-arrival`, `settings-rail-width`, `divider-drag`,
+`scrollback-hints`, `pane-dissolve`; the v0.8.8/v0.8.9 states belong to GUI-198/199.
+`scripts/ui-capture-check` passes every one.
+
+Audits: `--audit-focus` and `--audit-accessibility` on the new surfaces report `unaccounted=0`,
+`unnamed=0`, `escape overlay ... closed=true`, and `reached == focusable` (except the known
+concept-editor first-member count); no `SCRIPT ERROR`. The screenshots page
+`docs/content/docs/roadmap/screenshots/v0.8.md` gains a `## v0.8.10 atmosphere and fluidity` section
+with `v0.8.10_<n>.png` images and captions naming each row and its numbered boxes.
+Hidden/minimized/Off: each new animated surface stops its clock under the same predicate as GUI-202
+(`_aura_allowed`) or `PaneEffects._sync_clock`; a test asserts no timer/redraw remains when the pane
+is hidden and Motion is Off.
+
+## GUI-210
+
+**A minimized pane gives its space back and restores into the grid** - `toggle_pane_minimize`
+(`terminal_manager.gd:595-603`) only flips `body.visible`; the tile keeps its rectangle, so the
+other panes never grow into the space and the docs still describe a hidden pane that keeps its
+space. The tile stays in `TerminalManager.tiles` and gains `"minimized": bool` (absent means false)
+and `"occluded": false` (GUI-212 is the only writer); `PaneBody` gains `pane_minimized`, `occluded`
+and `set_occluded(value)` (default stores the flag; `TerminalPane` overrides it to stop `_process`
+and the sync cadence, and on resume clears `_cell_cache`, sets `_last_grid_gen = -1`, re-arms the
+resize and repaints the full grid). The manager mirrors `pane_minimized` and reads
+`is_minimized(body)` from the tile. `tiled_tiles()` returns entries with `not minimized and not
+t.get("floating", false)`; every geometry algorithm reads it instead of `tiles`: `_split_for`,
+`_split_horizontal`, `_split_vertical`, `_expand_exact`, `_expand_partial`, `_edge_group`,
+`plan_adopt`, `DividerHandles.refresh` (`divider_handles.gd:158`), and
+`TileDrag._tiles_on_divider`/`_line_limits`/ `_commit_edge_drag`. UI, sidebar, IPC
+`listPanes`/`paneStatus`, save/restore, move, close, `_live_pane_room` and label allocation keep all
+entries; `rg -n '\.tiles' godot/scenes` must leave no other geometry loop. `_layout_tiles` iterates
+all tiles but branches: a tiled active tile to the grid rect, a minimized tile to its hint, a
+floating tile to its rect (GUI-211). `swap_positions` rejects a non-tiled pane, Swap is disabled for
+it, and the swap popup lists only `tiled_tiles()` targets.
+
+`minimize_pane(body)` finds the tile (no-op if already minimized), sets `t.minimized = true`,
+`body.pane_minimized = true`, calls `body.set_occluded(true)`, hides the body (`body.visible =
+false`) and the wrapper (`wrapper.visible = false`, so the title bar goes too), and reclaims a tiled
+rect: `_reclaim(t)` runs `_expand_exact(rm)` then `_expand_partial(rm)` over `tiled_tiles()`
+excluding `t`. A pinwheel layout where neither matches goes through `_repack_tiled(entries)`: sort
+the remaining tiled entries by `(row, col)`, copy them into a scratch of null wrappers, assign
+`_full_tile` to the first, replay `_split_for(null, "")` for each remaining entry, then copy
+`col/row/cspan/rspan` back; the result must fill the grid with no overlap. A floating tile only
+hides, because its space was never in the partition. If `tm.last_body` was this body, clear it and
+call `on_minimized`; the workspace activates a visible, non-minimized fallback, or releases focus
+and toasts "All panes are minimized — restore one from the sidebar." when none survives. The
+transition ends with `tiles_resized` and a new `pane_state_changed`; the workspace connects the
+latter to `_list()`, `_refresh_status_bar()`, the status count and GUI-212's occlusion dirty mark.
+
+`restore_pane(body)` clears `minimized`, `pane_minimized` and `occluded`, sets `body.visible =
+true`, shows the wrapper, calls `set_occluded(false)` and focuses the body (a covering float must
+not leave a restored pane hidden). A floating tile returns at its `float_rect` and is raised. A
+tiled tile goes through `_place_tile(t)`: with no tiled tiles it takes the full grid; otherwise
+`_split_for(t.wrapper, str(t.get("edge", "")))` appends a tile, which is popped and its
+`col/row/cspan/rspan/edge` copied into `t`. The saved `edge` wins over the split's aspect choice. A
+failed split (every tiled tile at `MIN_TILE`) keeps the pane minimized and toasts "No grid room to
+restore this pane." until GUI-211 replaces it with a centered float and "No grid room — restored as
+a floating pane." Multiple minimized panes restore independently in click order; exact original
+geometry is not promised after other layout changes, but the grid is always filled without overlap.
+`toggle_pane_minimize` remains the one entry point and delegates to `minimize_pane`/`restore_pane`.
+
+`Sidebar._update_pane_row` (`sidebar.gd:255`) appends " (minimized)" and the tooltip "Minimized —
+open More actions to restore." when `body.pane_minimized`, leaving `_pane_label_of` alone.
+`StatusBar` gains `set_minimized_count(n)` with "N minimized" (singular "1 minimized"), hidden at 0
+and named "N panes minimized" for AT. `show_pane_actions_popup` (`terminal_manager.gd:685`) decides
+Minimize/Restore from `is_minimized(for_body)`, not `for_body.visible`; a minimized pane shows
+Restore pane and no Float/Dock item. `_fallback_active_body` and `_last_pane_body` skip minimized
+tiles; `_tile_index_of` still finds them, and `_saved_command_refusal` keeps `is_visible_in_tree()`.
+
+Persistence: `_gather_tiles_from` writes `"minimized": true` and keeps the hint geometry;
+`PaneTypes.sanitize_tile` accepts only a bool `minimized` (anything else false); `_restore_into`
+appends every tile, attaches the wrapper to the grid (or float layer), hides a minimized one, and
+never feeds it into the active partition. Active tiles in the file are already the post-minimize
+partition. `_layout_tiles`/`mark_tile_laid_out` position a minimized pane at its hint so its PTY
+starts at the size it will restore at and keeps buffering while hidden. `WorkspaceStore` passes the
+dictionary through; no store change.
+
+Tests: `test_pane_layout_modes.gd` covers one of two panes minimized leaving the survivor full,
+restore returning two halves, three panes with two minimized restoring without overlap, the pinwheel
+repack, the sidebar label and menu reading minimized, focus falling to the survivor and returning to
+the restored pane, save/restore keeping a minimized workspace hidden and starting its child, and the
+all-minimized toast with no active pane. `test_pane_actions_menu.gd`'s item count moves to four when
+GUI-211 lands. Capture `pane-minimized`: three tiled panes, one hidden, two survivors filling the
+grid, sidebar "T3 (minimized)" and status "1 minimized". Acceptance: minimizing any one or several
+panes leaves no grid hole, restoring always returns a usable pane, and no minimized pane keeps
+drawing or polling.
+
+## GUI-211
+
+**A pane floats above the grid, overlaps, and docks back** - every wrapper is a child of the
+workspace grid and `_layout_tiles` rewrites every rect from `col/row/cspan/rspan`, so overlap and a
+real z-order cannot exist. Godot's Control input picks among siblings in reverse tree order;
+`z_index` changes only drawing, so using it for overlap would send a click through the visually
+topmost pane (the same trap `pane_settings_panel.gd:55` and `workspace.gd:2749` already document).
+Each workspace grid gains a `Control` named `FloatingLayer`, full-rect and `mouse_filter = IGNORE`,
+added after `DividerHandles`; `_attach_pane_into` keeps the order `DividerHandles` then
+`FloatingLayer` last, so a float draws and hit-tests above the divider bands and below the z-100
+workspace overlays. A tile gains `"floating": bool`, `"float_rect": {"x", "y", "w", "h"}` in
+`PaneTypes.GRID` units and `"float_z": int`. `x/y` clamp to `0..GRID`, `w/h` to at least
+`PaneTypes.MIN_TILE` (6), and `x+w`/`y+h` to the grid; an absent/invalid rect centers at
+`{0.15·GRID, 0.15·GRID, 0.5·GRID, 0.5·GRID}`. `TerminalManager.scale_layout` scales `float_rect`
+when a legacy layout declares a coarser unit.
+
+`float_pane(body)`: a tiled pane seeds `float_rect` from its current tile, sets `floating = true`,
+assigns `float_z` above the current top, reclaims the tiled rect through GUI-210's `_reclaim`,
+reparents the wrapper from `grid` to `FloatingLayer`, adds `FloatHandles`, shows the wrapper, raises
+and focuses it. An already-floating pane is a no-op. `dock_pane(body)` clears `floating`, removes
+`FloatHandles`, reparents to `grid` and runs GUI-210's `_place_tile`; a failed split reverts to
+floating, keeps `float_rect` and toasts "Cannot dock %s — the grid has no room." without freeing or
+rebuilding the body. The More menu adds Float pane (`Icons.NEW_WORKSPACE`, arrow-square-out) after
+Minimize/Restore and Dock pane (`Icons.RESTORE_WIN`, arrows-in) for a float, both before Swap. A
+minimized pane shows neither item; restore returns to its previous mode. `test_pane_actions_menu.gd`
+expects four items for tiled and floating panes (Minimize, Float or Dock, Swap, Switch) and three
+for a minimized pane (Restore, Swap, Switch), with Swap disabled whenever the pane or every other
+pane is non-tiled.
+
+`FloatHandles` is a full-rect `Control` child of the floating wrapper, `mouse_filter = IGNORE`, with
+five `Control` bands: left and right (6 px, starting below `TerminalManager.TITLE_BAR_HEIGHT`),
+bottom (6 px), and the two bottom corners (12 px). Top edges and top corners are absent so a resize
+band cannot steal a press from the three title-bar buttons. Cursor shapes are
+`CURSOR_HSIZE`/`CURSOR_VSIZE`/`CURSOR_FDIAGSIZE`/`CURSOR_BDIAGSIZE`; each band's `gui_input` starts
+a `FloatDrag` mode. The wrapper's `TitleBar` gets a `gui_input` handler and
+`TitleLabel.mouse_filter` becomes `MOUSE_FILTER_IGNORE` (its tooltip moves to the bar), so the empty
+bar receives a press while the three buttons stay STOP: a title-bar press on a floating pane starts
+"move", on a tiled pane starts "detach".
+
+New `godot/scenes/terminal/float_drag.gd`, `class_name FloatDrag extends RefCounted`, held by
+`TerminalManager` through a weakref like `TileDrag`. `begin_float_drag(body, mode, at)` snapshots
+the body, mode, pointer and start `float_rect`; `drive_float_drag(event)` handles motion/release;
+`end_float_drag()` clears. `Workspace._input` checks `float_drag_active()`/`drive_float_drag` before
+the divider drag and consumes motion only (the release reaches the control that took the press, as
+`TileDrag` does). Pixels convert through `grid.size.x / GRID` and `grid.size.y / GRID`, round to 0.1
+units and clamp. Move translates `x/y`; each resize mode moves its edge and enforces the 6-unit
+minimum; a drag never leaves the grid, and the live rect is the saved rect. "detach" starts on a
+tiled title bar, does nothing while the pointer stays inside the grid's global rect, and on the
+first motion outside calls `float_pane(body)` and switches to "move" at that offset; a release
+inside cancels. The menu action remains the discoverable path and drag-out does not depend on
+GUI-160's Move mode.
+
+Order is `FloatingLayer`'s child order: `raise_float(t)` calls `move_child(t.wrapper, -1)` and
+renumbers every `float_z` bottom-to-top (`0..n-1`). Never use `z_index` for overlap; `move_child`
+keeps drawing, GUI hit-testing and keyboard focus routing together. `_activate_pane_under_mouse`
+tries floats topmost-first (reverse `FloatingLayer` children), then tiled wrappers; `activate_pane`
+raises a floating target before focusing, so a click or sidebar selection brings it to the top. A
+click that misses every float reaches the tiled pane or a divider as today. `_layout_floats()` gives
+every floating wrapper zero anchors and offsets from `float_rect * grid.size / GRID`, clamped;
+`_apply_layout` calls it after `_layout_tiles` and on every window/sidebar resize. A minimized float
+is positioned at its hint but hidden, so its child starts at the restore size.
+
+Elevation: the wrapper's base panel `StyleBoxFlat` is kept; a floating wrapper gets a duplicate with
+`shadow_size = 8`, `shadow_offset = Vector2(0, 2)` and `shadow_color = Color(0, 0, 0, 0.35)`. Only
+the topmost visible floating pane wears it; every other float and every tiled pane is the flat base.
+No `BackBufferCopy` blur exists on pane wrappers today, so this row adds none; the StyleBoxFlat
+shadow is the one elevation. Re-sync on raise, minimize/restore, dock, workspace switch and every
+layout pass.
+
+Persistence and interactions: `_gather_tiles_from` writes `floating`, `float_rect` and `float_z`
+only when floating; `sanitize_tile` clamps them; `_restore_into` attaches a floating wrapper to the
+float layer, applies saved z-order after all wrappers exist and hides a minimized one. Old layouts
+without the keys restore tiled. A type swap preserves the mode: `_swap_pane_now` reparents the new
+wrapper to the old wrapper's parent and `_attach_pane_into` takes a `floating` argument; a minimized
+pane's replacement is re-hidden (`pane_minimized = true`, `body.visible = false`, wrapper hidden)
+and emits `pane_state_changed`. A workspace move counts only tiled active bodies in `plan_adopt`,
+reparents a floating wrapper to the target's `FloatingLayer`, keeps
+`minimized`/`float_rect`/`float_z`, and skips grid capacity checks for floating or minimized panes.
+Closing a floating wrapper skips the `DividerHandles` reorder in `_close_transition`; it stays in
+the float layer and fades there. `DividerHandles` and `TileDrag` read `tiled_tiles()` only, so a
+float or a hole advertises no divider.
+
+Tests: `test_float_panes.gd` covers float (survivors fill), dock (split), dock refusal staying
+floating, menu labels/icons, drag move plus each resize edge clamping to 6 units and the grid,
+drag-out only after leaving the grid, click/sidebar raising the top float by `move_child`, z-order
+surviving save/restore, type swap and workspace move preserving mode, and a minimized float
+restoring at its rect. Capture `pane-floating`: a tiled terminal grid under two overlapping floats,
+the topmost wearing the shadow and the lower one flat. Acceptance: both floats are independently
+movable and resizable, overlap is real, clicks and focus reach the visually topmost pane, and
+docking always returns a usable tiled pane or explains why it cannot.
+
+## GUI-212
+
+**A fully covered pane stops drawing and polling** - a covered pane still draws its canvas and still
+polls its grid every `_sync_interval` (`terminal_pane.gd:1059-1175`); with overlapping floats that
+is work the user cannot see. GUI-210 already added `PaneBody.occluded`, `set_occluded(value)` and
+the `TerminalPane` pause/resume override plus the tile's `"occluded"` key; this row adds
+`PaneBody.is_opaque() -> bool` (default true; a translucent/glass pane overrides it and never
+occludes) and the manager that writes the flags and calls the hook.
+
+New `godot/scenes/terminal/pane_occlusion.gd`, `class_name PaneOcclusion extends RefCounted`:
+`static func subtract(rect: Rect2, cut: Rect2) -> Array[Rect2]` returns the part of `rect` outside
+`cut` as up to four positive-area bands (top, bottom, left middle, right middle); a touching edge or
+no overlap returns `[rect]`. `static func is_covered(rect: Rect2, occluders: Array[Rect2]) -> bool`
+subtracts every occluder from the remaining list and returns true exactly when it empties, which
+covers two side-by-side panes jointly covering a third; do not reduce this to
+`upper.encloses(lower)`. `static func occluder_rect(wrapper: Control) -> Rect2` is
+`wrapper.get_global_rect()` shrunk by the largest of the four `StyleBoxFlat` corner radii; the
+shipped wrapper has radius 0, so the shrink is a no-op today but a rounded pane cannot hide a lower
+pane through its corner.
+
+The stack is bottom-to-top: tiled active panes in `tiles` order, then `FloatingLayer` children in
+tree order. For each pane the occluders are the entries above it whose wrapper is visible, whose
+tile is not minimized, and whose body `is_opaque()`; `is_covered` decides. `Workspace` owns
+`_occlusion_dirty` and `_occlusion_queued`; any layout, z-order, minimize, float, workspace-switch
+or window-resize change calls `_mark_occlusion_dirty()`, which sets the flag and
+`call_deferred("_recalculate_occlusion")` at most once. Never scan in `_process`.
+`_recalculate_occlusion` skips the body equal to `tm.last_body` (the active pane is never hidden or
+paused), sets `t.occluded`, writes `wrapper.visible = not (t.minimized or t.occluded)`, and calls
+`body.set_occluded(t.occluded)` only on a change. `activate_pane` first calls `tm.reveal_pane(body)`
+(clear `occluded`, show the wrapper, `set_occluded(false)`, mark dirty) and raises a floating
+target, so a pane hidden under a float is still reachable from the sidebar without leaving focus on
+a hidden control. Mark from `_apply_layout`, `_layout_floats`, float-drag motion,
+`pane_state_changed`, `raise_float`, `activate_pane`, workspace switch and window resize.
+
+Pause/resume: `TerminalPane.set_occluded(true)` stops `_process` once the child has started (or
+leaves it running only until the initial `_start_child_if_ready`, so a covered newborn pane still
+spawns), stops cursor blink and the sync/draw cadence, and keeps the Rust grid buffering. On `false`
+it re-enables `_process`, resets `_last_grid_gen = -1`, clears `_cell_cache`, re-arms
+`_resize_pending`, restores the cursor and queues a full repaint; the next sync asks
+`get_grid_updates_packed(true)` and catches up in one frame. No Rust or FFI change is needed: the
+grid API is pull-based (`get_grid_generation` plus `get_grid_updates`, and `term.rs:392` resets
+damage on read), so a paused pane accumulates no unbounded UI queue. Do not add a
+`pane_set_visibility` message or a second drain.
+
+Tests: `test_pane_occlusion.gd` covers subtraction (no intersection, full, partial, two
+side-by-side, four-band order), the rounded inset, a covered float hidden and `set_occluded(true)`,
+two partial occluders leaving it visible, the active pane exempt, minimized panes skipped, dirty
+marks coalescing to one deferred run, unhide resetting `_last_grid_gen`/`_cell_cache`, and a
+workspace switch recomputing only the active grid. `draw_bench.gd` gains an occlusion case (30
+panes, 10 occluders, 1000 recomputes) printing `occlusion_us`; it proves the pipeline is not on the
+per-frame path and does not add a timing gate. The `pane-floating` capture is reused; a fully
+covered pane is invisible by design, so no new picture is required. Acceptance: a fully covered pane
+stops drawing and polling, a partially covered one keeps drawing, uncovering a pane repaints and
+resynchronizes it in one frame, and the active pane is never hidden.

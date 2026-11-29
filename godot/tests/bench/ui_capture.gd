@@ -323,7 +323,7 @@ const STATES := {
 	# what they play* owns a preview surface for both.
 	# The UI scale setting at its 125 % step, on the app's own first-launch
 	# workspace. The only visual proof that the setting scales the chrome and
-	# the terminal text together; a later release recaptures it.
+	# the terminal text together; GUI-198 recaptures it.
 	"ui-scale-125": {"size": DEFAULT_SIZE, "panes": 0, "ui_scale": 125},
 	# The same 125 % request in a small window. It used to be refused - a
 	# 640x400 layout under the 540x560 Settings card forced 100 % - and since the

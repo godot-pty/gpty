@@ -275,3 +275,18 @@ the same bounded-queue discipline.
 **Use `libdav1d` for AV1** - the pinned build currently uses FFmpeg's native AV1 decoder. dav1d is
 the faster, standard implementation (BSD; no GPL concern), so this is a build-recipe + CI change
 behind the same `Id::name()` allowlist, not an API change; measure first.
+
+## MEDIA-17
+
+**Remote/URL media playback needs a network trust model before it opens a stream** - `MediaFiles`
+accepts only an absolute local regular file; `media_files.gd:12-13` calls remote/URL playback
+"deliberately absent - a separate trust boundary and a later roadmap item", and the pane refuses
+`res://`/`user://` with an explanation. The pinned FFmpeg build is `--disable-network`
+(`crates/gpty-media/components.txt`), so opening an `http(s)`/RTSP stream is not a UI toggle: it
+adds network protocols and a decoder that can fetch an attacker-chosen URL.
+
+Future until a user asks for remote playback and the trust model is accepted: scheme allowlist,
+redirect/TLS policy, size/time caps, proxy/DNS behavior, credential handling, and an explicit
+per-pane opt-in that no saved tile can turn on. Then choose whether the fetch is Rust-owned (a
+bounded read into the existing AVIO path) or FFmpeg's protocol layer; the local-file gate and
+`--disable-network` remain the default until that is decided.

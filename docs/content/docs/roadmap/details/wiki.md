@@ -1098,9 +1098,10 @@ token table** (`{{date}}`, `{{time}}`, `{{title}}`, `{{vault}}`) expanded in Rus
 *edit*, so the user still saves and templates open no second write path into the vault. Parked
 off-release by the owner's call (2026-10) because nothing depends on it; scheduled here by the
 roadmap restructure, and it still adds no trust surface. The scripting half of this on the Obsidian
-side is its Templater plugin - the ecosystem this project stays out of. **Daily notes are a cron-job
-on a template** (open or create `<folder>/<pattern>.md` for today, then apply one) and can ride
-along when this is built, reusing the create-note verb; they are not worth an item of their own.
+side is its Templater plugin - the ecosystem this project stays out of. **Daily notes are a type of
+template** (open or create `<folder>/<pattern>.md` for today, then apply one) and ride along with
+this row, reusing the create-note verb. Templates are user-customizable and settable; which ones
+ship by default is decided at pickup, not fixed here.
 
 ## WIKI-41
 
@@ -1219,11 +1220,10 @@ preview mode. No new store and no new write path.
 superlinear shape term (list tags; minutes → ~1 s for the largest note a pane reads) and moved the
 render off the keystroke, so typing is smooth; what remains is the linear cost of the update itself,
 dominated by Godot's shape pass (0.97 s of the 1.10 s for 1 MiB in release - the v0.6.0 closure
-carries the full table). Evidence-gated: act only if editing a note near the cap in split mode still
-hurts. The item's own alternative is then a *paused* preview past a size threshold (a "preview
-updates when you ask" state with an explicit render action) - a UX decision, not a performance one -
-and `edit` mode already renders nothing. Not by lowering the render cap (the silent-prefix bug) and
-not by hiding the shape (the label has to lay out what it shows).
+carries the full table). Scheduled for v0.12.1: above 512 KiB in split mode, pause auto-preview and
+show `Preview paused — Render`; an explicit render action applies the current buffer. `edit` mode
+already renders nothing, the 1 MiB cap is never lowered (the silent-prefix bug), and the shape is
+never hidden (the label has to lay out what it shows).
 
 ## WIKI-51
 
@@ -1231,6 +1231,7 @@ not by hiding the shape (the label has to lay out what it shows).
 re-keys both endpoints (2026-10, closed above), but a move made in a file manager looks exactly like
 a delete to the index: the next complete graph prunes the declarations as vanished, and an outside
 move cannot be told apart from a deletion, so guessing would attach authored data to a path the
-index never saw. Display-only loss with a small blast radius. Fix direction only if a user reports
-it: an explicit graph-side "re-link declarations from &lt;old path>" action seeded by the vanished
-endpoint, or a one-graph tombstone the prune respects - neither is worth building ahead of demand.
+index never saw. Display-only loss with a small blast radius. Scheduled for v0.12.0: an explicit
+graph-side `Re-link declarations from <old path>` action seeded by the vanished endpoint; never
+guess during prune. A one-graph tombstone remains the fallback only if the explicit action cannot
+find the endpoint.
