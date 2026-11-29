@@ -3331,61 +3331,45 @@ Commits: 5d9c4ec, 18e42af, 8e5e644
 
 ## GUI-136
 
-**The empty-workspace guide drops its two redundant headings and its keycap answers a real click** - reported
-2026-11-26 from use; code: `ShortcutGuide._build_ui` hardcodes `Title = "Getting Started"` and
-`AtlasHeading = "Keyboard shortcuts"` (`godot/scenes/ui/shortcut_guide.gd:354-430`), and
-`configure(title)` only writes the first (`:127-132`). Both labels are implied by the surface:
-remove them, set the guide's own accessible name to the removed title, and delete the now-dead
-`title` parameter and its call sites (`godot/scenes/terminal/workspace.gd:518-524`,
-`test_shortcut_guide.gd:42-46`). The keycap's handler is already wired (`_activate_step` →
-`new_pane_requested` → `_spawn_pane`, `shortcut_guide.gd:278-289`, `workspace.gd:534`), but the
-tests only emit `pressed` directly (`test_shortcut_guide.gd:61-76`,
-`test_workspace_settings.gd:1229`), so reproduce the reported pointer failure first with the capture
-harness's real press (`godot/tests/bench/ui_capture.gd:1529-1545`); if the press never reaches the
-button, fix the control that swallows it (candidates: the `MOUSE_FILTER_IGNORE` hero containers at
-`shortcut_guide.gd:365-395`, the empty-state `ScrollContainer` drag, or a focus steal), then add a
-GUT test that delivers the real click and asserts the displayed type spawns. Update the two title
-assertions (`test_shortcut_guide.gd:10,58`, `test_workspace_settings.gd:1215`).
+**The empty-workspace guide drops its two redundant headings and its keycap answers a real click** - fixed
+2026-11-29. `ShortcutGuide` no longer builds `Title` or `AtlasHeading`; `configure` takes only the
+two providers, and the workspace sets the guide's `accessibility_name` to the removed title. The
+title-only reveal group is gone. A windowed probe delivered a real hover/press/release to
+`HeroKeycap` and spawned a terminal (`tiles=1`), so the reported pointer failure did not reproduce;
+the GUT regression `test_a_real_pointer_press_reaches_the_hero` pins that both halves reach the
+button (headless has no hover, so a synthetic Button cannot emit `pressed`). `test_shortcut_guide`
+and `test_workspace_settings` assert the labels are gone and the name remains. GUI-198 recaptures
+first launch.
+
+Commits: 41f6960
 
 ## GUI-137
 
-**The About page and every Markdown pane render headings and fenced blocks through the one renderer** - reported
-2026-11-26: the About README shows `###` literally and a fenced block as running text. There is one
-implementation - `MarkdownView` (`godot/scenes/ui/markdown_view.gd`) over `GptyMarkdown`
-(`crates/gpty-gdext/src/markdown.rs`); DocsViewer, Inspector, Reasoning, Code Viewer and Wiki all
-instantiate it, so a second parser is not the fix. Reproduce on a dev build first: if `_renderer` is
-null the view falls back to `_pending_markdown.replace("[", "[lb]")` (`markdown_view.gd:268-272`)
-and silently shows the source - replace that fail-soft with a visible notice and a `push_error`; if
-the render is present, fenced blocks emit the inline `[code]` tag
-(`crates/gpty-gdext/src/markdown.rs:228-232` for spans, `:490-503` for blocks), so use `[codeblock]`
-for a fence and theme a mono font plus a code background in `UiTheme`; level-1 headings already emit
-`[font_size=26]` (`:586-594`) and need a visible size/rule rather than a raw hash. The mono family
-is set once in `UiTheme.build()`: `var mono := SystemFont.new()`,
-`mono.font_names = PackedStringArray(["monospace", "DejaVu Sans Mono", "Liberation Mono", "Menlo",
-"Consolas"])`, `mono.antialiasing = TextServer.FONT_ANTIALIASING_GRAY`, then
-`t.set_font("mono_font", "RichTextLabel", mono)`. No mono TTF is bundled (`godot/assets/fonts/`
-holds only `Phosphor-Regular.ttf`), so a `SystemFont` is the no-new-asset answer; the normal UI font
-stays Godot's default. The five existing `add_theme_font_size_override("mono_font_size", ...)`
-calls stay (`docs_viewer.gd:98`, `wiki_pane.gd:476`, `reasoning_pane.gd:229,535`,
-`inspector_pane.gd:104,107`, `code_viewer.gd:240`): they scale code text with each pane's font size
-and are not a family duplicate. `test_ui_theme.gd` asserts `_theme.get_font("mono_font",
-"RichTextLabel")` is a `SystemFont` whose first family is `monospace`, and the `settings-about`
-capture shows the fence in mono. Add a `test_docs_viewer.gd` fixture containing `# H1`, `### H3` and
-a fenced block, and assert
-`get_parsed_text()` contains the heading and code text without `# ` or backticks. Syntax
-highlighting and footnotes stay in v0.12's **Preview depth** row.
+**The About page and every Markdown pane render headings and fenced blocks through the one renderer** - fixed
+2026-11-29. `UiTheme` installs a `SystemFont` `mono_font` family for RichTextLabel; `[code]` (inline
+and fenced) now renders monospaced. Fenced blocks are one `[bgcolor=#80808026][code]` block and the
+fence language is no longer printed as a code line. 4.7.2 has no `[codeblock]` BBCode tag and no
+code-background theme item, so the background is emitted markup and the mono family is a theme
+entry. The null-renderer fail-soft now prepends a visible notice and pushes one engine error, so a
+missing GDExtension no longer reads as literal `###` or backticks. Tests:
+`test_the_mono_font_is_a_system_font_family`,
+`test_headings_and_a_fence_render_through_the_one_renderer`,
+`a_fence_is_one_mono_block_without_a_language_line`, the FFI render assertions, and
+`test_a_missing_renderer_shows_a_notice_instead_of_raw_source`. GUI-198 recaptures `settings-about`.
+
+Commits: d7ea0cd, 2d20f67
 
 ## GUI-138
 
-**The terminal search strip closes from its own right-hand button** - the strip is `ScopeBtn`,
-`SearchBar`, `SearchCount`, `SearchPrev`, `SearchNext`
-(`godot/scenes/terminal/terminal_pane.gd:614-680`); dismissing it needs Escape only while the field
-has focus (`:2151-2153`) or re-clicking the sidebar Search, so a pointer user has no close
-affordance. Add a right-most `SearchClose` `Button` (`Icons.CLOSE`, accessible name "Close search",
-tooltip "Close search (Escape)", `FOCUS_ALL`) wired to `_close_search()` (`:2193-2202`, which
-already returns focus to the pane) and keep it inside the strip's top-right corner that
-`_sync_scroll_hints` suppresses while search is open. Test: open search, press the button, assert
-the strip hides, `_search_visible` is false, focus is on the pane, and Tab reaches the button.
+**The terminal search strip closes from its own right-hand button** - fixed 2026-11-29.
+`SearchClose` is the strip's right-most button (`Icons.CLOSE`, accessible name "Close search",
+tooltip "Close search (Escape)", `FOCUS_ALL`), wired to `_close_search`; it is the next Tab stop
+after the field and returns focus to the pane. It stays visible in both scopes. Tests:
+`test_the_search_strip_closes_from_its_own_button`; the `search` focus audit lists SearchBar ->
+SearchClose with `unaccounted=0`, and the accessibility audit reports `unnamed=0`. GUI-198
+recaptures the release states.
+
+Commits: 7796775
 
 ## GUI-139
 
@@ -4264,16 +4248,17 @@ coalesced turn on show, or drive them at the pane's own cadence.
 
 ## GUI-184
 
-**The agent badge's four tints are only contrasted against the shipped title-bar colour** - found
-2026-11-10 while giving `working` a painted ring: `UiTokens.CONTRAST_PAIRS` (and `test_ui_palette`)
-check `ACCENT`, `SUCCESS`, `DANGER` and `WARNING` against `SURFACE_RAISED`, which is only the
-*default* `title_bar_bg` (`SettingsManager.cfg_title_bar_bg`, a free colour in the Appearance tab),
-so a user-set mid-tone or light bar can drop a badge below 4.5:1 with nothing noticing - the row
-that closed the badge's colour-only defect measured 4.80:1 as the tightest shipped pair and assumed
-the default bar. The badge also reads its own role from `UiPalette.active()` at draw time, so it has
-no idea what is behind it. Scheduled for v0.8.8: paint the badge on a small `SURFACE_RAISED` plate
-so its contrast is self-contained and the palette contract holds; the plate costs 22x18 of chrome.
-Test the tightest pair on a light and a mid-tone title bar and capture `v088-badge-contrast`.
+**The agent badge's four tints are only contrasted against the shipped title-bar colour** - fixed
+2026-11-29. The badge paints an opaque `SURFACE_RAISED` plate (22x18, centred in its 22x26 box)
+behind the role tint; `AgentBadge.PLATE_ROLE` and `plate_rect()` are the contract, and the existing
+`UiPalette.CONTRAST_PAIRS` already grade ACCENT/SUCCESS/DANGER/WARNING against that surface in both
+modes. The plate is independent of `cfg_title_bar_bg`. Tests:
+`test_the_badge_paints_its_own_contrast_plate`, `test_every_state_tint_is_graded_on_the_plate`;
+capture state `v088-badge-contrast` (light title bar) is deterministic and audits `unnamed=0`,
+`unaccounted=0`. GUI-198 owns the consolidated release image; the attention pulse's alpha floor is
+GUI-213.
+
+Commits: 81ed005
 
 ## GUI-185
 
@@ -4333,42 +4318,17 @@ exists, tracks a move and is freed with the dialog; `ui-capture-check` covers th
 
 ## GUI-188
 
-**A pane's own `max_fps` is overwritten by the next settings save** - found 2026-11-26 while
-closing GUI-135. The terminal schema advertises `max_fps` to layout files and IPC
-(`TERMINAL_SETTINGS` in `godot/scenes/panes/pane_types.gd`: `{"kind": "int", "min": 0, "max": 240}`
-with neither `file` nor `ipc` set false), so `paneSet` accepts it, the live read-back answers
-`changed: ["max_fps"]`, and `TerminalPane._get_layout_state` reports it, so a layout save carries
-it. A spawn applies the global defaults first and the tile's settings second, so a stored value
-wins at launch. But `SettingsManager.apply_to_terminal` broadcasts the global `cfg_max_fps` on every
-`settings_changed`, and `Workspace._on_settings_changed` walks every pane, so the next unrelated
-settings save resets the live pane to the global value; a layout save after that captures the
-reset value. The pane settings panel has no `max_fps` row (its gather dict omits the key), so the
-only writers are `paneSet` and a file - both promised a value that does not hold. Fix direction
-(chosen): keep the pane's own value as the grid's sync cap and the global `cfg_max_fps` as the
-render cap (`Engine.max_fps`) that supplies the pane's default. Do not mark the key `file: false,
-ipc: false` and do not remove it from `paneSet`.
+**A pane's own `max_fps` is overwritten by the next settings save** - fixed 2026-11-29.
+`SettingsManager.apply_to_terminal` no longer sends `cfg_max_fps` as the pane's `max_fps`; it calls
+the new `PaneBody.set_global_max_fps` and the `TerminalPane` override, so a pane that set its own
+value keeps it across a settings save and a layout restore (`_restore_into` applies tile settings
+before the global call). `_get_layout_state` emits `max_fps` only for a pane that owns one; an
+inheriting pane saves no key and follows `cfg_max_fps`. The pane's field is the grid-sync cap;
+`Engine.max_fps` remains the render cap. Tests: `test_restore_keeps_the_tiles_own_max_fps`,
+`test_a_panes_own_max_fps_survives_a_global_settings_save`; `test_display_rate` and
+`test_pane_settings` still pass.
 
-**Global path.** `SettingsManager.apply_to_terminal` removes `"max_fps"` from its dictionary and
-calls `body.set_global_max_fps(cfg_max_fps)` after `apply_settings`. `PaneBody` gains
-`func set_global_max_fps(_v: int) -> void: pass`; `TerminalPane` overrides it. The five
-`apply_to_terminal` callers (`terminal_manager.gd:87,374`, `workspace.gd:369,395,2241`) need no
-change.
-
-**Pane path.** `TerminalPane` gains `var _max_fps_override := -1`. `apply_settings` captures
-`max_fps` when the incoming dictionary carries it (`_max_fps_override = int(settings["max_fps"])`
-before `super.apply_settings`; `paneSet`, a layout restore and `apply_pane_settings` are the only
-remaining carriers). `set_global_max_fps(v)` assigns
-`max_fps = v if _max_fps_override < 0 else _max_fps_override`.
-
-**Save path.** `_get_layout_state` (`terminal_pane.gd:849`) emits `"max_fps"` only when
-`_max_fps_override >= 0`; an inheriting pane saves no key and inherits again on restore. Update the
-export's docstring to name the two caps (grid sync here, `Engine.max_fps` global).
-
-Tests: `paneSet` a pane's `max_fps` to 30, change `cfg_max_fps`, `save_settings()`, and assert the
-pane still reads 30 and its layout state carries 30; a fresh pane with no key follows the global cap
-and its layout state omits `max_fps`. `paneSettings` still advertises the key, and the test and
-schema agree on the flags. The pane popup gains no `max_fps` row in this row; the key stays
-IPC/layout-settable, now honestly.
+Commits: 0ea7444
 
 ## GUI-189
 
@@ -5327,3 +5287,15 @@ per-frame path and does not add a timing gate. The `pane-floating` capture is re
 covered pane is invisible by design, so no new picture is required. Acceptance: a fully covered pane
 stops drawing and polling, a partially covered one keeps drawing, uncovering a pane repaints and
 resynchronizes it in one frame, and the active pane is never hidden.
+
+## GUI-213
+
+**The needs-attention pulse drops its badge tint below the contrast floor** - found 2026-11-29 while
+closing GUI-184. `AgentBadge._draw` multiplies the WARNING tint's alpha by `0.55 + 0.45 * sin(_phase
+* TAU * PULSE_HZ)` (`godot/scenes/ui/agent_badge.gd:148-150`), so the glyph is drawn at 0.55 alpha
+at phase 0 and as low as 0.10 at the trough. Over `SURFACE_RAISED` the composite measures about
+2.2:1 light / 3.6:1 dark at phase 0 and lower at the trough, below the 4.5:1
+`UiTokens.CONTRAST_PAIRS` contract the new plate is meant to guarantee. Fix direction: keep the
+glyph opaque and pulse a non-ink cue (the plate or a ring's alpha/scale), or choose a floor alpha
+whose composite still clears 4.5:1 in both palette modes, and test the chosen frame. Do not weaken
+the contrast pair.
