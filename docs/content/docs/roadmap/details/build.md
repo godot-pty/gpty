@@ -3233,3 +3233,25 @@ the safety, not `-d`'s HEAD test), or run the delete from a detached `origin/mai
 keep `-d` for any branch the script did not prove merged. Test: a self-test case in `scripts/pr
 selftest` that creates a repo, merges a branch into `main`, checks out a second branch, and expects
 the merged one gone and the unmerged one kept.
+
+## BUILD-160
+
+**A code PR that is already up to date with main pays the full matrix twice: PR run and queue run** - found
+2026-11-29 closing PR #96. `ci.yml` runs on both `pull_request` and `merge_group`, and a check is
+keyed by (context, ref, sha), so the group must satisfy `ci-gate` on the `gh-readonly-queue/...` ref
+even when its tree is byte-identical to the PR head's. #96 proved that case: run 46316754033
+(`windows` 22:23→22:31) and run 46318937002 (`windows` 22:39→22:49) both tested tree
+`4ade353af697…`, because the PR was based on main's tip (`0bb0b01`) and the merge commit added
+nothing. BUILD-142 gave a *docs-only* group the classifier's fast path; a code group still runs
+`windows`, `macos`, `gut-tests`, `rust-tests` and the rest, so every up-to-date merge pays the
+Windows-bound ~10-minute critical path and the queue is serialized behind it. Fix direction: in the
+`changes` job on `merge_group` only, parse the PR number out of `github.ref_name`
+(`gh-readonly-queue/<base>/pr-<N>-<base_sha>`, so multi-PR groups never qualify), compare the group
+head's `HEAD^{tree}` with PR N's head tree (fetched, `rev-parse`d), and when they are equal **and**
+PR N's `ci-gate` concluded success on that tree, emit every classifier bit `false` so the matrix
+skips and `ci-gate` passes on the cheap set; `secret-scan` and CodeQL are separate workflows and
+still run. Needs `permissions: {checks: read, pull-requests: read}` scoped to `changes`. Do not
+shortcut on "the PR's gate passed" without the tree comparison: identical tree is what makes the
+reuse sound, and a moved base or a multi-PR group must keep the full run. Test: a `ci-changes`
+fixture for the equal-tree and moved-base cases (the skip must fire for the first and never for the
+second), plus one queued merge observed end to end.
