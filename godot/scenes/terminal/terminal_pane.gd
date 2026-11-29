@@ -371,6 +371,7 @@ var _search_strip: PanelContainer
 var _search_count: Label
 var _search_prev: Button
 var _search_next: Button
+var _search_close: Button
 ## The two scroll chevrons, shown while the viewport is scrolled off live
 ## output. Real Button children, so a click is pane chrome even when the child
 ## owns the mouse.
@@ -688,6 +689,16 @@ func _ready():
 	Icons.icon_button(_search_next, Icons.EXPAND, "Next match")
 	_search_next.pressed.connect(_on_search_step.bind(1))
 	strip_row.add_child(_search_next)
+
+	# The pointer's own way out: Escape closes only while the field owns the
+	# keyboard, and re-clicking the sidebar Search is not the strip's control.
+	_search_close = Button.new()
+	_search_close.name = "SearchClose"
+	_search_close.focus_mode = Control.FOCUS_ALL
+	_search_close.tooltip_text = "Close search (Escape)"
+	Icons.icon_button(_search_close, Icons.CLOSE, "Close search")
+	_search_close.pressed.connect(_close_search)
+	strip_row.add_child(_search_close)
 
 	# History search results panel (below the strip).
 	_history_panel = ScrollContainer.new()

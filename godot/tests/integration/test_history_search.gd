@@ -184,6 +184,23 @@ func test_enter_copies_the_cursor_row_and_escape_closes_the_strip():
 	assert_true(body.has_focus(), "and hands the keyboard back to the pane")
 	ToastManager.toast_requested.disconnect(record)
 
+func test_the_search_strip_closes_from_its_own_button():
+	var body = await _history_rows_pane()
+	var close := body.find_child("SearchClose", true, false) as Button
+	assert_not_null(close, "the strip carries a close control")
+	if close == null:
+		return
+	assert_eq(close.accessibility_name, "Close search")
+	assert_eq(close.tooltip_text, "Close search (Escape)")
+	assert_eq(close.focus_mode, Control.FOCUS_ALL)
+	assert_same(body._search_bar.find_next_valid_focus(), close,
+		"Tab leaves the field for the close control")
+	close.pressed.emit()
+	assert_false(body._search_visible, "the button closes the search")
+	assert_true(body.has_focus(), "and hands the keyboard back to the pane")
+	await get_tree().create_timer(0.2).timeout
+	assert_false(body._search_strip.visible, "the strip is gone after its fade")
+
 func test_up_from_an_unselected_list_starts_at_the_last_row():
 	var body = await _history_rows_pane()
 	await _press_key(KEY_UP)
