@@ -159,6 +159,15 @@ func test_restore_preserves_settings_and_geometry():
 		[saved[0]["col"], saved[0]["row"], saved[0]["cspan"], saved[0]["rspan"]],
 		"the tile keeps its place in the grid")
 
+func test_restore_keeps_the_tiles_own_max_fps():
+	var before := SettingsManager.cfg_max_fps
+	SettingsManager.cfg_max_fps = 60
+	var restored := await _restore(_one_tile({"type": "terminal", "max_fps": 30}))
+	assert_eq(restored.size(), 1)
+	assert_eq(restored[0].max_fps, 30, "the tile's own grid cap survives the global apply")
+	assert_eq(int(restored[0]._get_layout_state().get("max_fps", -1)), 30)
+	SettingsManager.cfg_max_fps = before
+
 func test_restore_cannot_aim_an_inspector_pane():
 	# A profile or layout tile carrying the prompt and both switches: the
 	# file's values are refused by the settings table, so the pane comes back

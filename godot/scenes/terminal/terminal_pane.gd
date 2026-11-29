@@ -199,6 +199,11 @@ var launch: String = ""
 		default_bg = value
 		_apply_palette()
 
+## The pane's own grid-sync cap. 0 (Unlimited) and -1 (Native, which the pane
+## schema clamps to 0) both mean "as often as the display shows it". A pane
+## that sets this keeps it across global settings saves; `set_global_max_fps`
+## supplies the configured default. The render cap is `Engine.max_fps`, set from
+## the global `cfg_max_fps`.
 @export var max_fps: int = 0:
 	set(value):
 		# Every broadcast passes the FPS, and an unchanged value asked the display
@@ -208,13 +213,14 @@ var launch: String = ""
 		max_fps = value
 		refresh_sync_interval()
 
-## Re-derive the sync cadence from the setting and the window's display.
-## `max_fps` above 0 is the pane's own cap; 0 (Unlimited) and -1 (Native, which
-## the pane schema clamps to 0) both mean "as often as the display shows it", so
-## a screen the window moves to re-derives this too
-## (`Workspace._check_display_change`).
+## Re-derive the sync cadence from the cap and the window's display. A display
+## move re-derives it too (`Workspace._check_display_change`).
 func refresh_sync_interval() -> void:
 	_sync_interval = 1.0 / (float(max_fps) if max_fps > 0 else DisplayRate.follow_hz())
+
+## Apply the configured global cap, unless this pane owns one.
+func set_global_max_fps(value: int) -> void:
+	max_fps = value if _max_fps_override < 0 else _max_fps_override
 
 ## The ambient effect (a `UiEffects` id) and its intensity, pushed by
 ## `SettingsManager.apply_to_terminal`. The id is kept while the intensity is
@@ -370,6 +376,8 @@ var _search_next: Button
 ## owns the mouse.
 var _scroll_hints: ScrollHints
 var _sync_interval: float = 1.0 / 60.0
+## -1 means this pane has no own cap and follows the global setting.
+var _max_fps_override := -1
 ## Title and agent-state reads are FFI calls that allocate and take the grid
 ## mutex; they change on OSC title / event arrival, not per frame.
 const SLOW_POLL_INTERVAL := 0.25
@@ -863,11 +871,15 @@ func _get_layout_state() -> Dictionary:
 		# lives in `PaneSchemeStore` (user-owned, keyed by attachment_id).
 		"cursor_shape": cursor_shape, "cursor_blink": cursor_blink,
 		"cursor_blink_speed": cursor_blink_speed, "cursor_color": cursor_color,
-		"scroll_lines": scroll_lines, "max_fps": max_fps,
+		"scroll_lines": scroll_lines,
 		"default_fg": default_fg, "default_bg": default_bg,
 		"beam_cursor_width": beam_cursor_width,
 		"underline_cursor_height": underline_cursor_height,
 	})
+	# Only a pane that owns a cap saves one; an inheriting pane saves no key and
+	# inherits again on restore.
+	if _max_fps_override >= 0:
+		state["max_fps"] = _max_fps_override
 	# Only a font the user chose is saved: the bundled default is a `res://`
 	# constant the pane already starts with, and a data value may not name one.
 	if not font_path.begins_with("res://"):
@@ -897,6 +909,10 @@ func apply_settings(settings: Dictionary):
 	# Restore serialized Color values from JSON round-trips.
 	# Layout JSON stores Colors as "(r, g, b, a)" strings.
 	_restore_color_strings(settings)
+	# A carrier of `max_fps` is the pane's own choice; remember it so a later
+	# global broadcast cannot overwrite it.
+	if settings.has("max_fps"):
+		_max_fps_override = int(settings["max_fps"])
 	# A broadcast re-sends all fifteen keys on every save. Only a value the draw
 	# passes read may cost a repaint, and one that did not move costs nothing:
 	# the comparison is what makes `history_lines` or `shell_env` free, and what

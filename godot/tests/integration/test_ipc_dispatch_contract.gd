@@ -1307,6 +1307,29 @@ func test_pane_set_names_a_key_the_read_back_dropped():
 	_ws._kill_now(term)
 
 
+## A pane's own grid cap is not a global setting: a later settings save used to
+## broadcast `cfg_max_fps` into every live terminal and overwrite it.
+func test_a_panes_own_max_fps_survives_a_global_settings_save():
+	var term = _spawn("terminal")
+	var before := SettingsManager.cfg_max_fps
+	var answer = WorkspaceIpcHandlers.handle(_ws, "paneSet", {
+		"pane_id": str(term.attachment_id), "settings": {"max_fps": 30},
+	})
+	assert_false(answer.has("error"), "max_fps is a pane-settable key: %s" % answer)
+	assert_eq(term.max_fps, 30)
+	SettingsManager.cfg_max_fps = 60
+	SettingsManager.save_settings()
+	assert_eq(term.max_fps, 30, "a global save must not overwrite the pane's own cap")
+	assert_eq(int(term._get_layout_state().get("max_fps", -1)), 30)
+	var fresh = _spawn("terminal")
+	assert_eq(fresh.max_fps, 60, "a pane with no own cap follows the global")
+	assert_false(fresh._get_layout_state().has("max_fps"),
+		"an inheriting pane saves no max_fps key")
+	SettingsManager.cfg_max_fps = before
+	_ws._kill_now(term)
+	_ws._kill_now(fresh)
+
+
 ## A key the table reserves refuses the whole request - nothing is half
 ## applied - and the message names the keys it cannot take.
 func test_pane_set_refuses_keys_the_table_reserves():

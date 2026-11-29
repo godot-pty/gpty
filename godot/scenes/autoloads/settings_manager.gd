@@ -419,10 +419,10 @@ func apply_to_terminal(body: Control):
 		"effect_intensity": (UiEffects.level() if UiEffects.panes_in_scope()
 			else UiEffects.OFF),
 		"backdrop": cfg_backdrop,
-		"max_fps": cfg_max_fps,
 		"shell_command": cfg_shell_command,
 		"shell_env": cfg_shell_env,
 	})
+	body.set_global_max_fps(cfg_max_fps)
 
 func apply_pane_settings(body: Control, settings: Dictionary):
 	body.apply_settings(settings)
