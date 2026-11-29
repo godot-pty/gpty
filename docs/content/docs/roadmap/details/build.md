@@ -3255,3 +3255,21 @@ shortcut on "the PR's gate passed" without the tree comparison: identical tree i
 reuse sound, and a moved base or a multi-PR group must keep the full run. Test: a `ci-changes`
 fixture for the equal-tree and moved-base cases (the skip must fire for the first and never for the
 second), plus one queued merge observed end to end.
+
+## BUILD-161
+
+**After a hand force-push, no command makes the bot the last pusher again, so nobody can approve** - found
+2026-11-29 repairing PR #97. `scripts/pr push` refuses to force-push by design, so a branch rebuilt
+on a new base (`reset`/`rebase`, which the merge queue's own no-update-branch rule makes routine)
+must be pushed by hand with the maintainer credential. The ruleset's `require_last_push_approval`
+then blocks the maintainer from approving, and `pr push` cannot undo it: on an up-to-date branch it
+prints "already at HEAD; no push (a new commit is what makes the bot the last pusher)". The PR is
+left `BLOCKED` with `reviewRequired` and no visible cause - the author is still `app/gpty-bot`, so
+it reads as a self-approval refusal - and the only working move is an undocumented empty commit
+pushed by the bot. Fix direction: an explicit `pr push --reclaim` that, when the remote already
+equals HEAD, pushes a same-tree child commit (`git commit-tree "$(git rev-parse HEAD^{tree})" -p
+HEAD -m "chore(ci): re-push as the bot"`) as the bot so the bot is the last pusher without changing
+a file, and have `pr land` print that remedy (or run it) when the PR is `BLOCKED` on
+`require_last_push_approval` rather than leaving the maintainer to discover it. Test: `scripts/pr
+selftest` case for "remote == HEAD, reclaim produces a same-tree child pushed as the bot, and the
+tree hash is unchanged", plus a `land` case that names the remedy.
