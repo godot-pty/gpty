@@ -440,6 +440,5 @@ the parent's request count in this repo's own sessions. Three read paths exist a
 children's transcripts land as `<AgentName>.jsonl` in the session's sibling directory,
 `omp ps --json` lists daemon-supervised background jobs (not subagents), and RPC's
 `set_subagent_subscription{level}` streams child progress only in hosting mode (see the row above).
-Evidence that would start this: a user asking where a long turn's time or cost went. The cheap first
-step is a count-only chip ("3 agents") derived from the session directory's `*.jsonl` mtime window,
-never a progress view, because a per-child state machine is orchestration.
+Scheduled for v0.14.1: a count-only chip ("3 agents") derived from the session directory's `*.jsonl`
+mtime window, never a progress view; a per-child state machine is orchestration.

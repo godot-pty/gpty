@@ -2,21 +2,21 @@
 
 <div align="center">
 
-  [![Build](https://img.shields.io/badge/build-PR-blue)](https://github.com/godot-pty/gpty/actions/workflows/ci.yml) [![LFX Health Score](https://insights.linuxfoundation.org/api/badge/health-score?project=godot-pty-gpty)](https://insights.linuxfoundation.org/project/godot-pty-gpty) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16201/badge)](https://www.bestpractices.dev/projects/16201)
+  [![Build](https://github.com/godot-pty/gpty/actions/workflows/ci.yml/badge.svg)](https://github.com/godot-pty/gpty/actions/workflows/ci.yml) [![LFX Health Score](https://insights.linuxfoundation.org/api/badge/health-score?project=godot-pty-gpty)](https://insights.linuxfoundation.org/project/godot-pty-gpty) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16201/badge)](https://www.bestpractices.dev/projects/16201)
 
   ![GitHub Downloads](https://img.shields.io/github/downloads/godot-pty/gpty/total) [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/godot-pty/gpty/badge)](https://securityscorecards.dev/viewer/?uri=github.com/godot-pty/gpty) [![SLSA 2](https://slsa.dev/images/gh-badge-level2.svg)](https://github.com/godot-pty/gpty#verifying-releases)
 
-  [![GitHub Releases](https://img.shields.io/badge/platform-_Windows_|_Linux_|_macOS-blue)](https://github.com/godot-pty/gpty/releases/latest) [![Nightly](https://img.shields.io/badge/nightly-daily-blue)](https://github.com/godot-pty/gpty/releases/tag/nightly) ![LLM-powered](https://img.shields.io/badge/code-LLM_Powered-blue)
+  [![Releases](https://img.shields.io/badge/releases-_Windows_|_Linux_|_macOS-blue)](https://github.com/godot-pty/gpty/releases/latest) [![Nightly](https://img.shields.io/badge/rolling-nightly-blue)](https://github.com/godot-pty/gpty/releases/tag/nightly) ![llm](https://img.shields.io/badge/code-LLM_Powered-blue) [![docs](https://img.shields.io/badge/docs-gpty.dev-blue)](https://gpty.dev/)
 
 </div>
 
 [gPTY](https://gpty.dev/) - a desktop workspace built on Rust and Godot. It provides a tiling grid for panes (terminals, code viewers, file trees, wikis, media, and more), a concept capture engine, and a JSON-RPC/MCP control surface so AI agents and automation tools can spawn panes, inject text, and observe output on terminals without scraping a TUI. Every pane can be driven from a shell, a script, or an agent over one public API.
 
+![A script runs the tests, a concept routes the diff into the viewer, a cli_view runs git status, and pane-view opens the bundled knowledge base's link graph](docs/static/images/demo-showcase.gif)
+
 It is a side project in active development and a vast majority of this codebase, including most of the Godot UI layout and the Rust (`gpty-core`) GDExtension bridge, was generated using various LLMs under human review; and as such, the underlying code may contain unidiomatic patterns and/or bugs. It *does not* follow the core UNIX philosophy very well, as in, it does aim to do several things; though it does also intend to do them all well.
 
 The chosen stack also brings with it more costs, much more than terminal emulators. A TUI can just draw into cells the terminal already owns, while gPTY runs a Godot renderer - an idle window can hold around 800 MB of resident memory, all of it owned by the renderer (multiple panes/terminals themselves are cheap in the GUI's own memory ([RSS](https://en.wikipedia.org/wiki/Resident_set_size)), under 1 MB each, but each one runs a shell in its own process at about 6 MB, up to the 96-pane ceiling). A first Forward+ launch (the explicit default, pinned in `project.godot`) holds about 1.2 GB because the graphics driver compiles its pipelines into that process; about 428 MB of it stays resident for the run, and later launches drop the number back to ~798 MB. Another drawback of a game engine is that it draws a frame every frame whether or not anything changed, whereas a terminal emulator composites only when its cells change (output, a blinking cursor, a resize). A GPU window that repaints even while idle draws power that a standard PTY simply would not. Memory usage and power draw remain areas that the project aims to continually refine and reduce, rather than have them be fixed prices to pay. Refer to the [Trade-offs](#trade-offs) section for up-to-date statistics.
-
-![A script runs the tests, a concept routes the diff into the viewer, a cli_view runs git status, and pane-view opens the bundled knowledge base's link graph](docs/static/images/demo-showcase.gif)
 
 ### Features
 
@@ -95,10 +95,9 @@ The chosen stack also brings with it more costs, much more than terminal emulato
 ### Status
 
 - Documentation & Blogs: https://gpty.dev
-- Releases ship `SHA256SUMS` and build-provenance attestations; the control socket is owner-only.
-- Repository tracks [OpenSSF](https://openssf.org/) recommendations; registered as [project 16201](https://www.bestpractices.dev/projects/16201) with [scorecard](https://securityscorecards.dev/viewer/?uri=github.com/godot-pty/gpty).
-- Release assets carry [SLSA Build Level 2](https://slsa.dev/spec/v1.0/levels) provenance.
-- gPTY has been added to the [Linux Foundation](https://insights.linuxfoundation.org/project/godot-pty-gpty) & health will be tracked via LFX Insights.
+- Release assets ship `SHA256SUMS` & carry [SLSA Build Level 2](https://slsa.dev/spec/v1.0/levels) build-provenance attestations.
+- gPTY tracks [OpenSSF](https://openssf.org/) recommendations & is registered as [Project 16201](https://www.bestpractices.dev/projects/16201) ([scorecard](https://securityscorecards.dev/viewer/?uri=github.com/godot-pty/gpty)).
+- gPTY has been added to the [Linux Foundation](https://insights.linuxfoundation.org/project/godot-pty-gpty) & project health is tracked via LFX Insights.
 - gPTY has been requested as an addition to Anthropic's [oss-scanner](https://github.com/anthropics/oss-scanner) ([PR 1561](https://github.com/anthropics/oss-scanner/pull/1561)).
 - gPTY has been requested as an addition to Google's [oss-fuzz](https://github.com/google/oss-fuzz) ([PR 16597](https://github.com/google/oss-fuzz/pull/16597)).
 - Subprojects: the core app, the plugin profiles and the plugin inventory live in the [godot-pty organization](https://github.com/godot-pty); [SUBPROJECTS.md](https://github.com/godot-pty/gpty/blob/main/SUBPROJECTS.md) records each repository's status and intent.
@@ -112,11 +111,12 @@ The chosen stack also brings with it more costs, much more than terminal emulato
 | Concept capture | Rust `regex` over parsed `LineParser` output | Linear-time matching (ReDoS-safe); captures buffer raw bytes for grid-faithful replay |
 | Grid rendering | `alacritty_terminal` | Full DEC STD 070 grid state machine; pass arrays to Godot `_draw()` |
 | Godot bridge | `gdext 0.5` | Native GDExtension for Godot 4.7+ |
-| Rust edition | 2024 | Requires Rust >= 1.85 |
+| Godot | 4.7.2 | OSS game engine as the frontend |
+| Rust | Edition 2024 (Rust >= 1.85) | Backend |
 
 ### Trade-offs
 
-Hosting a terminal inside a game engine is expensive, in terms of RAM & power usage. The following are measured on the shipped v0.8.6 Linux build (captured on CachyOS with Godot 4.7.2, the NVIDIA 620.73.04 driver and Vulkan 1.4.363 loader, `VmRSS` from `/proc` in a private sandbox, five readings per row after the app answers on its control socket; the OpenGL3 row is warmed by a discarded launch, because the earlier 366 MB figure was a cold-cache reading). The newest measured build in `docs/data/cost-history.json` owns these figures; a release without a GPU session keeps them, and `scripts/measure-cost --stamp` requires the stamp to name that newest entry:
+Hosting a terminal inside a game engine is expensive, in terms of RAM & power usage. The following are measured on the shipped v0.8.6 Linux build (captured on CachyOS with `Godot 4.7.2`, the `NVIDIA 620.73.04` driver and `Vulkan 1.4.363` loader, `VmRSS` from `/proc` in a private sandbox, five readings per row after the app answers on its control socket; the OpenGL3 row is warmed by a discarded launch). The newest measured build in `docs/data/cost-history.json` owns these figures; a release without a GPU session keeps them, and `scripts/measure-cost --stamp` requires the stamp to name that newest entry:
 
 | Configuration | Resident Memory |
 |---|---|
@@ -129,13 +129,11 @@ Hosting a terminal inside a game engine is expensive, in terms of RAM & power us
 
 ![Memory cost by release: an idle one-pane window on Forward+ and on OpenGL3, and the first launch of a release with a cold pipeline cache](docs/static/images/cost-history.svg)
 
-The chart is that table's history: every release from v0.1.0 was measured from its own shipped Linux archive on one machine (`scripts/backfill-cost-history` for the ones that shipped before the harness existed, `scripts/measure-cost --record` from now on), `docs/data/cost-history.json` holds the ledger, and `scripts/render-cost-chart` draws it - so the line is the project's own record, not a hand-drawn impression. Each point is what that build cost as shipped, its Godot engine included; a run is one launch sampled five times, so neighbours within a percent of each other are run-to-run noise rather than a change. OpenGL3 points through v0.8.5 were taken with a cold GL pipeline cache (the old method warmed only Vulkan); the table's 321 MB is the warm figure, and the arm is warmed per renderer from v0.8.6's ledger entry onward. v0.1.0 and v0.2.0 predate the control socket, so they are measured as they open (one terminal) rather than driven to a known pane count.
+Every release from `v0.1.0` was measured from its own shipped Linux archive on one machine (`scripts/backfill-cost-history` for the ones that shipped before the harness existed, `scripts/measure-cost --record` for `v0.8.x` onwards), `docs/data/cost-history.json` holds the ledger, and `scripts/render-cost-chart` draws it - so the line is the project's own record, not a hand-drawn impression. Each point is what that build cost as shipped, its Godot engine included; a run is one launch sampled five times, so neighbours within a percent of each other are run-to-run noise rather than a change. OpenGL3 points through v0.8.5 were taken with a cold GL pipeline cache (the old method warmed only Vulkan); the table's 321 MB is the warm figure, and the arm is warmed per renderer from v0.8.6's ledger entry onward. v0.1.0 and v0.2.0 predate the control socket, so they are measured as they open (one terminal) rather than driven to a known pane count. The `max_fps` setting and the terminal flood back-off limit how often a pane redraws.
 
-The above is Electron-level memory for what a TUI does inside a terminal window, and power follows from it: the window is GPU-composited and repaints while idle, so an idle gPTY is not "free" the way an idle shell (basically) is. Both of these issues are acknowledged, and are treated as debts with a plan, rather than leaving them as a permanent tax.
+The above is Electron-level memory (or more!) for what a TUI does inside a terminal window, and power follows from it: the window is GPU-composited and repaints while idle, so an idle gPTY is not "free" the way an idle shell (basically) is. Both of these issues are acknowledged, and are treated as debts with a plan, rather than leaving them as a permanent tax.
 
-- **The renderer is the lever, and Forward+ stays the default.** Compatibility (OpenGL3) is 2.5x lighter than Forward+ on the same build (321 against 798 MB warm) and the 2026-11-22 bake-off found no material repaint penalty, but the orbital vault graph's bloom and the v0.8.6 visual identity need Forward+; Compatibility stays the documented opt-in (`--rendering-driver opengl3`), with the bake-off's captures and numbers in the [v0.9.0 budget](docs/content/docs/agents/testing.md#performance-budget). A per-platform flip is one verified project-setting override (`rendering/renderer/rendering_method.<os>`, no export-preset key). Windows ships the full chain already - Vulkan, then D3D12/WARP, then native OpenGL 3, then the statically linked ANGLE - pinned in `godot/project.godot` and exercised by `scripts/smoke_pane_api.py --renderer-smoke` in the `windows` CI job.
-- **Repaint is already bounded.** The `max_fps` setting and the terminal flood back-off limit how often a pane redraws; what is missing is an idle-frame measurement to hold it to.
-- **Cost becomes a number in v0.9.** The [v0.9.0 instrumentation release](docs/content/docs/roadmap/v0.9.md) adds an in-app frame-time, CPU, memory and power readout (read from the OS, "unavailable" where the OS exposes nothing) and a gated performance budget, so later reductions are measured instead of claimed.
+Compatibility (OpenGL3) is 2.5x lighter than Forward+ on the same build (321 against 798 MB warm) and the 2026-11-22 bake-off found no material repaint penalty, but the orbital vault graph's bloom and the v0.8.6 visual identity need Forward+; Compatibility stays the documented opt-in (`--rendering-driver opengl3`), with the bake-off's captures and numbers in the [v0.9.0 budget](docs/content/docs/agents/testing.md#performance-budget). A per-platform flip is one verified project-setting override (`rendering/renderer/rendering_method.<os>`, no export-preset key). Windows ships the full chain already - Vulkan, then D3D12/WARP, then native OpenGL 3, then the statically linked ANGLE - pinned in `godot/project.godot` and exercised by `scripts/smoke_pane_api.py --renderer-smoke` in the `windows` CI job.
 
 ---
 
@@ -273,6 +271,17 @@ gpty ships an MCP (Model Context Protocol) server so AI agents and coding harnes
 - **Manifest**: `gpty schema --format mcp` prints the MCP tool manifest (JSON Schema, works without a running GUI) for hand-off to agent configurations.
 
 Tool schemas are generated from the same clap definitions as the CLI (`crates/gpty-cli/src/commands/schema.rs`), so they cannot drift from `gpty --help`.
+
+---
+
+## Social/Mentions
+
+- [Hacker News](https://news.ycombinator.com/item?id=49660676)
+- [Remio](https://www.remio.ai/post/gpty-terminal-multiplexer-uses-godot-to-challenge-the-limits-of-tmux)
+- [Ideaverse](https://ideaverse.ai/blog/godot-rust-gpty-a-multi-pty-terminal-workspace-for-ai-agents-mtxi5h4g)
+
+- [X](https://x.com/DanKornas/status/2101887633848684935)
+- [LinkedIn](https://www.linkedin.com/posts/asif-alli-954b4324_github-godot-ptygpty-godot-based-rust-share-7504344522579972097-368W/)
 
 ---
 

@@ -2619,8 +2619,8 @@ died on a *guard* worth remembering (`MAX_CAPTURE_BYTES` bounds the capture buff
 rejects every non-`Normal` component, the audio resampler checks its sample arithmetic before
 allocating, IPC pending queues prune on timeout, `validate_program` refuses a relative PATH hit).
 None of it survives: the next pass pays the same hour of reading to reject the same claims, and a
-model cannot be told which ground is already settled. If built: (1) a one-line-per-entry JSONL
-ledger of *settled* claims (claim, file, symbol, verdict `open`/`fixed`/`rejected`/`accepted`, the
+model cannot be told which ground is already settled. Scheduled for v0.9.4: (1) a one-line-per-entry
+JSONL ledger of *settled* claims (claim, file, symbol, verdict `open`/`fixed`/`rejected`/`accepted`, the
 refuting or protecting guard, the roadmap row for an `open` or `fixed` entry, and the model plus
 commit it was anchored at) checked by `scripts/check-review-ledger`: closed keys, an `open` entry's
 row title must exist on a chain page, a `fixed` entry's symbol and guard token must still exist, and
@@ -2630,10 +2630,9 @@ symbol and guard token exist in that file, retry once with the failure text appe
 card whose claim hash is already settled. Not committed: raw claims, evidence prose, line numbers or
 transcripts; a row stays the outcome, the ledger is the evidence a row cites, and no audit document
 is added. Entries anchor to a symbol and a commit because line numbers rot - the same pass produced
-a citation that `docs-check` rejects. Evidence to start it: the local profile stays in use for
-triage or changelogs and a second sweep would otherwise re-verify the same guards; the gate has a
-home beside `check-log-hygiene` in `ci-check` and in the gate table in
-`docs/content/docs/agents/testing.md`.
+a citation that `docs-check` rejects. The gate has a home beside `check-log-hygiene` in `ci-check`
+and in the gate table in `docs/content/docs/agents/testing.md`; the local profile stays in use for
+triage or changelogs.
 
 ## BUILD-124
 
@@ -2642,11 +2641,11 @@ home beside `check-log-hygiene` in `ci-check` and in the gate table in
 2026-11-24 v0.8.7 captures copied the style by sampling an existing image (2 px `#ff8080` outline,
 an 80x100 box, a 20 px number) and drew it with a throwaway PIL snippet that finds its way into no
 commit. The caption's `Box 1`/`Box 2` and the drawn numbers are the only link, so a recapture
-silently drops or misnumbers them. Fix direction:
-`scripts/annotate-capture <png> <x0,y0,x1,y1>=<n> ...` with the style as constants (and a `--list`
-of a state's boxes), or a per-state sidecar `godot/tests/bench/captures/<state>.json` the capture
-script applies; the `ui_capture` states already name their boxes in the chain page, so the sidecar
-is the natural single source.
+silently drops or misnumbers them. Scheduled for v0.9.4:
+`scripts/annotate-capture <png> <x0,y0,x1,y1>=<n> ...` applies the style as constants and draws the
+numbered boxes into the PNG; a per-state sidecar `godot/tests/bench/captures/<state>.json` is the
+only style source. The `ui_capture` states already name their boxes in the chain page, so the
+sidecar is the natural single source.
 
 ## BUILD-125
 
@@ -3069,15 +3068,19 @@ private sandbox, the discarded warm-up launch, the steady-state sample and the m
 Quality (Forward+), Balanced (Forward+), Mobile (manual) and Memory saver (Compatibility) cold and
 warm, three runs each, and record the run with `--record` so `docs/data/cost-history.json` and the
 chart carry it. Update GUI-189's tooltip/detail with the measured numbers if they differ from the
-bake-off. Add a 30-second idle-CPU sample per low-processor setting with the same sandbox method,
-recorded in this detail; it is the number GUI-147 will use, so do not invent one. BUILD-72's budget
-table takes these figures and BUILD-73's diagnostic uses the Forward+ cold/warm pair. The edit
-touches `scripts/measure-cost`, a tooling-class script, so run the tooling gates the classifier
-names alongside the cost gates.
+bake-off, including the Mobile hint. Add a 30-second idle-CPU sample per low-processor setting and a
+second one capped at 30 FPS (seeded `max_fps: 30` in the sandbox) with the same sandbox method,
+recorded in this detail; they are the numbers GUI-147 and GUI-191 use, so do not invent one. A cap
+of 30 costs the same whether it comes from focus or from the setting, so the bench does not manage
+window focus: the focus transition is the unit test's job. BUILD-72's budget table takes these
+figures and BUILD-73's diagnostic uses the Forward+ cold/warm pair. The edit touches
+`scripts/measure-cost`, a tooling-class script, so run the tooling gates the classifier names
+alongside the cost gates.
 
 Acceptance: a cold/warm table per preset in the detail; `./scripts/measure-cost --check` and
-`scripts/render-cost-chart --check --require-current` pass; every number in the Performance section
-matches the table. Depends on GUI-189.
+`scripts/render-cost-chart --check --require-current` pass; every number in the Performance section,
+including the Mobile hint and the low-processor/30 FPS idle figures, matches the table. Depends on
+GUI-189 and GUI-191.
 
 ## BUILD-150
 
