@@ -74,6 +74,8 @@ var _last_docs := false
 var _last_notice := ""
 ## The caller's own truncation notice (see `set_source_notice`).
 var _source_notice := ""
+## Whether the last render failed, so its notice is logged once, not per timer.
+var _render_failed := false
 ## A pending character offset to scroll to once the label has shaped its text
 ## (visual lines do not exist before the layout pass).
 var _scroll_offset := -1
@@ -265,10 +267,12 @@ func _apply_pending(from_timer := true):
 	# A render replaces the text a pending scroll was computed for.
 	_scroll_offset = -1
 	var started := Time.get_ticks_usec()
-	# Fail soft: without the renderer the source is shown escaped, and a
-	# caller-supplied notice still describes what is missing.
+	# Fail soft: without the renderer the source is shown escaped, with a
+	# visible notice and one engine error; the source alone read as literal
+	# `###` and backticks.
 	var body := _pending_markdown.replace("[", "[lb]")
 	var notice := _source_notice
+	var render_failed := false
 	if _renderer != null and _renderer.has_method("render"):
 		var answer = JSON.parse_string(str(
 			_renderer.render(_pending_markdown, wikilinks_enabled, doc_links_enabled)
@@ -279,6 +283,15 @@ func _apply_pending(from_timer := true):
 				notice = TextRead.truncation_notice(
 					int(answer.get("shown", 0)), int(answer.get("size", 0))
 				)
+		else:
+			render_failed = true
+			notice = "Markdown render failed; showing the source."
+	else:
+		render_failed = true
+		notice = "Markdown renderer unavailable; showing the source."
+	if render_failed and not _render_failed:
+		push_error(notice)
+	_render_failed = render_failed
 	if notice != "":
 		# Our own line, never the document's: `truncation_notice` is
 		# bracket-free, and this is the only BBCode the view wraps around text
