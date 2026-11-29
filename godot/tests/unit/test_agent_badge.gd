@@ -36,6 +36,35 @@ func test_only_the_two_animated_states_tick():
 		assert_false(AgentBadge.animated(state), "%s is a still silhouette" % state)
 
 
+# ── The contrast plate ─────────────────────────────────────────────────
+
+## The badge's tint is graded against `SURFACE_RAISED`; the title bar is a
+## user-chosen colour behind it. The plate makes the graded backdrop the one
+## the user actually sees, whatever the bar is.
+func test_the_badge_paints_its_own_contrast_plate():
+	assert_eq(AgentBadge.PLATE_ROLE, "SURFACE_RAISED")
+	var badge := AgentBadge.new()
+	add_child_autofree(badge)
+	badge.size = Vector2(22, 26)
+	assert_eq(badge.plate_rect(), Rect2(Vector2(0, 4), AgentBadge.SIZE),
+		"the plate is the badge's 22x18 centre, not the stretched box")
+	var before := SettingsManager.cfg_title_bar_bg
+	for bar in [Color("d6d7dd"), Color("6b7280")]:
+		SettingsManager.cfg_title_bar_bg = bar
+		assert_eq(UiPalette.active().color(AgentBadge.PLATE_ROLE), UiPalette.active().SURFACE_RAISED,
+			"the plate is the palette surface, independent of the title bar")
+	SettingsManager.cfg_title_bar_bg = before
+
+func test_every_state_tint_is_graded_on_the_plate():
+	for state in AgentBadge.STATES:
+		var role := str(AgentBadge.STATES[state]["role"])
+		var found := false
+		for pair in UiPalette.CONTRAST_PAIRS:
+			if pair[0] == role and pair[1] == AgentBadge.PLATE_ROLE:
+				found = true
+		assert_true(found, "%s must be graded against %s" % [role, AgentBadge.PLATE_ROLE])
+
+
 # ── Words ──────────────────────────────────────────────────────────────
 
 ## A private-use codepoint is unreadable to a screen reader, so the state's
