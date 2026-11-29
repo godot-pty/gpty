@@ -396,10 +396,10 @@ GPTY_BOT_TOKEN_FILE="$tmp" GIT_ASKPASS="$PWD/scripts/git-askpass-token" \
 rm -f "$tmp"
 ```
 
-The tag push runs the `pre-push` hook's full `ci-check` (about six minutes;
-measured 2026-11-23). Push it over HTTPS as above: git opens the remote
-connection before the hook, and the SSH origin's connection does not survive
-the gate - the push dies with SIGPIPE (exit 141) after the hook has passed.
+A tag push runs no local gate: `githooks/pre-push` returns early for any ref
+that is not a branch, and a tag is validated by the release workflow's
+`release-gate` instead. Push the tag over HTTPS as above (the bot token's
+path; the SSH SIGPIPE hazard applies to a long branch push, not to a tag).
 Confirm the tag reached the remote with
 `git ls-remote --tags origin "$RELEASE"` rather than assuming. Tags are
 immutable: do not force-move one to include a late fix.
@@ -518,6 +518,15 @@ current target skips after one job; a failed platform build leaves the previous
 nightly downloadable because `publish` needs `build`. The nightly publishes its
 own `.intoto.jsonl` bundle because Scorecard counts a prerelease among the five
 most recent releases.
+
+The publish job runs no project code and has no checkout, so every `gh`
+release call resolves its repository from `GH_REPO: ${{ github.repository }}`
+at the job level; without it the first night builds every platform and then
+fails with `failed to run git: fatal: not a git repository` (BUILD-151).
+Dispatch `gh workflow run nightly.yml --ref main` once after the first release
+that ships the workflow rather than waiting for the schedule: a night whose
+`publish` failed creates no `nightly` release, so the commands below answer
+"release not found".
 
 The names are permanent, so `--clobber` is the wrong tool for a rename: it
 replaces files in place and never deletes, and a dropped asset would keep

@@ -3137,3 +3137,24 @@ repository from the working directory unless told otherwise; every one of those 
 release and every later night replaces its assets.
 
 Commits: 37c7425
+
+## BUILD-152
+
+**`roadmap close` can record commits that never touched the row** - found 2026-11-29 while closing
+DOCS-22: before the release commit carried its trailer, `./scripts/roadmap close DOCS-22 --dry-run`
+proposed `8c58684, 18e42af` as the row's commits. Cause: `commits_for` falls back to `git log -S
+'**<title>**'` when no commit carries the `Roadmap:` trailer, and every commit that adds or removes
+the bold title string - the row's creation, a page split, an unrelated renumber - matches. The
+fallback exists for work recorded before the trailer, but it cannot tell that work from the row's
+own bookkeeping. Fix: make the fallback opt-in (`--force` or a printed, confirmed list) and keep the
+trailer as the only automatic evidence; a close with neither refuses.
+
+## BUILD-153
+
+**A wedged Actions run reads as "ci-gate: missing" for as long as you keep polling** - found
+2026-11-29 on PR #88 (run 46217711156): all 14 jobs completed success, `ci-gate` was never created,
+and the run stayed `in_progress` for 37 minutes, while `scripts/pr checks` printed `ci-gate:
+missing` on every call. Clearing it took a cancel and a re-run by hand, and the polling loop spent
+its output on unchanged lines. Fix: `pr checks` (or `pr wait --checks`) detects a run whose jobs are
+all completed while the run itself is `in_progress` and names it as wedged with the cancel and
+re-run commands, and a wait mode prints only when the required set or a job changes.

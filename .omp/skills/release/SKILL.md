@@ -62,10 +62,10 @@ records the checkpoints an agent must not skip, not a second runbook.
   Never click **Update branch**
   and never run `gh pr update-branch`. Then create and verify the signed tag on
   `main` (or on the maintenance branch), and push it over **HTTPS with the bot
-  token**, not the SSH origin: git opens the remote connection before the
-  pre-push hook, and the ~6-minute gate outlives GitHub's SSH idle timeout, so
-  the SSH push dies with SIGPIPE (exit 141) after the hook passes. Confirm the
-  tag with `git ls-remote --tags origin $RELEASE`.
+  token**, not the SSH origin. A tag is not a branch, so `githooks/pre-push`
+  skips it - there is no local gate on the push; the release workflow's
+  `release-gate` validates the signed tag. Confirm the tag with
+  `git ls-remote --tags origin $RELEASE`.
 - **Environment approval:** download `gpty-release-dist` (three archives, the
   SBOM and `SHA256SUMS`) and measure the bytes before approving the `release`
   environment - `sha256sum -c`, both license files in every archive, `--version`
