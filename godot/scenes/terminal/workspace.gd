@@ -564,8 +564,8 @@ func _build_empty_state():
 
 	_shortcut_guide = ShortcutGuide.new()
 	_shortcut_guide.name = "ShortcutGuide"
+	_shortcut_guide.accessibility_name = "Getting Started"
 	_shortcut_guide.configure(
-		"Getting Started",
 		func() -> Array:
 			return ShortcutCatalog.rows(func(action: String): return ShortcutManager.chord(action)),
 		func() -> Array:
