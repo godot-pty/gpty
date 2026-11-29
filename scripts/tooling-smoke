@@ -91,7 +91,7 @@ check_fixture_git_env() {
 for f in scripts/ci-check scripts/ci-changes scripts/measure-cost scripts/backfill-cost-history \
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
-    scripts/dev-linker scripts/export-check; do
+    scripts/dev-linker scripts/export-check scripts/screenshot-gpty; do
     check "bash -n $f" bash -n "$f"
 done
 
@@ -107,12 +107,34 @@ check_fails "dev-linker reports no linker" \
 
 # A compile for the Python tools (no imports executed).
 for f in scripts/render-cost-chart scripts/fix-forensics scripts/check-github-settings \
-    scripts/install-godot scripts/release-prepare scripts/roadmap_lib.py \
-    scripts/bundle-sbom; do
+    scripts/install-godot scripts/release-prepare scripts/release-preflight \
+    scripts/roadmap_lib.py scripts/bundle-sbom; do
     check "compile $f" python3 -c \
         'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
         "$f" "$tmp/$(basename "$f").pyc"
 done
+
+# The release gates and the cost date are contracts. The preflight's asset
+# check is fixture-driven; `--date` must ignore the caller's local clock (a
+# release page that names the local day while the ledger names the UTC one is
+# the defect BUILD-155 fixed). Pick a zone whose local date differs right now,
+# so a UTC-ignoring regression fails on any host.
+check "release-preflight selftest" ./scripts/release-preflight --selftest
+utc_date="$(date -u +%F)"
+skew_tz=""
+for candidate in Etc/GMT+12 Etc/GMT-14; do
+    if [[ "$(TZ=$candidate date +%F)" != "$utc_date" ]]; then
+        skew_tz=$candidate
+        break
+    fi
+done
+if [[ -z "$skew_tz" ]]; then
+    printf 'FAIL measure-cost --date is UTC under a skewed clock (no zone differs from UTC right now)\n' >&2
+    fail=1
+else
+    check "measure-cost --date is UTC under a skewed clock" \
+        bash -c "[[ \"\$(TZ='$skew_tz' ./scripts/measure-cost --date)\" == '$utc_date' ]]"
+fi
 
 # The SBOM is release-critical and otherwise only runs at tag time: the fixture
 # proves the document's shape, the font licenses and the refusal of unlabelled

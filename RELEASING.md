@@ -182,6 +182,10 @@ without a GPU session reuses the last measured build and leaves the ledger and
 SVG untouched. The weekly `Bench` workflow reports the llvmpipe trend as
 telemetry; it never blocks a release.
 
+`--record` stamps and prints the UTC date (`--date` prints it before a run);
+the changelog and blog titles use that date, so the ledger and the pages name
+one day.
+
 The home page carries the demo clips, not a release screenshot. The release's
 `vX.Y.Z_1.png` belongs to its blog entry (`docs/content/blog/vX.Y.Z/index.md`);
 feature screenshots sit beside their features there. Do not add a release
@@ -277,6 +281,11 @@ captures and tears down. It needs XWayland for Godot's window; on a pure-Wayland
 session it cannot find the window. Report that and ask the user for the image;
 that is the fallback, not a routine gate.
 
+Before the grab the script asks the app for its IPC `version` and refuses
+(exit 7) a build that is not `scripts/release-prepare --print-version`: a stale
+`godot/bin` library would otherwise put the previous release's status bar into
+this release's page. Rebuild with `./scripts/build` rather than bypassing it.
+
 Run a vision sanity pass on the capture: giant overlays, clipped controls,
 overlapping sections. Fix anything real; note cosmetic issues for the user.
 
@@ -295,6 +304,18 @@ with no visual changes may reuse the previous release screenshot, but a fresh
 capture is preferred.
 
 ## 7. Final review pause
+
+Run the pre-tag contract first:
+
+```bash
+./scripts/release-preflight
+```
+
+It must end `N/N pass`. It runs the tree version check, `release-prepare
+--check`, the release chain's `roadmap release-check`, `docs-check`, `build-wiki
+--check`, `build-docs --check`, `measure-cost --stamp`, and checks the release
+screenshot and every image the release blog references. A failing gate prints
+its own output and the run exits 1.
 
 All preparation ends here. Do **not** commit or tag yet. Present to the user:
 
@@ -642,8 +663,12 @@ when several subjects are attested at once. Confirm each upload with
   `sha256sums`, and the bundle layout: the CLI as `gpty`, the GUI as `gpty-gui`
   with `gpty-gui.pck` and `libgpty_gdext.linux.x86_64.so`, both on `PATH`).
   Validate in a temp directory with `makepkg --noconfirm` (building in the tree
-  leaves untracked `src/`, `pkg/` and package files), then publish to the AUR
-  when the account can.
+  leaves untracked `src/`, `pkg/` and package files). Publish to `gpty-bin` on
+  the AUR with `git clone ssh://aur@aur.archlinux.org/gpty-bin.git`: copy the
+  `PKGBUILD`, write `.SRCINFO` with `makepkg --printsrcinfo > .SRCINFO`, commit
+  and push. The upload is manual and has no CI path; it needs an AUR account
+  with this machine's SSH key. Without the key, validate the recipe and report
+  it unpublished — never claim a publish.
 - **Crates and registry.** The tag's `publish-crates` and chained
   `mcp-registry` jobs publish them; verify the four crate versions and the
   registry entry in §10. If a job failed, re-run it: the publish pre-check

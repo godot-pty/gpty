@@ -3181,12 +3181,13 @@ RELEASING call it where they currently enumerate the commands.
 ## BUILD-155
 
 **The cost ledger dates a run in UTC while the release page dates it locally** - found 2026-11-29:
-`scripts/measure-cost --record` wrote the v0.8.7 entry as `2026-11-29` at 20:27 local (01:27 UTC),
-while the changelog and blog were authored `2026-11-28`. The two records of one release disagree by
-a day for any evening release east of UTC, and a reader comparing the ledger with the page cannot
-tell which date is the release's. Fix: one clock, stated once - either the ledger records the local
-date with its zone or every page uses UTC - and `--record` prints the date it wrote so the author
-can copy it into the title. Add a tooling-smoke fixture for the date `--record` stamps.
+`scripts/measure-cost --record` wrote the v0.8.7 entry as `2026-11-29` (01:27 UTC), while the
+changelog and blog were first authored with the local date `2026-11-28` and corrected by hand. The
+tool gave the author no date to copy, so an evening release east of UTC can ship two dates for one
+release, and a reader comparing the ledger with the page cannot tell which is the release's. Fix:
+one clock, stated once - every date is UTC - and `--record` prints the date it stamped so the
+author can copy it into the title; `--date` prints it before a run. Add a tooling-smoke fixture for
+the date `--record` stamps.
 
 ## BUILD-156
 
