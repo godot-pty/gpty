@@ -5,6 +5,7 @@
 #        scripts/measure-cost --check      # measure, fail on drift vs README
 #        scripts/measure-cost --stamp      # no GPU: fail when README's build stamp
 #                                          # is not the current crate version
+#        scripts/measure-cost --date       # print the UTC date a record stamps
 #        scripts/measure-cost --json       # the run as one JSON object (no table)
 #        scripts/measure-cost --record     # measure, print the table, and append the
 #                                          # run to docs/data/cost-history.json, which
@@ -85,6 +86,7 @@ while (($#)); do
         --measure) ;;
         --check) MODE=check ;;
         --stamp) MODE=stamp ;;
+        --date) MODE=date ;;
         --json) JSON=1 ;;
         --record) RECORD=1 ;;
         --release-dir)
@@ -116,6 +118,17 @@ die() {
     echo "measure-cost: $*" >&2
     exit "${2:-1}"
 }
+
+# One clock: every date this script writes is UTC (`date -u`), the clock the
+# changelog, blog and release notes use. It is captured once at the start so
+# the JSON, the ledger and the printed line name the same day; `--date` prints
+# it so the author copies it instead of guessing local time.
+run_date() { date -u +%F; }
+RUN_DATE="$(run_date)"
+if [[ "$MODE" == date ]]; then
+    printf '%s\n' "$RUN_DATE"
+    exit 0
+fi
 
 driver_note() {
     local gpu="" loader=""
@@ -455,7 +468,7 @@ emit_json() {
     if [[ "$MODE" == release ]]; then
         printf '{\n'
         printf '  "version": "%s",\n' "$RELEASE_VERSION"
-        printf '  "date": "%s",\n' "$(date -u +%F)"
+        printf '  "date": "%s",\n' "$RUN_DATE"
         printf '  "source": "shipped archive %s",\n' "$(basename "$RELEASE_DIR")"
         printf '  "driver": "%s",\n' "$(driver_note)"
         printf '  "panes": %s,\n' "$(panes_json)"
@@ -469,7 +482,7 @@ emit_json() {
     fi
     printf '{\n'
     printf '  "version": "%s",\n' "$(crate_version)"
-    printf '  "date": "%s",\n' "$(date -u +%F)"
+    printf '  "date": "%s",\n' "$RUN_DATE"
     printf '  "source": "scripts/measure-cost on the v%s build",\n' "$(crate_version)"
     printf '  "driver": "%s",\n' "$(driver_note)"
     printf '  "values": {\n'
@@ -505,6 +518,12 @@ if ((RECORD)); then
     emit_json >"$recorded"
     "$ROOT/scripts/render-cost-chart" --record "$recorded"
     rm -f "$recorded"
+    if [[ "$MODE" == release ]]; then
+        recorded_version="$RELEASE_VERSION"
+    else
+        recorded_version="$(crate_version)"
+    fi
+    echo "measure-cost: recorded the v$recorded_version run at $RUN_DATE (UTC) - the changelog and blog title use this date" >&2
 fi
 
 if [[ "$MODE" != check ]]; then

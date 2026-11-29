@@ -24,6 +24,12 @@
 # Raise it when the frame to capture takes longer to arrive than a plain
 # startup — a test-driven UI state, a slow machine.
 #
+# The capture refuses a build that is not the tree's: before the grab the app
+# is asked for its IPC `version`, and a reply other than
+# `./scripts/release-prepare --print-version` (or no reply) exits 7. A stale
+# `godot/bin/libgpty_gdext...so` would otherwise put the previous release's
+# status bar into this release's page.
+#
 # Requires: ffmpeg (preferred, `x11grab -window_id`) or an ImageMagick built
 # with X11 support (`import -window`), python3 + python-xlib, and a graphical
 # session with XWayland (DISPLAY set). Used by the release skill.
@@ -139,6 +145,50 @@ done
     echo "gpty window not found (XWayland required). App log tail:" >&2
     tail -20 "$TMP/app.log" >&2
     exit 4
+}
+
+# The image is a published claim about the build that is running. Ask the
+# sandboxed app for its IPC `version` and refuse a capture from a different
+# build: the window being up only proves some library answered.
+TREE_VERSION="$(./scripts/release-prepare --print-version 2>/dev/null)" || {
+    echo "screenshot-gpty: cannot read the tree version (scripts/release-prepare --print-version)" >&2
+    exit 7
+}
+APP_VERSION="$(python3 - "$GPTY_SOCKET" <<'PY'
+import json, socket, sys, time
+
+path = sys.argv[1]
+deadline = time.time() + 15
+while time.time() < deadline:
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(2)
+        sock.connect(path)
+        sock.sendall(b'{"jsonrpc":"2.0","id":1,"method":"version","params":null}\n')
+        buf = b""
+        while b"\n" not in buf:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+        sock.close()
+        for line in buf.splitlines():
+            reply = json.loads(line)
+            if reply.get("id") == 1 and isinstance(reply.get("result"), dict):
+                print(reply["result"].get("version", ""))
+                sys.exit(0)
+    except (OSError, ValueError):
+        pass
+    time.sleep(0.25)
+sys.exit(1)
+PY
+)" || {
+    echo "screenshot-gpty: the app did not answer an IPC version probe on $GPTY_SOCKET" >&2
+    exit 7
+}
+[[ "$APP_VERSION" == "$TREE_VERSION" ]] || {
+    echo "screenshot-gpty: refusing: app reports v$APP_VERSION, tree is v$TREE_VERSION - rebuild with ./scripts/build" >&2
+    exit 7
 }
 
 # The window exists before the state is staged: the driver has to restore the

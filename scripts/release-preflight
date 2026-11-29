@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Run the release gates that must pass before a tag, as one contract.
+
+Usage:
+    scripts/release-preflight [X.Y.Z | vX.Y.Z]
+    scripts/release-preflight --selftest
+
+The version defaults to the tree's `release-prepare --print-version`; a
+different argument fails, because every gate below reads the tree.
+
+Each gate prints one PASS/FAIL line. A failing gate prints the tail of its
+output and the run exits 1. The gates are: the tree version, `release-prepare
+--check`, the release chain's `roadmap release-check`, `docs-check`,
+`build-wiki --check`, `build-docs --check`, `measure-cost --stamp`, the release
+screenshot `docs/static/images/vX.Y.Z_1.png`, and every image the release blog
+references.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+IMAGE_RE = re.compile(r"/images/[A-Za-z0-9._-]+")
+VERSION_RE = re.compile(r"^v?(\d+\.\d+\.\d+)$")
+
+
+def run(cmd: list[str]) -> tuple[bool, str]:
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    output = (result.stdout + result.stderr).strip()
+    return result.returncode == 0, output
+
+
+def tree_version() -> str | None:
+    ok, output = run([sys.executable, "scripts/release-prepare", "--print-version"])
+    return output if ok and output else None
+
+
+def last_line(output: str) -> str:
+    lines = [line for line in output.splitlines() if line.strip()]
+    return lines[-1].strip() if lines else ""
+
+
+def tail(output: str, limit: int) -> list[str]:
+    lines = [line for line in output.splitlines() if line.strip()]
+    return lines[-limit:]
+
+
+def asset_offenders(version: str, root: Path) -> list[str]:
+    """The release image and every image the blog page points at, checked."""
+    offenders: list[str] = []
+    screenshot = root / "docs" / "static" / "images" / f"v{version}_1.png"
+    if not screenshot.is_file():
+        offenders.append(
+            f"missing release screenshot docs/static/images/v{version}_1.png"
+        )
+    blog = root / "docs" / "content" / "blog" / f"v{version}" / "index.md"
+    if not blog.is_file():
+        offenders.append(f"missing blog page docs/content/blog/v{version}/index.md")
+        return offenders
+    refs = sorted(set(IMAGE_RE.findall(blog.read_text(encoding="utf-8"))))
+    for ref in refs:
+        if not (root / "docs" / "static" / ref.lstrip("/")).is_file():
+            offenders.append(f"blog image missing: docs/static{ref}")
+    return offenders
+
+
+def selftest() -> int:
+    problems: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        blog = root / "docs" / "content" / "blog" / "v9.9.9" / "index.md"
+        blog.parent.mkdir(parents=True)
+        (root / "docs" / "static" / "images").mkdir(parents=True)
+        blog.write_text(
+            "![shot](/images/v9.9.9_1.png)\n![gone](/images/missing.png)\n",
+            encoding="utf-8",
+        )
+        offenders = asset_offenders("9.9.9", root)
+        if not any("screenshot" in o and "v9.9.9_1.png" in o for o in offenders):
+            problems.append(f"missing screenshot not reported: {offenders}")
+        if not any("missing.png" in o for o in offenders):
+            problems.append(f"missing blog image not reported: {offenders}")
+        (root / "docs" / "static" / "images" / "v9.9.9_1.png").write_bytes(b"")
+        (root / "docs" / "static" / "images" / "missing.png").write_bytes(b"")
+        if asset_offenders("9.9.9", root):
+            problems.append(
+                f"complete tree still reports {asset_offenders('9.9.9', root)}"
+            )
+        blog.unlink()
+        if not any("blog page" in o for o in asset_offenders("9.9.9", root)):
+            problems.append("missing blog page not reported")
+    if problems:
+        for problem in problems:
+            print(f"release-preflight: selftest: {problem}", file=sys.stderr)
+        return 1
+    print("ok release-preflight selftest")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="release-preflight",
+        description="run the pre-tag release gates as one PASS/FAIL contract",
+    )
+    parser.add_argument("version", nargs="?", help="X.Y.Z (default: the tree version)")
+    parser.add_argument("--selftest", action="store_true", help="check this file's asset logic")
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest()
+
+    tree = tree_version()
+    if tree is None:
+        print(
+            "preflight: FAIL version - scripts/release-prepare --print-version failed",
+            file=sys.stderr,
+        )
+        return 1
+    if args.version:
+        match = VERSION_RE.match(args.version)
+        if not match:
+            print(
+                f"preflight: version must be X.Y.Z or vX.Y.Z, got {args.version!r}",
+                file=sys.stderr,
+            )
+            return 2
+        if match.group(1) != tree:
+            print(
+                f"preflight: FAIL version - the tree is {tree}, asked for {match.group(1)}",
+                file=sys.stderr,
+            )
+            return 1
+    version = tree
+    print(f"preflight: v{version}")
+    print(f"preflight: PASS version - tree is v{version}")
+
+    gates: list[tuple[str, list[str]]] = [
+        ("release-prepare", [sys.executable, "scripts/release-prepare", "--check"]),
+        ("roadmap", [sys.executable, "scripts/roadmap", "release-check", f"v{version}"]),
+        ("docs-check", [sys.executable, "scripts/docs-check"]),
+        ("build-wiki", [sys.executable, "scripts/build-wiki", "--check"]),
+        ("build-docs", [sys.executable, "scripts/build-docs", "--check"]),
+        ("measure-cost stamp", ["./scripts/measure-cost", "--stamp"]),
+    ]
+    failed = 0
+    for name, cmd in gates:
+        ok, output = run(cmd)
+        if ok:
+            print(f"preflight: PASS {name} - {last_line(output)}")
+        else:
+            failed += 1
+            print(f"preflight: FAIL {name}", file=sys.stderr)
+            for line in tail(output, 12):
+                print(f"  {line}", file=sys.stderr)
+
+    offenders = asset_offenders(version, ROOT)
+    if offenders:
+        failed += 1
+        print("preflight: FAIL release assets", file=sys.stderr)
+        for offender in offenders:
+            print(f"  {offender}", file=sys.stderr)
+    else:
+        print(
+            "preflight: PASS release assets - screenshot and every blog image exist"
+        )
+
+    total = len(gates) + 2
+    if failed:
+        print(
+            f"preflight: {total - failed}/{total} pass, {failed} failed",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"preflight: {total}/{total} pass - ready to tag v{version}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

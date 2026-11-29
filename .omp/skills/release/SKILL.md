@@ -46,11 +46,18 @@ records the checkpoints an agent must not skip, not a second runbook.
   available; the CI gate is `./scripts/measure-cost --stamp`, which requires the
   README to name the newest build in `docs/data/cost-history.json`, not the
   current crate version. The weekly `Bench` workflow reports the llvmpipe
-  trend; it is telemetry, never a release gate.
+  trend; it is telemetry, never a release gate. `--record` prints the UTC date
+  it stamped (`--date` first); the changelog and blog titles use that date.
 - **Screenshots:** use `scripts/screenshot-gpty` and the private sandbox. Run a
   vision sanity pass and fix real defects. Feature screenshots come from
-  `--state` states, never from a GUT run. If capture is impossible, report it
-  and ask the user for the image.
+  `--state` states, never from a GUT run. The script asks the running app for
+  its IPC `version` and refuses (exit 7) a build that is not
+  `scripts/release-prepare --print-version`; rebuild with `./scripts/build`
+  rather than bypassing it. If capture is impossible, report it and ask the
+  user for the image.
+- **Preflight:** after the pages, screenshots and cost work, run
+  `./scripts/release-preflight`; it must end `N/N pass` before the review
+  pause or the release-prep commit.
 - **Review pause:** present the changelog, blog draft, screenshots and
   `/tmp/gpty-release-body.md`; wait for the user's explicit OK.
 - **Release execution:** follow `RELEASING.md` §8–§10. Push the release-prep
@@ -92,11 +99,12 @@ records the checkpoints an agent must not skip, not a second runbook.
   (`gh attestation verify <archive> --predicate-type https://spdx.dev/Document`),
   and the nightly is the same build under version-free names
   (`gh release view nightly --json isPrerelease,targetCommitish,assets`, then
-  `gpty version` from the archive, which must name the stamped build). The AUR tail stays manual: an AUR
-  commit without the key on the machine is validated with `makepkg` and
-  reported, never claimed as published. Close the asset-set roadmap row with
-  `./scripts/roadmap close <ID>` once the published measurement is in its detail
-  section.
+  `gpty version` from the archive, which must name the stamped build). The AUR
+  tail stays manual: `gpty-bin` lives at
+  `ssh://aur@aur.archlinux.org/gpty-bin.git`; an upload without that key on the
+  machine is validated with `makepkg` and reported, never claimed as published.
+  Close the asset-set roadmap row with `./scripts/roadmap close <ID>` once the
+  published measurement is in its detail section.
 - **A row only a release can prove stays open until the asset is measured.**
   Close it with the numbers from the shipped file (`zipinfo`, byte size,
   `--version`), not with the fix's description, and put the measurement in the
