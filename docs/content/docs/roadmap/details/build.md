@@ -3165,3 +3165,38 @@ fixtures (37 minutes names the run and its recovery commands, 2 minutes does not
 smoke; exercised live against PR #90 (`required 6/6 pass`, `--wait` in 5 s).
 
 Commits: a0ef1ab
+
+## BUILD-154
+
+**The release checklist is six hand-run gates that fail one at a time** - found 2026-11-29 while
+preparing v0.8.7: `release-prepare --check`, `roadmap release-check`, `docs-check`, `build-wiki`,
+`build-docs` and the screenshot-existence check were each run by hand, and the missing
+`v0.8.7_1.png` was only caught by `docs-check` after the release build and the cost measurement had
+already run. `skill://release` and RELEASING name the same list, but nothing runs it as one
+contract. Fix: `scripts/release-preflight [vX.Y.Z]` runs those read-only gates plus `measure-cost
+--stamp`, requires a `docs/static/images/vX.Y.Z_1.png` (and every image the blog references) to
+exist, and prints one PASS/FAIL line per check, exiting non-zero on any failure; the skill and
+RELEASING call it where they currently enumerate the commands.
+
+## BUILD-155
+
+**The cost ledger dates a run in UTC while the release page dates it locally** - found 2026-11-29:
+`scripts/measure-cost --record` wrote the v0.8.7 entry as `2026-11-29` at 20:27 local (01:27 UTC),
+while the changelog and blog were authored `2026-11-28`. The two records of one release disagree by
+a day for any evening release east of UTC, and a reader comparing the ledger with the page cannot
+tell which date is the release's. Fix: one clock, stated once - either the ledger records the local
+date with its zone or every page uses UTC - and `--record` prints the date it wrote so the author
+can copy it into the title. Add a tooling-smoke fixture for the date `--record` stamps.
+
+## BUILD-156
+
+**The AUR tail and the release screenshot have no mechanical check** - found 2026-11-29 during the
+v0.8.7 tail. (1) RELEASING says to publish to the AUR but never names the `gpty-bin` remote or the
+SSH identity it needs; this machine has no AUR key, so the recipe was validated with `makepkg` and
+reported unpublished, and the next operator repeats the discovery. (2) `scripts/screenshot-gpty`
+captures whatever build `godot/bin` holds; the 0.8.7 launch was correct by inspection, but a stale
+library would produce a release image whose status bar names the previous version, and nothing
+fails. Fix: RELEASING names the remote (`ssh://aur@aur.archlinux.org/gpty-bin.git`) and the manual
+boundary; `screenshot-gpty` asks the sandboxed app for its IPC `version` reply before the grab
+(refusing unless it equals `./scripts/release-prepare --print-version`) instead of trusting the
+status-bar pixels.
