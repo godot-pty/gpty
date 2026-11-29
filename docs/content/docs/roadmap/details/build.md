@@ -3217,3 +3217,19 @@ several IDs and a `--record-dir` (or `ID=FILE` pairs): write each detail section
 row, read each fix commit's `Roadmap:` trailer, and print one summary; keep the single-ID form. Add
 the batch to the script's fixture tests (a temporary roadmap with two rows and two trailers), then
 `python3 scripts/docs-check` and `./scripts/roadmap audit`.
+
+## BUILD-159
+
+**`scripts/pr prune` keeps a branch it just proved merged when another branch is checked out** - found
+2026-11-29 while closing the v0.8.8 UI batch, right after PR #96 merged. `./scripts/pr prune` prints
+the correct decision (`delete feat/v088-ui-widgets (merged into origin/main)`), then the delete
+fails: `git branch -d` tests merge into **HEAD**, and HEAD was the other branch
+(`docs/commit-uid-companions`), so the branch the script had just verified is an ancestor of
+`origin/main` survives and the run ends with git's hint to `git branch -D`. Reproduction: merge any
+PR through the queue, check out a second branch based on `main`, run `pr prune`; the merged local
+branch is kept. Fix direction: since the script already gates the decision on `git merge-base
+--is-ancestor <tip> origin/main`, delete those branches with `git branch -D` (the ancestry test is
+the safety, not `-d`'s HEAD test), or run the delete from a detached `origin/main` checkout, and
+keep `-d` for any branch the script did not prove merged. Test: a self-test case in `scripts/pr
+selftest` that creates a repo, merges a branch into `main`, checks out a second branch, and expects
+the merged one gone and the unmerged one kept.
