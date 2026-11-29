@@ -70,6 +70,13 @@ static func build() -> Theme:
 
 	for item in ["normal_font_size", "mono_font_size", "bold_font_size", "italics_font_size", "bold_italics_font_size"]:
 		t.set_font_size(item, "RichTextLabel", UiTokens.FS_SMALL)
+	# `[code]` reads this family, not `mono_font_size` alone; without it every
+	# fence and inline code renders in the proportional UI font.
+	var mono := SystemFont.new()
+	mono.font_names = PackedStringArray([
+		"monospace", "DejaVu Sans Mono", "Liberation Mono", "Menlo", "Consolas"])
+	mono.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+	t.set_font("mono_font", "RichTextLabel", mono)
 	t.set_color("default_color", "RichTextLabel", p.TEXT)
 	t.set_color("selection_color", "RichTextLabel", p.SELECTION)
 

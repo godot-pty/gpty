@@ -60,6 +60,12 @@ func test_the_type_scale_comes_from_the_tokens():
 	assert_eq(_theme.get_font_size("normal_font_size", "RichTextLabel"), UiTokens.FS_SMALL)
 	assert_eq(_theme.get_font_size("title_font_size", "Window"), UiTokens.FS_CONTROL)
 
+func test_the_mono_font_is_a_system_font_family():
+	var font := _theme.get_font("mono_font", "RichTextLabel") as SystemFont
+	assert_not_null(font, "RichTextLabel's code font must be a family, not just a size")
+	assert_eq(font.font_names[0], "monospace")
+	assert_eq(font.antialiasing, TextServer.FONT_ANTIALIASING_GRAY)
+
 ## The Settings rail's row is a Button variation: no chrome at rest, an accent
 ## wash under the pointer, and the selected-row box (2 px accent leading edge)
 ## for the section the card is on.

@@ -102,7 +102,7 @@ func test_markdown_renderer_formats_and_sanitizes():
 	var renderer = ClassDB.instantiate("GptyMarkdown")
 	assert_not_null(renderer, "GptyMarkdown must be registered")
 	var answer = JSON.parse_string(str(
-		renderer.render("# Title\n\n**bold** [raw]\n\n[x](javascript:bad)", false, false)
+		renderer.render("# Title\n\n**bold** [raw]\n\n[x](javascript:bad)\n\n```bash\necho hi\n```", false, false)
 	))
 	assert_true(answer is Dictionary, "render must answer JSON")
 	var rendered := str(answer.get("text", ""))
@@ -110,6 +110,10 @@ func test_markdown_renderer_formats_and_sanitizes():
 	assert_string_contains(rendered, "[b]bold[/b]")
 	assert_string_contains(rendered, "[lb]raw]")
 	assert_false("[url=javascript:" in rendered)
+	assert_string_contains(rendered, "[bgcolor=#80808026][code]echo hi")
+	assert_string_contains(rendered, "[/code][/bgcolor]")
+	assert_false("bash" in rendered, "a fence's language is not a code line")
+	assert_false("[codeblock]" in rendered, "4.7 has no codeblock tag to emit")
 	# The cut travels with the text (a view that cannot say what it did not
 	# render is the bug this answers), and the cap is the read cap every pane
 	# already applies — `TextRead.DEFAULT_MAX_BYTES`.

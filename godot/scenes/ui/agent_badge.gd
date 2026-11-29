@@ -21,6 +21,11 @@ extends Control
 ## takes, so the badge matches the three buttons beside it.
 const SIZE := Vector2(UiTokens.BUTTON_MIN_WIDTH, UiTokens.BUTTON_MIN_HEIGHT)
 
+## The plate the badge paints behind its tint. The palette grades every state
+## role against this surface; an opaque plate makes that the backdrop the user
+## sees, independent of the user-chosen `cfg_title_bar_bg`.
+const PLATE_ROLE := "SURFACE_RAISED"
+
 ## The ring `working` paints: the outer edge of a 1.75 px band on a 6 px
 ## radius, with one notch of RING_GAP radians so the band reads as a closed ring
 ## rather than an open arc. One turn takes WORKING_TURN. The stroke is 1.75
@@ -51,12 +56,18 @@ const STATES := {
 
 var _state := ""
 var _phase := 0.0
+var _plate := StyleBoxFlat.new()
 
 func _init() -> void:
 	# PASS, not IGNORE: the tooltip is the state's words, and Godot resolves a
 	# tooltip only for the control under the pointer.
 	mouse_filter = MOUSE_FILTER_PASS
 	custom_minimum_size = SIZE
+	_plate.corner_radius_top_left = UiTokens.RADIUS
+	_plate.corner_radius_top_right = UiTokens.RADIUS
+	_plate.corner_radius_bottom_left = UiTokens.RADIUS
+	_plate.corner_radius_bottom_right = UiTokens.RADIUS
+	_plate.anti_aliasing = true
 	# A private-use glyph never reaches an assistive technology; the state's
 	# words are the name, and `live` carries a change without focus.
 	accessibility_live = A11y.LIVE_POLITE
@@ -93,6 +104,10 @@ static func ring_angles(phase: float) -> Vector2:
 	var from := RING_START + phase
 	return Vector2(from, from + TAU - RING_GAP)
 
+## The 22x18 plate centred in the badge's stretched (22x bar-height) box.
+func plate_rect() -> Rect2:
+	return Rect2((size - SIZE) * 0.5, SIZE)
+
 ## Show `state` from its first frame: the clock resets, so a badge that lights
 ## up always does so at the same silhouette.
 func show_state(state: String) -> void:
@@ -127,6 +142,8 @@ func _draw() -> void:
 	var spec: Dictionary = STATES.get(_state, {})
 	if spec.is_empty():
 		return
+	_plate.bg_color = UiPalette.active().color(PLATE_ROLE)
+	draw_style_box(_plate, plate_rect())
 	var colour: Color = UiPalette.active().color(str(spec["role"]))
 	if _state == "needs-attention":
 		# Pulsing amber; phase 0 is the frame the badge appears at.

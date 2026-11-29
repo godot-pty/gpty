@@ -1,8 +1,8 @@
 class_name ShortcutGuide
 extends VBoxContainer
-## The empty workspace's guide: a title, an animated keycap that demonstrates
-## the spawn bindings and starts the pane it is showing, and every registered
-## shortcut as grouped cards.
+## The empty workspace's guide: an animated keycap that demonstrates the spawn
+## bindings and starts the pane it is showing, and every registered shortcut as
+## grouped cards.
 ##
 ## Data-driven on purpose: the rows and the hero steps come from callables, so a
 ## later guided tour can reuse the surface with its own step list, and a test can
@@ -66,20 +66,14 @@ var _step := 0
 var _phase := 0.0
 var _columns := 1
 var _pinned := false
-## One entry per independent reveal group - `{labels, elapsed, span}`. The title
-## types once and the hero caption/chord restart on every step, so they cannot
-## share one group: a step change would drop the title's and freeze it at zero
-## characters.
+## One entry per independent reveal group - `{labels, elapsed, span}`.
 var _reveals: Array = []
-var _title_revealed := false
 
-var _title: Label
 var _hero: Control
 var _hero_keycap: Button
 var _hero_chord: Label
 var _hero_caption: Label
 var _ripple: Ripple
-var _atlas_heading: Label
 var _atlas: HBoxContainer
 var _atlas_columns: Array[VBoxContainer] = []
 
@@ -124,8 +118,7 @@ func _process(delta: float) -> void:
 ## Store the content providers and paint the first frame. The providers are
 ## called now and again on every show; a provider may return fewer rows, so the
 ## step index is clamped and the atlas rebuilt from scratch.
-func configure(title: String, rows_of: Callable, steps_of: Callable) -> void:
-	_title.text = title
+func configure(rows_of: Callable, steps_of: Callable) -> void:
 	_rows_of = rows_of
 	_steps_of = steps_of
 	refresh()
@@ -170,8 +163,7 @@ func focus_hero() -> bool:
 
 ## Capture only: set the frame a user sees when the guide appears and stop the
 ## wall clock, so two runs of one state are pixel-identical. `reveal` pins the
-## hero step mid-type (0-1); the title is always complete, so a capture never
-## catches half a word in a type-once line.
+## hero step mid-type (0-1).
 func pin_animation(reveal := 1.0) -> void:
 	_phase = 0.0
 	_step = 0
@@ -179,8 +171,6 @@ func pin_animation(reveal := 1.0) -> void:
 	# The rebuild below must create the hero group, so the pin flag lands after
 	# it: a second call on the same guide would otherwise pin nothing.
 	_pinned = false
-	_title_revealed = true
-	_title.visible_characters = -1
 	_apply_step()
 	_pinned = true
 	for entry in _reveals:
@@ -238,9 +228,6 @@ func _notification(what: int) -> void:
 		if is_visible_in_tree():
 			refresh()
 			if not _pinned:
-				if not _title_revealed:
-					_title_revealed = true
-					_start_reveal([_title])
 				_phase = 0.0
 				_step = 0
 				_apply_step()
@@ -352,13 +339,6 @@ func _animate() -> void:
 		_ripple.queue_redraw()
 
 func _build_ui() -> void:
-	_title = Label.new()
-	_title.name = "Title"
-	_title.text = "Getting Started"
-	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_title.add_theme_font_size_override("font_size", UiTokens.FS_HERO)
-	add_child(_title)
-
 	_hero = Control.new()
 	_hero.name = "Hero"
 	_hero.custom_minimum_size.y = HERO_HEIGHT
@@ -411,14 +391,6 @@ func _build_ui() -> void:
 
 	_ripple.target = _hero_keycap
 
-	_atlas_heading = Label.new()
-	_atlas_heading.name = "AtlasHeading"
-	_atlas_heading.text = "Keyboard shortcuts"
-	_atlas_heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_atlas_heading.theme_type_variation = UiTheme.MUTED_LABEL
-	_atlas_heading.add_theme_font_size_override("font_size", UiTokens.FS_BODY)
-	add_child(_atlas_heading)
-
 	_atlas = HBoxContainer.new()
 	_atlas.name = "Atlas"
 	_atlas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -446,7 +418,6 @@ func _rebuild_atlas() -> void:
 			column.add_child(_build_group_card(group))
 		column.visible = not part.is_empty()
 	_atlas.visible = not groups.is_empty()
-	_atlas_heading.visible = not groups.is_empty()
 
 func _build_group_card(group: Dictionary) -> PanelContainer:
 	var panel := PanelContainer.new()

@@ -212,6 +212,10 @@ func apply_settings(settings: Dictionary):
 	if accepted.has("pane_name"):
 		title_changed.emit(pane_name if pane_name != "" else _default_title())
 
+## The global render cap's pane-side default; a pane with its own cap keeps it.
+func set_global_max_fps(_value: int) -> void:
+	pass  # overridden by TerminalPane; other pane types have no grid cadence
+
 ## Apply the user's own per-pane state, after the saved settings at attach.
 ##
 ## Some pane settings are the user's gestures rather than file content — the

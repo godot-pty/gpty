@@ -1167,7 +1167,10 @@ func test_an_emptied_workspace_shows_the_guide():
 	assert_eq(guide.rows(),
 		ShortcutCatalog.rows(func(action: String): return ShortcutManager.chord(action)),
 		"every registered binding is listed")
-	assert_eq((guide.find_child("Title", true, false) as Label).text, "Getting Started")
+	assert_eq(guide.accessibility_name, "Getting Started",
+		"the removed title is the guide's accessible name")
+	assert_null(guide.find_child("Title", true, false), "the surface supplies no title")
+	assert_null(guide.find_child("AtlasHeading", true, false), "and no shortcut heading")
 	assert_null(guide.find_child("Subtitle", true, false), "the guide has no subtitle")
 	assert_null(guide.find_child("PrimaryAction", true, false),
 		"the hero keycap is the only action")

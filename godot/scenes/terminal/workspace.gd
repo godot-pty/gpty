@@ -480,8 +480,13 @@ func _start_screen_watch() -> void:
 func _check_display_change() -> void:
 	var screen := DisplayRate.current_screen()
 	var rate := int(DisplayRate.current_rate())
-	# An unknown rate (headless, a driver answering 0) is not a change: keep the
-	# last resolution rather than dropping to unlimited on one bad read.
+	# An unknown rate (headless, a driver answering 0, an X11 monitor query that
+	# failed) is not a change on the same screen: keep the last resolution
+	# instead of dropping to unlimited on one bad read. On X11 the engine logs
+	# the failed read itself; a second gPTY line would only double a benign
+	# message.
+	# A screen move with no rate is a new display: it applies the unknown answer
+	# (unlimited cap, 60 Hz pane fallback) until a read succeeds.
 	if screen == _last_screen and (rate <= 0 or rate == _last_rate):
 		return
 	_last_screen = screen
@@ -564,8 +569,8 @@ func _build_empty_state():
 
 	_shortcut_guide = ShortcutGuide.new()
 	_shortcut_guide.name = "ShortcutGuide"
+	_shortcut_guide.accessibility_name = "Getting Started"
 	_shortcut_guide.configure(
-		"Getting Started",
 		func() -> Array:
 			return ShortcutCatalog.rows(func(action: String): return ShortcutManager.chord(action)),
 		func() -> Array:

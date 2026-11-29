@@ -13,7 +13,7 @@
 //! captured command's output, a long model turn) hit the cap at all.
 
 use godot::prelude::*;
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 /// Longest Markdown source rendered in one call.
 ///
@@ -54,6 +54,11 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 /// a `[ul]` in this output is a freeze measured in minutes, not a style
 /// preference.
 const MAX_MARKDOWN_BYTES: usize = 1 << 20;
+
+/// A fence's background, emitted as `[bgcolor]`. RichTextLabel 4.7 has no
+/// code-background theme item, and this neutral 15% grey composites over both
+/// the dark and the light palette.
+const FENCE_BG: &str = "#80808026";
 
 /// One render's result: the BBCode, and the source it came from.
 ///
@@ -487,14 +492,10 @@ fn start_tag(out: &mut String, tag: Tag<'_>, lists: &mut Vec<OpenList>) {
             out.push_str("][b]");
         }
         Tag::BlockQuote(_) => out.push_str("[indent]> "),
-        Tag::CodeBlock(kind) => {
-            out.push_str("[code]");
-            if let CodeBlockKind::Fenced(language) = kind
-                && !language.is_empty()
-            {
-                escape_bbcode_into(out, &language);
-                out.push('\n');
-            }
+        Tag::CodeBlock(_) => {
+            out.push_str("[bgcolor=");
+            out.push_str(FENCE_BG);
+            out.push_str("][code]");
         }
         Tag::HtmlBlock => {}
         Tag::List(start) => {
@@ -558,7 +559,7 @@ fn end_tag(out: &mut String, tag: TagEnd, lists: &mut Vec<OpenList>) {
         TagEnd::Paragraph => out.push_str("\n\n"),
         TagEnd::Heading(_) => out.push_str("[/b][/font_size]\n"),
         TagEnd::BlockQuote(_) => out.push_str("[/indent]\n"),
-        TagEnd::CodeBlock => out.push_str("[/code]\n\n"),
+        TagEnd::CodeBlock => out.push_str("[/code][/bgcolor]\n\n"),
         TagEnd::HtmlBlock => {}
         TagEnd::List(_) => {
             lists.pop();
@@ -796,6 +797,18 @@ mod tests {
         assert!(rendered.contains("[font_size=26][b]Title[/b][/font_size]"));
         assert!(rendered.contains("[b]bold[/b]"));
         assert!(rendered.contains("[code]code[/code]"));
+    }
+
+    #[test]
+    fn a_fence_is_one_mono_block_without_a_language_line() {
+        let rendered = render_markdown("```bash\necho hi\n```").text;
+        assert!(
+            rendered.contains("[bgcolor=#80808026][code]echo hi"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("[/code][/bgcolor]"), "{rendered}");
+        assert!(!rendered.contains("bash"), "{rendered}");
+        assert!(!rendered.contains("[codeblock]"), "{rendered}");
     }
 
     #[test]

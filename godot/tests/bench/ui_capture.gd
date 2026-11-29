@@ -580,6 +580,23 @@ const STATES := {
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-attention"}},
 		],
 	},
+	# The same four states on a light title bar that is not a palette token:
+	# the plate is the graded backdrop, so the tint does not depend on the bar.
+	"v088-badge-contrast": {
+		"size": Vector2i(1280, 420),
+		"agent_states": ["working", "completed", "failed", "needs-attention"],
+		"settings": {"cfg_title_bar_bg": Color("d6d7dd")},
+		"tiles": [
+			{"col": 0, "row": 0, "cspan": 15, "rspan": 60,
+				"settings": {"type": "terminal", "attachment_id": "capture-badge-working"}},
+			{"col": 15, "row": 0, "cspan": 15, "rspan": 60,
+				"settings": {"type": "terminal", "attachment_id": "capture-badge-completed"}},
+			{"col": 30, "row": 0, "cspan": 15, "rspan": 60,
+				"settings": {"type": "terminal", "attachment_id": "capture-badge-failed"}},
+			{"col": 45, "row": 0, "cspan": 15, "rspan": 60,
+				"settings": {"type": "terminal", "attachment_id": "capture-badge-attention"}},
+		],
+	},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
 ## only need one line to grab, and each pane prints a line so the drag capture

@@ -7,8 +7,6 @@ extends GutTest
 # pinned once in the integration test, so nothing is copied into a second list
 # here.
 
-const TITLE := "Getting Started"
-
 var _rows := [
 	{"group": "Workspace", "label": "Command palette", "chord": "Ctrl+Shift+P"},
 	{"group": "Workspace", "label": "Next workspace", "chord": "Ctrl+PageDown"},
@@ -28,7 +26,7 @@ func after_each():
 func _make(rows: Array, steps: Array) -> ShortcutGuide:
 	var guide := ShortcutGuide.new()
 	guide.theme = UiTheme.build()
-	guide.configure(TITLE,
+	guide.configure(
 		func() -> Array: return rows,
 		func() -> Array: return steps)
 	add_child_autofree(guide)
@@ -52,7 +50,8 @@ func test_the_atlas_lists_every_row_in_its_group():
 		assert_true(texts.has(str(row["label"])), "%s is on screen" % row["label"])
 	assert_true(texts.has("Workspace"), "the group heading is on screen")
 	assert_true(texts.has("Panes"), "every group heading is on screen")
-	assert_eq((guide.find_child("Title", true, false) as Label).text, TITLE)
+	assert_null(guide.find_child("Title", true, false), "the surface supplies no title")
+	assert_null(guide.find_child("AtlasHeading", true, false), "and no shortcut heading")
 	assert_null(guide.find_child("Subtitle", true, false),
 		"the guide carries no subtitle")
 	assert_null(guide.find_child("PrimaryAction", true, false),
@@ -76,6 +75,46 @@ func test_the_hero_action_emits_the_current_steps_type():
 	assert_signal_emit_count(guide, "new_pane_requested", 2)
 	assert_signal_emitted_with_parameters(guide, "new_pane_requested", ["code_viewer"], -1)
 
+## The report was that the keycap ignores a pointer press. Every container in
+## the pick path is mouse-ignore or a pass-through box. Headless has no hover,
+## so a Button cannot emit `pressed` from a synthetic pointer here
+## (`docs/content/docs/agents/testing.md`); what this pins is the pick path:
+## both halves of a real press reach the keycap itself, not an ancestor. The
+## windowed probe in the row's record proves the spawn.
+func test_a_real_pointer_press_reaches_the_hero():
+	var guide := _make(_rows, _steps)
+	guide.size = Vector2(800, 800)
+	await get_tree().process_frame
+	guide.pin_animation()
+	var hero := guide.find_child("HeroKeycap", true, false) as Button
+	var seen: Array = []
+	hero.gui_input.connect(func(event): seen.append(event))
+	var at := hero.get_global_rect().get_center()
+	var motion := InputEventMouseMotion.new()
+	motion.position = at
+	motion.global_position = at
+	Input.parse_input_event(motion)
+	Input.flush_buffered_events()
+	await get_tree().process_frame
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = at
+	press.global_position = at
+	Input.parse_input_event(press)
+	Input.flush_buffered_events()
+	await get_tree().process_frame
+	var release := press.duplicate() as InputEventMouseButton
+	release.pressed = false
+	Input.parse_input_event(release)
+	Input.flush_buffered_events()
+	await get_tree().process_frame
+	assert_eq(seen.size(), 2, "the hero receives both halves of a real press")
+	assert_true(seen[0] is InputEventMouseButton and seen[0].pressed,
+		"the press is not swallowed by an ancestor")
+	assert_true(seen[1] is InputEventMouseButton and not seen[1].pressed,
+		"the release reaches the same control")
+
 func test_configure_again_replaces_the_atlas():
 	var guide := _make([{"group": "A", "label": "One", "chord": "Ctrl+1"}], [])
 	await get_tree().process_frame
@@ -84,7 +123,7 @@ func test_configure_again_replaces_the_atlas():
 		{"group": "A", "label": "Two", "chord": "Ctrl+2"},
 		{"group": "A", "label": "Three", "chord": "Ctrl+3"},
 	]
-	guide.configure(TITLE,
+	guide.configure(
 		func() -> Array: return next_rows,
 		func() -> Array: return [])
 	assert_eq(guide.rows().size(), 2, "the new provider is read")
@@ -208,31 +247,10 @@ func test_motion_off_shows_every_character_at_frame_zero():
 	SettingsManager.cfg_motion = UiMotion.OFF
 	var guide := _make(_rows, _steps)
 	await get_tree().process_frame
-	var title := guide.find_child("Title", true, false) as Label
 	var chord := guide.find_child("HeroChord", true, false) as Label
 	var caption := guide.find_child("HeroCaption", true, false) as Label
-	assert_eq(title.visible_characters, -1, "no typewriter without motion")
 	assert_eq(chord.visible_characters, -1)
 	assert_eq(caption.visible_characters, -1)
-
-## The title has its own group: a step reveal must not replace it, a hide must
-## complete it, and a second show must not type it again.
-func test_the_title_types_once_and_is_not_frozen():
-	var guide := _make(_rows, _steps)
-	await get_tree().process_frame
-	var title := guide.find_child("Title", true, false) as Label
-	var chord := guide.find_child("HeroChord", true, false) as Label
-	guide._process(0.1)
-	assert_gt(title.visible_characters, 0, "the title types in")
-	assert_lt(title.visible_characters, title.text.length())
-	guide.visible = false
-	await get_tree().process_frame
-	assert_eq(title.visible_characters, -1, "hiding completes the line")
-	guide.visible = true
-	await get_tree().process_frame
-	assert_eq(title.visible_characters, -1, "and it never types twice")
-	assert_lt(chord.visible_characters, chord.text.length(),
-		"while the hero step starts its own reveal")
 
 func test_pin_animation_completes_the_reveal():
 	var guide := _make(_rows, _steps)
