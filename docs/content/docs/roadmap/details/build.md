@@ -3124,3 +3124,16 @@ release. Validated: 151 packages, 0 `NOASSERTION` licences, `pyspdxtools -i`
 exit 0.
 
 Commits: d871af5
+
+## BUILD-151
+
+**The nightly's first dispatch fails at publish because its job has no checkout** - found 2026-11-29
+on the first `workflow_dispatch` of `nightly.yml` (run 46221638893): gate and all six build jobs
+passed, then `publish` failed in *Create the release on its first night* with `failed to run git:
+fatal: not a git repository`. Cause (`missed-call-site`): the publish job deliberately runs no
+project code and therefore has no checkout, while `gh release view/create/upload/edit` resolve the
+repository from the working directory unless told otherwise; every one of those calls assumed a
+`.git`. Fix: `GH_REPO: ${{ github.repository }}` at the job's env, so the first night creates the
+release and every later night replaces its assets.
+
+Commits: 37c7425

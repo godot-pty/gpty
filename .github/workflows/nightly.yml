@@ -102,6 +102,10 @@ jobs:
     if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # No checkout: every `gh release` call resolves its repository from this,
+    # not from the working directory (which has no `.git`).
+    env:
+      GH_REPO: ${{ github.repository }}
     permissions:
       contents: write
       id-token: write
