@@ -1771,6 +1771,12 @@ the five most recent releases with provenance 10 and a signature 8 per release, 
 carrying the bundle is 2 (+0.15 overall, back to 8.0) and all five backfilled is 10 (+0.77, overall
 8.6); this is the largest lever left.
 
+The first release built after the fix carries it: v0.8.7 (2026-11-29) publishes six assets, the three
+archives, `SHA256SUMS`, the SBOM and `gpty-v0.8.7.intoto.jsonl`. `sha256sum -c` verifies the assets,
+the provenance statement's subject digest equals the archive's SHA-256
+(`sha256sum gpty-v0.8.7-linux-x86_64.tar.gz` = `7826f48f...e2da`), and the SBOM attestation verifies
+with `--predicate-type https://spdx.dev/Document`.
+
 Commits: 3094302
 
 ## BUILD-83
