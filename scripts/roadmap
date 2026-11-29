@@ -236,19 +236,32 @@ def title_body(sec, where):
     return m.group(1), m.group(2).strip()
 
 
-def commits_for(row):
-    """The row's work commits, oldest first.
-
-    A fix commit carries the row's `Roadmap:` trailer; the `-S` title search is
-    the fallback for work recorded before the trailer existed, never an addition
-    to it (DOCS-56: mixing them named the row's creation as work).
-    """
-    lines = git('log', '--format=%h %ct', '--grep', f'^Roadmap: {row.id}$').splitlines()
-    if not [line for line in lines if line.strip()]:
-        lines = git('log', '--format=%h %ct', '-S', f'**{row.title}**', '--',
-                    'docs/content/docs/roadmap').splitlines()
+def _oldest_first(lines):
     found = [line.split(' ', 1) for line in lines if line.strip()]
     return [sha for sha, _ in sorted(found, key=lambda kv: int(kv[1] or 0))]
+
+
+def trailer_commits_for(row):
+    """The row's work commits, oldest first, from `Roadmap: <ID>` trailers only.
+
+    The trailer is the only automatic evidence: a commit names the row it
+    advances. Never widen this to a title search (DOCS-56: mixing them named the
+    row's creation as work).
+    """
+    return _oldest_first(
+        git('log', '--format=%h %ct', '--grep', f'^Roadmap: {row.id}$').splitlines())
+
+
+def title_history_for(row):
+    """Commits that added or removed the row's bold title, oldest first.
+
+    The pre-trailer fallback, and only under `--force`: `-S` matches the row's
+    creation, a page split and an unrelated renumber as readily as the work
+    (BUILD-152), so `close` prints it and refuses unless the caller accepts it.
+    """
+    return _oldest_first(
+        git('log', '--format=%h %ct', '-S', f'**{row.title}**', '--',
+            'docs/content/docs/roadmap').splitlines())
 
 
 def subject(sha):
@@ -451,15 +464,24 @@ def cmd_close(args):
     title, _ = title_body(sec, rel(detail_page.path))
     if args.record:
         sec.body = recorded_body(args.record, row)
-    hashes = commits_for(row)
+    hashes = trailer_commits_for(row)
+    evidence = 'trailers'
     if not hashes and not args.force:
+        history = title_history_for(row)
+        if history:
+            die(f'no commit carries `Roadmap: {row.id}`; the title search would record '
+                f'{", ".join(history)} - the row\'s creation and bookkeeping included. '
+                f'Add the trailer to the fix commit, or pass --force to accept that history')
         die(f'no commit names {row.id}; add a `Roadmap: {row.id}` trailer '
             f'to the fix commit, or pass --force to record it as unrecorded')
+    if not hashes:
+        hashes = title_history_for(row)
+        evidence = 'title search (forced)'
     commit_text = ', '.join(hashes) if hashes else 'unrecorded'
     if args.dry_run:
         print(f'would close {row.id} ({title})')
         print(f'  index:   {rel(row.page.path)}:{row.line} ⬜ -> ✅')
-        print(f'  detail:  {rel(detail_page.path)} (Commits: {commit_text})')
+        print(f'  detail:  {rel(detail_page.path)} (Commits: {commit_text}; {evidence})')
         return
     row.page.lines[row.line - 1] = row.page.lines[row.line - 1].replace('| ⬜ |', '| ✅ |', 1)
     write(row.page.path, '\n'.join(row.page.lines))
@@ -1091,6 +1113,31 @@ def cmd_selftest(args):
         if proc.returncode != 0 or 'Broken pipe' in err or 'roadmap:' in err:
             die(f'selftest: show with a closed pipe exited {proc.returncode}: {err.strip()}')
 
+        # BUILD-152: the title search is opt-in. Without a trailer, close names
+        # the candidates; --force records that history; the trailer still wins.
+        force = os.path.join(root, 'history-force')
+        fixture(force)
+        subprocess.run(['git', '-C', force, 'init', '-q'], env=base_env,
+                       check=True, capture_output=True)
+        fixture_commit(force, 'fixture: add the row')
+        force_detail = os.path.join(force, 'docs/content/docs/roadmap/details/test.md')
+        write(force_detail, read(force_detail).replace(
+            '**First fixture row** - first body.',
+            '**First fixture row, renamed** - first body.', 1))
+        fixture_commit(force, 'fixture: rename the row')
+        write(force_detail, read(force_detail).replace(
+            '**First fixture row, renamed** - first body.',
+            '**First fixture row** - first body.', 1))
+        fixture_commit(force, 'fixture: restore the row title')
+        expect(child(force, 'close', 'TEST-1'), 1, 'title search',
+               'close refuses the title history without --force')
+        expect(child(force, 'close', 'TEST-1', '--force'), 0, 'closed TEST-1',
+               'close --force accepts the title history')
+        forced_line = next(x for x in read(force_detail).split('\n')
+                           if x.startswith('Commits: '))
+        if forced_line == 'Commits: unrecorded' or not forced_line.startswith('Commits: '):
+            die(f'selftest: forced close wrote {forced_line!r}')
+
         # DOCS-56: one trailer commit and a title line with history; only the
         # trailer names the work.
         history = os.path.join(root, 'history')
@@ -1116,7 +1163,7 @@ def cmd_selftest(args):
         if line != f'Commits: {trailer}':
             die(f'selftest: close wrote {line!r}, wanted only the trailer {trailer}')
     print('selftest: ok (fixture: next/show/close/close-record/rearea/add/move/record/'
-          'stats/release-check/audit/json/dry-run/pipe/trailer-commits)')
+          'stats/release-check/audit/json/dry-run/pipe/trailer-commits/close-evidence)')
 
 
 def positive_int(text):
