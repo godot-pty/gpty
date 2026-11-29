@@ -3154,10 +3154,14 @@ Commits: d2b814c
 
 ## BUILD-153
 
-**A wedged Actions run reads as "ci-gate: missing" for as long as you keep polling** - found
-2026-11-29 on PR #88 (run 46217711156): all 14 jobs completed success, `ci-gate` was never created,
-and the run stayed `in_progress` for 37 minutes, while `scripts/pr checks` printed `ci-gate:
-missing` on every call. Clearing it took a cancel and a re-run by hand, and the polling loop spent
-its output on unchanged lines. Fix: `pr checks` (or `pr wait --checks`) detects a run whose jobs are
-all completed while the run itself is `in_progress` and names it as wedged with the cancel and
-re-run commands, and a wait mode prints only when the required set or a job changes.
+**A wedged Actions run reads as "ci-gate: missing" for as long as you keep polling** - fixed
+2026-11-29: `pr checks` reports a run's `idle` time when every job has recorded a conclusion but the
+run is still `in_progress`, and past 10 minutes prints it as wedged with `gh run cancel <id>` and
+`gh run rerun <id>`; a healthy tail adds no line. `pr checks --wait` polls the same document, prints
+only when the required summary or the wedged state changes, and exits 0 all pass, 1 a failed
+required check or a failed job, 2 a read failure, 3 timeout. `wait` and `land` retry a transient PR
+read three times and print the queue state on a final failure. Tests: `scripts/pr selftest`'s wedged
+fixtures (37 minutes names the run and its recovery commands, 2 minutes does not) and the tooling
+smoke; exercised live against PR #90 (`required 6/6 pass`, `--wait` in 5 s).
+
+Commits: a0ef1ab
