@@ -1235,3 +1235,13 @@ index never saw. Display-only loss with a small blast radius. Scheduled for v0.1
 graph-side `Re-link declarations from <old path>` action seeded by the vanished endpoint; never
 guess during prune. A one-graph tombstone remains the fallback only if the explicit action cannot
 find the endpoint.
+
+## WIKI-52
+
+**The Markdown fence background is a hardcoded neutral, not the palette** - found 2026-11-29 while
+closing GUI-137. `crates/gpty-gdext/src/markdown.rs:61` emits `[bgcolor=#80808026]` around a fence;
+the neutral alpha composites over both palettes, but a theme change cannot move it, and 4.7.2 has no
+`code_bg_color` theme item. Pass a code-background colour from `MarkdownView` (the active palette)
+into the renderer as an optional argument, or expose a theme-owned tag the view resolves; update the
+FFI surface, `crates/gpty-gdext/README.md`, the fence test and the `settings-about` capture, and
+verify light and dark. Cross-ref GUI-137 and WIKI-48.

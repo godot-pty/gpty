@@ -870,3 +870,18 @@ and bounds, the capability answer, primary device attributes, `paneStatus` progr
 blocked title bar and inactive attention. Use DOCS-51's agent-state page and the v0.14.2 captures.
 Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
 index and the release page agree on the version.
+
+## DOCS-68
+
+**The session workflow still spends tokens on output it can avoid** - observed 2026-11-29 on the
+v0.8.8 defect batch: a 27 KB plan was echoed twice by the plan handoff, five full agent reports (~15
+KB each) were read, every commit `take`/`drop` printed a full selection summary (the commit skill
+documents `silent=True`, but the roadmap loop did not use it), and a full `ui-capture
+--audit-accessibility` tail ran to hundreds of lines. The repeatable rules belong in the owning
+guide, not in session memory: `docs/content/docs/agents/roadmap-workflow.md` should say to batch two
+or three rows, ask scouts for a 2 KB file:line report (open the full report only for the row in
+hand), pass `silent=True` to commit selection and use `show` only for a shared file, grep audit
+summaries (`unnamed=0`, `unaccounted=0`) instead of tailing the control list, and run the full
+`ci-check` once. Cross-check the existing `skill://commit` guidance and the `gpty-roadmap-task`
+skill; add only what the guide does not already own. Verify with `python3 scripts/docs-check` and
+`./scripts/build-docs`.

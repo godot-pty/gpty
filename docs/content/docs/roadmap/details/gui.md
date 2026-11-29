@@ -5299,3 +5299,13 @@ at phase 0 and as low as 0.10 at the trough. Over `SURFACE_RAISED` the composite
 glyph opaque and pulse a non-ink cue (the plate or a ring's alpha/scale), or choose a floor alpha
 whose composite still clears 4.5:1 in both palette modes, and test the chosen frame. Do not weaken
 the contrast pair.
+
+## GUI-214
+
+**The About capture stops at the README intro and never shows a code fence** - found 2026-11-29
+while closing GUI-137. The `settings-about` state (`ui_capture.gd:535`) opens the About tab at the
+top; the first fenced block is below the fold, so the mono/fence rendering has unit-test proof but
+no image for GUI-198 or DOCS-60. Add a scrolled capture state (a `scroll_to` field on the DocsViewer
+or its scroll container, or a second `settings-about-fence` state) that pins and captures the first
+`###` heading and fence in both palette modes; the state must be deterministic and must not change
+the product. Cross-ref GUI-137, GUI-198 and DOCS-60.
