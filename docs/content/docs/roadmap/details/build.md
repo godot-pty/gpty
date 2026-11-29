@@ -3140,14 +3140,17 @@ Commits: 37c7425
 
 ## BUILD-152
 
-**`roadmap close` can record commits that never touched the row** - found 2026-11-29 while closing
-DOCS-22: before the release commit carried its trailer, `./scripts/roadmap close DOCS-22 --dry-run`
-proposed `8c58684, 18e42af` as the row's commits. Cause: `commits_for` falls back to `git log -S
-'**<title>**'` when no commit carries the `Roadmap:` trailer, and every commit that adds or removes
-the bold title string - the row's creation, a page split, an unrelated renumber - matches. The
-fallback exists for work recorded before the trailer, but it cannot tell that work from the row's
-own bookkeeping. Fix: make the fallback opt-in (`--force` or a printed, confirmed list) and keep the
-trailer as the only automatic evidence; a close with neither refuses.
+**`roadmap close` can record commits that never touched the row** - fixed 2026-11-29: `close` now
+reads `Roadmap: <ID>` trailers only. The `-S '**<title>**'` title search is opt-in under `--force`
+and is printed in the refusal (`no commit carries Roadmap: ...; the title search would record ...`)
+before anything is written, so a close with neither a trailer nor `--force` refuses. A trailer still
+wins whenever one exists, including next to an earlier title history. Tests: `scripts/roadmap
+selftest`'s `history-force` fixture (the refusal names the candidates, `--force` records the three
+title-history commits, and the DOCS-56 fixture keeps a trailer-only close to the trailer commit);
+`docs-check` and `roadmap audit` pass. The rule is documented in `roadmap-workflow.md` and
+`skill://gpty-roadmap-task`.
+
+Commits: d2b814c
 
 ## BUILD-153
 
