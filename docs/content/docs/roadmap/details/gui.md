@@ -3419,6 +3419,8 @@ field's Label names the group and `button_pressed` carries the selection. The se
 the pressed accent wash, not per-corner segmented styleboxes; hover/focus polish is the one style's
 accent wash and focus border.
 
+Commits: c07bdb8
+
 ## GUI-140
 
 **Every control, row and card is built by `UiWidgets`, and a gate keeps controls there** - the
@@ -3453,6 +3455,8 @@ surface from GUI-46/47 and constructs no gated control, so add no second helper 
 Test: the gate against a violating and a clean fixture, `toggle` returning a CheckButton, a radio
 group emitting its selected index with one Tab stop and distinct accessible names, and a master
 toggle disabling its children.
+
+Commits: c07bdb8
 
 ## GUI-141
 
@@ -5317,6 +5321,8 @@ and ≥ 4.5:1 against the plate for every state at five phases in both palettes;
 `test_the_pulse_moves_the_plate_not_the_ink` pins the phase-0 rest frame and the travel ceiling.
 Defect class: one-fact-two-copies (the graded pair lived in `UiPalette.CONTRAST_PAIRS` while the
 draw path kept its own alpha rule).
+
+Commits: c07bdb8
 
 ## GUI-214
 
