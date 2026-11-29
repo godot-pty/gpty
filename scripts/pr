@@ -6,6 +6,7 @@
 #   scripts/pr open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
 #   scripts/pr wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
 #   scripts/pr checks [PR] [--json]
+#   scripts/pr checks [PR] --wait [--timeout SEC] [--interval SEC]
 #   scripts/pr land   PR [--approve] [--dry-run] [--base BRANCH] [--timeout SEC] [--interval SEC]
 #   scripts/pr prune  [--dry-run]
 #   scripts/pr selftest
@@ -16,6 +17,9 @@
 # the last pusher and the maintainer's approval can count. `open` creates the
 # PR as the bot; `wait` follows the merge queue; `land` checks the bot author,
 # optionally approves, enqueues, waits, prunes and prints the post-merge runs.
+# `checks` prints the required set and names a run that is wedged (every job
+# recorded, still in_progress past 10 minutes) with its cancel/re-run commands;
+# `checks --wait` blocks until the set settles and prints only when it changes.
 #
 # The script never force-pushes, never approves as the bot, and never bypasses
 # a hook. Tokens are passed through GIT_ASKPASS files, never argv.
@@ -35,7 +39,7 @@ commands:
   push   [--key PATH] [--base BRANCH] [--dry-run] [BRANCH]
   open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
   wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
-  checks [PR] [--json]
+  checks [PR] [--json|--wait [--timeout SEC] [--interval SEC]]
   land   PR [--approve] [--dry-run] [--base BRANCH] [--timeout SEC] [--interval SEC]
   prune  [--dry-run]
   selftest
@@ -138,8 +142,9 @@ wait_pr() {
 
     local deadline=$((SECONDS + timeout)) last="" pr_json state queue line failed
     while :; do
-        if ! pr_json=$(gh pr view "$pr" --json state,mergedAt,mergeCommit,autoMergeRequest 2>/dev/null); then
-            printf 'pr: cannot read PR #%s (wrong number, or no access)\n' "$pr" >&2
+        if ! pr_json=$(read_pr "$pr"); then
+            queue=$(queue_state "$pr" "$base" "$owner" "$name")
+            printf 'pr: cannot read PR #%s after retries (queue=%s)\n' "$pr" "${queue:-none}" >&2
             return 2
         fi
         state=$(printf '%s' "$pr_json" | jq -r .state)
@@ -207,32 +212,42 @@ checks_report() {
     [ "$(jq -r '.ok' <<<"$doc")" = "true" ]
 }
 
-# A compact snapshot of a PR's check class and required set: one line for the
-# head, one for the CI run's success/skipped/failed counts, the skipped names,
-# and the required contexts read from the live `main protection` ruleset.
-cmd_checks() {
-    local pr="" json=false
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --json) json=true; shift ;;
-            -h|--help) usage; exit 0 ;;
-            -*) die "checks: unknown option $1" ;;
-            *) [ -z "$pr" ] || die "checks: one PR number only"; pr=$1; shift ;;
-        esac
+# A transient gh failure should not end a wait: read the PR up to three times.
+# The extra fields cost nothing and let `land` reuse the same read.
+read_pr() {
+    local pr=$1 out i
+    for i in 1 2 3; do
+        if [ -n "$pr" ]; then
+            out=$(gh pr view "$pr" --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest 2>/dev/null) \
+                || { sleep 2; continue; }
+        else
+            out=$(gh pr view --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest 2>/dev/null) \
+                || { sleep 2; continue; }
+        fi
+        printf '%s' "$out"
+        return 0
     done
-    need_gh
-    local pr_json number head_sha run_json run_id jobs checks doc repo_name ruleset_id required
-    if [ -n "$pr" ]; then
-        pr_json=$(gh pr view "$pr" --json number,headRefName,headRefOid 2>/dev/null) || {
-            printf 'pr: cannot read PR #%s\n' "$pr" >&2; exit 2; }
-    else
-        pr_json=$(gh pr view --json number,headRefName,headRefOid 2>/dev/null) || {
-            printf 'pr: no PR for the current branch; name one\n' >&2; exit 2; }
-    fi
+    return 1
+}
+
+# Build the checks document for one PR (or the current branch's). Pure output;
+# the callers decide how to print or re-read it. Exit status 2 means the PR or
+# the required set could not be read.
+build_checks_doc() {
+    local pr=$1
+    local pr_json number head_sha run_json run_id jobs checks repo_name ruleset_id required now wedge_minutes
+    pr_json=$(read_pr "$pr") || {
+        if [ -n "$pr" ]; then
+            printf 'pr: cannot read PR #%s\n' "$pr" >&2
+        else
+            printf 'pr: no PR for the current branch; name one\n' >&2
+        fi
+        return 2
+    }
     number=$(jq -r '.number' <<<"$pr_json")
     head_sha=$(jq -r '.headRefOid' <<<"$pr_json")
     run_json=$(gh run list --commit "$head_sha" --event pull_request --workflow CI --limit 1 \
-        --json databaseId,status,conclusion 2>/dev/null | jq '.[0] // empty' || true)
+        --json databaseId,status,conclusion,updatedAt 2>/dev/null | jq '.[0] // empty' || true)
     if [ -n "$run_json" ] && [ "$run_json" != "null" ]; then
         run_id=$(jq -r '.databaseId' <<<"$run_json")
         jobs=$(gh run view "$run_id" --json jobs --jq '.jobs' 2>/dev/null || echo '[]')
@@ -243,23 +258,35 @@ cmd_checks() {
     checks=$(gh pr checks "$number" --json name,state,bucket 2>/dev/null || true)
     [ -n "$checks" ] || checks='[]'
     repo_name=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) || {
-        printf 'pr: cannot read the repository name\n' >&2; exit 2; }
+        printf 'pr: cannot read the repository name\n' >&2; return 2; }
     ruleset_id=$(gh api "repos/$repo_name/rulesets" \
         --jq '.[] | select(.name == "main protection") | .id' 2>/dev/null | head -1 || true)
     if [ -z "$ruleset_id" ]; then
-        printf 'pr: cannot read the required checks (ruleset API)\n' >&2; exit 2
+        printf 'pr: cannot read the required checks (ruleset API)\n' >&2; return 2
     fi
     required=$(gh api "repos/$repo_name/rulesets/$ruleset_id" \
         --jq '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | sort' \
         2>/dev/null) || {
-        printf 'pr: cannot read the required checks (ruleset API)\n' >&2; exit 2; }
-    doc=$(jq -n --argjson pr "$pr_json" --argjson run "$run_json" --argjson jobs "$jobs" \
-        --argjson checks "$checks" --argjson required "$required" '
+        printf 'pr: cannot read the required checks (ruleset API)\n' >&2; return 2; }
+    now=$(date +%s)
+    wedge_minutes=${PR_WEDGE_MINUTES:-10}
+    jq -n --argjson pr "$pr_json" --argjson run "$run_json" --argjson jobs "$jobs" \
+        --argjson checks "$checks" --argjson required "$required" --argjson now "$now" \
+        --argjson wedge_minutes "$wedge_minutes" '
         {
           pr: $pr.number,
           head: {ref: $pr.headRefName, sha: $pr.headRefOid},
+          wedge_minutes: $wedge_minutes,
           ci: (if $run == null then null else
             {run: $run.databaseId, status: $run.status, conclusion: $run.conclusion,
+             # A run whose every job recorded a conclusion but which is still
+             # in_progress is wedged, not slow: GitHub never created the last
+             # job (BUILD-153). `idle` is null while the run is healthy.
+             idle: (if $run.status == "in_progress" and ($jobs | length) > 0
+                      and ([$jobs[] | select(.conclusion == null)] | length) == 0
+                      and ($run.updatedAt // "") != ""
+                    then (((($now | tonumber) - ($run.updatedAt | fromdateiso8601)) / 60) | floor)
+                    else null end),
              jobs: {total: ($jobs | length),
                     success: ([$jobs[] | select(.conclusion == "success")] | length),
                     skipped: ([$jobs[] | select(.conclusion == "skipped")] | length),
@@ -270,7 +297,109 @@ cmd_checks() {
           end),
           required: [ $required[] as $name | ((first($checks[] | select(.name == $name))) // {name: $name, state: "missing", bucket: "missing"}) ],
           ok: ((([ $required[] as $name | ((first($checks[] | select(.name == $name))) // {bucket: "missing"}) | .bucket ] | all(.[]; . == "pass")) and (($required | length) > 0)))
-        }')
+        }'
+}
+
+# Format a checks document and return 0/1 on its `ok`. Pure, so `pr selftest`
+# feeds it fixtures without gh or the network.
+checks_report() {
+    local doc=$1
+    jq -r '
+      "pr: #\(.pr) \(.head.ref) \(.head.sha[0:7])",
+      (if .ci == null then "pr: CI run none"
+       else "pr: CI \(.ci.run) \(.ci.conclusion // .ci.status) - \(.ci.jobs.total) jobs: \(.ci.jobs.success) success, \(.ci.jobs.skipped) skipped, \(.ci.jobs.failed) failed, \(.ci.jobs.pending) pending" end),
+      (if (.ci.idle // null) != null and .ci.idle >= (.wedge_minutes // 10)
+       then "pr: run \(.ci.run) looks wedged: all \(.ci.jobs.total) jobs recorded but the run is still in_progress for \(.ci.idle)m; `gh run cancel \(.ci.run)` then `gh run rerun \(.ci.run)`"
+       else empty end),
+      (if ((.ci // {} | .jobs // {} | .skipped_names // []) | length) > 0
+       then "pr: skipped \(.ci.jobs.skipped_names | join(", "))" else empty end),
+      (if (.required | length) == 0 then "pr: required none"
+       else ("pr: required \(([.required[] | select(.bucket == "pass")] | length))/\(.required | length) pass" +
+         (if ([.required[] | select(.bucket != "pass")] | length) > 0
+          then " (\([.required[] | select(.bucket != "pass") | "\(.name): \(.bucket)"] | join(", ")))" else "" end))
+       end)
+    ' <<<"$doc"
+    [ "$(jq -r '.ok' <<<"$doc")" = "true" ]
+}
+
+# Wait for the required set to settle, printing only when it changes. Exit 0
+# all required pass, 1 a required check or a job failed, 2 a read failed, 3
+# timeout. A wedged run is named once with its cancel/re-run commands; the
+# loop never cancels a run itself.
+checks_wait() {
+    local pr=$1 timeout=$2 interval=$3
+    local deadline=$((SECONDS + timeout)) started=$SECONDS
+    local doc header required wedge last_header="" last_required="" last_wedge=""
+    while :; do
+        doc=$(build_checks_doc "$pr") || return 2
+        header=$(jq -r '"pr: #\(.pr) \(.head.ref) \(.head.sha[0:7])"' <<<"$doc")
+        if [ "$header" != "$last_header" ]; then
+            printf '%s\n' "$header"
+            last_header=$header
+        fi
+        required=$(jq -r '
+          if (.required | length) == 0 then "required none"
+          else ("required \(([.required[] | select(.bucket == "pass")] | length))/\(.required | length) pass" +
+            (if ([.required[] | select(.bucket != "pass")] | length) > 0
+             then " (\([.required[] | select(.bucket != "pass") | "\(.name): \(.bucket)"] | join(", ")))" else "" end))
+          end' <<<"$doc")
+        if [ "$required" != "$last_required" ]; then
+            printf 'pr: %s\n' "$required"
+            last_required=$required
+        fi
+        wedge=$(jq -r 'if (.ci.idle // null) != null and .ci.idle >= (.wedge_minutes // 10)
+                       then "run \(.ci.run) looks wedged: all \(.ci.jobs.total) jobs recorded but the run is still in_progress for \(.ci.idle)m; `gh run cancel \(.ci.run)` then `gh run rerun \(.ci.run)`"
+                       else empty end' <<<"$doc")
+        if [ -n "$wedge" ] && [ "$wedge" != "$last_wedge" ]; then
+            printf 'pr: %s\n' "$wedge"
+            last_wedge=$wedge
+        fi
+        if [ "$(jq -r '.ok' <<<"$doc")" = "true" ]; then
+            printf 'pr: required checks passed after %ss\n' "$((SECONDS - started))"
+            return 0
+        fi
+        if [ "$(jq -r '[.required[] | select(.bucket == "fail" or .bucket == "cancel")] | length' <<<"$doc")" != "0" ]; then
+            return 1
+        fi
+        if [ "$(jq -r '.ci.jobs.failed // 0' <<<"$doc")" != "0" ]; then
+            jq -r '.ci.jobs.failed_names | "pr: failed job(s): \(join(", "))"' <<<"$doc"
+            return 1
+        fi
+        if (( SECONDS >= deadline )); then
+            printf 'pr: required checks did not settle within %ss (%s)\n' "$timeout" "$required" >&2
+            return 3
+        fi
+        sleep "$interval"
+    done
+}
+
+# A compact snapshot of a PR's check class and required set: one line for the
+# head, one for the CI run's success/skipped/failed counts, the skipped names,
+# a wedged run named with its recovery commands, and the required contexts read
+# from the live `main protection` ruleset. `--wait` prints only on change.
+cmd_checks() {
+    local pr="" json=false wait=false timeout=1800 interval=20
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=true; shift ;;
+            --wait) wait=true; shift ;;
+            --timeout) [ $# -ge 2 ] || die "checks: --timeout needs a value"; timeout=$2; shift 2 ;;
+            --interval) [ $# -ge 2 ] || die "checks: --interval needs a value"; interval=$2; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "checks: unknown option $1" ;;
+            *) [ -z "$pr" ] || die "checks: one PR number only"; pr=$1; shift ;;
+        esac
+    done
+    positive "$timeout" "checks: --timeout"
+    positive "$interval" "checks: --interval"
+    $wait && $json && die "checks: --json and --wait are exclusive"
+    need_gh
+    if $wait; then
+        checks_wait "$pr" "$timeout" "$interval"
+        return
+    fi
+    local doc
+    doc=$(build_checks_doc "$pr") || exit 2
     if $json; then
         jq . <<<"$doc"
         [ "$(jq -r '.ok' <<<"$doc")" = "true" ]
@@ -491,7 +620,7 @@ cmd_land() {
     need_gh
 
     local json author decision
-    json=$(gh pr view "$pr" --json author,reviewDecision 2>/dev/null) || die "cannot read PR #$pr"
+    json=$(read_pr "$pr") || die "cannot read PR #$pr"
     author=$(jq -r '.author.login' <<<"$json")
     decision=$(jq -r '.reviewDecision // ""' <<<"$json")
     author_refusal "$author" || exit 2
@@ -654,10 +783,24 @@ cmd_selftest() {
         if checks_report "$doc" >/dev/null; then
             die 'selftest: checks report accepted a pending required check'
         fi
+        # BUILD-153: a run whose every job recorded a conclusion but which is
+        # still in_progress is named wedged with its recovery commands; a run
+        # inside the threshold is not.
+        doc='{"pr":88,"head":{"ref":"docs/x","sha":"0123456789abcdef"},"wedge_minutes":10,"ci":{"run":77,"status":"in_progress","conclusion":"","idle":37,"jobs":{"total":14,"success":14,"skipped":0,"failed":0,"pending":0,"skipped_names":[],"failed_names":[]}},"required":[{"name":"ci-gate","state":"missing","bucket":"missing"}],"ok":false}'
+        out="$(checks_report "$doc" || true)"
+        printf '%s\n' "$out" | grep -q 'looks wedged' \
+            || die 'selftest: checks report did not name a wedged run'
+        printf '%s\n' "$out" | grep -q 'gh run cancel 77' \
+            || die 'selftest: the wedged line lost its recovery commands'
+        doc='{"pr":88,"head":{"ref":"docs/x","sha":"0123456789abcdef"},"wedge_minutes":10,"ci":{"run":77,"status":"in_progress","conclusion":"","idle":2,"jobs":{"total":14,"success":13,"skipped":0,"failed":0,"pending":1,"skipped_names":[],"failed_names":[]}},"required":[{"name":"ci-gate","state":"pending","bucket":"pending"}],"ok":false}'
+        out="$(checks_report "$doc" || true)"
+        if printf '%s\n' "$out" | grep -q 'wedged'; then
+            die 'selftest: a run inside the wedge threshold was called wedged'
+        fi
     else
         printf 'pr: selftest: skip checks report (jq not installed)\n'
     fi
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, land refusals, checks report)\n'
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, land refusals, checks report, wedged run)\n'
 }
 
 case "${1:-}" in

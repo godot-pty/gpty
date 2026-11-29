@@ -109,6 +109,8 @@ Commit is the half you can check locally. When the project validates on a remote
 ```bash
 ./scripts/pr push                # the split push; or git push origin HEAD with your key
 ./scripts/pr checks <pr>         # run id, job class (ran/skipped), required summary; --json
+./scripts/pr checks <pr> --wait  # block until the required set settles; prints only on change,
+                                 # and names a wedged run (all jobs recorded, still in_progress)
 gh run watch <id> --interval 20 --exit-status
 ```
 
