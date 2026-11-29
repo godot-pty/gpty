@@ -88,6 +88,25 @@ func test_a_fragment_on_the_open_page_adds_no_history_step():
 	assert_eq(viewer._history.size(), steps,
 		"scrolling inside the open document is not a new page")
 
+func test_headings_and_a_fence_render_through_the_one_renderer():
+	var path := TestPaths.user_path("docs_viewer_fixture.json")
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(JSON.stringify({"docs": [{"path": "README.md",
+		"text": "# H1\n\n### H3\n\n```bash\necho hi\n```\n"}]}))
+	file.close()
+	DocsBundle.bundle_path = path
+	DocsBundle.reset()
+	var viewer := _make_viewer()
+	await wait_frames(2)
+	var parsed := viewer._view.get_parsed_text()
+	assert_string_contains(parsed, "H1")
+	assert_string_contains(parsed, "H3")
+	assert_string_contains(parsed, "echo hi")
+	assert_false(parsed.contains("# "), "heading marks are rendered, not shown")
+	assert_false(parsed.contains("```"), "fence marks are rendered, not shown")
+	assert_false(parsed.contains("bash"), "a fence's language is not a code line")
+	DirAccess.remove_absolute(path)
+
 func test_a_missing_bundle_shows_a_notice_instead_of_a_document():
 	DocsBundle.bundle_path = TestPaths.user_path("no-such-about-bundle.json")
 	DocsBundle.reset()
