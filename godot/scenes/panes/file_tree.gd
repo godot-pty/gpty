@@ -253,30 +253,24 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	v.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	
 	# ── Shared pane controls ──
-	var name_le = LineEdit.new()
-	name_le.text = pane_name
-	name_le.placeholder_text = "File Tree"
+	var name_le = UiWidgets.text_field(pane_name, "File Tree")
 	name_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Name:", name_le)
 	
-	var font_spin = SpinBox.new()
-	font_spin.min_value = 8; font_spin.max_value = 32
-	font_spin.value = font_size
+	var font_spin = UiWidgets.number_field(font_size, 8, 32)
 	font_spin.value_changed.connect(func(_v): panel._debounce_timer.start())
 	_add_setting_row(v, "Font size:", font_spin)
 	
 	v.add_child(HSeparator.new())
 	
 	# ── File tree controls ──
-	var root_le = LineEdit.new()
-	root_le.text = root_path
-	root_le.placeholder_text = "/path/to/dir"
+	var root_le = UiWidgets.text_field(root_path, "/path/to/dir")
 	root_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Root path:", root_le)
 
 	# The row's labels must stay in `PaneTypes.FILE_TREE_OPEN_MODES` order: the
 	# selected index is the stored value.
-	var open_opt = OptionButton.new()
+	var open_opt = UiWidgets.option()
 	open_opt.add_item("Viewer pane")
 	open_opt.add_item("System application")
 	open_opt.selected = maxi(0, PaneTypes.FILE_TREE_OPEN_MODES.find(open_in))
@@ -292,11 +286,3 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 		}
 	
 	return v
-
-func _add_setting_row(parent: VBoxContainer, label: String, control: Control):
-	var hb = HBoxContainer.new()
-	var lbl = Label.new(); lbl.text = label
-	hb.add_child(lbl)
-	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(control)
-	parent.add_child(hb)

@@ -3189,3 +3189,31 @@ IPC probe (app 0.8.7 = tree 0.8.7); a missing reply or a mismatch exits 7; RELEA
 ssh://aur@aur.archlinux.org/gpty-bin.git.
 
 Commits: a068138
+
+## BUILD-157
+
+**A headed pointer probe answers the clicks the headless suite cannot** - found 2026-11-29 while
+closing GUI-136. A synthetic left press on a `Button` reaches its `gui_input` under `--headless`,
+but never emits `pressed` because `BaseButton` needs hover to complete the release
+(`docs/content/docs/agents/testing.md` records the limit). The only proof that the empty guide's
+hero spawns its pane was a temporary `v088-guide-click` state added to `ui_capture.gd` and removed
+after the run; the harness already has the headed press routine (`_click`,
+`ui_capture.gd:1530-1562`) and `scripts/ui-capture` has no way to call it. Add a reusable probe:
+`scripts/ui-capture --click <node-path> <state>` (or a committed state action) that stages the
+state, sends motion/press/release, prints the resulting pane/action count, and fails when the node
+is missing or the action did not fire; document it in `testing.md`. The same seam should give
+`ui-capture-check` a state-level perturb target: `first-launch` currently fails with "state has no
+overlay or pane to perturb", and the hero keycap is the obvious target. Tests: a state that clicks
+`HeroKeycap` and asserts a terminal was spawned; `scripts/ui-capture-check first-launch` with the
+target; no production code change.
+
+## BUILD-158
+
+**Closing several roadmap rows still takes one command and one record per row** - found 2026-11-29
+while closing GUI-188, GUI-184, GUI-136, GUI-137 and GUI-138. Each `./scripts/roadmap close <ID>
+--record FILE` re-reads the index and detail and flips one row; a five-row batch cost five calls and
+five `/tmp` files, and a release close-out often closes more. Extend `scripts/roadmap close` to take
+several IDs and a `--record-dir` (or `ID=FILE` pairs): write each detail section, flip each index
+row, read each fix commit's `Roadmap:` trailer, and print one summary; keep the single-ID form. Add
+the batch to the script's fixture tests (a temporary roadmap with two rows and two trailers), then
+`python3 scripts/docs-check` and `./scripts/roadmap audit`.

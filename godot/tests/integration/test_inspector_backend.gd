@@ -26,14 +26,23 @@ func before_each():
 func _open():
 	_panel.open_for(_pane)
 
-func _select() -> OptionButton:
-	return _panel.find_child("BackendSelect", true, false) as OptionButton
+func _select() -> Control:
+	return _panel.find_child("BackendSelect", true, false) as Control
 
-func _item_index(select: OptionButton, prefix: String) -> int:
-	for i in select.item_count:
-		if select.get_item_text(i).begins_with(prefix):
+func _rows(select: Control) -> Array:
+	return select.get_meta(UiWidgets.RADIO_BUTTONS, [])
+
+func _item_index(select: Control, prefix: String) -> int:
+	var buttons := _rows(select)
+	for i in buttons.size():
+		if (buttons[i] as Button).text.begins_with(prefix):
 			return i
 	return -1
+
+## Pick a row as a user does: `radio_step` announces the change, so the panel's
+## debounce runs the way a click would.
+func _pick(select: Control, index: int) -> void:
+	UiWidgets.radio_step(select, index - UiWidgets.radio_index(select))
 
 func _hint() -> Label:
 	return _panel.find_child("BackendHint", true, false) as Label
@@ -47,19 +56,21 @@ func test_the_dropdown_lists_the_extensions_backends():
 		return
 	_open()
 	var select := _select()
-	assert_eq(select.item_count, 3)
-	assert_eq(select.get_item_text(0), "Mock")
-	assert_string_contains(select.get_item_text(1), "Oh-My-Pi")
-	assert_string_contains(select.get_item_text(2), "CLI")
-	assert_eq(select.selected, _item_index(select, "Mock"),
+	var rows: Array = _rows(select)
+	assert_eq(rows.size(), 3)
+	if rows.size() < 3:
+		return
+	assert_eq((rows[0] as Button).text, "Mock")
+	assert_string_contains((rows[1] as Button).text, "Oh-My-Pi")
+	assert_string_contains((rows[2] as Button).text, "CLI")
+	assert_eq(UiWidgets.radio_index(select), _item_index(select, "Mock"),
 		"the pane's current backend is the selected row")
 
 func test_selecting_a_backend_applies_and_persists():
 	_open()
 	var select := _select()
 	var cli := _item_index(select, "CLI")
-	select.selected = cli
-	select.item_selected.emit(cli)
+	_pick(select, cli)
 	_panel._apply_to_target()
 	_panel._debounce_timer.stop()
 	assert_eq(_pane.backend, "cli", "the selection is applied to the pane")
@@ -78,7 +89,7 @@ func test_an_alias_selects_the_canonical_row():
 	assert_eq(_pane.backend, "omp", "an alias is stored as its kind")
 	_open()
 	var select := _select()
-	assert_eq(select.selected, _item_index(select, "Oh-My-Pi"),
+	assert_eq(UiWidgets.radio_index(select), _item_index(select, "Oh-My-Pi"),
 		"the alias selects the omp row instead of a Custom row")
 	_panel._apply_to_target()
 	assert_eq(_pane.backend, "omp")
@@ -89,9 +100,12 @@ func test_an_unknown_backend_stays_custom():
 	_pane.apply_settings({"backend": "gpt-5"})
 	_open()
 	var select := _select()
-	assert_eq(select.item_count, 4)
-	assert_eq(select.get_item_text(3), "Custom: gpt-5")
-	assert_eq(select.selected, 3, "the unknown value is what the panel shows")
+	var rows: Array = _rows(select)
+	assert_eq(rows.size(), 4)
+	if rows.size() < 4:
+		return
+	assert_eq((rows[3] as Button).text, "Custom: gpt-5")
+	assert_eq(UiWidgets.radio_index(select), 3, "the unknown value is what the panel shows")
 	assert_true(_hint().visible)
 	assert_eq(_hint().text, BackendChoice.CUSTOM_HINT)
 	_panel._apply_to_target()
@@ -112,9 +126,9 @@ func test_availability_is_annotated_without_disabling_the_row():
 	_open()
 	var select := _select()
 	var omp := _item_index(select, "Oh-My-Pi")
-	assert_eq(select.get_item_text(omp), "Oh-My-Pi (omp RPC) (not found)")
-	assert_false(select.is_item_disabled(omp), "a persisted selection stays selectable")
-	assert_eq(select.selected, omp)
+	assert_eq((_rows(select)[omp] as Button).text, "Oh-My-Pi (omp RPC) (not found)")
+	assert_false((_rows(select)[omp] as Button).disabled, "a persisted selection stays selectable")
+	assert_eq(UiWidgets.radio_index(select), omp)
 	assert_true(_hint().visible)
 	assert_string_contains(_hint().text, "GPTY_OMP")
 
@@ -141,8 +155,7 @@ func test_the_command_row_and_hint_show_only_for_cli():
 
 	var select := _select()
 	var cli := _item_index(select, "CLI")
-	select.selected = cli
-	select.item_selected.emit(cli)
+	_pick(select, cli)
 	assert_true(command_row.visible, "the cli backend shows its command field")
 	assert_true(command_hint.visible, "an empty command is called out")
 	assert_eq(command_hint.text, InspectorPane.CLI_EMPTY_HINT)

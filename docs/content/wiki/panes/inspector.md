@@ -41,7 +41,7 @@ Backends:
 | `cli` | a subprocess NDJSON bridge: your adapter command is started per prompt, argv only, never through a shell |
 | `mock` | a deterministic local pass-through, used by tests and offline work |
 
-Pane Settings lists these from `GptyAi.list_backends()` in a dropdown rather than a free-text field, so a typo cannot survive until the first prompt: a program this machine does not have stays listed and selectable with a ` (not found)` suffix, and a value the list does not know is kept visible as `Custom: <value>` instead of being reset to a default you did not choose.
+Pane Settings lists these from `GptyAi.list_backends()` as a row of radio options rather than a free-text field, so a typo cannot survive until the first prompt: a program this machine does not have stays listed and selectable with a ` (not found)` suffix, and a value the list does not know is kept visible as `Custom: <value>` instead of being reset to a default you did not choose.
 
 The CLI bridge contract is one JSON request line in for a prompt and JSON event lines out (`thinking`, `delta`, `done`, `error`, `status`). Adapters translate a tool's documented hooks; nothing scrapes a TUI and nothing counts tokens.
 

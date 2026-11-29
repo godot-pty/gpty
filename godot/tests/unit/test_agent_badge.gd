@@ -65,6 +65,36 @@ func test_every_state_tint_is_graded_on_the_plate():
 		assert_true(found, "%s must be graded against %s" % [role, AgentBadge.PLATE_ROLE])
 
 
+## The pulse is a plate scale (GUI-213): the ink stays at full alpha, so the
+## state's contrast against the plate is the graded pair at every phase, and the
+## pinned phase-0 frame is unchanged.
+func test_the_attention_ink_stays_opaque_and_graded():
+	for mode in [UiPalette.MODE_DARK, UiPalette.MODE_LIGHT]:
+		UiPalette.use(mode)
+		var plate := UiPalette.active().SURFACE_RAISED
+		for state in AgentBadge.STATES:
+			for phase in [0.0, 0.25, 0.5, 0.75, 1.0]:
+				var colour := AgentBadge.tint(state, phase)
+				assert_eq(colour.a, 1.0,
+					"%s at phase %s keeps opaque ink" % [state, phase])
+				assert_gte(UiTokens.contrast_ratio(colour, plate), 4.5,
+					"%s at phase %s clears 4.5:1 on the plate (%s)"
+					% [state, phase, UiTokens.contrast_ratio(colour, plate)])
+	UiPalette.use(UiPalette.MODE_DARK)
+
+func test_the_pulse_moves_the_plate_not_the_ink():
+	assert_eq(AgentBadge.plate_growth(0.0), 0.0, "the frame a capture pins is the still plate")
+	var crest := 0.5 / AgentBadge.PULSE_HZ
+	assert_gt(AgentBadge.plate_growth(crest), 0.0, "half a period is the crest")
+	assert_almost_eq(AgentBadge.plate_growth(crest), AgentBadge.PULSE_TRAVEL, 0.0001,
+		"the crest is the declared travel")
+	for phase in [0.0, 0.1, 0.25, 0.4, 0.5, 0.75, 1.0]:
+		var growth := AgentBadge.plate_growth(phase)
+		assert_between(growth, 0.0, AgentBadge.PULSE_TRAVEL,
+			"phase %s stays inside the travel" % phase)
+	assert_eq(AgentBadge.tint("needs-attention", 0.0),
+		AgentBadge.tint("needs-attention", crest), "no phase dims the triangle")
+
 # ── Words ──────────────────────────────────────────────────────────────
 
 ## A private-use codepoint is unreadable to a screen reader, so the state's

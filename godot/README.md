@@ -85,6 +85,7 @@ godot/
         │   ├── ui_tokens.gd    # Type scale, spacing, radius and the WCAG contrast maths
         │   ├── ui_motion.gd    # The motion policy (Off/Subtle/Full) every animation reads
         │   ├── ui_theme.gd     # The one Theme, built from the palette and applied at the root
+        │   ├── ui_widgets.gd   # The one constructor set for interactive controls (the `check-ui-widgets` gate)
         │   ├── app_dialog.gd   # The one modal builder (theme, grouped buttons, selectable body)
         │   ├── menu_items.gd   # The one native PopupMenu item builder (icon + text + tooltip + metadata)
         │   ├── section_help.gd # The shared "Help" affordance a section header carries (glyph → action → chord table, rows read on press)

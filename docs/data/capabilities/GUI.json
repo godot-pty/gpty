@@ -81,6 +81,14 @@
       "row": "GUI-36"
     },
     {
+      "id": "gui.widgets.one-factory",
+      "statement": "every interactive control is built by one factory, so a chrome treatment has one owner",
+      "status": "done",
+      "mechanism": "`UiWidgets` constructs the app's `Button`, `OptionButton`, `CheckButton`, `LineEdit`, `SpinBox`, `TextEdit`, `ScrollContainer` and `ColorPickerButton`, stamps each with `UiWidgets.META`, and owns structure (focus policy, size floor, accessible name) while `UiTheme` owns the stylebox; `scripts/check-ui-widgets` fails a raw constructor outside the factory and a live scene-tree walk covers the subclass a source scan cannot see",
+      "evidence": "godot/scenes/ui/ui_widgets.gd",
+      "row": "GUI-139"
+    },
+    {
       "id": "gui.palette.two-sets",
       "statement": "the chrome has a complete dark set and a complete light set, and no surface caches a colour",
       "status": "done",

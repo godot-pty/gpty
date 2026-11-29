@@ -184,15 +184,13 @@ func _build_ui():
 	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(_status)
 
-	_restart_btn = Button.new()
+	_restart_btn = UiWidgets.button("Restart")
 	_restart_btn.name = "RestartButton"
-	_restart_btn.text = "Restart"
 	_restart_btn.pressed.connect(_on_restart_pressed)
 	header.add_child(_restart_btn)
 
-	_stop_btn = Button.new()
+	_stop_btn = UiWidgets.button("Stop")
 	_stop_btn.name = "StopButton"
-	_stop_btn.text = "Stop"
 	_stop_btn.pressed.connect(_on_stop_pressed)
 	header.add_child(_stop_btn)
 
@@ -287,30 +285,21 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 
-	var name_le := LineEdit.new()
-	name_le.text = pane_name
-	name_le.placeholder_text = "CLI View"
+	var name_le := UiWidgets.text_field(pane_name, "CLI View")
 	name_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Name:", name_le)
 
-	var font_spin := SpinBox.new()
-	font_spin.min_value = 8
-	font_spin.max_value = 32
-	font_spin.value = font_size
+	var font_spin := UiWidgets.number_field(font_size, 8, 32)
 	font_spin.value_changed.connect(func(_v): panel._debounce_timer.start())
 	_add_setting_row(v, "Font size:", font_spin)
 
 	v.add_child(HSeparator.new())
 
-	var program_le := LineEdit.new()
-	program_le.text = command
-	program_le.placeholder_text = "/path/to/tool"
+	var program_le := UiWidgets.text_field(command, "/path/to/tool")
 	program_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Program:", program_le)
 
-	var args_le := LineEdit.new()
-	args_le.text = " ".join(shell_args)
-	args_le.placeholder_text = "--flag value"
+	var args_le := UiWidgets.text_field(" ".join(shell_args), "--flag value")
 	args_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Arguments:", args_le)
 
@@ -351,12 +340,3 @@ func _args_from_field(text: String, shown_text: String, shown_argv: Array) -> Ar
 	if text.strip_edges() == shown_text:
 		return shown_argv.duplicate()
 	return text.strip_edges().split(" ", false)
-
-func _add_setting_row(parent: VBoxContainer, label: String, control: Control):
-	var hb := HBoxContainer.new()
-	var lbl := Label.new()
-	lbl.text = label
-	hb.add_child(lbl)
-	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(control)
-	parent.add_child(hb)

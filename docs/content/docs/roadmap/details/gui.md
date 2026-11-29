@@ -3374,7 +3374,9 @@ Commits: 7796775
 ## GUI-139
 
 **One widget factory builds every button, and the sidebar and Settings share one elevated treatment** - measured:
-111 `Button.new()` sites across 21 files; the sidebar uses the default box (`SURFACE_RAISED` plus a
+74 `Button.new()` sites across 20 files, and 200 interactive-control sites across 23 files under
+`godot/scenes/{ui,terminal,panes}` (re-counted on `a5a3045` with the constructor regex the gate
+later used; the first pass of this row said 111 across 21); the sidebar uses the default box (`SURFACE_RAISED` plus a
 1 px `BORDER`, `godot/scenes/ui/ui_theme.gd:300-312`), the Settings rail uses `RAIL_ROW` whose
 pressed state is the command palette's `_selected_row_box` with a 2 px accent leading edge
 (`ui_theme.gd:188-197`, `:316-323`), and pane chrome uses `ICON_BUTTON` (`:271-276`). Add
@@ -3400,29 +3402,33 @@ its `variant` is the default style or `UiTheme.SELECTED_ROW`, and `ShortcutGuide
 (`command_palette.gd:297`, variation at `:305`) become factory sites - both keep their child labels,
 `custom_minimum_size`, `focus_mode`, `toggle_mode` and press wiring. Test: a scene-tree walk asserts
 every `Button` under `godot/scenes` carries the factory meta; `test_ui_widgets.gd` covers the
-equal-size invariant, both migrated sites, one Tab stop (`KeyboardFocus.tab_components` returns one
-component containing the three options), arrow selection with wrap, and distinct accessible names;
-captures `settings-rail` and `sidebar` show one treatment.
+equal-size invariant, both migrated sites, one Tab stop (`KeyboardFocus.reachable_children(group)`
+is the single `FOCUS_ALL` option - `tab_components` cannot express it, because it walks
+`find_next_valid_focus` and a `FOCUS_NONE` option is not a focus target), arrow selection with wrap,
+and distinct accessible names; captures `settings-rail` and `sidebar` show one treatment.
 
 `radio_group(labels: PackedStringArray, selected: int, on_selected: Callable) -> HBoxContainer`
 builds one `ButtonGroup` of `toggle_mode` buttons with `accessibility_name = <label>`. `selected`
 is clamped to `0..labels.size()-1`; empty `labels` returns an empty HBox; `on_selected` fires only
 on an arrow/pointer selection, never during construction. Exactly one option (the selected one) has
-`FOCUS_ALL`; every other has `FOCUS_NONE`, so Tab enters and leaves the group once. Each option's
-`focus_neighbor_left`/`focus_neighbor_right` points at the previous/next option with wrap, and
-`focus_entered` selects (guard the initial build), so Left/Right move focus and selection together;
-a pointer press moves the tab stop. Do not claim an AT radio role: 4.7.2's AccessKit adapter carries
-only the name snapshot (`godot/scenes/ui/accessibility.gd:38-46`), so the field's Label names the
-group and `button_pressed` carries the selection. The selected option uses the pressed accent wash,
-not per-corner segmented styleboxes; hover/focus polish is the one style's accent wash and focus
-border.
+`FOCUS_ALL`; every other has `FOCUS_NONE`, so Tab enters and leaves the group once. The arrows are
+handled in each option's `gui_input` (`ui_left`/`ui_right`/`ui_up`/`ui_down` → `radio_step`, then
+`accept_event()`), because a `FOCUS_NONE` option is not a focus target and `focus_neighbor_*` paths
+to it are never walked; `focus_entered` selects the option it lands on (guarded so a programmatic
+restore cannot re-emit). A pointer press moves the tab stop. Do not claim an AT radio role: 4.7.2's
+AccessKit adapter carries only the name snapshot (`godot/scenes/ui/accessibility.gd:38-46`), so the
+field's Label names the group and `button_pressed` carries the selection. The selected option uses
+the pressed accent wash, not per-corner segmented styleboxes; hover/focus polish is the one style's
+accent wash and focus border.
+
+Commits: c07bdb8
 
 ## GUI-140
 
 **Every control, row and card is built by `UiWidgets`, and a gate keeps controls there** - the
 factory is only half the rule while `OptionButton.new()`, `CheckBox.new()`, `CheckButton.new()`,
-`LineEdit.new()` and `SpinBox.new()` stay scattered (`settings_panel.gd` alone has 39 `Button.new()`
-and 29 option/check/spin sites). Add the remaining builders (`toggle`, `radio_group`, `option`,
+`LineEdit.new()` and `SpinBox.new()` stay scattered (`settings_panel.gd` alone has 19 `Button.new()`
+and 36 option/check/spin sites; the first pass of this row said 39 and 29). Add the remaining builders (`toggle`, `radio_group`, `option`,
 `text_field`, `number_field`, `section_header`, `group_card`, `setting_field`, `scroll_area`,
 `text_area`, `color_picker`) and migrate every construction site under
 `godot/scenes/{ui,terminal,panes}`; `option` is only for lists longer than four or numeric presets,
@@ -3451,6 +3457,8 @@ surface from GUI-46/47 and constructs no gated control, so add no second helper 
 Test: the gate against a violating and a clean fixture, `toggle` returning a CheckButton, a radio
 group emitting its selected index with one Tab stop and distinct accessible names, and a master
 toggle disabling its children.
+
+Commits: c07bdb8
 
 ## GUI-141
 
@@ -3515,7 +3523,10 @@ level and enables them, and a radio selection saves and applies.
 **The Settings rail takes only its labels' width and folds to an icon column** - `RAIL_WIDTH` is 148
 px and `RAIL_NARROW_WIDTH` 96 px below a 760 px card (`settings_panel.gd:27-29`), while the widest
 label ("Appearance") needs about 70 px plus padding, and the narrow mode still clips labels
-(`clip_text`, `:378`). Set one measured text width clamped 96-116 px; add a `SettingsRailModeBtn` at
+(`clip_text`, `:378`). GUI-139 deleted the `RAIL_ROW` variation, so the rows are
+`UiWidgets.rail_button(title, group)` toggles and this row extends that builder (a glyph argument,
+and the icon mode's 48 px column) rather than restyling a type variation.
+Set one measured text width clamped 96-116 px; add a `SettingsRailModeBtn` at
 the top of the rail that swaps the text rows for a 48 px icon column (`ICONS_WIDTH`, the sidebar's),
 persisted as `settings_rail` (0 text, 1 icons, default 0, clamped on load and save beside
 `sidebar_mode` in `settings_manager.gd:346-390`); each section gets a Phosphor glyph in `Icons` and
@@ -5299,3 +5310,50 @@ at phase 0 and as low as 0.10 at the trough. Over `SURFACE_RAISED` the composite
 glyph opaque and pulse a non-ink cue (the plate or a ring's alpha/scale), or choose a floor alpha
 whose composite still clears 4.5:1 in both palette modes, and test the chosen frame. Do not weaken
 the contrast pair.
+
+Fixed 2026-11-29 in `feat(ui): build every control through the UiWidgets factory` (the badge's draw
+path was open in the same pass). The pulse is not an ink effect: `WARNING` on `SURFACE_RAISED`
+measures 8.40:1 dark and 4.80:1 light, so no alpha above 0.0 keeps the light pair above 4.5:1, and
+"choose a floor alpha" was never available. `AgentBadge.tint(state, phase)` returns the role colour
+at full alpha for every phase, and `AgentBadge.plate_growth(phase)` = `PULSE_TRAVEL * (0.5 - 0.5 *
+cos(phase * TAU * PULSE_HZ))` with `PULSE_TRAVEL = 0.75`: the plate rect grows instead of the glyph
+fading, so phase 0 is the pinned capture frame (growth 0, the old appearance) and the crest is 0.75
+px. The pair is untouched. Tests: `test_the_attention_ink_stays_opaque_and_graded` asserts alpha 1.0
+and ≥ 4.5:1 against the plate for every state at five phases in both palettes;
+`test_the_pulse_moves_the_plate_not_the_ink` pins the phase-0 rest frame and the travel ceiling.
+Defect class: one-fact-two-copies (the graded pair lived in `UiPalette.CONTRAST_PAIRS` while the
+draw path kept its own alpha rule).
+
+Commits: c07bdb8
+
+## GUI-214
+
+**The About capture stops at the README intro and never shows a code fence** - found 2026-11-29
+while closing GUI-137. The `settings-about` state (`ui_capture.gd:535`) opens the About tab at the
+top; the first fenced block is below the fold, so the mono/fence rendering has unit-test proof but
+no image for GUI-198 or DOCS-60. Add a scrolled capture state (a `scroll_to` field on the DocsViewer
+or its scroll container, or a second `settings-about-fence` state) that pins and captures the first
+`###` heading and fence in both palette modes; the state must be deterministic and must not change
+the product. Cross-ref GUI-137, GUI-198 and DOCS-60.
+
+## GUI-215
+
+**The sidebar's icon+text action row is still hand-built, so `UiWidgets.button(text, icon)` cannot make one** - found
+2026-11-29 while migrating every control constructor to the factory (GUI-139/GUI-140).
+`Sidebar._make_sidebar_button` (`godot/scenes/ui/sidebar.gd:280`) builds a glyph-plus-label action
+by hand: an `HBoxContainer` named `IconTextRow` with two child `Label`s (the glyph `Label` carries a
+`font` override for `Icons.font_resource` and `FS_HEADING`), full-rect anchors, `ALIGNMENT_CENTER`,
+`mouse_filter = IGNORE` on the row and both labels, and `custom_minimum_size.y = 28`.
+`UiWidgets.button(text, icon, variation)` takes an `icon` argument but consumes it only for an
+icon-only button (the text then being the accessible name), so no factory call produces this row and
+the next glyph+text action copies the hand-built one - the shape GUI-140's gate exists to stop,
+reached here because the gate scans constructors, not the children a caller adds to one. Fix
+direction: `UiWidgets.icon_text_button(text, glyph, variation := &"") -> Button` (or teach
+`button(text, glyph)` to build the row when both are set) owning the child HBox, the glyph `Label`'s
+font and size, the text label's `clip_text` + ellipsis, the `IGNORE` filters and the 28 px height,
+then delete the sidebar's copy and its `icon == ""` branch. The accessible name stays the words
+alone (the `Icons` child-`Label` rule), and `Icons.glyph()`/`Icons.set_glyph()` must keep reading
+and writing the icon-only treatment, so the two shapes must not share a child name by accident.
+Test: the factory call returns a button stamped `UiWidgets.META` whose row holds the glyph then the
+text label; `scripts/check-ui-widgets` stays at zero findings without a `# widgets-ok:` marker at
+the sidebar site; the sidebar's Add Pane grid keeps its measured row height.

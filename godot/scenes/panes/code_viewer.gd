@@ -45,14 +45,13 @@ func _ready():
 	# Opening the same file again focuses this pane instead of re-reading it
 	# (a viewer's scroll, selection and mode belong to its document), so a
 	# file changed on disk is refreshed by this explicit action.
-	_reload_button = Button.new()
+	_reload_button = UiWidgets.button("Reload")
 	_reload_button.name = "ReloadButton"
-	_reload_button.text = "Reload"
 	_reload_button.tooltip_text = "Re-read this file from disk"
 	_reload_button.pressed.connect(reload)
 	_toolbar.add_child(_reload_button)
 
-	_view_toggle = Button.new()
+	_view_toggle = UiWidgets.button("")
 	_view_toggle.name = "ViewToggle"
 	_view_toggle.pressed.connect(_toggle_view)
 	_toolbar.add_child(_view_toggle)
@@ -268,28 +267,22 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	v.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	
 	# ── Shared pane controls ──
-	var name_le = LineEdit.new()
-	name_le.text = pane_name
-	name_le.placeholder_text = "Code Viewer"
+	var name_le = UiWidgets.text_field(pane_name, "Code Viewer")
 	name_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Name:", name_le)
 	
-	var font_spin = SpinBox.new()
-	font_spin.min_value = 8; font_spin.max_value = 32
-	font_spin.value = font_size
+	var font_spin = UiWidgets.number_field(font_size, 8, 32)
 	font_spin.value_changed.connect(func(_v): panel._debounce_timer.start())
 	_add_setting_row(v, "Font size:", font_spin)
 	
 	v.add_child(HSeparator.new())
 	
 	# ── Code viewer controls ──
-	var file_le = LineEdit.new()
-	file_le.text = file_path
-	file_le.placeholder_text = "/path/to/file"
+	var file_le = UiWidgets.text_field(file_path, "/path/to/file")
 	file_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "File:", file_le)
 	
-	var lang_opt = OptionButton.new()
+	var lang_opt = UiWidgets.option()
 	for lang in PaneTypes.CODE_VIEWER_LANGUAGES:
 		lang_opt.add_item(lang if lang != "" else "(auto)")
 	var sel = maxi(0, PaneTypes.CODE_VIEWER_LANGUAGES.find(language))
@@ -297,28 +290,22 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	lang_opt.item_selected.connect(func(_idx): panel._debounce_timer.start())
 	_add_setting_row(v, "Language:", lang_opt)
 
-	var view_opt = OptionButton.new()
+	var view_labels := PackedStringArray()
 	for mode in PaneTypes.CODE_VIEWER_VIEW_MODES:
-		view_opt.add_item(mode.capitalize())
-	view_opt.selected = maxi(0, PaneTypes.CODE_VIEWER_VIEW_MODES.find(view_mode))
-	view_opt.item_selected.connect(func(_idx): panel._debounce_timer.start())
+		view_labels.append(str(mode).capitalize())
+	var view_opt := UiWidgets.radio_group(view_labels,
+			maxi(0, PaneTypes.CODE_VIEWER_VIEW_MODES.find(view_mode)),
+			func(_idx): panel._debounce_timer.start())
 	_add_setting_row(v, "View:", view_opt)
 
 	panel._gather_func = func():
+		var view_idx := UiWidgets.radio_index(view_opt)
 		return {
 			"pane_name": name_le.text.strip_edges(),
 			"font_size": int(font_spin.value),
 			"file_path": file_le.text.strip_edges(),
 			"language": PaneTypes.CODE_VIEWER_LANGUAGES[lang_opt.selected] if lang_opt.selected >= 0 else "",
-			"view_mode": PaneTypes.CODE_VIEWER_VIEW_MODES[view_opt.selected] if view_opt.selected >= 0 else "auto",
+			"view_mode": PaneTypes.CODE_VIEWER_VIEW_MODES[view_idx] if view_idx >= 0 else "auto",
 		}
 	
 	return v
-
-func _add_setting_row(parent: VBoxContainer, label: String, control: Control):
-	var hb = HBoxContainer.new()
-	var lbl = Label.new(); lbl.text = label
-	hb.add_child(lbl)
-	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(control)
-	parent.add_child(hb)

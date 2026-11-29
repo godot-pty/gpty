@@ -19,6 +19,13 @@ const IMPORT_ITEM := "Import scheme file…"
 var _empty_label := "(built-in palette)"
 var _current := ""
 
+## The gate (`scripts/check-ui-widgets`) scans for a raw constructor of a known
+## control class and cannot see this one, because a caller writes
+## `SchemePicker.new()`. Stamping the factory meta here is what keeps the
+## scene-tree walk in `test_ui_widgets.gd` honest for a subclass.
+func _init() -> void:
+	set_meta(UiWidgets.META, true)
+
 func setup(current: String, empty_label: String) -> void:
 	_empty_label = empty_label
 	_current = current

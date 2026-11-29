@@ -35,7 +35,7 @@ var _transport: HBoxContainer
 var _play_button: Button
 var _seek_slider: HSlider
 var _time_label: Label
-var _loop_check: CheckBox
+var _loop_check: CheckButton
 var _duration_us := 0
 var _seeking := false
 var _paused := false
@@ -140,8 +140,7 @@ func _build_ui():
 	_transport.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	root.add_child(_transport)
 
-	_play_button = Button.new()
-	_play_button.text = "Pause"
+	_play_button = UiWidgets.button("Pause")
 	_play_button.custom_minimum_size.x = 64
 	_play_button.pressed.connect(_toggle_pause)
 	_transport.add_child(_play_button)
@@ -161,9 +160,7 @@ func _build_ui():
 	_time_label.text = "0:00 / 0:00"
 	_transport.add_child(_time_label)
 
-	_loop_check = CheckBox.new()
-	_loop_check.text = "Loop"
-	_loop_check.button_pressed = loop_enabled
+	_loop_check = UiWidgets.toggle("Loop", loop_enabled)
 	_loop_check.toggled.connect(_on_loop_toggled)
 	_transport.add_child(_loop_check)
 
@@ -680,23 +677,17 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	var v = VBoxContainer.new()
 	v.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 
-	var name_le = LineEdit.new()
-	name_le.text = pane_name
-	name_le.placeholder_text = "Media"
+	var name_le = UiWidgets.text_field(pane_name, "Media")
 	name_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Name:", name_le)
 
-	var font_spin = SpinBox.new()
-	font_spin.min_value = 8; font_spin.max_value = 32
-	font_spin.value = font_size
+	var font_spin = UiWidgets.number_field(font_size, 8, 32)
 	font_spin.value_changed.connect(func(_v): panel._debounce_timer.start())
 	_add_setting_row(v, "Font size:", font_spin)
 
 	v.add_child(HSeparator.new())
 
-	var file_le = LineEdit.new()
-	file_le.text = file_path
-	file_le.placeholder_text = "/path/to/movie.mp4 or song.ogg"
+	var file_le = UiWidgets.text_field(file_path, "/path/to/movie.mp4 or song.ogg")
 	file_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "File:", file_le)
 
@@ -709,9 +700,7 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	volume.value_changed.connect(func(_v): panel._debounce_timer.start())
 	_add_setting_row(v, "Volume (dB):", volume)
 
-	var mute := CheckBox.new()
-	mute.text = "Mute"
-	mute.button_pressed = muted
+	var mute := UiWidgets.toggle("Mute", muted)
 	mute.toggled.connect(func(_v): panel._debounce_timer.start())
 	v.add_child(mute)
 
@@ -731,11 +720,3 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 		}
 
 	return v
-
-func _add_setting_row(parent: VBoxContainer, label: String, control: Control):
-	var hb = HBoxContainer.new()
-	var lbl = Label.new(); lbl.text = label
-	hb.add_child(lbl)
-	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(control)
-	parent.add_child(hb)

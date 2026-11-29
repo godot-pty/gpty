@@ -20,10 +20,23 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
 
 ## 2. Settings Panel (`godot/scenes/ui/settings_panel.gd`)
 
-- Add a control function (e.g., `_add_NEW_control(v: VBoxContainer) -> ControlType`); the house
-  shape is `_add_fps_control` (label row + `OptionButton` with a `name`, a presets array, and a
-  trailing `"(custom)"` entry when the stored value is not a preset - `find()` returns -1 and
-  `selected = -1` leaves the dropdown blank)
+- Add a control function (e.g., `_add_NEW_control(v: VBoxContainer) -> Control`); every control
+  comes from `UiWidgets` (`scripts/check-ui-widgets` fails a raw `OptionButton.new()` etc.), and the
+  row is `v.add_child(UiWidgets.setting_field("Label:", control))`, which returns the aligned
+  label+control row and stamps the `setting_label`/`setting_control`/`setting_label_node` metas the
+  Settings search reads.
+  - A list longer than four, or a numeric preset: the house shape is `_add_fps_control` —
+    `UiWidgets.option(labels, selected_index)` with a `name`, a presets array, and a trailing
+    `"(custom)"` entry when the stored value is not a preset (`find()` returns -1 and
+    `selected = -1` leaves the dropdown blank).
+  - Two to four values: `UiWidgets.radio_group(PackedStringArray([...]), selected, on_selected)`,
+    which is **one** Tab stop: arrows move the selection with wrap in the option's `gui_input`,
+    `radio_index` reads it, `set_radio_index` restores it silently (a reset or a chord moving the
+    setting elsewhere), and `radio_step(group, delta)` is a user move. Never `.selected` or
+    `item_selected` on such a group.
+  - A switch: `UiWidgets.toggle(text, pressed)` — a `CheckButton`, not a `CheckBox`.
+  - `master_toggle(children)` is the builder for a section whose "Off" belongs above the radios;
+    the master's sweep and the dimmed labels are its job, not the caller's (GUI-142).
 - In `_build_ui()`, call it from the owning tab to get the control reference
 - Delayed settings: write `SettingsManager.cfg_NEW_SETTING = name_of_control.value` in the
   `_debounce_timer.timeout` callback and connect the control's changed signal to

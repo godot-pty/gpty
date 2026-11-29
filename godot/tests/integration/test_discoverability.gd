@@ -111,18 +111,20 @@ func test_the_window_mode_control_says_what_each_mode_draws():
 	assert_eq(dd.tooltip_text, SettingsManager.WINDOW_MODE_HINT,
 		"the hint is the sentence that says what each value draws")
 
-func test_the_settings_panel_mode_dropdown_carries_the_same_name_and_hint():
+func test_the_settings_panel_mode_row_carries_the_same_name_and_hint():
 	_ws._execute_command("shortcuts")
 	await get_tree().process_frame
 	var panel: SettingsPanel = _ws._settings_panel
 	assert_not_null(panel)
+	# GUI-140 made the row a radio group rather than a dropdown, so the name and
+	# the sentence live on the group; the test asks for the row, not a class.
 	var named: Array = []
-	for opt in panel.find_children("*", "OptionButton", true, false):
-		if opt.accessibility_name == SettingsManager.WINDOW_MODE_TITLE:
-			named.append(opt)
+	for group in panel.find_children("*", "Control", true, false):
+		if group.accessibility_name == SettingsManager.WINDOW_MODE_TITLE:
+			named.append(group)
 	assert_eq(named.size(), 1,
-		"the panel's mode dropdown is named like the sidebar's, once")
-	assert_eq((named[0] as OptionButton).tooltip_text, SettingsManager.WINDOW_MODE_HINT)
+		"the panel's mode row is named like the sidebar's dropdown, once")
+	assert_eq((named[0] as Control).tooltip_text, SettingsManager.WINDOW_MODE_HINT)
 
 # ── Settings > Shortcuts: the list, and the palette row that reaches it ─
 

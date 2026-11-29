@@ -82,7 +82,7 @@ var _effect_opt: OptionButton = null
 var _effect_intensity_opt: OptionButton = null
 var _effect_scope_opt: OptionButton = null
 var _scope_panes_hint: Label = null
-var _backdrop_opt: OptionButton = null
+var _backdrop_opt: Control = null
 var _reactive_rules_host: VBoxContainer = null
 var _add_reactive_opt: OptionButton = null
 
@@ -352,10 +352,8 @@ func _build_ui():
 	main.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	v.add_child(main)
 
-	var rail_sc = ScrollContainer.new()
+	var rail_sc := UiWidgets.scroll_area()
 	rail_sc.name = "RailScroll"
-	rail_sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	rail_sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rail_sc.custom_minimum_size.x = RAIL_WIDTH
 	main.add_child(rail_sc)
 	_rail_scroll = rail_sc
@@ -370,18 +368,8 @@ func _build_ui():
 	group.allow_unpress = false
 	for id in SETTINGS_SECTIONS:
 		var title: String = SECTION_TITLES[id]
-		var btn := Button.new()
+		var btn := UiWidgets.rail_button(title, group)
 		btn.name = "%sSectionBtn" % title
-		btn.text = title
-		btn.toggle_mode = true
-		btn.button_group = group
-		btn.theme_type_variation = UiTheme.RAIL_ROW
-		btn.custom_minimum_size.y = 30
-		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.clip_text = true
-		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		btn.accessibility_name = title
-		btn.tooltip_text = title
 		btn.pressed.connect(_on_rail_pressed.bind(id))
 		btn.gui_input.connect(_on_rail_gui_input.bind(id))
 		_rail.add_child(btn)
@@ -413,8 +401,8 @@ func _build_ui():
 		SettingsManager.cfg_window_opacity = SettingsManager.OPACITY_DEFAULT
 		SettingsManager.cfg_check_updates = true
 		fps_opt.selected = 6  # "Unlimited" (0)
-		win_mode_opt.selected = 0
-		sidebar_mode_opt.selected = SettingsManager.SIDEBAR_EXPANDED
+		UiWidgets.set_radio_index(win_mode_opt, 0)
+		UiWidgets.set_radio_index(sidebar_mode_opt, SettingsManager.SIDEBAR_EXPANDED)
 		opacity_opt.selected = SettingsManager.OPACITY_PRESETS.find(
 			SettingsManager.OPACITY_DEFAULT)
 		check_updates_cb.button_pressed = true
@@ -447,7 +435,7 @@ func _build_ui():
 		SettingsManager.cfg_default_cols = 80
 		SettingsManager.cfg_shell_command = SettingsManager.default_shell_command()
 		SettingsManager.cfg_shell_env = ""
-		shape_opt.selected = 0
+		UiWidgets.set_radio_index(shape_opt, 0)
 		blink_cb.button_pressed = true
 		blink_spin.value = 0.5
 		cursor_px[0].value = 2
@@ -510,7 +498,7 @@ func _build_ui():
 		fs_spin.value = 14
 		pad_spin.value = PaneTypes.TERMINAL_PADDING_DEFAULT
 		scale_opt.selected = 0
-		appearance_opt.selected = SettingsManager.APPEARANCE_DARK
+		UiWidgets.set_radio_index(appearance_opt, SettingsManager.APPEARANCE_DARK)
 		show_tb_cb.button_pressed = true
 		_reset_colors(color_btns)
 		motion_reset.call()
@@ -559,7 +547,7 @@ func _build_ui():
 	_debounce_timer.one_shot = true
 	_debounce_timer.wait_time = 0.15
 	_debounce_timer.timeout.connect(func():
-		SettingsManager.cfg_cursor_shape = shape_opt.selected
+		SettingsManager.cfg_cursor_shape = UiWidgets.radio_index(shape_opt)
 		SettingsManager.cfg_cursor_blink = blink_cb.button_pressed
 		SettingsManager.cfg_font_size = int(fs_spin.value)
 		SettingsManager.cfg_terminal_padding = int(pad_spin.value)
@@ -571,7 +559,7 @@ func _build_ui():
 		SettingsManager.cfg_beam_width = int(cursor_px[0].value)
 		SettingsManager.cfg_underline_height = int(cursor_px[1].value)
 		SettingsManager.cfg_show_titlebar = show_tb_cb.button_pressed
-		SettingsManager.cfg_window_mode = win_mode_opt.selected
+		SettingsManager.cfg_window_mode = UiWidgets.radio_index(win_mode_opt)
 		SettingsManager.cfg_reasoning_max_turns = int(reason_spins[0].value)
 		SettingsManager.cfg_reasoning_max_turn_bytes = int(reason_spins[1].value)
 		SettingsManager.cfg_check_updates = check_updates_cb.button_pressed
@@ -579,7 +567,6 @@ func _build_ui():
 	)
 	bg.add_child(_debounce_timer)
 
-	shape_opt.item_selected.connect(func(_idx): _debounce_timer.start())
 	blink_cb.toggled.connect(func(_pressed): _debounce_timer.start())
 	blink_spin.value_changed.connect(func(_v): _debounce_timer.start())
 	fs_spin.value_changed.connect(func(_v): _debounce_timer.start())
@@ -641,11 +628,9 @@ func _create_section(id: String, fill := false) -> VBoxContainer:
 		m.add_child(content)
 		body = m
 	else:
-		var sc := ScrollContainer.new()
+		var sc := UiWidgets.scroll_area()
 		sc.name = "%sScroll" % title
-		sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		host.add_child(sc)
 		var m := MarginContainer.new()
 		UiTheme.margins(m, UiTokens.SPACE_XXL)
@@ -673,9 +658,8 @@ func _add_section_reset(id: String, reset_func: Callable) -> void:
 	if sec.is_empty():
 		return
 	var title: String = SECTION_TITLES[id]
-	var btn := Button.new()
+	var btn := UiWidgets.button("Reset to defaults")
 	btn.name = "%sResetBtn" % title
-	btn.text = "Reset to defaults"
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	btn.tooltip_text = "Reset the %s section to its defaults" % title
@@ -686,90 +670,82 @@ func _add_settings_header(v: VBoxContainer):
 	var h = HBoxContainer.new()
 	var t = Label.new(); t.text = "Settings"; t.add_theme_font_size_override("font_size", UiTokens.FS_TITLE)
 	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL; h.add_child(t)
-	_back_btn = Button.new()
+	_back_btn = UiWidgets.icon_button(Icons.COLLAPSE, "Back to the previous settings section")
 	_back_btn.name = "SettingsBackBtn"
-	Icons.icon_button(_back_btn, Icons.COLLAPSE, "Back to the previous settings section")
 	_back_btn.tooltip_text = "Back to the previous settings section"
 	_back_btn.disabled = true
 	_back_btn.pressed.connect(_go_back)
 	h.add_child(_back_btn)
-	_forward_btn = Button.new()
+	_forward_btn = UiWidgets.icon_button(Icons.EXPAND, "Forward to the next settings section")
 	_forward_btn.name = "SettingsForwardBtn"
-	Icons.icon_button(_forward_btn, Icons.EXPAND, "Forward to the next settings section")
 	_forward_btn.tooltip_text = "Forward to the next settings section"
 	_forward_btn.disabled = true
 	_forward_btn.pressed.connect(_go_forward)
 	h.add_child(_forward_btn)
-	var x = Button.new()
-	Icons.icon_button(x, Icons.CLOSE, "Close settings")
+	var x := UiWidgets.icon_button(Icons.CLOSE, "Close settings")
 	x.pressed.connect(close); h.add_child(x)
 	v.add_child(h)
 
 func _lbl(t: String) -> Label:
 	var l = Label.new(); l.text = t; return l
 
-func _add_cursor_control(v: VBoxContainer) -> OptionButton:
-	var hs = HBoxContainer.new()
-	hs.add_child(_lbl("Cursor:"))
-	var opt = OptionButton.new(); opt.name = "ShapeOpt"
-	opt.add_item("Block (█)"); opt.add_item("Underline (_)"); opt.add_item("Beam (|)")
-	opt.selected = SettingsManager.cfg_cursor_shape
-	hs.add_child(opt)
-	v.add_child(hs)
-	return opt
+## The cursor shape: three values the user can see the difference between, so
+## they are on screen at once rather than behind a dropdown (GUI-140).
+func _add_cursor_control(v: VBoxContainer) -> Control:
+	var group := UiWidgets.radio_group(PackedStringArray([
+			"Block (█)", "Underline (_)", "Beam (|)"]),
+			SettingsManager.cfg_cursor_shape, _on_row_pick)
+	group.name = "ShapeOpt"
+	v.add_child(UiWidgets.setting_field("Cursor:", group))
+	return group
 
-func _add_blink_control(v: VBoxContainer) -> CheckBox:
-	var cb = CheckBox.new(); cb.name = "BlinkCb"; cb.text = "Cursor blink"
-	cb.button_pressed = SettingsManager.cfg_cursor_blink
+func _add_blink_control(v: VBoxContainer) -> CheckButton:
+	var cb := UiWidgets.toggle("Cursor blink", SettingsManager.cfg_cursor_blink)
+	cb.name = "BlinkCb"
 	v.add_child(cb)
 	return cb
 
 func _add_blink_speed_control(v: VBoxContainer) -> SpinBox:
-	var hb = HBoxContainer.new()
-	hb.add_child(_lbl("Blink speed:"))
-	var spin = SpinBox.new(); spin.name = "BlinkSpeedSpin"
-	spin.min_value = 0.1; spin.max_value = 2.0; spin.step = 0.1
-	spin.value = SettingsManager.cfg_cursor_blink_speed
-	hb.add_child(spin)
-	v.add_child(hb)
+	var spin := UiWidgets.number_field(SettingsManager.cfg_cursor_blink_speed,
+		0.1, 2.0, 0.1)
+	spin.name = "BlinkSpeedSpin"
+	v.add_child(UiWidgets.setting_field("Blink speed:", spin))
 	return spin
 
 func _add_font_control(v: VBoxContainer) -> SpinBox:
-	var hf = HBoxContainer.new()
-	hf.add_child(_lbl("Font size:"))
-	var spin = SpinBox.new(); spin.name = "FontSpin"
-	spin.min_value = 8; spin.max_value = 32
-	spin.value = SettingsManager.cfg_font_size
-	hf.add_child(spin)
-	v.add_child(hf)
+	var spin := UiWidgets.number_field(float(SettingsManager.cfg_font_size), 8.0, 32.0)
+	spin.name = "FontSpin"
+	v.add_child(UiWidgets.setting_field("Font size:", spin))
 	return spin
 
 ## The UI scale, in the percentage steps `UI_SCALE_PRESETS` offers. Written and
 ## saved on selection rather than through `_debounce_timer`: the point of the
 ## control is to see the change, and `settings_changed` applies it.
 func _add_ui_scale_control(v: VBoxContainer) -> OptionButton:
-	var hf = HBoxContainer.new()
-	hf.add_child(_lbl("UI scale:"))
-
-	var scale_opt = OptionButton.new(); scale_opt.name = "UiScaleOpt"
 	var presets: Array = SettingsManager.UI_SCALE_PRESETS.duplicate()
+	var labels: Array = []
 	for p in presets:
-		scale_opt.add_item("%d%%" % p)
+		labels.append("%d%%" % p)
 	var scale_idx: int = presets.find(SettingsManager.cfg_ui_scale)
 	if scale_idx < 0:
 		# The same trap the FPS picker documents: `find()` returns -1 for a
 		# stored value that is not a step, and `selected = -1` leaves the
 		# dropdown blank with no way to see the current value.
 		presets.append(SettingsManager.cfg_ui_scale)
-		scale_opt.add_item("%d%% (custom)" % SettingsManager.cfg_ui_scale)
+		labels.append("%d%% (custom)" % SettingsManager.cfg_ui_scale)
 		scale_idx = presets.size() - 1
-	scale_opt.selected = scale_idx
+	var scale_opt := UiWidgets.option(labels, scale_idx)
+	scale_opt.name = "UiScaleOpt"
 	scale_opt.item_selected.connect(func(idx: int):
 		SettingsManager.cfg_ui_scale = presets[idx]
 		SettingsManager.save_settings()
 		_refresh_ui_scale_hint()
 	)
-	hf.add_child(scale_opt)
+	# The picker and its hint share one row's control slot, so the scale column
+	# stays aligned with the rows above and below.
+	var field := HBoxContainer.new()
+	field.add_theme_constant_override("separation", UiTokens.SPACE_MD)
+	field.add_child(scale_opt)
 	# What the window actually shows, in the same row and on one line, so the
 	# card's design size (540 x 560) does not move. Empty unless the clamp bites.
 	_ui_scale_hint = Label.new()
@@ -777,8 +753,8 @@ func _add_ui_scale_control(v: VBoxContainer) -> OptionButton:
 	_ui_scale_hint.theme_type_variation = UiTheme.MUTED_LABEL
 	_ui_scale_hint.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_ui_scale_hint.mouse_filter = Control.MOUSE_FILTER_STOP  # a tooltip needs a hover target
-	hf.add_child(_ui_scale_hint)
-	v.add_child(hf)
+	field.add_child(_ui_scale_hint)
+	v.add_child(UiWidgets.setting_field("UI scale:", field))
 	_refresh_ui_scale_hint()
 	return scale_opt
 
@@ -820,47 +796,28 @@ static func opacity_hint_tooltip(driver: String) -> String:
 		+ "driver can: start gPTY with --display-driver wayland.") % driver
 
 func _add_reasoning_control(v: VBoxContainer) -> Array:
-	var h1 = HBoxContainer.new()
-	h1.add_child(_lbl("Max turns:"))
-	var turns = SpinBox.new()
+	var turns := UiWidgets.number_field(float(SettingsManager.cfg_reasoning_max_turns),
+		1.0, 64.0)
 	turns.name = "ReasonTurnsSpin"
-	turns.min_value = 1
-	turns.max_value = 64
-	turns.step = 1
-	turns.value = SettingsManager.cfg_reasoning_max_turns
-	h1.add_child(turns)
-	v.add_child(h1)
+	v.add_child(UiWidgets.setting_field("Max turns:", turns))
 
-	var h2 = HBoxContainer.new()
-	h2.add_child(_lbl("Max turn bytes:"))
-	var bytes = SpinBox.new()
+	var bytes := UiWidgets.number_field(float(SettingsManager.cfg_reasoning_max_turn_bytes),
+		4096.0, 1048576.0, 4096.0)
 	bytes.name = "ReasonBytesSpin"
-	bytes.min_value = 4096
-	bytes.max_value = 1048576
-	bytes.step = 4096
-	bytes.value = SettingsManager.cfg_reasoning_max_turn_bytes
-	h2.add_child(bytes)
-	v.add_child(h2)
+	v.add_child(UiWidgets.setting_field("Max turn bytes:", bytes))
 	return [turns, bytes]
 
 func _add_scroll_control(v: VBoxContainer) -> SpinBox:
-	var hs = HBoxContainer.new()
-	hs.add_child(_lbl("Scroll lines:"))
-	var spin = SpinBox.new(); spin.name = "ScrollSpin"
-	spin.min_value = 1; spin.max_value = 10; spin.step = 1
-	spin.value = SettingsManager.cfg_scroll_lines
-	hs.add_child(spin)
-	v.add_child(hs)
+	var spin := UiWidgets.number_field(float(SettingsManager.cfg_scroll_lines), 1.0, 10.0)
+	spin.name = "ScrollSpin"
+	v.add_child(UiWidgets.setting_field("Scroll lines:", spin))
 	return spin
 
 func _add_history_control(v: VBoxContainer) -> SpinBox:
-	var hs = HBoxContainer.new()
-	hs.add_child(_lbl("History lines:"))
-	var spin = SpinBox.new(); spin.name = "HistorySpin"
-	spin.min_value = 100; spin.max_value = 100000; spin.step = 100
-	spin.value = SettingsManager.cfg_history_lines
-	hs.add_child(spin)
-	v.add_child(hs)
+	var spin := UiWidgets.number_field(float(SettingsManager.cfg_history_lines),
+		100.0, 100000.0, 100.0)
+	spin.name = "HistorySpin"
+	v.add_child(UiWidgets.setting_field("History lines:", spin))
 	return spin
 
 ## What scrollback costs on disk.
@@ -869,15 +826,12 @@ func _add_history_control(v: VBoxContainer) -> SpinBox:
 ## from `History lines` — it depends on how long the lines actually were. Shown
 ## as a hint (refresh on open), not as a live gauge.
 func _add_history_size_row(v: VBoxContainer) -> void:
-	var hs = HBoxContainer.new()
-	hs.add_child(_lbl("On disk:"))
 	var size = Label.new()
 	size.name = "HistorySizeLabel"
 	# Its tooltip is the store's path; a Label defaults to MOUSE_FILTER_IGNORE,
 	# which the tooltip lookup skips, so the path could never be read.
 	size.mouse_filter = Control.MOUSE_FILTER_STOP
-	hs.add_child(size)
-	v.add_child(hs)
+	v.add_child(UiWidgets.setting_field("On disk:", size))
 	_history_size_label = size
 	_refresh_history_size()
 
@@ -913,38 +867,31 @@ static func format_bytes(bytes: int) -> String:
 	return "%.1f %s" % [value, units[unit]]
 
 func _add_dims_control(v: VBoxContainer) -> Array:
-	var hr = HBoxContainer.new()
-	hr.add_child(_lbl("Default size:"))
-	var rspin = SpinBox.new()
-	rspin.min_value = 10; rspin.max_value = 100
-	rspin.value = SettingsManager.cfg_default_rows
-	hr.add_child(rspin)
-	hr.add_child(_lbl("×"))
-	var cspin = SpinBox.new()
-	cspin.min_value = 40; cspin.max_value = 200
-	cspin.value = SettingsManager.cfg_default_cols
-	hr.add_child(cspin)
-	v.add_child(hr)
+	var rspin := UiWidgets.number_field(float(SettingsManager.cfg_default_rows), 10.0, 100.0)
+	var cspin := UiWidgets.number_field(float(SettingsManager.cfg_default_cols), 40.0, 200.0)
+	var field := HBoxContainer.new()
+	field.add_theme_constant_override("separation", UiTokens.SPACE_SM)
+	field.add_child(rspin)
+	field.add_child(_lbl("×"))
+	field.add_child(cspin)
+	v.add_child(UiWidgets.setting_field("Default size:", field))
 	return [rspin, cspin]
 
 ## The chrome's colour mode. Its own row at the top of the tab: it decides the
-## palette every other control on this page renders in.
-func _add_appearance_control(v: VBoxContainer) -> OptionButton:
-	var hb = HBoxContainer.new()
-	hb.add_child(_lbl("Appearance:"))
-	var opt = OptionButton.new(); opt.name = "AppearanceOpt"
-	for label in SettingsManager.APPEARANCE_LABELS:
-		opt.add_item(label)
-	opt.selected = SettingsManager.cfg_appearance_mode
-	opt.tooltip_text = "Dark, light, or whatever the desktop is using"
-	# Immediate, not debounced: a mode is one decision, not a slider.
-	opt.item_selected.connect(func(idx: int):
-		SettingsManager.cfg_appearance_mode = idx
-		SettingsManager.save_settings()
-	)
-	hb.add_child(opt)
-	v.add_child(hb)
-	return opt
+## palette every other control on this page renders in. Three modes, so they are
+## radios rather than a dropdown (GUI-140).
+func _add_appearance_control(v: VBoxContainer) -> Control:
+	var group := UiWidgets.radio_group(PackedStringArray(SettingsManager.APPEARANCE_LABELS),
+		SettingsManager.cfg_appearance_mode, _on_appearance_mode_selected)
+	group.name = "AppearanceOpt"
+	group.tooltip_text = "Dark, light, or whatever the desktop is using"
+	v.add_child(UiWidgets.setting_field("Appearance:", group))
+	return group
+
+## Immediate, not debounced: a mode is one decision, not a slider.
+func _on_appearance_mode_selected(idx: int) -> void:
+	SettingsManager.cfg_appearance_mode = idx
+	SettingsManager.save_settings()
 
 ## The Motion section: the master switch, one picker per transition, and the
 ## property rows of whichever animation each picker selected. The rows come
@@ -965,10 +912,8 @@ func _add_motion_section(v: VBoxContainer) -> Callable:
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	hb.add_child(_lbl("Pane transitions:"))
-	var opt := OptionButton.new(); opt.name = "MotionOpt"
-	for label in UiMotion.LABELS:
-		opt.add_item(label)
-	opt.selected = UiMotion.level()
+	var opt := UiWidgets.option(Array(UiMotion.LABELS), UiMotion.level())
+	opt.name = "MotionOpt"
 	opt.tooltip_text = "How much a pane change moves; Off draws it in one frame"
 	opt.item_selected.connect(func(idx: int):
 		SettingsManager.cfg_motion = idx
@@ -987,12 +932,11 @@ func _add_motion_section(v: VBoxContainer) -> Callable:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 		row.add_child(_lbl(k.capitalize() + ":"))
-		var kind_opt := OptionButton.new()
+		var kind_opt := UiWidgets.option()
 		kind_opt.name = "%sAnimOpt" % k.capitalize()
 		row.add_child(kind_opt)
-		var play := Button.new()
+		var play := UiWidgets.button("Play")
 		play.name = "%sPlayBtn" % k.capitalize()
-		play.text = "Play"
 		play.tooltip_text = "Play %s on the preview" % k
 		play.pressed.connect(func(): _preview.play_motion(k))
 		row.add_child(play)
@@ -1017,26 +961,21 @@ func _add_motion_section(v: VBoxContainer) -> Callable:
 ## gradient. Immediate like the effects pickers - the user judges it by
 ## looking - so a selection saves and the broadcast repaints every pane.
 func _add_backdrop_control(v: VBoxContainer) -> void:
-	var row := HBoxContainer.new()
-	row.add_child(_lbl("Terminal backdrop:"))
-	var opt := OptionButton.new()
-	opt.name = "BackdropOpt"
-	for label in SettingsManager.BACKDROP_LABELS:
-		opt.add_item(label)
-	opt.selected = clampi(SettingsManager.cfg_backdrop,
-		SettingsManager.BACKDROP_FLAT, SettingsManager.BACKDROP_GRADIENT)
-	opt.tooltip_text = "Flat paints the scheme's background; Gradient shifts the top stop 6 % and falls back to the exact background at the bottom"
-	opt.item_selected.connect(func(idx: int):
-		SettingsManager.cfg_backdrop = idx
-		SettingsManager.save_settings())
-	row.add_child(opt)
-	v.add_child(row)
+	var group := UiWidgets.radio_group(PackedStringArray(SettingsManager.BACKDROP_LABELS),
+		clampi(SettingsManager.cfg_backdrop,
+			SettingsManager.BACKDROP_FLAT, SettingsManager.BACKDROP_GRADIENT),
+		func(idx: int):
+			SettingsManager.cfg_backdrop = idx
+			SettingsManager.save_settings())
+	group.name = "BackdropOpt"
+	group.tooltip_text = "Flat paints the scheme's background; Gradient shifts the top stop 6 % and falls back to the exact background at the bottom"
+	v.add_child(UiWidgets.setting_field("Terminal backdrop:", group))
 	var hint := Label.new()
 	hint.text = SettingsManager.BACKDROP_HINT
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.theme_type_variation = UiTheme.MUTED_LABEL
 	v.add_child(hint)
-	_backdrop_opt = opt
+	_backdrop_opt = group
 
 ## Read the stored value into the picker. Called on build, on a reset and on
 ## every show: the panel outlives a visit.
@@ -1045,7 +984,7 @@ func _sync_backdrop_row() -> void:
 		return
 	SettingsManager.cfg_backdrop = clampi(SettingsManager.cfg_backdrop,
 		SettingsManager.BACKDROP_FLAT, SettingsManager.BACKDROP_GRADIENT)
-	_backdrop_opt.selected = SettingsManager.cfg_backdrop
+	UiWidgets.set_radio_index(_backdrop_opt, SettingsManager.cfg_backdrop)
 
 ## The ambient half of `Settings -> Appearance -> Effects`: the closed
 ## `UiEffects` table and its intensity. Both pickers are immediate settings -
@@ -1067,11 +1006,11 @@ func _add_effects_section(v: VBoxContainer) -> Callable:
 	var effect_row := HBoxContainer.new()
 	effect_row.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	effect_row.add_child(_lbl("Terminal effect:"))
-	var opt := OptionButton.new()
-	opt.name = "EffectOpt"
+	var effect_entries: Array = []
 	for id in UiEffects.AMBIENT_IDS:
-		opt.add_item(UiEffects.ambient_label(id))
-		opt.set_item_metadata(opt.item_count - 1, id)
+		effect_entries.append({"label": UiEffects.ambient_label(id), "id": id})
+	var opt := UiWidgets.option(effect_entries)
+	opt.name = "EffectOpt"
 	opt.tooltip_text = "The GPU effect behind terminal text; the intensity below draws none while it is Off"
 	opt.item_selected.connect(func(idx: int):
 		SettingsManager.cfg_effect = str(opt.get_item_metadata(idx))
@@ -1080,9 +1019,8 @@ func _add_effects_section(v: VBoxContainer) -> Callable:
 		_preview.refresh()
 		_preview.play_effect())
 	effect_row.add_child(opt)
-	var effect_play := Button.new()
+	var effect_play := UiWidgets.button("Play")
 	effect_play.name = "EffectPlayBtn"
-	effect_play.text = "Play"
 	effect_play.tooltip_text = "Replay the selected effect on the preview"
 	effect_play.pressed.connect(func(): _preview.play_effect())
 	effect_row.add_child(effect_play)
@@ -1093,10 +1031,8 @@ func _add_effects_section(v: VBoxContainer) -> Callable:
 	var intensity_row := HBoxContainer.new()
 	intensity_row.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	intensity_row.add_child(_lbl("Intensity:"))
-	var intensity_opt := OptionButton.new()
+	var intensity_opt := UiWidgets.option(Array(UiEffects.LABELS))
 	intensity_opt.name = "EffectIntensityOpt"
-	for label in UiEffects.LABELS:
-		intensity_opt.add_item(label)
 	intensity_opt.tooltip_text = "Off draws no effect; Subtle halves the shader's declared amplitude"
 	intensity_opt.item_selected.connect(func(idx: int):
 		SettingsManager.cfg_effect_intensity = idx
@@ -1114,10 +1050,8 @@ func _add_effects_section(v: VBoxContainer) -> Callable:
 	var scope_row := HBoxContainer.new()
 	scope_row.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	scope_row.add_child(_lbl("Scope:"))
-	var scope_opt := OptionButton.new()
+	var scope_opt := UiWidgets.option(Array(UiEffects.SCOPE_LABELS))
 	scope_opt.name = "ScopeOpt"
-	for label in UiEffects.SCOPE_LABELS:
-		scope_opt.add_item(label)
 	scope_opt.tooltip_text = "The ground that carries the ambient effect; reactive cues always fire on panes"
 	scope_opt.item_selected.connect(func(idx: int):
 		SettingsManager.cfg_effect_scope = idx
@@ -1156,7 +1090,7 @@ func _add_effects_section(v: VBoxContainer) -> Callable:
 	_reactive_rules_host = VBoxContainer.new()
 	_reactive_rules_host.name = "ReactiveRules"
 	v.add_child(_reactive_rules_host)
-	_add_reactive_opt = OptionButton.new()
+	_add_reactive_opt = UiWidgets.option()
 	_add_reactive_opt.name = "AddReactiveOpt"
 	_add_reactive_opt.item_selected.connect(_on_add_reactive_selected)
 	v.add_child(_add_reactive_opt)
@@ -1217,26 +1151,21 @@ func _build_reactive_row(concept: String, effect: String) -> void:
 	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	label.tooltip_text = concept
 	row.add_child(label)
-	var opt := OptionButton.new()
-	opt.add_item("Off")
-	opt.set_item_metadata(0, "")
+	var cue_entries: Array = [{"label": "Off", "id": ""}]
 	for id in UiEffects.REACTIVE_IDS:
-		opt.add_item(UiEffects.reactive_label(id))
-		opt.set_item_metadata(opt.item_count - 1, id)
-	opt.selected = maxi(UiEffects.REACTIVE_IDS.find(effect) + 1, 0)
+		cue_entries.append({"label": UiEffects.reactive_label(id), "id": id})
+	var opt := UiWidgets.option(cue_entries, maxi(UiEffects.REACTIVE_IDS.find(effect) + 1, 0))
 	opt.tooltip_text = "The cue this concept fires when it matches"
 	opt.item_selected.connect(func(idx: int):
 		_on_reactive_effect_selected(concept, str(opt.get_item_metadata(idx))))
 	row.add_child(opt)
-	var test := Button.new()
+	var test := UiWidgets.button("Test")
 	test.name = "CueTestBtn"
-	test.text = "Test"
 	test.tooltip_text = "Play this cue on the preview"
 	test.pressed.connect(func(): _preview.play_cue(effect))
 	row.add_child(test)
 	_register_preview_action(test)
-	var remove := Button.new()
-	Icons.icon_button(remove, Icons.DELETE, "Remove rule")
+	var remove := UiWidgets.icon_button(Icons.DELETE, "Remove rule")
 	remove.pressed.connect(func(): _remove_reactive_rule(concept))
 	row.add_child(remove)
 	_reactive_rules_host.add_child(row)
@@ -1339,13 +1268,10 @@ func _rebuild_motion_params(kind: String) -> void:
 	for p in PaneTransitions.param_schema(kind, id):
 		var row := HBoxContainer.new()
 		row.add_child(_lbl(str(p["label"]) + ":"))
-		var spin := SpinBox.new()
 		var param_key := str(p["key"])
+		var spin := UiWidgets.number_field(float(values[param_key]),
+			float(p["min"]), float(p["max"]), float(p["step"]))
 		spin.name = "%s_%s" % [kind.capitalize(), param_key]
-		spin.min_value = float(p["min"])
-		spin.max_value = float(p["max"])
-		spin.step = float(p["step"])
-		spin.value = float(values[param_key])
 		spin.value_changed.connect(func(value: float):
 			_store_motion_param(kind, id, param_key, value))
 		row.add_child(spin)
@@ -1374,16 +1300,14 @@ func _add_color_control(v: VBoxContainer, label: String, value: Color, setter: C
 	# stretches differently per row (long labels → short pickers).
 	lbl.custom_minimum_size = Vector2(96, 0)
 	h.add_child(lbl)
-	var btn = ColorPickerButton.new()
-	btn.color = value
+	var btn := UiWidgets.color_picker(value)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.color_changed.connect(setter)
 	btn.picker_created.connect(_attach_color_picker_buttons.bind(btn))
 	ColorSwatch.attach(lbl, btn)
 	h.add_child(btn)
-	var reset = Button.new()
+	var reset := UiWidgets.icon_button(Icons.RESET, "Reset to default")
 	reset.tooltip_text = "Reset to default"
-	Icons.icon_button(reset, Icons.RESET, "Reset to default")
 	# ColorPickerButton.color assignment does not emit color_changed when set
 	# programmatically — call the setter explicitly so cfg + debounced save run.
 	# The default is a provider, not a captured colour: it is the active
@@ -1411,14 +1335,12 @@ func _attach_color_picker_buttons(btn: ColorPickerButton):
 	)
 	var hb = HBoxContainer.new()
 	hb.alignment = BoxContainer.ALIGNMENT_END
-	var cancel = Button.new()
-	cancel.text = "Cancel"
+	var cancel = UiWidgets.button("Cancel")
 	cancel.pressed.connect(func():
 		btn.color = btn.get_meta("_pre_open_color", btn.color)
 		popup.hide()
 	)
-	var ok = Button.new()
-	ok.text = "OK"
+	var ok = UiWidgets.button("OK")
 	ok.pressed.connect(func(): popup.hide())
 	hb.add_child(cancel)
 	hb.add_child(ok)
@@ -1460,10 +1382,7 @@ func _sync_color_rows() -> void:
 		ColorSwatch.sync(row["label_node"] as Label, btn)
 
 func _add_file_picker(v: VBoxContainer, label: String, current_path: String, filters: Array, on_selected: Callable, reset_to_default: Callable = Callable()) -> Button:
-	var h = HBoxContainer.new()
-	h.add_child(_lbl(label))
-	var btn = Button.new()
-	btn.text = current_path.get_file() if current_path != "" else "(none)"
+	var btn := UiWidgets.button(current_path.get_file() if current_path != "" else "(none)")
 	btn.clip_text = true
 	btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1477,136 +1396,130 @@ func _add_file_picker(v: VBoxContainer, label: String, current_path: String, fil
 			dlg.queue_free())
 		dlg.canceled.connect(dlg.queue_free)
 		AppDialog.popup(dlg))
-	h.add_child(btn)
+	# The picker and its reset share the row's control slot, so the trailing
+	# action keeps its natural width.
+	var field := HBoxContainer.new()
+	field.add_theme_constant_override("separation", UiTokens.SPACE_MD)
+	field.add_child(btn)
 	if reset_to_default.is_valid():
-		var reset = Button.new()
+		var reset := UiWidgets.icon_button(Icons.RESET, "Reset to default")
 		reset.tooltip_text = "Reset to default"
-		Icons.icon_button(reset, Icons.RESET, "Reset to default")
 		reset.pressed.connect(func():
 			btn.text = "(none)"
 			reset_to_default.call()
 		)
-		h.add_child(reset)
-	v.add_child(h)
+		field.add_child(reset)
+	v.add_child(UiWidgets.setting_field(label, field))
 	return btn
 
 func _add_fps_control(v: VBoxContainer) -> OptionButton:
-	var hf = HBoxContainer.new()
-	hf.add_child(_lbl("Max FPS:"))
-	
-	var fps_opt = OptionButton.new(); fps_opt.name = "FpsOpt"
-	fps_opt.add_item("60");
-	fps_opt.add_item("120");
-	fps_opt.add_item("144")
-	fps_opt.add_item("165");
-	fps_opt.add_item("240");
-	fps_opt.add_item("Native");
-	fps_opt.add_item("Unlimited");
-	
 	var presets = [60, 120, 144, 165, 240, -1, 0]
+	var labels: Array = ["60", "120", "144", "165", "240", "Native", "Unlimited"]
 	var fps_idx: int = presets.find(SettingsManager.cfg_max_fps)
 	if fps_idx < 0:
 		# Hand-edited / unsupported value: find() returns -1, and selected = -1
 		# leaves the dropdown blank with no way to see the current value. Show
 		# the actual setting as its own trailing entry instead.
 		presets.append(SettingsManager.cfg_max_fps)
-		fps_opt.add_item(str(SettingsManager.cfg_max_fps) + " (custom)")
+		labels.append(str(SettingsManager.cfg_max_fps) + " (custom)")
 		fps_idx = presets.size() - 1
-	fps_opt.selected = fps_idx
+	var fps_opt := UiWidgets.option(labels, fps_idx)
+	fps_opt.name = "FpsOpt"
 	fps_opt.item_selected.connect(func(idx: int):
 		SettingsManager.cfg_max_fps = presets[idx]
 		SettingsManager.save_settings()
 	)
-	hf.add_child(fps_opt)
-	v.add_child(hf)
+	v.add_child(UiWidgets.setting_field("Max FPS:", fps_opt))
 	return fps_opt
 
-func _add_show_titlebar_control(v: VBoxContainer) -> CheckBox:
-	var cb = CheckBox.new(); cb.name = "ShowTitlebarCb"; cb.text = "Show titlebar"
-	cb.button_pressed = SettingsManager.cfg_show_titlebar
+func _add_show_titlebar_control(v: VBoxContainer) -> CheckButton:
+	var cb := UiWidgets.toggle("Show titlebar", SettingsManager.cfg_show_titlebar)
+	cb.name = "ShowTitlebarCb"
 	v.add_child(cb)
 	return cb
 
-func _add_window_mode_control(v: VBoxContainer) -> OptionButton:
-	var hb = HBoxContainer.new()
-	hb.add_child(_lbl("Window Mode:"))
-	var opt = OptionButton.new()
-	for label in SettingsManager.WINDOW_MODE_LABELS:
-		opt.add_item(label)
-	opt.selected = SettingsManager.cfg_window_mode
+func _add_window_mode_control(v: VBoxContainer) -> Control:
+	var group := UiWidgets.radio_group(PackedStringArray(SettingsManager.WINDOW_MODE_LABELS),
+		SettingsManager.cfg_window_mode, _on_row_pick)
+	group.name = "WindowModeOpt"
 	# Same name and explanation as the sidebar's dropdown: the two select the
 	# same setting, and three bare words never said what a mode draws.
-	opt.accessibility_name = SettingsManager.WINDOW_MODE_TITLE
-	opt.tooltip_text = SettingsManager.WINDOW_MODE_HINT
-	opt.item_selected.connect(func(_idx): _debounce_timer.start())
-	hb.add_child(opt)
-	v.add_child(hb)
-	return opt
+	group.accessibility_name = SettingsManager.WINDOW_MODE_TITLE
+	group.tooltip_text = SettingsManager.WINDOW_MODE_HINT
+	v.add_child(UiWidgets.setting_field("Window Mode:", group))
+	return group
+
+## A radio group's "the setting moved, write it soon" callback.
+func _on_row_pick(_index: int) -> void:
+	if _debounce_timer != null:
+		_debounce_timer.start()
 
 ## The sidebar's three positions, in the System section beside the window mode
 ## it belongs with. The header's three-state control and Ctrl+Shift+B reach the
 ## same setting; this row is how a user finds it, and the System reset restores
 ## Expanded.
-func _add_sidebar_mode_control(v: VBoxContainer) -> OptionButton:
-	var hb = HBoxContainer.new()
-	hb.add_theme_constant_override("separation", UiTokens.SPACE_MD)
-	hb.add_child(_lbl("Sidebar:"))
-	var opt := OptionButton.new()
-	opt.name = "SidebarModeOpt"
-	for label in SettingsManager.SIDEBAR_MODE_LABELS:
-		opt.add_item(label)
-	opt.selected = clampi(SettingsManager.cfg_sidebar_mode, 0,
+func _add_sidebar_mode_control(v: VBoxContainer) -> Control:
+	var group := UiWidgets.radio_group(PackedStringArray(SettingsManager.SIDEBAR_MODE_LABELS),
+		clampi(SettingsManager.cfg_sidebar_mode, 0,
+			SettingsManager.SIDEBAR_MODE_LABELS.size() - 1),
+		_on_sidebar_mode_selected)
+	group.name = "SidebarModeOpt"
+	group.accessibility_name = "Sidebar mode"
+	group.tooltip_text = "The sidebar's width: the full column, an icon rail with section flyouts, or the collapsed 20 px handle"
+	v.add_child(UiWidgets.setting_field("Sidebar:", group))
+	return group
+
+## The position is one decision, not a drag: it saves on the pick and reads the
+## clamp back into the row, which is what the chord and the header control need
+## too.
+func _on_sidebar_mode_selected(idx: int) -> void:
+	SettingsManager.cfg_sidebar_mode = clampi(idx, 0,
 		SettingsManager.SIDEBAR_MODE_LABELS.size() - 1)
-	opt.accessibility_name = "Sidebar mode"
-	opt.tooltip_text = "The sidebar's width: the full column, an icon rail with section flyouts, or the collapsed 20 px handle"
-	opt.item_selected.connect(func(idx: int):
-		SettingsManager.cfg_sidebar_mode = clampi(idx, 0,
-			SettingsManager.SIDEBAR_MODE_LABELS.size() - 1)
-		SettingsManager.save_settings()
-		_sync_sidebar_mode_row())
-	hb.add_child(opt)
-	v.add_child(hb)
-	return opt
+	SettingsManager.save_settings()
+	_sync_sidebar_mode_row()
 
 ## Read the stored mode into the System row. Called on every show and from the
 ## workspace's mode_changed, so the chord cannot leave the row stale.
 func _sync_sidebar_mode_row() -> void:
-	var opt := find_child("SidebarModeOpt", true, false) as OptionButton
-	if opt == null:
+	var group := find_child("SidebarModeOpt", true, false) as Control
+	if group == null:
 		return
 	SettingsManager.cfg_sidebar_mode = clampi(SettingsManager.cfg_sidebar_mode, 0,
 		SettingsManager.SIDEBAR_MODE_LABELS.size() - 1)
-	opt.selected = SettingsManager.cfg_sidebar_mode
+	UiWidgets.set_radio_index(group, SettingsManager.cfg_sidebar_mode)
 
 ## The window's own opacity. The row is always present: where the display server
 ## cannot make the window transparent the picker is disabled and the row says
 ## why, because a hidden row made a shipped feature look unshipped.
 func _add_window_opacity_control(v: VBoxContainer) -> OptionButton:
-	var hb = HBoxContainer.new()
-	hb.add_child(_lbl("Window opacity:"))
-	var opt = OptionButton.new(); opt.name = "WindowOpacityOpt"
 	var presets: Array = SettingsManager.OPACITY_PRESETS.duplicate()
 	var idx := presets.find(SettingsManager.cfg_window_opacity)
 	var custom := idx < 0
 	if custom:
 		presets.append(SettingsManager.cfg_window_opacity)
+	var labels: Array = []
 	for p in presets:
-		opt.add_item("%d%%" % p)
+		labels.append("%d%%" % p)
+	var opt := UiWidgets.option(labels, idx)
+	opt.name = "WindowOpacityOpt"
 	if custom:
 		# The FPS picker's documented trap: find() returns -1 for a stored
 		# value that is not a step, and `selected = -1` would leave the
 		# dropdown blank with no way to see the current value.
 		opt.set_item_text(opt.item_count - 1, "%d%% (custom)" % SettingsManager.cfg_window_opacity)
 		idx = presets.size() - 1
-	opt.selected = idx
+		opt.selected = idx
 	opt.accessibility_name = "Window opacity"
 	opt.item_selected.connect(func(i: int):
 		SettingsManager.cfg_window_opacity = int(presets[i])
 		SettingsManager.save_settings()
 	)
+	# The picker and its unavailability hint share the row's control slot.
+	var field := HBoxContainer.new()
+	field.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	if WindowChrome.transparency_supported():
 		opt.tooltip_text = "Applies to the whole window where the display server supports a transparent window; menus and dialogs stay opaque."
-		hb.add_child(opt)
+		field.add_child(opt)
 	else:
 		# A pick that cannot reach the window would be a lie: disable it and
 		# say what the session is missing, in the same row so the card does not
@@ -1614,7 +1527,7 @@ func _add_window_opacity_control(v: VBoxContainer) -> OptionButton:
 		opt.disabled = true
 		var driver := DisplayServer.get_name()
 		opt.tooltip_text = opacity_hint_tooltip(driver)
-		hb.add_child(opt)
+		field.add_child(opt)
 		var hint := Label.new()
 		hint.name = "WindowOpacityHint"
 		hint.theme_type_variation = UiTheme.MUTED_LABEL
@@ -1622,29 +1535,25 @@ func _add_window_opacity_control(v: VBoxContainer) -> OptionButton:
 		hint.mouse_filter = Control.MOUSE_FILTER_STOP  # a tooltip needs a hover target
 		hint.text = opacity_hint(driver)
 		hint.tooltip_text = opacity_hint_tooltip(driver)
-		hb.add_child(hint)
-	v.add_child(hb)
+		field.add_child(hint)
+	v.add_child(UiWidgets.setting_field("Window opacity:", field))
 	return opt
 
 ## The terminal grid's inset, per side. The value is a preference, not pane
 ## content: the fit spends it before it divides by the cell, so a change
 ## refits the live grid and the row/column count stays the count drawn.
 func _add_terminal_padding_control(v: VBoxContainer) -> SpinBox:
-	var hb = HBoxContainer.new()
-	hb.add_child(_lbl("Terminal padding:"))
-	var spin = SpinBox.new(); spin.name = "TerminalPaddingSpin"
-	spin.min_value = 0; spin.max_value = PaneTypes.TERMINAL_PADDING_MAX; spin.step = 1
-	spin.suffix = " px"
-	spin.value = SettingsManager.cfg_terminal_padding
+	var spin := UiWidgets.number_field(float(SettingsManager.cfg_terminal_padding),
+		0.0, float(PaneTypes.TERMINAL_PADDING_MAX), 1.0, " px")
+	spin.name = "TerminalPaddingSpin"
 	spin.accessibility_name = "Terminal padding in pixels"
 	spin.tooltip_text = "Space between the pane edge and the terminal grid, on every side. The grid shrinks to keep the row and column count truthful."
-	hb.add_child(spin)
-	v.add_child(hb)
+	v.add_child(UiWidgets.setting_field("Terminal padding:", spin))
 	return spin
 
-func _add_check_updates_control(v: VBoxContainer) -> CheckBox:
-	var cb = CheckBox.new(); cb.name = "CheckUpdatesCb"; cb.text = "Check for updates on startup"
-	cb.button_pressed = SettingsManager.cfg_check_updates
+func _add_check_updates_control(v: VBoxContainer) -> CheckButton:
+	var cb := UiWidgets.toggle("Check for updates on startup", SettingsManager.cfg_check_updates)
+	cb.name = "CheckUpdatesCb"
 	v.add_child(cb)
 	return cb
 
@@ -1652,16 +1561,12 @@ func _add_check_updates_control(v: VBoxContainer) -> CheckBox:
 ## built-in palette for a global slot, "follow Settings" for a pane.
 func _add_scheme_row(v: VBoxContainer, label: String, current: String,
 		empty_label: String, on_chosen: Callable) -> SchemePicker:
-	var hb = HBoxContainer.new()
-	hb.add_child(_lbl(label))
 	var picker := SchemePicker.new()
 	picker.name = label.trim_suffix(":").replace(" ", "") + "Picker"
-	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	picker.accessibility_name = label.trim_suffix(":")
 	picker.setup(current, empty_label)
 	picker.scheme_chosen.connect(on_chosen)
-	hb.add_child(picker)
-	v.add_child(hb)
+	v.add_child(UiWidgets.setting_field(label, picker))
 	return picker
 
 func _add_font_picker(v: VBoxContainer) -> Button:
@@ -1671,23 +1576,19 @@ func _add_font_picker(v: VBoxContainer) -> Button:
 	)
 
 func _add_cursor_thickness_control(v: VBoxContainer) -> Array:
-	var h1 = HBoxContainer.new()
-	h1.add_child(_lbl("Beam width (|):"))
-	var bspin = SpinBox.new()
-	bspin.min_value = 1; bspin.max_value = 8
-	bspin.value = SettingsManager.cfg_beam_width
-	h1.add_child(bspin)
-	h1.add_child(_lbl("px"))
-	v.add_child(h1)
+	var bspin := UiWidgets.number_field(float(SettingsManager.cfg_beam_width), 1.0, 8.0)
+	var beam_field := HBoxContainer.new()
+	beam_field.add_theme_constant_override("separation", UiTokens.SPACE_SM)
+	beam_field.add_child(bspin)
+	beam_field.add_child(_lbl("px"))
+	v.add_child(UiWidgets.setting_field("Beam width (|):", beam_field))
 
-	var h2 = HBoxContainer.new()
-	h2.add_child(_lbl("Underline height (_):"))
-	var uspin = SpinBox.new()
-	uspin.min_value = 1; uspin.max_value = 8
-	uspin.value = SettingsManager.cfg_underline_height
-	h2.add_child(uspin)
-	h2.add_child(_lbl("px"))
-	v.add_child(h2)
+	var uspin := UiWidgets.number_field(float(SettingsManager.cfg_underline_height), 1.0, 8.0)
+	var uline_field := HBoxContainer.new()
+	uline_field.add_theme_constant_override("separation", UiTokens.SPACE_SM)
+	uline_field.add_child(uspin)
+	uline_field.add_child(_lbl("px"))
+	v.add_child(UiWidgets.setting_field("Underline height (_):", uline_field))
 
 	return [bspin, uspin]
 
@@ -1702,33 +1603,25 @@ func _reset_colors(rows: Array) -> void:
 		(row["set"] as Callable).call(c)
 
 func _add_shell_control(v: VBoxContainer) -> LineEdit:
-	var h = HBoxContainer.new()
-	h.add_child(_lbl("Shell:"))
-	var le = LineEdit.new()
-	le.text = SettingsManager.cfg_shell_command
-	le.placeholder_text = SettingsManager.default_shell_command()
-	le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var le := UiWidgets.text_field(SettingsManager.cfg_shell_command,
+		SettingsManager.default_shell_command())
 	le.text_changed.connect(func(t: String):
 		SettingsManager.cfg_shell_command = t
 		_debounce_timer.start()
 	)
-	h.add_child(le)
-	v.add_child(h)
+	v.add_child(UiWidgets.setting_field("Shell:", le))
 	return le
 
 func _add_env_control(v: VBoxContainer) -> TextEdit:
-	v.add_child(_lbl("Environment:"))
-	var te = TextEdit.new()
+	var te := UiWidgets.text_area(60.0)
 	te.text = SettingsManager.cfg_shell_env
 	te.placeholder_text = "KEY=value (one per line)"
-	te.custom_minimum_size = Vector2(0, 60)
 	te.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
-	te.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	te.text_changed.connect(func():
 		SettingsManager.cfg_shell_env = te.text
 		_debounce_timer.start()
 	)
-	v.add_child(te)
+	v.add_child(UiWidgets.setting_field("Environment:", te, true))
 	return te
 
 var _version_label: Label
@@ -1846,14 +1739,12 @@ func _add_concept_section(v: VBoxContainer):
 	# graph edit is reflected without reopening the panel.
 	ConceptManager.concepts_changed.connect(_refresh_concept_list)
 
-	var graph_btn = Button.new()
-	graph_btn.text = "Open Visual Editor"
+	var graph_btn := UiWidgets.button("Open Visual Editor")
 	graph_btn.tooltip_text = "Build rules as a node graph (trigger → conditions → action)"
 	graph_btn.pressed.connect(func(): request_graph_editor.emit())
 	v.add_child(graph_btn)
 
-	var add_btn = Button.new()
-	add_btn.text = "Add Concept"
+	var add_btn := UiWidgets.button("Add Concept")
 	# No terminal → no FFI vehicle for concepts; adding would silently
 	# no-op on save, so disable the button instead.
 	add_btn.disabled = _concept_terminal == null
@@ -1891,8 +1782,7 @@ func _refresh_concept_list():
 ## anything.
 func _make_concept_row(c: Dictionary, enabled: bool, provenance: String, row: int) -> HBoxContainer:
 	var h = HBoxContainer.new()
-	var toggle = CheckButton.new()
-	toggle.button_pressed = enabled
+	var toggle := UiWidgets.toggle("", enabled)
 	toggle.toggled.connect(func(_on: bool):
 		if _concept_terminal == null:
 			return
@@ -1915,11 +1805,10 @@ func _make_concept_row(c: Dictionary, enabled: bool, provenance: String, row: in
 	# A hit-testable name for the tests: a row's label is the tooltip carrier.
 	lbl.name = "ConceptName"
 	h.add_child(lbl)
-	var edit_btn = Button.new(); edit_btn.text = "Edit"
+	var edit_btn := UiWidgets.button("Edit")
 	edit_btn.pressed.connect(_show_concept_dialog.bind(row))
 	h.add_child(edit_btn)
-	var del_btn = Button.new()
-	Icons.icon_button(del_btn, Icons.DELETE, "Delete concept")
+	var del_btn := UiWidgets.icon_button(Icons.DELETE, "Delete concept")
 	del_btn.pressed.connect(func(): _delete_concept(row))
 	h.add_child(del_btn)
 	return h
@@ -1932,38 +1821,33 @@ func _show_concept_dialog(idx: int):
 	dlg.min_size = Vector2i(int(_card.size.x * 0.9), 0)
 	var v = VBoxContainer.new()
 	AppDialog.content(dlg).add_child(v)
-	var name_le = LineEdit.new(); name_le.placeholder_text = "Concept name"
-	var regex_le = LineEdit.new(); regex_le.placeholder_text = "Regex trigger"
-	var target_row := _lbl("Target:"); var target_le = LineEdit.new()
-	target_le.placeholder_text = "Target pane type (e.g. code_viewer)"
-	var enabled_cb = CheckButton.new(); enabled_cb.text = "Enabled"
-	enabled_cb.button_pressed = true
-	# Mode: capture-and-route, or notify-only (publish the match, keep output).
-	var mode_opt = OptionButton.new()
-	mode_opt.add_item("Capture output (route to a pane)")
-	mode_opt.add_item("Notify only (no capture, no routing)")
+	var name_le := UiWidgets.text_field("", "Concept name")
+	var regex_le := UiWidgets.text_field("", "Regex trigger")
+	var target_row := _lbl("Target:"); var target_le := UiWidgets.text_field("",
+		"Target pane type (e.g. code_viewer)")
+	var enabled_cb := UiWidgets.toggle("Enabled", true)
 	var stop_row := _lbl("Stop after (ms):")
-	var timeout_spin = SpinBox.new()
-	timeout_spin.min_value = 50; timeout_spin.max_value = 5000
-	timeout_spin.step = 50; timeout_spin.value = 300
-	var stop_on_input_cb = CheckButton.new(); stop_on_input_cb.text = "Stop on input"
-	stop_on_input_cb.button_pressed = true
+	var timeout_spin := UiWidgets.number_field(300.0, 50.0, 5000.0, 50.0)
+	var stop_on_input_cb := UiWidgets.toggle("Stop on input", true)
 	# Conditions are extra regexes ANDed with the trigger on the same line.
 	# Both modes show the field: a notify-only concept can be narrowed too.
-	var conditions_te = TextEdit.new()
-	conditions_te.custom_minimum_size = Vector2(0, 60)
+	var conditions_te := UiWidgets.text_area(60.0)
 	conditions_te.placeholder_text = "one regex per line"
 
 	# Notify-only concepts have no receiver, so the target and the capture stop
 	# conditions are meaningless for them — hide rather than collect.
-	var _apply_mode_visibility := func():
-		var capturing: bool = mode_opt.selected == 0
+	var _apply_capturing := func(capturing: bool):
 		target_row.visible = capturing
 		target_le.visible = capturing
 		stop_row.visible = capturing
 		timeout_spin.visible = capturing
 		stop_on_input_cb.visible = capturing
-	mode_opt.item_selected.connect(func(_sel: int): _apply_mode_visibility.call())
+	# Mode: capture-and-route, or notify-only (publish the match, keep output).
+	# Two values, so they are radios rather than a dropdown (GUI-140).
+	var mode_opt := UiWidgets.radio_group(PackedStringArray([
+			"Capture output (route to a pane)",
+			"Notify only (no capture, no routing)"]),
+			0, func(idx: int): _apply_capturing.call(idx == 0))
 
 	if idx >= 0:
 		var concepts = ConceptManager.get_concepts()
@@ -1975,7 +1859,8 @@ func _show_concept_dialog(idx: int):
 			var acts = c.get("actions", [])
 			if acts.size() > 0:
 				target_le.text = acts[0].get("target", "")
-			mode_opt.selected = 1 if c.get("capture_mode", "until_stop") == "single_line" else 0
+			UiWidgets.set_radio_index(mode_opt,
+				1 if c.get("capture_mode", "until_stop") == "single_line" else 0)
 			timeout_spin.value = c.get("stop_timeout_ms", 300)
 			stop_on_input_cb.button_pressed = c.get("stop_on_input", true)
 			var conds = c.get("conditions", [])
@@ -1993,10 +1878,11 @@ func _show_concept_dialog(idx: int):
 	v.add_child(enabled_cb)
 	v.add_child(stop_row); v.add_child(timeout_spin)
 	v.add_child(stop_on_input_cb)
-	_apply_mode_visibility.call()
+	_apply_capturing.call(UiWidgets.radio_index(mode_opt) == 0)
 	dlg.confirmed.connect(func():
 		_save_concept(idx, name_le.text, regex_le.text, target_le.text,
-			enabled_cb.button_pressed, "single_line" if mode_opt.selected == 1 else "until_stop",
+			enabled_cb.button_pressed,
+			"single_line" if UiWidgets.radio_index(mode_opt) == 1 else "until_stop",
 			int(timeout_spin.value), stop_on_input_cb.button_pressed,
 			conditions_te.text.split("\n"))
 		dlg.queue_free()
@@ -2142,8 +2028,7 @@ func _add_command_section(v: VBoxContainer) -> void:
 ## so a long list never widens the card.
 func _command_button(row: HBoxContainer, text: String, tooltip: String,
 		pressed: Callable) -> Button:
-	var btn := Button.new()
-	btn.text = text
+	var btn := UiWidgets.button(text)
 	btn.tooltip_text = tooltip
 	if text != "":
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2205,18 +2090,14 @@ func _show_command_dialog(index: int) -> void:
 	var v = VBoxContainer.new()
 	AppDialog.content(dlg).add_child(v)
 
-	var name_le = LineEdit.new()
+	var name_le := UiWidgets.text_field(str(existing.get("name", "")), "Name (e.g. Build)")
 	name_le.name = "CommandName"
-	name_le.placeholder_text = "Name (e.g. Build)"
-	name_le.text = str(existing.get("name", ""))
-	var command_le = LineEdit.new()
+	var command_le := UiWidgets.text_field(str(existing.get("command", "")),
+		"cargo build --workspace")
 	command_le.name = "CommandText"
-	command_le.placeholder_text = "cargo build --workspace"
-	command_le.text = str(existing.get("command", ""))
-	var run_cb = CheckBox.new()
+	var run_cb := UiWidgets.toggle("Press Enter after inserting (run it)",
+		bool(existing.get("run", false)))
 	run_cb.name = "CommandRun"
-	run_cb.text = "Press Enter after inserting (run it)"
-	run_cb.button_pressed = bool(existing.get("run", false))
 
 	v.add_child(_lbl("Name:"))
 	v.add_child(name_le)

@@ -37,11 +37,6 @@ const ACCENT_LABEL := &"AccentLabel"
 ## `ACCENT_BUTTON`: that role means "this is the current item" (the sidebar's
 ## active row), and a cursor is not a state a row owns.
 const SELECTED_ROW := &"SelectedRow"
-## The Settings rail's section row: no chrome at rest, an accent wash under the
-## pointer and the selected-row box (2 px accent leading edge) for the current
-## section. A rail is a current-item list like a palette, but its rows are
-## labels rather than a cursor in one field, so it owns this variation.
-const RAIL_ROW := &"RailRow"
 ## An opaque raised surface for a control that floats over the terminal grid
 ## (the search strip, its results list): the theme's `PanelContainer` base is
 ## opaque but carries no padding, and a `ScrollContainer` has no panel of its
@@ -187,21 +182,9 @@ static func build() -> Theme:
 		t.set_color("font_color", type, p.TEXT)
 		t.set_stylebox("panel", type, _padded(_flat(p.BG, p.BORDER, 1), UiTokens.SPACE_SM))
 
-	# --- Settings rail --------------------------------------------------------
-	# One row per section: no chrome at rest, the accent wash and 2 px leading
-	# edge for the current section, and the same focus ring the other rows use.
-	# The selected box is the palette's `_selected_row_box` with the rail's
-	# 8 px padding, so the rail cannot drift from the palette's cursor idiom.
-	t.set_type_variation(RAIL_ROW, "Button")
-	t.set_stylebox("normal", RAIL_ROW, StyleBoxEmpty.new())
-	t.set_stylebox("disabled", RAIL_ROW, StyleBoxEmpty.new())
-	t.set_stylebox("focus", RAIL_ROW,
-		_padded(_flat(Color.TRANSPARENT, p.ACCENT, 1), UiTokens.SPACE_SM))
-	t.set_stylebox("hover", RAIL_ROW,
-		_padded(_flat(Color(p.ACCENT, 0.10)), UiTokens.SPACE_LG))
-	var rail_selected := _selected_row_box()
-	rail_selected.set_content_margin_all(UiTokens.SPACE_LG)
-	t.set_stylebox("pressed", RAIL_ROW, rail_selected)
+	# The Settings rail has no variation of its own (GUI-139): a section row is
+	# a factory button, so the rail, the sidebar and every dialog share one
+	# pressed/hover/focus treatment and the current section is the pressed state.
 
 	# --- Separators and scrolling ---------------------------------------------
 	for type in ["HSeparator", "VSeparator"]:
@@ -306,17 +289,32 @@ static func _button_states() -> Array:
 
 static func _button_box(state: String) -> StyleBoxFlat:
 	var p := UiPalette.active()
+	var box: StyleBoxFlat
 	match state:
 		"hover":
-			return _padded(_flat(p.SURFACE_RAISED.lerp(p.ACCENT, 0.12), p.ACCENT, 1), UiTokens.SPACE_SM)
+			box = _flat(p.SURFACE_RAISED.lerp(p.ACCENT, 0.12), p.ACCENT, 1)
 		"pressed":
-			return _padded(_flat(p.SURFACE, p.ACCENT, 1), UiTokens.SPACE_SM)
+			box = _flat(p.SURFACE, p.ACCENT, 1)
 		"disabled":
-			return _padded(_flat(p.SURFACE_RAISED, p.BORDER, 1), UiTokens.SPACE_SM)
+			box = _flat(p.SURFACE_RAISED, p.BORDER, 1)
 		"focus":
-			return _padded(_flat(Color.TRANSPARENT, p.ACCENT, 1), UiTokens.SPACE_SM)
+			box = _flat(Color.TRANSPARENT, p.ACCENT, 1)
 		_:
-			return _padded(_flat(p.SURFACE_RAISED, p.BORDER, 1), UiTokens.SPACE_SM)
+			box = _flat(p.SURFACE_RAISED, p.BORDER, 1)
+	_padded(box, UiTokens.SPACE_SM)
+	# One contact shadow for every state, from the palette's SHADOW token. The
+	# extent is part of the control's minimum size, so pressed, disabled and
+	# focus keep the same size and offset and only drop the shadow's alpha:
+	# switching state never changes the control's height.
+	box.shadow_size = 2
+	box.shadow_offset = Vector2(0, 2)
+	box.shadow_color = p.SHADOW if state in ["normal", "hover"] else Color(p.SHADOW, 0.0)
+	if state == "pressed":
+		# A press sinks the label 1 px. The top/bottom pair keeps its sum, so
+		# the row below never moves; a top-only change would.
+		box.content_margin_top += 1
+		box.content_margin_bottom -= 1
+	return box
 
 ## The palette's cursor: an accent wash plus a 2 px leading edge, so the row
 ## Enter would run is identifiable without colour alone.

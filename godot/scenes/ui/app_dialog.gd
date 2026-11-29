@@ -163,10 +163,9 @@ static func _attach_picker_header(dialog: FileDialog, title: String) -> void:
 	header.add_child(heading)
 	# The engine's own cancel path, so `canceled` fires and a site's
 	# `queue_free` runs exactly as it does for the Cancel button.
-	var close := Button.new()
+	var close := UiWidgets.icon_button(Icons.CLOSE, "Close")
 	close.name = CLOSE_NAME
 	close.tooltip_text = "Close"
-	Icons.icon_button(close, Icons.CLOSE, "Close")
 	close.pressed.connect(func(): dialog.get_cancel_button().pressed.emit())
 	header.add_child(close)
 	column.add_child(header)
@@ -204,7 +203,7 @@ static func set_text(dialog: AcceptDialog, text: String) -> Label:
 ## A read-only `TextEdit`, not a `RichTextLabel`: review text carries file paths
 ## in brackets, and a `RichTextLabel` would take `[b]` in a path as markup.
 static func set_body(dialog: AcceptDialog, text: String, min_size := BODY_MIN_SIZE) -> TextEdit:
-	var body := TextEdit.new()
+	var body := UiWidgets.text_area()
 	body.name = TEXT_NAME
 	body.text = text
 	body.editable = false

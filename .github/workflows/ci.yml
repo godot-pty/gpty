@@ -138,6 +138,11 @@ jobs:
       - name: Check theme tokens
         run: ./scripts/check-theme-tokens
 
+      - name: Check UI widgets
+        run: |
+          ./scripts/check-ui-widgets
+          ./scripts/check-ui-widgets --self-test
+
       - name: Check test guards
         run: ./scripts/check-test-guards
 

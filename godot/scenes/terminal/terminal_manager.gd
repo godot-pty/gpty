@@ -233,30 +233,27 @@ func _add_title_bar(parent: VBoxContainer, title: String, root: Control) -> Labe
 	btn_hbox.offset_right = -2
 	bar.add_child(btn_hbox)
 
-	var settings_btn = Button.new()
+	var settings_btn := UiWidgets.icon_button(Icons.SETTINGS, "Pane settings")
 	settings_btn.name = "PaneSettings"
 	settings_btn.tooltip_text = "Pane settings"
 	settings_btn.custom_minimum_size = Vector2(UiTokens.BUTTON_MIN_WIDTH, UiTokens.BUTTON_MIN_HEIGHT)
-	Icons.icon_button(settings_btn, Icons.SETTINGS, "Pane settings")
 	settings_btn.pressed.connect(func(): _open_pane_settings(_find_body(root)))
 	btn_hbox.add_child(settings_btn)
 
-	var more_btn = Button.new()
+	var more_btn := UiWidgets.icon_button(Icons.MORE, "More pane actions")
 	more_btn.name = "MoreActions"
 	more_btn.tooltip_text = "More pane actions"
 	more_btn.custom_minimum_size = Vector2(UiTokens.BUTTON_MIN_WIDTH, UiTokens.BUTTON_MIN_HEIGHT)
-	Icons.icon_button(more_btn, Icons.MORE, "More pane actions")
 	more_btn.pressed.connect(func():
 		show_pane_actions_popup(_find_body(root), root,
 			more_btn.get_screen_position() + Vector2(0, more_btn.size.y))
 	)
 	btn_hbox.add_child(more_btn)
 
-	var close_btn = Button.new()
+	var close_btn := UiWidgets.icon_button(Icons.DELETE, "Close pane")
 	close_btn.name = "ClosePane"
 	close_btn.tooltip_text = "Close pane"
 	close_btn.custom_minimum_size = Vector2(UiTokens.BUTTON_MIN_WIDTH, UiTokens.BUTTON_MIN_HEIGHT)
-	Icons.icon_button(close_btn, Icons.DELETE, "Close pane")
 	close_btn.pressed.connect(func(): _handle_close(_find_body(root)))
 	btn_hbox.add_child(close_btn)
 

@@ -94,8 +94,8 @@ func test_appearance_reset_restores_only_appearance_settings():
 	assert_eq(SettingsManager.cfg_scheme_light, "", "the light scheme must reset to empty")
 	assert_eq(SettingsManager.cfg_backdrop, SettingsManager.BACKDROP_FLAT,
 		"the terminal backdrop must reset to flat")
-	assert_eq((_panel.find_child("BackdropOpt", true, false) as OptionButton).selected,
-		SettingsManager.BACKDROP_FLAT, "and the picker must show it")
+	assert_eq(UiWidgets.radio_index(_panel.find_child("BackdropOpt", true, false)),
+		SettingsManager.BACKDROP_FLAT, "and the row must show it")
 	assert_eq(SettingsManager.cfg_shell_command, "/bin/zsh",
 		"other tabs' settings must not be touched")
 
@@ -453,14 +453,14 @@ func test_concept_dialog_is_90_percent_of_card_width():
 ## switches, next to the Title bar colour, not in the System tab where a user
 ## looking for "titlebar" never looks.
 func test_show_titlebar_toggle_lives_with_the_chrome_colors():
-	var cb: CheckBox = _panel.find_child("ShowTitlebarCb", true, false)
+	var cb: CheckButton = _panel.find_child("ShowTitlebarCb", true, false)
 	assert_not_null(cb, "the settings panel must expose a titlebar toggle")
 	var tab := _tab_of(cb)
 	assert_eq(tab, "Appearance",
 		"the titlebar toggle belongs with the chrome colors, not in %s" % tab)
 
 func test_show_titlebar_toggle_is_bound_to_the_setting():
-	var cb: CheckBox = _panel.find_child("ShowTitlebarCb", true, false)
+	var cb: CheckButton = _panel.find_child("ShowTitlebarCb", true, false)
 	SettingsManager.cfg_show_titlebar = true
 	assert_true(cb.button_pressed, "the toggle must reflect the setting")
 	cb.button_pressed = false
@@ -630,23 +630,23 @@ func test_the_appearance_picker_is_in_the_appearance_tab():
 	var panel := SettingsPanel.new(_ws)
 	add_child_autofree(panel)
 	await get_tree().process_frame
-	var opt: OptionButton = panel.find_child("AppearanceOpt", true, false)
+	var opt: Control = panel.find_child("AppearanceOpt", true, false)
 	assert_not_null(opt, "the Appearance section must expose the colour mode")
 	var content := panel.section_content("appearance")
 	assert_not_null(content)
 	if opt != null and content != null:
-		assert_true(content == opt or content.is_ancestor_of(opt),
+		assert_true(content.is_ancestor_of(opt),
 			"the picker lives in the Appearance section")
-	assert_eq(opt.item_count, 3, "Dark, Light, Follow system")
-	assert_eq(opt.selected, SettingsManager.APPEARANCE_LIGHT,
+	assert_eq(opt.get_child_count(), 3, "Dark, Light, Follow system, on screen at once")
+	assert_eq(UiWidgets.radio_index(opt), SettingsManager.APPEARANCE_LIGHT,
 		"the picker reflects the stored mode")
 	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_DARK
 	SettingsManager.apply_appearance()
 
 func test_picking_light_applies_it():
 	watch_signals(SettingsManager)
-	var opt: OptionButton = _panel.find_child("AppearanceOpt", true, false)
-	opt.item_selected.emit(SettingsManager.APPEARANCE_LIGHT)
+	var opt: Control = _panel.find_child("AppearanceOpt", true, false)
+	UiWidgets.radio_step(opt, SettingsManager.APPEARANCE_LIGHT - UiWidgets.radio_index(opt))
 	assert_eq(SettingsManager.cfg_appearance_mode, SettingsManager.APPEARANCE_LIGHT)
 	assert_signal_emitted(SettingsManager, "appearance_changed")
 	assert_eq(UiPalette.active().SURFACE, UiPalette.light().SURFACE,
@@ -710,7 +710,7 @@ func test_add_stores_the_typed_command_with_run_off():
 	assert_not_null(dlg, "the form opens")
 	var name_le: LineEdit = dlg.find_child("CommandName", true, false)
 	var command_le: LineEdit = dlg.find_child("CommandText", true, false)
-	var run_cb: CheckBox = dlg.find_child("CommandRun", true, false)
+	var run_cb: CheckButton = dlg.find_child("CommandRun", true, false)
 	assert_false(run_cb.button_pressed, "a new command inserts; pressing Enter is opt-in")
 	name_le.text = "Build"
 	command_le.text = "cargo build"
@@ -746,7 +746,7 @@ func test_edit_rewrites_the_selected_entry_in_place():
 	assert_eq((dlg.find_child("CommandName", true, false) as LineEdit).text, "Deploy",
 		"the form starts from the entry")
 	(dlg.find_child("CommandText", true, false) as LineEdit).text = "make deploy PROD=1"
-	(dlg.find_child("CommandRun", true, false) as CheckBox).button_pressed = false
+	(dlg.find_child("CommandRun", true, false) as CheckButton).button_pressed = false
 	dlg.confirmed.emit()
 	var entries := SavedCommandStore.all()
 	assert_eq(entries.size(), 2, "the seeded pair is the store")
@@ -808,7 +808,8 @@ func test_every_section_is_a_rail_row():
 		assert_eq(btn.text, SettingsPanel.SECTION_TITLES[id])
 		assert_true(btn.toggle_mode, "%s is a selection row" % id)
 		assert_eq(btn.accessibility_name, SettingsPanel.SECTION_TITLES[id])
-		assert_eq(btn.theme_type_variation, UiTheme.RAIL_ROW)
+		assert_true(btn.has_meta(UiWidgets.META),
+			"%s is built by the widget factory" % id)
 	assert_eq(_panel.current_section(), "System", "the first section is current on build")
 	assert_true((_panel._rail_buttons["system"] as Button).button_pressed)
 
@@ -819,16 +820,27 @@ func test_the_rail_lists_the_sections_in_registry_order():
 	assert_eq(titles, ["System", "Terminal", "Appearance", "Reasoning", "Concepts",
 		"Commands", "Shortcuts", "About"], "the shipped sections keep their order")
 
-func test_the_rail_uses_the_theme_row():
+## GUI-139: the rail has no variation of its own any more. A section row is a
+## factory button, so the sidebar's rows and the rail's rows resolve the same
+## stylebox in the same state, and the current section is the pressed state.
+func test_the_rail_uses_the_one_button_treatment():
 	_panel.theme = UiTheme.build()
 	var btn: Button = _panel._rail_buttons["system"]
-	assert_eq(btn.theme_type_variation, UiTheme.RAIL_ROW)
-	var box := btn.get_theme_stylebox("pressed") as StyleBoxFlat
-	assert_not_null(box, "the rail resolves the theme's selected row box")
-	if box == null:
+	assert_eq(btn.theme_type_variation, &"", "the rail row is a plain button")
+	var pressed := btn.get_theme_stylebox("pressed") as StyleBoxFlat
+	assert_not_null(pressed, "the current row resolves the theme's pressed box")
+	if pressed == null:
 		return
-	assert_eq(box.border_width_left, 2, "the current row keeps the accent leading edge")
-	assert_eq(box.border_color, UiPalette.active().ACCENT)
+	assert_eq(pressed.border_width_left, 1, "the rail no longer draws a 2 px leading edge")
+	assert_eq(pressed.border_color, UiPalette.active().ACCENT)
+	assert_eq(pressed.shadow_size, 2, "the pressed box keeps the shared extent")
+	assert_eq(pressed.shadow_color.a, 0.0, "a pressed row does not cast a second shadow")
+	var normal := btn.get_theme_stylebox("normal") as StyleBoxFlat
+	assert_not_null(normal)
+	if normal != null:
+		assert_eq(normal.bg_color, UiPalette.active().SURFACE_RAISED)
+		assert_eq(normal.shadow_color, UiPalette.active().SHADOW,
+			"the resting row carries the same contact shadow as a sidebar row")
 
 func test_a_section_switch_is_instant():
 	_panel.open()
@@ -1252,21 +1264,21 @@ func test_the_reactive_table_hides_add_at_the_cap():
 ## the System reset returning to Expanded. The header control and the chord
 ## write the same field.
 func test_the_sidebar_mode_row_offers_the_three_positions_and_resets():
-	var opt := _panel.find_child("SidebarModeOpt", true, false) as OptionButton
-	assert_not_null(opt, "the System section must offer the sidebar mode")
-	if opt == null:
+	var group := _panel.find_child("SidebarModeOpt", true, false) as Control
+	assert_not_null(group, "the System section must offer the sidebar mode")
+	if group == null:
 		return
-	assert_eq(opt.item_count, SettingsManager.SIDEBAR_MODE_LABELS.size())
-	for i in opt.item_count:
-		assert_eq(opt.get_item_text(i), SettingsManager.SIDEBAR_MODE_LABELS[i])
-	assert_eq(opt.selected, SettingsManager.SIDEBAR_EXPANDED)
-	opt.selected = SettingsManager.SIDEBAR_ICONS
-	opt.item_selected.emit(SettingsManager.SIDEBAR_ICONS)
+	assert_eq(group.get_child_count(), SettingsManager.SIDEBAR_MODE_LABELS.size(),
+		"the three positions are on screen, not behind a dropdown")
+	for i in group.get_child_count():
+		assert_eq((group.get_child(i) as Button).text, SettingsManager.SIDEBAR_MODE_LABELS[i])
+	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_EXPANDED)
+	UiWidgets.radio_step(group, SettingsManager.SIDEBAR_ICONS - UiWidgets.radio_index(group))
 	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_ICONS,
 		"the picker writes the setting")
 	SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_COLLAPSED
 	_panel._sync_sidebar_mode_row()
-	assert_eq(opt.selected, SettingsManager.SIDEBAR_COLLAPSED,
+	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_COLLAPSED,
 		"the row reads the stored mode back (the chord can move it)")
 	var reset := _tab_reset_button("System")
 	assert_not_null(reset)
@@ -1274,20 +1286,20 @@ func test_the_sidebar_mode_row_offers_the_three_positions_and_resets():
 		reset.pressed.emit()
 	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_EXPANDED,
 		"the System reset returns the sidebar to Expanded")
-	assert_eq(opt.selected, SettingsManager.SIDEBAR_EXPANDED)
+	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_EXPANDED)
 
 ## The v0.8.7 backdrop row: an immediate setting, like the Effects pickers -
 ## the selection writes the store and the broadcast repaints every pane.
 func test_the_backdrop_picker_writes_the_setting():
-	var opt := _panel.find_child("BackdropOpt", true, false) as OptionButton
-	assert_not_null(opt, "the Appearance tab must offer the terminal backdrop")
-	assert_eq(opt.item_count, SettingsManager.BACKDROP_LABELS.size(),
+	var group := _panel.find_child("BackdropOpt", true, false) as Control
+	assert_not_null(group, "the Appearance tab must offer the terminal backdrop")
+	assert_eq(group.get_child_count(), SettingsManager.BACKDROP_LABELS.size(),
 		"Flat and Gradient, no third value")
-	opt.item_selected.emit(SettingsManager.BACKDROP_GRADIENT)
+	UiWidgets.radio_step(group, SettingsManager.BACKDROP_GRADIENT - UiWidgets.radio_index(group))
 	assert_eq(SettingsManager.cfg_backdrop, SettingsManager.BACKDROP_GRADIENT,
 		"the picker writes the setting")
 	_panel._sync_backdrop_row()
-	assert_eq(opt.selected, SettingsManager.BACKDROP_GRADIENT,
+	assert_eq(UiWidgets.radio_index(group), SettingsManager.BACKDROP_GRADIENT,
 		"the picker reads the stored value back")
 
 ## The effect scope: a closed vocabulary, an immediate save, the panes-excluded

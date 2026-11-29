@@ -102,16 +102,13 @@ func _build_ui():
 	var t = Label.new(); t.text = "Pane Settings"
 	t.add_theme_font_size_override("font_size", UiTokens.FS_TITLE)
 	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL; h.add_child(t)
-	var x = Button.new()
-	Icons.icon_button(x, Icons.CLOSE, "Close pane settings")
+	var x = UiWidgets.icon_button(Icons.CLOSE, "Close pane settings")
 	x.pressed.connect(close); h.add_child(x)
 	v.add_child(h)
 	v.add_child(HSeparator.new())
 
 	# Scrollable content area — filled by the pane type
-	var sc = ScrollContainer.new()
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var sc = UiWidgets.scroll_area()
 	v.add_child(sc)
 
 	var content = _target._build_pane_settings_ui(self)

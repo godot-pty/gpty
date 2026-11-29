@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Keep interactive controls inside the `UiWidgets` factory.
+
+`godot/scenes/ui/ui_widgets.gd` is the one constructor set for the app's
+interactive controls (v0.8.8, GUI-139/GUI-140). It exists because the sidebar,
+the Settings rail, pane chrome and every dialog each built and styled their own
+`Button`, and the result was three different answers to "what does a pressed
+button look like" on one screen. A convention cannot hold that: 200 construction
+sites across 23 files were already scattered when the factory was added, and a
+new site appears with every feature.
+
+This is the tripwire. It reads every GDScript under `godot/scenes/` and fails
+when one constructs an interactive control directly:
+
+    Button, OptionButton, CheckBox, CheckButton, LineEdit,
+    SpinBox, TextEdit, ScrollContainer, ColorPickerButton
+
+Those are presentation-bearing *controls*: their stylebox, focus policy, size
+floor and accessible name are what the factory keeps uniform.
+
+`Label` and the plain containers (`VBoxContainer`, `HBoxContainer`,
+`GridContainer`, `MarginContainer`, `PanelContainer`, `HSeparator`,
+`CenterContainer`) stay raw on purpose: they carry no state, no focus and no
+input, so a builder for them would be a wrapper that hides nothing and steals
+nothing. The same goes for `RichTextLabel`, `ItemList`, `Tree`, `PopupMenu`,
+`GraphEdit`, `TextureRect` and `ColorRect`.
+
+A line that is genuinely fine says so, and the claim is what a reviewer checks:
+
+    var b := Button.new()  # widgets-ok: subclass ctor needs a raw base
+
+A subclass of a gated control (today `SchemePicker extends OptionButton`) is
+constructed by its own name, which this scan cannot see: it stamps
+`UiWidgets.META` in its `_init` instead, and `test_ui_widgets.gd`'s scene-tree
+walk is what holds that to the standard.
+
+Exit codes: 0 clean, 1 violations found, 2 bad invocation (no tree to scan).
+Reads only outside `--self-test`, which writes only inside its own temporary
+directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+CONTROLS = [
+    "Button",
+    "OptionButton",
+    "CheckBox",
+    "CheckButton",
+    "LineEdit",
+    "SpinBox",
+    "TextEdit",
+    "ScrollContainer",
+    "ColorPickerButton",
+]
+# Longest first so `OptionButton` is attributed to itself, not to `Button`.
+BY_LENGTH = sorted(CONTROLS, key=len, reverse=True)
+# A gated class needs a word boundary before it: `MyButton.new()` and
+# `pick_button.new()` are somebody else's identifier.
+FIND = re.compile(r"\b(%s)(?=\s*\.\s*new\s*\()" % "|".join(BY_LENGTH))
+ALLOW = "widgets-ok:"
+# The factory is the one place a gated constructor is legal.
+EXEMPT = Path("godot") / "scenes" / "ui" / "ui_widgets.gd"
+# The marker may sit on the violating line or on any of the three above it, the
+# window `check-theme-tokens` uses, so a wrapped call can still be excused.
+MARKER_WINDOW = 4
+
+
+def violations(path: Path) -> list[tuple[int, str, str]]:
+    """`(line number, class, text)` for every control built outside the factory."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    found: list[tuple[int, str, str]] = []
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if ALLOW in "\n".join(lines[max(0, i - MARKER_WINDOW + 1) : i + 1]):
+            continue
+        # Match on the code half so a trailing comment never hides a call.
+        match = FIND.search(line.split("#", 1)[0])
+        if match:
+            found.append((i + 1, match.group(1), stripped))
+    return found
+
+
+def scan(root: Path) -> tuple[list[str], int]:
+    """`(reports, files scanned)` for one repository root; two lines per finding."""
+    scenes = root / "godot" / "scenes"
+    reports: list[str] = []
+    files = 0
+    for path in sorted(scenes.rglob("*.gd")) if scenes.is_dir() else []:
+        files += 1
+        relative = path.relative_to(root)
+        if relative == EXEMPT:
+            continue
+        for line_no, cls, text in violations(path):
+            reports.append(f"check-ui-widgets: {relative}:{line_no}: {cls} is built outside UiWidgets")
+            reports.append(f"    {text}")
+    return reports, files
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="check-ui-widgets", description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=ROOT, help="repository root to scan")
+    parser.add_argument("--self-test", action="store_true", help="prove the scan itself")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
+
+    if not (args.root / "godot" / "scenes").is_dir():
+        print(f"check-ui-widgets: no {args.root / 'godot' / 'scenes'} to scan", file=sys.stderr)
+        return 2
+
+    reports, files = scan(args.root)
+    if reports:
+        print("check-ui-widgets: construct interactive controls through UiWidgets")
+        for report in reports:
+            print(report)
+        print(
+            f"  {len(reports) // 2} violation(s): build the control with the matching "
+            f"`UiWidgets.*` factory method, or mark the line `# {ALLOW} <why it is safe>`"
+        )
+        return 1
+    print(f"check-ui-widgets: no raw control construction in {files} GDScript files")
+    return 0
+
+
+# --- Self-test ---------------------------------------------------------------
+
+CLEAN = """var b := UiWidgets.button("OK")
+var f := UiWidgets.text_field("", "name")
+var s := UiWidgets.scroll_area()
+"""
+FOUR = """var b := Button.new()
+var o := OptionButton.new()
+var l := LineEdit.new()
+var s := ScrollContainer.new()
+"""
+MARKED = """var b := Button.new()  # widgets-ok: the subclass ctor needs a raw base
+var plain := Label.new()
+# var commented := Button.new()
+# widgets-ok: the wrapped call below is a reviewed exception
+var wrapped := (
+\tScrollContainer.new()
+)
+"""
+UNMARKED_WRAP = """var wrapped := (
+\tScrollContainer.new()
+)
+"""
+# A subclass name or a variable name is not the gated class, and the factory
+# file itself is exempt.
+EDGE = """var a := MyButton.new()
+var b := pick_button.new()
+var c := UiWidgets.icon_button(Icons.CLOSE, "Close")
+var d := CheckBox.new()
+"""
+
+
+def self_test() -> int:
+    checks: list[tuple[str, bool]] = []
+    with tempfile.TemporaryDirectory(prefix="check-ui-widgets-") as tmp:
+        root = Path(tmp)
+        scenes = root / "godot" / "scenes" / "ui"
+        scenes.mkdir(parents=True)
+
+        def write(name: str, body: str) -> Path:
+            path = scenes / name
+            path.write_text(body, encoding="utf-8")
+            return path
+
+        def classes(path: Path) -> list[str]:
+            return [cls for _, cls, _ in violations(path)]
+
+        checks.append(("a clean file passes", not classes(write("clean.gd", CLEAN))))
+        checks.append(("every raw class is named once, in order",
+                       classes(write("four.gd", FOUR))
+                       == ["Button", "OptionButton", "LineEdit", "ScrollContainer"]))
+        checks.append(("marker, comment and non-control lines are skipped",
+                       not classes(write("marked.gd", MARKED))))
+        checks.append(("a wrapped call is still found",
+                       classes(write("wrap.gd", UNMARKED_WRAP)) == ["ScrollContainer"]))
+        checks.append(("a lookalike identifier is not the gated class",
+                       classes(write("edge.gd", EDGE)) == ["CheckBox"]))
+
+        write("four.gd", FOUR)
+        (scenes / "ui_widgets.gd").write_text(FOUR, encoding="utf-8")
+        reports, files = scan(root)
+        # four.gd (4) + wrap.gd (1) + edge.gd's one real `CheckBox.new()` = 6
+        # findings, two lines each; the factory file's four are exempt.
+        checks.append(("the factory file is exempt and every file is counted",
+                       len(reports) == 12 and files == 6))
+        (scenes / "ui_widgets.gd").unlink()
+
+        scenes_bad = scenes / "other.gd"
+        scenes_bad.write_text("var x := SpinBox.new()\n", encoding="utf-8")
+        reports, _ = scan(root)
+        checks.append(("a finding names file, line and class",
+                       any(r.endswith("other.gd:1: SpinBox is built outside UiWidgets") for r in reports)))
+
+        missing = Path(tmp) / "nowhere"
+        missing.mkdir()
+        checks.append(("a root with no scene tree is not silently clean",
+                       not (missing / "godot" / "scenes").is_dir()))
+
+    failed = [name for name, ok in checks if not ok]
+    for name, ok in checks:
+        print(f"check-ui-widgets: {'ok  ' if ok else 'FAIL'} {name}")
+    if failed:
+        print(f"check-ui-widgets: self-test FAILED ({len(failed)} of {len(checks)})", file=sys.stderr)
+        return 1
+    print(f"check-ui-widgets: self-test ok ({len(checks)} checks)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

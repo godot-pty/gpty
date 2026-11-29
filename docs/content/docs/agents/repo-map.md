@@ -31,6 +31,7 @@ gpty/
 │   ├── ci-changes              # The changes job's BASE..HEAD bits, via classify-changes
 │   ├── tooling-smoke           # bash -n / py_compile / backfill / secret-scan / pr selftest
 │   ├── check-secrets           # Refuse credential formats in the git index (ci-check --fast)
+│   ├── check-ui-widgets        # Fail a control built outside UiWidgets (ci-check --fast)
 │   ├── check-macos-minos       # Fail a Mach-O slice built for a newer macOS than the app
 │   ├── check-github-settings   # Read back rulesets, release environment and Actions policy
 │   ├── bot-token               # Mint the gpty-bot app installation token (--check for setup)
@@ -234,6 +235,7 @@ gpty/
         │   ├── ui_effects.gd       # The closed effect table (ambient + cue) and intensity policy
         │   ├── display_rate.gd     # The window's screen and refresh rate, behind seams
         │   ├── ui_theme.gd         # The one Theme, built from the palette and applied at the root
+        │   ├── ui_widgets.gd       # The one constructor set for interactive controls (gated by scripts/check-ui-widgets)
         │   ├── app_dialog.gd       # The one modal builder (theme, grouped buttons, selectable body)
         │   ├── section_help.gd      # The shared "Help" affordance a section header carries (glyph → action → chord table)
         │   ├── feedback_text.gd     # Pure Feedback issue title/body/URL builder (build facts only, capped)
@@ -249,7 +251,7 @@ gpty/
         └── panes/
             ├── pane_body.gd        # Base class + routed-content contract
             ├── pane_types.gd       # Pane registry, sanitizers
-            ├── backend_choice.gd   # Inspector backend vocabulary (aliases, dropdown rows)
+            ├── backend_choice.gd   # Inspector backend vocabulary (aliases, radio rows)
             ├── viewable_files.gd   # Closed table: which paths open in the viewer
             ├── media_files.gd      # Closed table + path gate for the media pane
             ├── code_viewer.gd

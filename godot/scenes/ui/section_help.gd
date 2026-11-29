@@ -28,9 +28,8 @@ const MIN_WIDTH := 360.0
 ## width, so the button lands at the right edge - and return it.
 static func attach(header: HBoxContainer, host: Node, title: String, intro: String,
 		rows_of: Callable) -> Button:
-	var btn := Button.new()
+	var btn := UiWidgets.icon_button(Icons.QUESTION, NAME)
 	btn.name = BUTTON_NAME
-	Icons.icon_button(btn, Icons.QUESTION, NAME)
 	btn.tooltip_text = NAME
 	btn.pressed.connect(func(): show_table(host, title, intro, rows_of.call()))
 	header.add_child(btn)

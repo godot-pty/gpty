@@ -20,22 +20,13 @@ const GLYPH_NAME := "Glyph"
 ## The name is a required argument, not a separate call: a newly added icon
 ## button is exactly the kind of site a convention loses, and the parameter makes
 ## the compiler ask for the words. `variation` tints the glyph (a Button's own
-## font colours cannot reach the child Label).
+## font colours cannot reach the child `Label`).
+##
+## Construction lives in `UiWidgets` (GUI-139); this is the styling shim for a
+## button the caller already holds, and `UiWidgets.icon_button` is the
+## constructor. The body is `UiWidgets.style_icon_button`.
 static func icon_button(btn: Button, glyph: String, accessible_name: String, variation := &"") -> void:
-	btn.text = ""
-	btn.theme_type_variation = UiTheme.ICON_BUTTON
-	btn.custom_minimum_size.x = maxf(btn.custom_minimum_size.x, UiTokens.BUTTON_MIN_WIDTH)
-	btn.accessibility_name = accessible_name
-	var label := _labeled_glyph(btn)
-	if label != null:
-		_fill(label, glyph, accessible_name, variation)
-		return
-	# The Label is fully set up before it enters the tree: an element's exposed
-	# name is the snapshot taken when it is created, so a Label added first would
-	# publish an empty name and then never pick the words up.
-	label = _new_glyph_label()
-	_fill(label, glyph, accessible_name, variation)
-	btn.add_child(label)
+	UiWidgets.style_icon_button(btn, glyph, accessible_name, variation)
 
 ## The codepoint an icon button draws, `""` when it draws none (a text button,
 ## or a glyph button built before this helper existed).
