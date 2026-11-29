@@ -364,7 +364,7 @@ func _build_ui() -> void:
 	column.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	centre.add_child(column)
 
-	_hero_keycap = Button.new()
+	_hero_keycap = UiWidgets.button("")
 	_hero_keycap.name = "HeroKeycap"
 	_hero_keycap.custom_minimum_size = Vector2(190, 48)
 	_hero_keycap.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -415,35 +415,12 @@ func _rebuild_atlas() -> void:
 		var column := _atlas_columns[i]
 		var part: Array = parts[i] if i < parts.size() else []
 		for group in part:
-			column.add_child(_build_group_card(group))
+			_build_group_card(column, group)
 		column.visible = not part.is_empty()
 	_atlas.visible = not groups.is_empty()
 
-func _build_group_card(group: Dictionary) -> PanelContainer:
-	var panel := PanelContainer.new()
-	panel.theme_type_variation = UiTheme.RAISED_PANEL
-	panel.custom_minimum_size.x = CARD_MIN_WIDTH
-	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	# Informational only: keeping the card mouse-transparent lets the wheel
-	# reach the caller's ScrollContainer over it.
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	var margin := MarginContainer.new()
-	UiTheme.margins(margin, UiTokens.SPACE_LG)
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_child(margin)
-
-	var column := VBoxContainer.new()
-	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_theme_constant_override("separation", UiTokens.SPACE_MD)
-	margin.add_child(column)
-
-	var heading := Label.new()
-	heading.text = str(group.get("title", ""))
-	heading.theme_type_variation = UiTheme.MUTED_LABEL
-	heading.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
-	heading.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_child(heading)
+func _build_group_card(column: VBoxContainer, group: Dictionary) -> void:
+	var body := UiWidgets.group_card(column, str(group.get("title", "")), CARD_MIN_WIDTH)
 
 	var grid := GridContainer.new()
 	grid.columns = 2
@@ -451,7 +428,7 @@ func _build_group_card(group: Dictionary) -> PanelContainer:
 	grid.add_theme_constant_override("h_separation", UiTokens.SPACE_XL)
 	grid.add_theme_constant_override("v_separation", UiTokens.SPACE_XS)
 	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_child(grid)
+	body.add_child(grid)
 
 	for row in group.get("rows", []):
 		if not row is Dictionary:
@@ -471,4 +448,3 @@ func _build_group_card(group: Dictionary) -> PanelContainer:
 		label.add_theme_font_size_override("font_size", UiTokens.FS_SMALL)
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		grid.add_child(label)
-	return panel

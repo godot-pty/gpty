@@ -65,7 +65,7 @@ cd "$REPO_ROOT"
 # shellcheck source=scripts/ci-classes.env
 . "$REPO_ROOT/scripts/ci-classes.env"
 
-STEPS=(media fmt workflows docs capabilities secrets theme guards ffi log lock clippy cost tooling cross tests gdext gut smoke audit deny)
+STEPS=(media fmt workflows docs capabilities secrets theme widgets guards ffi log lock clippy cost tooling cross tests gdext gut smoke audit deny)
 
 usage() {
     cat <<'EOF'
@@ -84,7 +84,7 @@ Usage: scripts/ci-check [--fast | --classify | --only <id[,id]> | --list-steps]
   --verbose     stream every gate's output (default; cancels --summary)
   -h | --help   this text
 
-Steps: media fmt workflows docs capabilities secrets theme guards ffi log lock
+Steps: media fmt workflows docs capabilities secrets theme widgets guards ffi log lock
        clippy cost tooling cross tests gdext gut smoke audit deny
 EOF
 }
@@ -702,6 +702,27 @@ step_theme() {
     fi
 }
 
+# ── Step 3.3a: UiWidgets factory ───────────────────────────────────────
+step_widgets() {
+    # One constructor set for the app's interactive controls (GUI-139/GUI-140):
+    # a raw `Button.new()` is how the sidebar, the Settings rail and pane chrome
+    # each grew their own button. The scan is static, and the self-test proves the
+    # scan itself still finds a planted violation.
+    header "ui widgets"
+    if ./scripts/check-ui-widgets 2>&1; then
+        pass "ui widgets"
+    else
+        fail "ui widgets — a control is constructed outside UiWidgets"
+        check_failed
+    fi
+    if ./scripts/check-ui-widgets --self-test 2>&1; then
+        pass "ui widgets self-test"
+    else
+        fail "ui widgets self-test — the factory gate no longer sees a violation"
+        check_failed
+    fi
+}
+
 # ── Step 3.3b: Test guards ─────────────────────────────────────────────
 step_guards() {
     # A test that indexes a call's result (`_list_meta(pane)[0]`) cannot guard the
@@ -1075,7 +1096,7 @@ elif $FAST; then
     if [ -z "${CI_CHECK_RANGE_FROM:-}" ] && [ -z "$(changed_paths)" ]; then
         printf "  %b--fast sees an empty index and runs the whole fast set. Stage first, or let the pre-commit hook run it.%b\n" "$BOLD" "$NC"
     fi
-    SELECTED=(media fmt workflows docs capabilities secrets theme guards ffi log lock clippy cost tooling)
+    SELECTED=(media fmt workflows docs capabilities secrets theme widgets guards ffi log lock clippy cost tooling)
 else
     SELECTED=("${STEPS[@]}")
 fi

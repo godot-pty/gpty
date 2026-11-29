@@ -39,7 +39,37 @@ func test_buttons_are_opaque_and_padded():
 		assert_not_null(box, "Button/%s is a StyleBoxFlat" % state)
 		assert_eq(box.bg_color.a, 1.0, "Button/%s is opaque" % state)
 		assert_eq(box.content_margin_left, UiTokens.SPACE_SM, "Button/%s keeps its padding" % state)
-		assert_eq(box.content_margin_top, UiTokens.SPACE_SM, "Button/%s keeps its padding" % state)
+		if state == "pressed":
+			# The press sinks the label by 1 px without changing the height.
+			assert_eq(box.content_margin_top, UiTokens.SPACE_SM + 1, "Button/pressed sinks the label")
+			assert_eq(box.content_margin_bottom, UiTokens.SPACE_SM - 1, "Button/pressed keeps the sum")
+		else:
+			assert_eq(box.content_margin_top, UiTokens.SPACE_SM, "Button/%s keeps its padding" % state)
+			assert_eq(box.content_margin_bottom, UiTokens.SPACE_SM, "Button/%s keeps its padding" % state)
+
+## The invariant that makes one style safe everywhere: a state change must never
+## resize the control, or a hover would move the rows under the pointer.
+func test_every_button_state_has_one_extent():
+	var reference := UiTheme._button_box("normal")
+	for state in UiTheme._button_states():
+		var box := UiTheme._button_box(state)
+		assert_eq(box.get_minimum_size(), reference.get_minimum_size(),
+			"Button/%s keeps the normal box's extent" % state)
+		assert_eq(box.content_margin_top + box.content_margin_bottom,
+			reference.content_margin_top + reference.content_margin_bottom,
+			"Button/%s keeps the normal box's vertical padding sum" % state)
+
+func test_the_button_shadow_is_the_shared_elevation():
+	var p := UiPalette.active()
+	for state in UiTheme._button_states():
+		var box := UiTheme._button_box(state)
+		assert_eq(box.shadow_size, 2, "Button/%s keeps the shadow's extent" % state)
+		assert_eq(box.shadow_offset, Vector2(0, 2), "Button/%s lights from above" % state)
+		if state in ["normal", "hover"]:
+			assert_eq(box.shadow_color, p.SHADOW, "Button/%s shows the contact shadow" % state)
+		else:
+			assert_eq(box.shadow_color.a, 0.0,
+				"Button/%s keeps the extent without a second shadow" % state)
 
 func test_checkboxes_keep_their_glyph_not_a_button_background():
 	for type in ["CheckBox", "CheckButton"]:
@@ -66,25 +96,8 @@ func test_the_mono_font_is_a_system_font_family():
 	assert_eq(font.font_names[0], "monospace")
 	assert_eq(font.antialiasing, TextServer.FONT_ANTIALIASING_GRAY)
 
-## The Settings rail's row is a Button variation: no chrome at rest, an accent
-## wash under the pointer, and the selected-row box (2 px accent leading edge)
-## for the section the card is on.
-func test_the_rail_row_is_a_button_variation():
-	assert_eq(_theme.get_type_variation_base(UiTheme.RAIL_ROW), "Button")
-	assert_true(_theme.get_stylebox("normal", UiTheme.RAIL_ROW) is StyleBoxEmpty,
-		"a rail row has no chrome at rest")
-	var hover := _theme.get_stylebox("hover", UiTheme.RAIL_ROW) as StyleBoxFlat
-	assert_not_null(hover, "the rail row has a hover box")
-	if hover != null:
-		assert_almost_eq(hover.bg_color.a, 0.10, 0.001, "the hover is the accent wash")
-		assert_eq(hover.content_margin_left, float(UiTokens.SPACE_LG),
-			"the rail row keeps its 8 px padding")
-	var pressed := _theme.get_stylebox("pressed", UiTheme.RAIL_ROW) as StyleBoxFlat
-	assert_not_null(pressed, "the current row has the selected box")
-	if pressed != null:
-		assert_eq(pressed.border_width_left, 2, "the current row keeps the accent edge")
-		assert_eq(pressed.border_color, UiPalette.active().ACCENT)
-		assert_eq(pressed.content_margin_left, float(UiTokens.SPACE_LG))
+## The Settings rail's row is now a factory button on the one text treatment
+## (GUI-139); its own assertions live in `test_settings_panel.gd`.
 
 func test_text_colours_come_from_the_tokens():
 	assert_eq(_theme.get_color("font_color", "Label"), UiPalette.active().TEXT)
@@ -136,11 +149,11 @@ func test_the_light_set_builds_a_light_theme():
 	assert_eq(_theme.get_color("font_color", "Label"), UiPalette.light().TEXT)
 	var button := _theme.get_stylebox("normal", "Button") as StyleBoxFlat
 	assert_eq(button.bg_color, UiPalette.light().SURFACE_RAISED)
-	var rail := _theme.get_stylebox("pressed", UiTheme.RAIL_ROW) as StyleBoxFlat
-	assert_not_null(rail)
-	if rail != null:
-		assert_eq(rail.border_color, UiPalette.light().ACCENT,
-			"the rail's selected edge follows the light accent")
+	var pressed := _theme.get_stylebox("pressed", "Button") as StyleBoxFlat
+	assert_not_null(pressed)
+	if pressed != null:
+		assert_eq(pressed.border_color, UiPalette.light().ACCENT,
+			"the pressed button's accent border follows the light accent")
 
 ## A role is how a widget asks for a colour it does not own: the theme answers,
 ## so a palette switch reaches it without the widget holding a token.

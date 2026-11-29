@@ -65,8 +65,7 @@ func _ready():
 	root.add_child(_display)
 	_display.scroll_following = true
 
-	_prompt = LineEdit.new()
-	_prompt.placeholder_text = "Ask (private Inspector session)…"
+	_prompt = UiWidgets.text_field("", "Ask (private Inspector session)…")
 	_prompt.text_submitted.connect(_on_prompt_submitted)
 	root.add_child(_prompt)
 
@@ -345,35 +344,33 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(hint)
 
-	var name_le = LineEdit.new()
-	name_le.text = pane_name
-	name_le.placeholder_text = "Inspector"
+	var name_le = UiWidgets.text_field(pane_name, "Inspector")
 	name_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Name:", name_le)
 
-	var attach_le = LineEdit.new()
-	attach_le.text = attachment_id
-	attach_le.placeholder_text = "agent-inspector"
+	var attach_le = UiWidgets.text_field(attachment_id, "agent-inspector")
 	attach_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Attachment ID:", attach_le)
 
-	var font_spin = SpinBox.new()
-	font_spin.min_value = 8
-	font_spin.max_value = 32
-	font_spin.value = font_size
+	var font_spin = UiWidgets.number_field(font_size, 8, 32)
 	font_spin.value_changed.connect(func(_v): panel._debounce_timer.start())
 	_add_setting_row(v, "Font size:", font_spin)
 
 	v.add_child(HSeparator.new())
 
 	var backend_rows := BackendChoice.options(_backend_roster(), backend)
-	var backend_select = OptionButton.new()
-	backend_select.name = "BackendSelect"
+	var backend_labels := PackedStringArray()
 	var backend_kinds: Array = []
 	for row in backend_rows:
-		backend_select.add_item(str(row["label"]))
+		backend_labels.append(str(row["label"]))
 		backend_kinds.append(str(row["kind"]))
-	backend_select.selected = maxi(0, backend_kinds.find(BackendChoice.selected_kind(backend)))
+	# The radio callback defers through a Dictionary: a lambda captures a local
+	# by value, so it cannot see a Callable assigned after it was built.
+	var backend_changed := {"fn": Callable()}
+	var backend_select := UiWidgets.radio_group(backend_labels,
+			maxi(0, backend_kinds.find(BackendChoice.selected_kind(backend))),
+			func(_idx): backend_changed["fn"].call(_idx))
+	backend_select.name = "BackendSelect"
 	_add_setting_row(v, "Backend:", backend_select)
 
 	var backend_hint = Label.new()
@@ -382,16 +379,13 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	backend_hint.theme_type_variation = UiTheme.WARNING_LABEL
 	v.add_child(backend_hint)
 
-	var model_le = LineEdit.new()
-	model_le.text = model
-	model_le.placeholder_text = "optional model override"
+	var model_le = UiWidgets.text_field(model, "optional model override")
 	model_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Model:", model_le)
 
-	var command_le = LineEdit.new()
+	var command_le = UiWidgets.text_field(" ".join(command),
+			"cli backend: adapter command (argv, no shell)")
 	command_le.name = "CommandEdit"
-	command_le.text = " ".join(command)
-	command_le.placeholder_text = "cli backend: adapter command (argv, no shell)"
 	var command_row: HBoxContainer = _add_setting_row(v, "Command:", command_le)
 	command_row.name = "CommandRow"
 	var command_hint = Label.new()
@@ -412,46 +406,41 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	# when it has something to say (a missing program, an unknown name, a cli
 	# session with no command).
 	var sync_backend_fields := func():
-		var row: Dictionary = backend_rows[maxi(0, backend_select.selected)]
+		var row: Dictionary = backend_rows[maxi(0, UiWidgets.radio_index(backend_select))]
 		var hint_text := str(row.get("hint", ""))
 		backend_hint.text = hint_text
 		backend_hint.visible = hint_text != ""
 		var is_cli := str(row.get("kind", "")) == "cli"
 		command_row.visible = is_cli
 		command_hint.visible = is_cli and command_le.text.strip_edges() == ""
-	backend_select.item_selected.connect(func(_i):
+	backend_changed["fn"] = func(_i):
 		sync_backend_fields.call()
 		panel._debounce_timer.start()
-	)
 	command_le.text_changed.connect(func(_s):
 		sync_backend_fields.call()
 		panel._debounce_timer.start()
 	)
 	sync_backend_fields.call()
 
-	var auto_cb = CheckButton.new()
-	auto_cb.button_pressed = auto_run
+	var auto_cb = UiWidgets.toggle("", auto_run)
 	auto_cb.toggled.connect(func(_on): panel._debounce_timer.start())
 	_add_setting_row(v, "Auto-run:", auto_cb)
 
-	var capture_cb = CheckButton.new()
-	capture_cb.button_pressed = accept_concept_captures
-	capture_cb.text = "Accept terminal concept captures (opt-in)"
+	var capture_cb = UiWidgets.toggle("Accept terminal concept captures (opt-in)",
+			accept_concept_captures)
 	capture_cb.toggled.connect(func(_on): panel._debounce_timer.start())
 	v.add_child(capture_cb)
 
-	var sys_te = TextEdit.new()
+	var sys_te = UiWidgets.text_area(60)
 	sys_te.text = system_prompt
 	sys_te.placeholder_text = "(default Inspector system prompt)"
-	sys_te.custom_minimum_size = Vector2(0, 60)
 	sys_te.text_changed.connect(func(): panel._debounce_timer.start())
 	var sys_lbl = Label.new()
 	sys_lbl.text = "System prompt:"
 	v.add_child(sys_lbl)
 	v.add_child(sys_te)
 
-	var run_btn = Button.new()
-	run_btn.text = "Run on last capture"
+	var run_btn = UiWidgets.button("Run on last capture")
 	run_btn.pressed.connect(func():
 		if _pending_capture != "":
 			_start_turn(_pending_capture)
@@ -463,7 +452,7 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 			"pane_name": name_le.text.strip_edges(),
 			"attachment_id": PaneTypes.sanitize_attachment_id(attach_le.text.strip_edges()),
 			"font_size": int(font_spin.value),
-			"backend": str(backend_rows[maxi(0, backend_select.selected)]["kind"]),
+			"backend": str(backend_rows[maxi(0, UiWidgets.radio_index(backend_select))]["kind"]),
 			"model": model_le.text.strip_edges(),
 			"command": _command_from_field(command_le.text, command_text, command_argv),
 			"auto_run": auto_cb.button_pressed,
@@ -492,13 +481,3 @@ func _command_from_field(text: String, shown_text: String, shown_argv: Array) ->
 	if text.strip_edges() == shown_text:
 		return shown_argv.duplicate()
 	return text.strip_edges().split(" ", false)
-
-func _add_setting_row(parent: VBoxContainer, label: String, control: Control) -> HBoxContainer:
-	var hb = HBoxContainer.new()
-	var lbl = Label.new()
-	lbl.text = label
-	hb.add_child(lbl)
-	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(control)
-	parent.add_child(hb)
-	return hb

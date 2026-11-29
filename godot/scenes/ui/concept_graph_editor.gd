@@ -154,13 +154,11 @@ func _add_header(v: VBoxContainer) -> void:
 	_status_label.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
 	_status_label.theme_type_variation = UiTheme.MUTED_LABEL
 	h.add_child(_status_label)
-	_save_button = Button.new()
-	_save_button.text = "Save"
+	_save_button = UiWidgets.button("Save")
 	_save_button.pressed.connect(_save)
 	h.add_child(_save_button)
-	var close_btn := Button.new()
+	var close_btn := UiWidgets.icon_button(Icons.CLOSE, "Close concept editor")
 	close_btn.tooltip_text = "Close (Esc)"
-	Icons.icon_button(close_btn, Icons.CLOSE, "Close concept editor")
 	close_btn.pressed.connect(close)
 	h.add_child(close_btn)
 	v.add_child(h)
@@ -169,21 +167,17 @@ func _add_toolbar(v: VBoxContainer) -> void:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	for entry in [["Add Trigger", "trigger"], ["Add Condition", "condition"], ["Add Action", "action"]]:
-		var btn := Button.new()
-		btn.text = entry[0]
+		var btn := UiWidgets.button(entry[0])
 		btn.pressed.connect(_add_node.bind(entry[1], Vector2.ZERO, false))
 		h.add_child(btn)
-	var delete_btn := Button.new()
-	delete_btn.text = "Delete Selected"
+	var delete_btn := UiWidgets.button("Delete Selected")
 	delete_btn.pressed.connect(_delete_selected)
 	h.add_child(delete_btn)
-	var tidy_btn := Button.new()
-	tidy_btn.text = "Tidy"
+	var tidy_btn := UiWidgets.button("Tidy")
 	tidy_btn.tooltip_text = "Re-arrange nodes in rule order"
 	tidy_btn.pressed.connect(_arrange)
 	h.add_child(tidy_btn)
-	var frame_btn := Button.new()
-	frame_btn.text = "Frame All"
+	var frame_btn := UiWidgets.button("Frame All")
 	frame_btn.tooltip_text = "Fit every node in the canvas"
 	frame_btn.pressed.connect(_frame_all)
 	h.add_child(frame_btn)
@@ -475,25 +469,20 @@ func _title_for(node: Dictionary) -> String:
 
 func _add_trigger_fields(box: VBoxContainer, node: Dictionary) -> void:
 	var params: Dictionary = node["params"]
-	var name_edit := LineEdit.new()
-	name_edit.text = str(params.get("name", ""))
-	name_edit.placeholder_text = "Rule name"
+	var name_edit := UiWidgets.text_field(str(params.get("name", "")), "Rule name")
 	name_edit.text_changed.connect(func(text: String):
 		params["name"] = text
 		_on_field_edited(node)
 	)
 	box.add_child(name_edit)
-	var regex_edit := LineEdit.new()
-	regex_edit.text = str(params.get("trigger", ""))
-	regex_edit.placeholder_text = "Trigger regex, e.g. \\bcat\\s+\\S"
+	var regex_edit := UiWidgets.text_field(
+		str(params.get("trigger", "")), "Trigger regex, e.g. \\bcat\\s+\\S")
 	regex_edit.text_changed.connect(func(text: String):
 		params["trigger"] = text
 		_on_field_edited(node)
 	)
 	box.add_child(regex_edit)
-	var enabled := CheckButton.new()
-	enabled.text = "Enabled"
-	enabled.button_pressed = params.get("enabled", true) == true
+	var enabled := UiWidgets.toggle("Enabled", params.get("enabled", true) == true)
 	enabled.toggled.connect(func(on: bool):
 		params["enabled"] = on
 		_on_field_edited(node)
@@ -502,9 +491,8 @@ func _add_trigger_fields(box: VBoxContainer, node: Dictionary) -> void:
 
 func _add_condition_fields(box: VBoxContainer, node: Dictionary) -> void:
 	var params: Dictionary = node["params"]
-	var regex_edit := LineEdit.new()
-	regex_edit.text = str(params.get("pattern", ""))
-	regex_edit.placeholder_text = "Must also match the same line"
+	var regex_edit := UiWidgets.text_field(
+		str(params.get("pattern", "")), "Must also match the same line")
 	regex_edit.text_changed.connect(func(text: String):
 		params["pattern"] = text
 		_on_field_edited(node)
@@ -513,13 +501,7 @@ func _add_condition_fields(box: VBoxContainer, node: Dictionary) -> void:
 
 func _add_action_fields(box: VBoxContainer, node: Dictionary) -> void:
 	var params: Dictionary = node["params"]
-	var mode := OptionButton.new()
-	mode.add_item("Capture & route")
-	mode.add_item("Notify only")
-	mode.selected = 1 if str(params.get("mode", ConceptGraphModel.MODE_CAPTURE)) == ConceptGraphModel.MODE_NOTIFY else 0
-	box.add_child(mode)
-
-	var target := OptionButton.new()
+	var target := UiWidgets.option()
 	var options: Array = PaneTypes.content_receivers()
 	var current := str(params.get("target", ""))
 	if current != "" and not options.has(current):
@@ -536,40 +518,41 @@ func _add_action_fields(box: VBoxContainer, node: Dictionary) -> void:
 		_on_field_edited(node)
 	)
 	var target_row := _labeled_row("Target:", target)
-	box.add_child(target_row)
 
-	var timeout := SpinBox.new()
-	timeout.min_value = 50
-	timeout.max_value = 600000
-	timeout.step = 50
-	timeout.value = int(params.get("stop_timeout_ms", 300))
+	var timeout := UiWidgets.number_field(
+		int(params.get("stop_timeout_ms", 300)), 50, 600000, 50)
 	timeout.value_changed.connect(func(value: float):
 		params["stop_timeout_ms"] = int(value)
 		_on_field_edited(node)
 	)
 	var timeout_row := _labeled_row("Stop after (ms):", timeout)
-	box.add_child(timeout_row)
 
-	var stop_on_input := CheckButton.new()
-	stop_on_input.text = "Stop on input"
-	stop_on_input.button_pressed = params.get("stop_on_input", true) == true
+	var stop_on_input := UiWidgets.toggle(
+		"Stop on input", params.get("stop_on_input", true) == true)
 	stop_on_input.toggled.connect(func(on: bool):
 		params["stop_on_input"] = on
 		_on_field_edited(node)
 	)
+
+	var mode := UiWidgets.radio_group(
+		PackedStringArray(["Capture & route", "Notify only"]),
+		1 if str(params.get("mode", ConceptGraphModel.MODE_CAPTURE)) == ConceptGraphModel.MODE_NOTIFY else 0,
+		func(index: int):
+			params["mode"] = ConceptGraphModel.MODE_NOTIFY if index == 1 else ConceptGraphModel.MODE_CAPTURE
+			target_row.visible = index == 0
+			timeout_row.visible = index == 0
+			stop_on_input.visible = index == 0
+			_on_field_edited(node)
+	)
+	box.add_child(mode)
+	box.add_child(target_row)
+	box.add_child(timeout_row)
 	box.add_child(stop_on_input)
 
-	var notify := mode.selected == 1
+	var notify := UiWidgets.radio_index(mode) == 1
 	target_row.visible = not notify
 	timeout_row.visible = not notify
 	stop_on_input.visible = not notify
-	mode.item_selected.connect(func(index: int):
-		params["mode"] = ConceptGraphModel.MODE_NOTIFY if index == 1 else ConceptGraphModel.MODE_CAPTURE
-		target_row.visible = index == 0
-		timeout_row.visible = index == 0
-		stop_on_input.visible = index == 0
-		_on_field_edited(node)
-	)
 
 func _labeled_row(label_text: String, control: Control) -> HBoxContainer:
 	var row := HBoxContainer.new()

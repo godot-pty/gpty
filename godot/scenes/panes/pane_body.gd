@@ -169,6 +169,21 @@ static func empty_state_font(title: Label, hint: Label, font_px: int) -> void:
 	if hint:
 		hint.add_theme_font_size_override("font_size", font_px)
 
+## One row of a pane's own settings card: a label in the shared column and the
+## control filling the rest.
+##
+## Every pane type used to carry its own four-line copy of this (file tree, CLI
+## view, code viewer, media, wiki, inspector), so a card's label column differed
+## per pane and the row each one built was free to disagree with the Settings
+## card's. The builder is `UiWidgets.setting_field`, and the pane card is 380 px
+## wide, so every field there is a wide one (one per line).
+##
+## Returns the row: the inspector reads it to place a command hint.
+func _add_setting_row(parent: Container, label: String, control: Control) -> HBoxContainer:
+	var row := UiWidgets.setting_field(label, control, true)
+	parent.add_child(row)
+	return row
+
 ## Re-apply the pane's text size to the views this type owns.
 ##
 ## Called by the `font_size` setter for every pane type, and by a type at the
@@ -269,7 +284,7 @@ func _build_pane_dir_row(panel: Control) -> VBoxContainer:
 		inherited = PaneCwdStore.home_dir()
 	if inherited == "":
 		inherited = "gpty's own directory"
-	var value_btn := Button.new()
+	var value_btn := UiWidgets.button()
 	value_btn.name = "PaneDirectory"
 	value_btn.clip_text = true
 	value_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -277,8 +292,7 @@ func _build_pane_dir_row(panel: Control) -> VBoxContainer:
 	value_btn.tooltip_text = "This pane's own directory at its next start"
 	row.add_child(value_btn)
 
-	var clear_btn := Button.new()
-	clear_btn.text = "Use workspace directory"
+	var clear_btn := UiWidgets.button("Use workspace directory")
 	clear_btn.tooltip_text = "Clear this pane's directory and inherit %s" % inherited
 	row.add_child(clear_btn)
 

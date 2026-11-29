@@ -204,9 +204,8 @@ func _ready():
 	top.name = "TopRow"
 	root.add_child(top)
 
-	_notes_button = Button.new()
+	_notes_button = UiWidgets.button("Notes")
 	_notes_button.name = "Notes"
-	_notes_button.text = "Notes"
 	_notes_button.tooltip_text = "Show the note list"
 	_notes_button.pressed.connect(func(): _request_leave(func(proceed: bool):
 		if proceed:
@@ -214,9 +213,8 @@ func _ready():
 	))
 	top.add_child(_notes_button)
 
-	_graph_button = Button.new()
+	_graph_button = UiWidgets.button("Graph")
 	_graph_button.name = "GraphView"
-	_graph_button.text = "Graph"
 	_graph_button.tooltip_text = "Map this vault's links (re-reads the index)"
 	_graph_button.pressed.connect(func():
 		# The keyboard follows the map, the same rule the note view follows for
@@ -227,17 +225,15 @@ func _ready():
 	)
 	top.add_child(_graph_button)
 
-	_new_button = Button.new()
+	_new_button = UiWidgets.button("New")
 	_new_button.name = "NewNote"
-	_new_button.text = "New"
 	_new_button.tooltip_text = "Create a Markdown note in this vault"
 	_new_button.visible = false
 	_new_button.pressed.connect(_ask_new_note)
 	top.add_child(_new_button)
 
-	_search = LineEdit.new()
+	_search = UiWidgets.text_field("", "Search notes")
 	_search.name = "Search"
-	_search.placeholder_text = "Search notes"
 	_search.clear_button_enabled = true
 	_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_search.text_changed.connect(func(_text): _search_timer.start())
@@ -284,9 +280,8 @@ func _ready():
 
 	var group := ButtonGroup.new()
 	for mode in PaneTypes.WIKI_VIEW_MODES:
-		var button := Button.new()
+		var button := UiWidgets.button(mode.capitalize())
 		button.name = "Mode_" + mode
-		button.text = mode.capitalize()
 		button.toggle_mode = true
 		button.button_group = group
 		button.tooltip_text = {
@@ -306,23 +301,20 @@ func _ready():
 	_dirty_label.visible = false
 	_toolbar.add_child(_dirty_label)
 
-	_rename_button = Button.new()
+	_rename_button = UiWidgets.button("Rename")
 	_rename_button.name = "RenameNote"
-	_rename_button.text = "Rename"
 	_rename_button.tooltip_text = "Move this note to another vault-relative path"
 	_rename_button.pressed.connect(_ask_rename)
 	_toolbar.add_child(_rename_button)
 
-	_delete_button = Button.new()
+	_delete_button = UiWidgets.button("Delete")
 	_delete_button.name = "DeleteNote"
-	_delete_button.text = "Delete"
 	_delete_button.tooltip_text = "Delete this note from the vault"
 	_delete_button.pressed.connect(_ask_delete)
 	_toolbar.add_child(_delete_button)
 
-	_save_button = Button.new()
+	_save_button = UiWidgets.button("Save")
 	_save_button.name = "Save"
-	_save_button.text = "Save"
 	_save_button.tooltip_text = "Write the note back to disk (Ctrl+S)"
 	_save_button.pressed.connect(func(): _save())
 	_toolbar.add_child(_save_button)
@@ -372,11 +364,10 @@ func _ready():
 	_links_box.visible = false
 	_note_box.add_child(_links_box)
 
-	var links_scroll := ScrollContainer.new()
+	var links_scroll := UiWidgets.scroll_area()
 	links_scroll.name = "LinksScroll"
 	links_scroll.custom_minimum_size.y = LINK_PANEL_HEIGHT
 	links_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	links_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_links_box.add_child(links_scroll)
 
 	var links_rows := VBoxContainer.new()
@@ -1099,12 +1090,10 @@ func _ask_declared_weight(a: String, b: String, current: int) -> void:
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.custom_minimum_size.x = 380
 	box.add_child(label)
-	var spin := SpinBox.new()
+	var spin := UiWidgets.number_field(
+			current if current > 0 else LinkWeights.DEFAULT_WEIGHT,
+			LinkWeights.MIN_WEIGHT, LinkWeights.MAX_WEIGHT, 1)
 	spin.name = "WeightValue"
-	spin.min_value = LinkWeights.MIN_WEIGHT
-	spin.max_value = LinkWeights.MAX_WEIGHT
-	spin.step = 1
-	spin.value = current if current > 0 else LinkWeights.DEFAULT_WEIGHT
 	spin.custom_minimum_size.x = 120
 	box.add_child(spin)
 	AppDialog.content(dialog).add_child(box)
@@ -1269,10 +1258,9 @@ func _add_link_heading(parent: VBoxContainer, text: String) -> Label:
 ## (disabled otherwise), so an unresolved mention reads as information rather
 ## than as a broken action.
 func _add_link_row(parent: VBoxContainer, text: String, action: Callable, tooltip: String) -> Button:
-	var row := Button.new()
+	var row := UiWidgets.button(text)
 	row.flat = true
 	row.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	row.text = text
 	row.tooltip_text = tooltip
 	row.disabled = not action.is_valid()
 	parent.add_child(row)
@@ -1582,9 +1570,8 @@ func _ask_note_name(title: String, initial: String, ok_text: String, hint: Strin
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.custom_minimum_size.x = 380
 	box.add_child(label)
-	var field := LineEdit.new()
+	var field := UiWidgets.text_field(initial)
 	field.name = "NoteName"
-	field.text = initial
 	field.select_all()
 	box.add_child(field)
 	AppDialog.content(dialog).add_child(box)
@@ -2197,24 +2184,18 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	v.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 
 	# ── Shared pane controls ──
-	var name_le = LineEdit.new()
-	name_le.text = pane_name
-	name_le.placeholder_text = "Wiki"
+	var name_le = UiWidgets.text_field(pane_name, "Wiki")
 	name_le.text_changed.connect(func(_s): panel._debounce_timer.start())
 	_add_setting_row(v, "Name:", name_le)
 
-	var font_spin = SpinBox.new()
-	font_spin.min_value = 8; font_spin.max_value = 32
-	font_spin.value = font_size
+	var font_spin = UiWidgets.number_field(font_size, 8, 32)
 	font_spin.value_changed.connect(func(_v): panel._debounce_timer.start())
 	_add_setting_row(v, "Font size:", font_spin)
 
 	v.add_child(HSeparator.new())
 
 	# ── Vault controls ──
-	var vault_le = LineEdit.new()
-	vault_le.text = vault_path
-	vault_le.placeholder_text = "/path/to/vault"
+	var vault_le = UiWidgets.text_field(vault_path, "/path/to/vault")
 	_add_setting_row(v, "Vault path:", vault_le)
 	# `@knowledge` is the shipped profile's token, not a path. Say what it
 	# means; typing a real path hides the hint again.
@@ -2229,43 +2210,41 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 		vault_hint.visible = text.strip_edges() == KnowledgeStore.TOKEN
 	)
 
-	var mode_opt = OptionButton.new()
+	var mode_labels := PackedStringArray()
 	for mode in PaneTypes.WIKI_VIEW_MODES:
-		mode_opt.add_item(mode.capitalize())
-	mode_opt.selected = maxi(0, PaneTypes.WIKI_VIEW_MODES.find(view_mode))
-	mode_opt.item_selected.connect(func(_idx): panel._debounce_timer.start())
+		mode_labels.append(str(mode).capitalize())
+	var mode_opt := UiWidgets.radio_group(mode_labels,
+			maxi(0, PaneTypes.WIKI_VIEW_MODES.find(view_mode)),
+			func(_idx): panel._debounce_timer.start())
 	_add_setting_row(v, "Note view:", mode_opt)
 
-	var graph_opt = OptionButton.new()
+	var graph_labels := PackedStringArray()
 	for graph_kind in PaneTypes.WIKI_GRAPH_MODES:
-		graph_opt.add_item(PaneTypes.WIKI_GRAPH_MODE_LABELS.get(graph_kind, graph_kind))
-	graph_opt.selected = maxi(0, PaneTypes.WIKI_GRAPH_MODES.find(graph_mode))
-	graph_opt.item_selected.connect(func(_idx): panel._debounce_timer.start())
+		graph_labels.append(str(PaneTypes.WIKI_GRAPH_MODE_LABELS.get(graph_kind, graph_kind)))
+	var graph_opt := UiWidgets.radio_group(graph_labels,
+			maxi(0, PaneTypes.WIKI_GRAPH_MODES.find(graph_mode)),
+			func(_idx): panel._debounce_timer.start())
 	_add_setting_row(v, "Link map:", graph_opt)
 
-	var theme_opt = OptionButton.new()
+	var theme_labels := PackedStringArray()
 	for theme_id in PaneTypes.WIKI_GRAPH_THEMES:
-		theme_opt.add_item(PaneTypes.WIKI_GRAPH_THEME_LABELS.get(theme_id, theme_id))
-	theme_opt.selected = maxi(0, PaneTypes.WIKI_GRAPH_THEMES.find(graph_theme))
-	theme_opt.item_selected.connect(func(_idx): panel._debounce_timer.start())
+		theme_labels.append(str(PaneTypes.WIKI_GRAPH_THEME_LABELS.get(theme_id, theme_id)))
+	var theme_opt := UiWidgets.radio_group(theme_labels,
+			maxi(0, PaneTypes.WIKI_GRAPH_THEMES.find(graph_theme)),
+			func(_idx): panel._debounce_timer.start())
 	_add_setting_row(v, "Link map theme:", theme_opt)
 
 	panel._gather_func = func():
+		var mode_idx := UiWidgets.radio_index(mode_opt)
+		var graph_idx := UiWidgets.radio_index(graph_opt)
+		var theme_idx := UiWidgets.radio_index(theme_opt)
 		return {
 			"pane_name": name_le.text.strip_edges(),
 			"font_size": int(font_spin.value),
 			"vault_path": vault_le.text.strip_edges(),
-			"view_mode": PaneTypes.WIKI_VIEW_MODES[mode_opt.selected] if mode_opt.selected >= 0 else "split",
-			"graph_mode": PaneTypes.WIKI_GRAPH_MODES[graph_opt.selected] if graph_opt.selected >= 0 else "auto",
-			"graph_theme": PaneTypes.WIKI_GRAPH_THEMES[theme_opt.selected] if theme_opt.selected >= 0 else "default",
+			"view_mode": PaneTypes.WIKI_VIEW_MODES[mode_idx] if mode_idx >= 0 else "split",
+			"graph_mode": PaneTypes.WIKI_GRAPH_MODES[graph_idx] if graph_idx >= 0 else "auto",
+			"graph_theme": PaneTypes.WIKI_GRAPH_THEMES[theme_idx] if theme_idx >= 0 else "default",
 		}
 
 	return v
-
-func _add_setting_row(parent: VBoxContainer, label: String, control: Control):
-	var hb = HBoxContainer.new()
-	var lbl = Label.new(); lbl.text = label
-	hb.add_child(lbl)
-	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(control)
-	parent.add_child(hb)

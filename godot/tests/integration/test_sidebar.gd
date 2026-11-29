@@ -1120,3 +1120,19 @@ func test_a_refused_catalog_open_copies_the_url_and_warns():
 	assert_eq(toast["level"], ToastManager.WARN)
 	assert_string_contains(str(toast["text"]), "gpty.dev/plugins",
 		"the toast names the link that could not open")
+
+## The gate reads sources; this walk reads the tree the sidebar actually builds,
+## including nodes a scene scan would miss.
+func test_every_button_the_sidebar_builds_comes_from_the_factory():
+	var checked := _assert_factory_controls(_sidebar)
+	assert_gt(checked, 10, "the walk actually reached the sidebar's controls")
+
+func _assert_factory_controls(root: Node) -> int:
+	var seen := 0
+	for child in root.get_children():
+		if child is Button:
+			seen += 1
+			assert_true((child as Button).has_meta(UiWidgets.META),
+				"%s (%s) is built outside UiWidgets" % [child.name, child.get_class()])
+		seen += _assert_factory_controls(child)
+	return seen

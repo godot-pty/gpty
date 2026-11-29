@@ -81,13 +81,12 @@ static func attach(pane: Control, region: Control,
 ## undeclared one as an oversight).
 func _build_button(node_name: String, glyph: String, text: String,
 		handler: Callable) -> Button:
-	var button := Button.new()
+	var button := UiWidgets.icon_button(glyph, text)
 	button.name = node_name
 	button.visible = false
 	button.focus_mode = Control.FOCUS_NONE
 	button.tooltip_text = text
 	KeyboardFocus.declare_mouse_only(button, MOUSE_ONLY_REASON)
-	Icons.icon_button(button, glyph, text)
 	button.size = Vector2(SIZE, SIZE)
 	button.pressed.connect(handler)
 	return button

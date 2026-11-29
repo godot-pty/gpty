@@ -56,11 +56,9 @@ func _ready():
 	_status.text = _idle_status()
 	root.add_child(_status)
 
-	var scroll := ScrollContainer.new()
+	var scroll := UiWidgets.scroll_area()
 	scroll.name = "TurnScroll"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	root.add_child(scroll)
 	_turn_scroll = scroll
 
@@ -332,9 +330,7 @@ func _get_layout_state() -> Dictionary:
 
 func _build_pane_settings_ui(panel: Control) -> Control:
 	var v := VBoxContainer.new()
-	var source := LineEdit.new()
-	source.text = source_attachment_id
-	source.placeholder_text = "agent-terminal"
+	var source := UiWidgets.text_field(source_attachment_id, "agent-terminal")
 	source.text_changed.connect(func(_text): panel._debounce_timer.start())
 	var label := Label.new()
 	label.text = "Source attachment ID (must match the terminal's Attachment ID, not its display name):"

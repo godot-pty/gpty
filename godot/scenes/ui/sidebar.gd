@@ -142,10 +142,8 @@ func build(bg_rect: ColorRect):
 	# of clipping the last one. `SIZE_EXPAND_FILL` on the content keeps today's
 	# tall-window behaviour: a `ScrollContainer` stretches an expand-flagged
 	# child to its own size, so the pane list still fills the leftover height.
-	var sc := ScrollContainer.new(); sc.name = "SidebarScroll"
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var sc := UiWidgets.scroll_area(); sc.name = "SidebarScroll"
 	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	margin.add_child(sc)
 	_content_scroll = sc
 
@@ -280,7 +278,7 @@ func set_active_pane(body: Control):
 ## its glyph and label as one group in a full-rect HBox; the Button itself has
 ## no text, so it keeps its explicit 28 px height.
 func _make_sidebar_button(text: String, icon := "") -> Button:
-	var btn := Button.new()
+	var btn := UiWidgets.button("")
 	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if icon == "":
@@ -317,11 +315,10 @@ func _make_sidebar_button(text: String, icon := "") -> Button:
 ## A trailing glyph on a section row (pane and profile rows). Glyph-only
 ## affordances are the sidebar's idiom, so the tooltip carries the meaning.
 func _make_row_action_button(icon: String, tooltip: String) -> Button:
-	var btn = Button.new()
+	var btn := UiWidgets.icon_button(icon, tooltip)
 	btn.tooltip_text = tooltip
 	# The row's action, not its glyph: the tooltip is already the sentence a
 	# pointer user reads, and the accessible name must not drift from it.
-	Icons.icon_button(btn, icon, tooltip)
 	return btn
 
 func _add_header(v: VBoxContainer):
@@ -330,10 +327,9 @@ func _add_header(v: VBoxContainer):
 	var title = Label.new(); title.text = " gPTY"; title.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
 	title.name = "SidebarTitle"; title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(title)
-	var arrow = Button.new()
+	var arrow := UiWidgets.icon_button(Icons.COLLAPSE, "Sidebar mode")
 	arrow.name = "SidebarHeaderModeBtn"
 	arrow.custom_minimum_size = Vector2(UiTokens.BUTTON_MIN_WIDTH, UiTokens.BUTTON_MIN_HEIGHT)
-	Icons.icon_button(arrow, Icons.COLLAPSE, "Sidebar mode")
 	arrow.pressed.connect(cycle_mode)
 	h.add_child(arrow)
 	_collapse_arrow = arrow
@@ -364,7 +360,7 @@ func _add_buttons(v: VBoxContainer):
 	v.add_child(feedback_btn)
 
 func _add_window_mode(v: VBoxContainer):
-	var wm_dropdown = OptionButton.new()
+	var wm_dropdown := UiWidgets.option()
 	wm_dropdown.name = "WindowModeDropdown"
 	wm_dropdown.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for label in SettingsManager.WINDOW_MODE_LABELS:
@@ -410,11 +406,11 @@ func _add_pane_buttons(v: VBoxContainer):
 
 	for key in PaneTypes.ALL:
 		var info = PaneTypes.ALL[key]
-		var btn = Button.new()
 		# The chord comes from the registry, not the pane type's own field: one
 		# spelling for the tooltip, the Help table and the key that works.
-		btn.tooltip_text = _with_chord("New " + info["name"], "app:new_" + key)
-		Icons.icon_button(btn, info["icon"], btn.tooltip_text)
+		var hint := _with_chord("New " + info["name"], "app:new_" + key)
+		var btn := UiWidgets.icon_button(info["icon"], hint)
+		btn.tooltip_text = hint
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.custom_minimum_size = Vector2(0, 28)
 		btn.pressed.connect(func(): request_new_pane.emit(key))
@@ -518,7 +514,7 @@ func _add_section_header(host: VBoxContainer, section_id: String, header_name: S
 		header.add_child(b)
 	# The fold is the header's last control: every section has one, and Panes has
 	# no add button, so it is the only button there besides the close-all.
-	var toggle := Button.new()
+	var toggle := UiWidgets.button("")
 	toggle.name = section_id.capitalize() + "FoldBtn"
 	toggle.focus_mode = Control.FOCUS_ALL
 	toggle.pressed.connect(_toggle_section_fold.bind(section_id))
@@ -588,16 +584,16 @@ const CATALOG_HINT_TEXT := "More profiles \u2192"
 func _add_workspace_section(parent: VBoxContainer):
 	var section = VBoxContainer.new(); section.name = "WorkspaceSection"
 
-	var add_btn = Button.new(); add_btn.name = "AddWorkspaceBtn"
+	var add_btn := UiWidgets.icon_button(Icons.ADD, "New workspace (max 8)")
+	add_btn.name = "AddWorkspaceBtn"
 	add_btn.tooltip_text = "New workspace (max 8)"
-	Icons.icon_button(add_btn, Icons.ADD, "New workspace (max 8)")
 	add_btn.pressed.connect(func(): request_workspace_add.emit())
 	_workspaces_add_btn = add_btn
 
 	# The section's close-all: visible only while a workspace exists, and it
 	# asks in place (check/cross) before the running-work walk.
-	var all_btn = Button.new(); all_btn.name = "WorkspacesCloseAllBtn"
-	Icons.icon_button(all_btn, Icons.DELETE, "Close all workspaces")
+	var all_btn := UiWidgets.icon_button(Icons.DELETE, "Close all workspaces")
+	all_btn.name = "WorkspacesCloseAllBtn"
 	all_btn.tooltip_text = "Close all workspaces"
 	all_btn.visible = false
 	all_btn.pressed.connect(func(): _request_close_confirm("workspaces_all", 0, "", null, all_btn))
@@ -610,7 +606,7 @@ func _add_workspace_section(parent: VBoxContainer):
 
 	# No fixed cap on visible rows beyond 5: five rows fully shown, an
 	# inner scrollbar appears only when there are more.
-	var sc = ScrollContainer.new(); sc.name = "WorkspaceScroll"
+	var sc := UiWidgets.scroll_area(); sc.name = "WorkspaceScroll"
 
 	_workspace_list = VBoxContainer.new(); _workspace_list.name = "WorkspaceList"
 	_workspace_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -835,15 +831,13 @@ func _confirm_row(ok_name: String, cancel_name: String, what: String,
 	var box := HBoxContainer.new()
 	box.name = "CloseConfirm"
 	box.add_theme_constant_override("separation", UiTokens.SPACE_XS)
-	var ok := Button.new()
+	var ok := UiWidgets.icon_button(Icons.CHECK, "Confirm %s %s" % [action, what])
 	ok.name = ok_name
-	Icons.icon_button(ok, Icons.CHECK, "Confirm %s %s" % [action, what])
 	ok.tooltip_text = "Confirm %s %s" % [action, what]
 	ok.pressed.connect(_accept_close_confirm)
 	box.add_child(ok)
-	var no := Button.new()
+	var no := UiWidgets.icon_button(Icons.CLOSE, "Cancel %s %s" % [action, what])
 	no.name = cancel_name
-	Icons.icon_button(no, Icons.CLOSE, "Cancel %s %s" % [action, what])
 	no.tooltip_text = "Cancel %s %s" % [action, what]
 	no.pressed.connect(_cancel_close_confirm)
 	box.add_child(no)
@@ -957,7 +951,7 @@ func _begin_inline_rename(btn: Button, on_commit: Callable):
 			open.select_all()
 			return
 
-	var le = LineEdit.new()
+	var le := UiWidgets.text_field()
 	le.name = "InlineRename"
 	le.text = btn.text
 	le.custom_minimum_size.y = btn.size.y
@@ -1031,8 +1025,8 @@ func _add_pane_list_ui(v: VBoxContainer):
 
 	# The section's close-all: visible only while a pane exists. The check
 	# that follows it emits the same reset the old footer button did.
-	var all_btn = Button.new(); all_btn.name = "PanesCloseAllBtn"
-	Icons.icon_button(all_btn, Icons.DELETE, "Close all panes in this workspace")
+	var all_btn := UiWidgets.icon_button(Icons.DELETE, "Close all panes in this workspace")
+	all_btn.name = "PanesCloseAllBtn"
 	all_btn.tooltip_text = _with_chord("Close every pane in this workspace", "app:reset_workspace")
 	all_btn.pressed.connect(func(): _request_close_confirm("panes_all", 0, "", null, all_btn))
 	_panes_close_all_btn = all_btn
@@ -1042,9 +1036,8 @@ func _add_pane_list_ui(v: VBoxContainer):
 	confirm.name = "PanesCloseAllConfirm"
 	_panes_confirm = confirm
 
-	var sc = ScrollContainer.new()
+	var sc := UiWidgets.scroll_area()
 	sc.name = "PaneScroll"
-	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 	_pane_list = VBoxContainer.new()
 	_pane_list.name = "PaneList"
@@ -1062,10 +1055,9 @@ func _add_pane_list_ui(v: VBoxContainer):
 	_section_nodes["panes"] = section
 
 func _add_collapsed_button():
-	var btn = Button.new()
+	var btn := UiWidgets.icon_button(Icons.EXPAND, "Sidebar: collapsed. Press for expanded.")
 	btn.name = "SidebarCollapsedBtn"
 	btn.custom_minimum_size = Vector2(18, 22)
-	Icons.icon_button(btn, Icons.EXPAND, "Sidebar: collapsed. Press for expanded.")
 	btn.offset_left = 1; btn.offset_top = 2
 	btn.offset_right = 19; btn.visible = false
 	btn.pressed.connect(_on_collapsed_pressed)
@@ -1141,9 +1133,8 @@ func _sync_mode_controls() -> void:
 ## section. The buttons are 40x30 in a 48 px rail, so the glyph targets stay
 ## pointer-sized and the rail scrolls when the window is shorter than the list.
 func _add_icon_rail():
-	var sc := ScrollContainer.new()
+	var sc := UiWidgets.scroll_area()
 	sc.name = "IconRail"
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	sc.visible = false
 	add_child(sc)
@@ -1218,10 +1209,9 @@ func _add_icon_rail():
 	add_child(_window_menu)
 
 func _make_rail_button(glyph: String, accessible_name: String) -> Button:
-	var btn := Button.new()
+	var btn := UiWidgets.icon_button(glyph, accessible_name)
 	btn.custom_minimum_size = Vector2(40, 30)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	Icons.icon_button(btn, glyph, accessible_name)
 	btn.tooltip_text = accessible_name
 	return btn
 
@@ -1276,12 +1266,12 @@ func rail_button(id: String) -> Button:
 func _add_profile_section(parent: VBoxContainer):
 	var section = VBoxContainer.new(); section.name = "ProfileSection"
 
-	var save_btn = Button.new(); save_btn.name = "SaveProfileBtn"
+	var save_btn := UiWidgets.icon_button(Icons.ADD, "Save current layout as profile")
+	save_btn.name = "SaveProfileBtn"
 	save_btn.tooltip_text = "Save current layout as profile"
-	Icons.icon_button(save_btn, Icons.ADD, "Save current layout as profile")
 	save_btn.pressed.connect(func(): request_save_profile.emit())
 
-	var sc = ScrollContainer.new(); sc.name = "ProfileScroll"
+	var sc := UiWidgets.scroll_area(); sc.name = "ProfileScroll"
 
 	_profile_list = VBoxContainer.new(); _profile_list.name = "ProfileList"
 	_profile_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1397,8 +1387,7 @@ func _render_profiles(created: Array[int] = []):
 					_begin_inline_rename(btn, func(t: String):
 						request_profile_rename.emit(user_index, t))
 			)
-			var x = Button.new()
-			Icons.icon_button(x, Icons.DELETE, "Delete profile")
+			var x := UiWidgets.icon_button(Icons.DELETE, "Delete profile")
 			x.pressed.connect(func(): request_delete_profile.emit(user_index))
 			row.add_child(x)
 		_profile_list.add_child(row)

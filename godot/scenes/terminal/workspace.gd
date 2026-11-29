@@ -542,9 +542,8 @@ func _apply_window_mode(force := false):
 ## binding it names. `_apply_layout` shows it exactly when the active workspace
 ## has no tiles.
 func _build_empty_state():
-	_empty_state = ScrollContainer.new()
+	_empty_state = UiWidgets.scroll_area()
 	_empty_state.name = "EmptyState"
-	_empty_state.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_empty_state.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_empty_state.follow_focus = true
 	# The first `_apply_layout` decides whether it is shown: a restored
@@ -3951,7 +3950,7 @@ func _save_current_as_profile():
 
 	var name_label = Label.new(); name_label.text = "Profile name:"
 	v.add_child(name_label)
-	var name_inp = LineEdit.new(); name_inp.placeholder_text = "My Profile"
+	var name_inp := UiWidgets.text_field("", "My Profile")
 	name_inp.name = "ProfileName"
 	name_inp.custom_minimum_size.x = 320
 	v.add_child(name_inp)
@@ -3962,9 +3961,8 @@ func _save_current_as_profile():
 	# its own minimum, so the rows below it were laid out at the LineEdit's
 	# 69 px minimum and `/bin/bash` clipped to `/bin/ba` (measured 2026-11-03 on
 	# a 316 px dialog). Each row now carries a real minimum instead.
-	var sc = ScrollContainer.new()
+	var sc := UiWidgets.scroll_area(true)
 	sc.custom_minimum_size = Vector2(340, 200)
-	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	v.add_child(sc)
 	var panes_v = VBoxContainer.new()
 	sc.add_child(panes_v)
@@ -3983,11 +3981,10 @@ func _save_current_as_profile():
 		lbl.text = "%s:" % (named if named != "" else "Pane %d" % (i + 1))
 		lbl.custom_minimum_size = Vector2(90, 0)
 		row.add_child(lbl)
-		var le = LineEdit.new()
+		var le := UiWidgets.text_field(str(s.get("launch", "")),
+			"Inherited — runs %s" % PaneTypes.tile_program(
+				{"settings": s}, SettingsManager.cfg_shell_command))
 		le.name = "LaunchRow%d" % i
-		le.text = str(s.get("launch", ""))
-		le.placeholder_text = "Inherited — runs %s" % PaneTypes.tile_program(
-			{"settings": s}, SettingsManager.cfg_shell_command)
 		le.custom_minimum_size = Vector2(220, 0)
 		le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		launch_rows.append({"tile": i, "field": le})

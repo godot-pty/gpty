@@ -59,16 +59,14 @@ func _build_nav() -> void:
 	row.add_theme_constant_override("separation", UiTokens.SPACE_SM)
 	add_child(row)
 
-	_back = Button.new()
+	_back = UiWidgets.icon_button(Icons.COLLAPSE, "Back")
 	_back.name = "Back"
-	Icons.icon_button(_back, Icons.COLLAPSE, "Back")
 	_back.tooltip_text = "Back to the previous page"
 	_back.pressed.connect(_go_back)
 	row.add_child(_back)
 
-	_forward = Button.new()
+	_forward = UiWidgets.icon_button(Icons.EXPAND, "Forward")
 	_forward.name = "Forward"
-	Icons.icon_button(_forward, Icons.EXPAND, "Forward")
 	_forward.tooltip_text = "Forward to the next page"
 	_forward.pressed.connect(_go_forward)
 	row.add_child(_forward)

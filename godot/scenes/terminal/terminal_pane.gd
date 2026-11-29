@@ -637,7 +637,7 @@ func _ready():
 	_search_strip.add_child(strip_row)
 
 	# Search scope toggle (Live grid / persisted history)
-	_scope_btn = Button.new()
+	_scope_btn = UiWidgets.button()
 	_scope_btn.name = "ScopeBtn"
 	_scope_btn.text = "Live"
 	_scope_btn.tooltip_text = "Search scope: this screen, or the pane's saved history"
@@ -648,9 +648,8 @@ func _ready():
 	_scope_btn.pressed.connect(_on_scope_toggled)
 	strip_row.add_child(_scope_btn)
 
-	_search_bar = LineEdit.new()
+	_search_bar = UiWidgets.text_field("", "Search (regex)...")
 	_search_bar.name = "SearchBar"
-	_search_bar.placeholder_text = "Search (regex)..."
 	_search_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_search_bar.text_changed.connect(_on_search_text_changed)
 	_search_bar.text_submitted.connect(_on_search_submitted)
@@ -672,36 +671,33 @@ func _ready():
 	# Enter and Shift+Enter step from the field, and focus returns to the field
 	# so typing never stops; the declaration is what makes the focus audit count
 	# these two as answered rather than as oversights.
-	_search_prev = Button.new()
+	_search_prev = UiWidgets.icon_button(Icons.COLLAPSE, "Previous match")
 	_search_prev.name = "SearchPrev"
 	_search_prev.focus_mode = Control.FOCUS_NONE
 	KeyboardFocus.declare_mouse_only(_search_prev, "Enter / Shift+Enter step matches from the field")
 	_search_prev.tooltip_text = "Previous match (Shift+Enter)"
-	Icons.icon_button(_search_prev, Icons.COLLAPSE, "Previous match")
 	_search_prev.pressed.connect(_on_search_step.bind(-1))
 	strip_row.add_child(_search_prev)
 
-	_search_next = Button.new()
+	_search_next = UiWidgets.icon_button(Icons.EXPAND, "Next match")
 	_search_next.name = "SearchNext"
 	_search_next.focus_mode = Control.FOCUS_NONE
 	KeyboardFocus.declare_mouse_only(_search_next, "Enter / Shift+Enter step matches from the field")
 	_search_next.tooltip_text = "Next match (Enter)"
-	Icons.icon_button(_search_next, Icons.EXPAND, "Next match")
 	_search_next.pressed.connect(_on_search_step.bind(1))
 	strip_row.add_child(_search_next)
 
 	# The pointer's own way out: Escape closes only while the field owns the
 	# keyboard, and re-clicking the sidebar Search is not the strip's control.
-	_search_close = Button.new()
+	_search_close = UiWidgets.icon_button(Icons.CLOSE, "Close search")
 	_search_close.name = "SearchClose"
 	_search_close.focus_mode = Control.FOCUS_ALL
 	_search_close.tooltip_text = "Close search (Escape)"
-	Icons.icon_button(_search_close, Icons.CLOSE, "Close search")
 	_search_close.pressed.connect(_close_search)
 	strip_row.add_child(_search_close)
 
 	# History search results panel (below the strip).
-	_history_panel = ScrollContainer.new()
+	_history_panel = UiWidgets.scroll_area()
 	_history_panel.name = "HistoryResults"
 	_history_panel.theme_type_variation = UiTheme.RAISED_PANEL
 	_history_panel.visible = false
@@ -2370,8 +2366,7 @@ func _rebuild_history_panel():
 			var index := _history_list.get_child_count()
 			var line_num: int = int(entry[0])
 			var full_text: String = str(entry[1])
-			var btn := Button.new()
-			btn.text = "line %d: %s" % [line_num, full_text.left(200)]
+			var btn := UiWidgets.button("line %d: %s" % [line_num, full_text.left(200)])
 			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			# A tab stop with the palette's cursor: Up/Down walk the rows, Enter
 			# copies the focused one, and `_history_cursor` holds the same value
@@ -2535,14 +2530,10 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	v.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 
 	# ── Shared pane controls ──
-	var name_le = LineEdit.new()
-	name_le.text = pane_name
-	name_le.placeholder_text = _default_title()
+	var name_le := UiWidgets.text_field(pane_name, _default_title())
 	_make_row(v, "Name:", name_le, panel)
 
-	var attach_le = LineEdit.new()
-	attach_le.text = attachment_id
-	attach_le.placeholder_text = "agent-terminal"
+	var attach_le := UiWidgets.text_field(attachment_id, "agent-terminal")
 	_make_row(v, "Attachment ID:", attach_le, panel)
 	# The one field that needs a sentence: it is how a command, an MCP tool
 	# or an agent names this pane, and the old panel showed `pane-…` with no
@@ -2554,9 +2545,7 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	attach_hint.theme_type_variation = UiTheme.MUTED_LABEL
 	v.add_child(attach_hint)
 
-	var font_spin = SpinBox.new()
-	font_spin.min_value = PaneTypes.FONT_SIZE_MIN; font_spin.max_value = PaneTypes.FONT_SIZE_MAX
-	font_spin.value = font_size
+	var font_spin := UiWidgets.number_field(font_size, PaneTypes.FONT_SIZE_MIN, PaneTypes.FONT_SIZE_MAX)
 	_make_row(v, "Font size:", font_spin, panel)
 
 	v.add_child(HSeparator.new())
@@ -2565,10 +2554,8 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	# The one writer of a spawn plan a user can reach. Spawn-time, not live:
 	# the child already running is a different process, and replacing it would
 	# discard its scrollback.
-	var launch_le = LineEdit.new()
+	var launch_le := UiWidgets.text_field(launch, "Your shell (%s)" % SettingsManager.cfg_shell_command)
 	launch_le.name = "LaunchCommand"
-	launch_le.text = launch
-	launch_le.placeholder_text = "Your shell (%s)" % SettingsManager.cfg_shell_command
 	_make_row(v, "Launch command:", launch_le, panel)
 	var launch_hint = Label.new()
 	launch_hint.text = "Runs through your shell at this pane's next start — it does not change the program already running here."
@@ -2582,10 +2569,9 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	var dir_block := _build_pane_dir_row(panel)
 	v.add_child(dir_block)
 
-	var env_te = TextEdit.new()
+	var env_te := UiWidgets.text_area(60.0)
 	env_te.text = PaneEnvStore.env_for(attachment_id)
 	env_te.placeholder_text = "KEY=value (one per line) — empty inherits the global environment"
-	env_te.custom_minimum_size = Vector2(0, 60)
 	env_te.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
 	env_te.text_changed.connect(func(): panel._debounce_timer.start())
 	var env_lbl = Label.new()
@@ -2596,37 +2582,27 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	v.add_child(HSeparator.new())
 
 	# ── Cursor ──
-	var cursor_shape_opt = OptionButton.new()
-	cursor_shape_opt.add_item("Block (\u2588)")
-	cursor_shape_opt.add_item("Underline (_)")
-	cursor_shape_opt.add_item("Beam (|)")
-	cursor_shape_opt.selected = cursor_shape
+	var cursor_shape_opt := UiWidgets.radio_group(
+		PackedStringArray(["Block", "Underline", "Beam"]), cursor_shape,
+		func(_i): panel._debounce_timer.start())
+	cursor_shape_opt.name = "CursorShapeOpt"
 	_make_row(v, "Cursor:", cursor_shape_opt, panel)
 
-	var cursor_blink_cb = CheckBox.new()
-	cursor_blink_cb.text = "Cursor blink"
-	cursor_blink_cb.button_pressed = cursor_blink
+	var cursor_blink_cb := UiWidgets.toggle("Cursor blink", cursor_blink)
 	cursor_blink_cb.toggled.connect(func(_p): panel._debounce_timer.start())
 	v.add_child(cursor_blink_cb)
 
-	var blink_spin = SpinBox.new()
-	blink_spin.min_value = 0.1; blink_spin.max_value = 2.0
-	blink_spin.step = 0.1; blink_spin.value = cursor_blink_speed
+	var blink_spin := UiWidgets.number_field(cursor_blink_speed, 0.1, 2.0, 0.1)
 	_make_row(v, "Blink speed:", blink_spin, panel)
 
-	var cursor_color_btn = ColorPickerButton.new()
-	cursor_color_btn.color = cursor_color
+	var cursor_color_btn := UiWidgets.color_picker(cursor_color)
 	var cursor_lbl := _make_row(v, "Cursor color:", cursor_color_btn, panel)
 	ColorSwatch.attach(cursor_lbl, cursor_color_btn)
 
-	var beam_spin = SpinBox.new()
-	beam_spin.min_value = 1; beam_spin.max_value = 8
-	beam_spin.value = beam_cursor_width
+	var beam_spin := UiWidgets.number_field(beam_cursor_width, 1, 8)
 	_make_row(v, "Beam width:", beam_spin, panel)
 
-	var uline_spin = SpinBox.new()
-	uline_spin.min_value = 1; uline_spin.max_value = 8
-	uline_spin.value = underline_cursor_height
+	var uline_spin := UiWidgets.number_field(underline_cursor_height, 1, 8)
 	_make_row(v, "Underline height:", uline_spin, panel)
 
 	v.add_child(HSeparator.new())
@@ -2636,27 +2612,22 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	# fallback for a tile that cannot hold the minimum grid, and they come from
 	# a saved layout - not from a control that would look like it resizes the
 	# live pane (it used to, and the next resize reverted it).
-	var scroll_spin = SpinBox.new()
-	scroll_spin.min_value = 1; scroll_spin.max_value = 10
-	scroll_spin.value = scroll_lines
+	var scroll_spin := UiWidgets.number_field(scroll_lines, 1, 10)
 	_make_row(v, "Scroll lines:", scroll_spin, panel)
 
 	v.add_child(HSeparator.new())
 
 	# ── Appearance ──
-	var fg_btn = ColorPickerButton.new()
-	fg_btn.color = default_fg
+	var fg_btn := UiWidgets.color_picker(default_fg)
 	var fg_lbl := _make_row(v, "Default FG:", fg_btn, panel)
 	ColorSwatch.attach(fg_lbl, fg_btn)
 
-	var bg_btn = ColorPickerButton.new()
-	bg_btn.color = default_bg
+	var bg_btn := UiWidgets.color_picker(default_bg)
 	var bg_lbl := _make_row(v, "Default BG:", bg_btn, panel)
 	ColorSwatch.attach(bg_lbl, bg_btn)
 
 	# Font path picker — stored as metadata to avoid closure capture issues
-	var font_btn = Button.new()
-	font_btn.text = font_path.get_file()
+	var font_btn := UiWidgets.button(font_path.get_file())
 	font_btn.set_meta("path", font_path)
 	font_btn.clip_text = true
 	font_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -2692,7 +2663,7 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 			"launch": launch_le.text.strip_edges(),
 			"pane_cwd": dir_block.get_meta("path", ""),
 			"shell_env": env_te.text,
-			"cursor_shape": cursor_shape_opt.selected,
+			"cursor_shape": UiWidgets.radio_index(cursor_shape_opt),
 			"cursor_blink": cursor_blink_cb.button_pressed,
 			"cursor_blink_speed": blink_spin.value,
 			"cursor_color": cursor_color_btn.color,
@@ -2708,12 +2679,7 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	return v
 
 func _make_row(parent: VBoxContainer, label: String, control: Control, panel: Control) -> Label:
-	var hb = HBoxContainer.new()
-	var lbl = Label.new(); lbl.text = label
-	hb.add_child(lbl)
-	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(control)
-	parent.add_child(hb)
+	var row := _add_setting_row(parent, label, control)
 	if control is SpinBox:
 		control.value_changed.connect(func(_v: float): panel._debounce_timer.start())
 	elif control is LineEdit:
@@ -2722,4 +2688,4 @@ func _make_row(parent: VBoxContainer, label: String, control: Control, panel: Co
 		control.item_selected.connect(func(_idx: int): panel._debounce_timer.start())
 	elif control is ColorPickerButton:
 		control.color_changed.connect(func(_c: Color): panel._debounce_timer.start())
-	return lbl
+	return row.get_meta(UiWidgets.LABEL_NODE_META) as Label

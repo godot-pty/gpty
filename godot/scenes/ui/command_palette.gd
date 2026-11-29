@@ -87,16 +87,13 @@ func _init() -> void:
 	mc.add_child(body)
 	_body = body
 
-	_field = LineEdit.new()
+	_field = UiWidgets.text_field("", "Type a command…")
 	_field.name = "Query"
-	_field.placeholder_text = "Type a command…"
 	_field.add_theme_font_size_override("font_size", UiTokens.FS_BODY)
 	body.add_child(_field)
 
-	_scroll = ScrollContainer.new()
+	_scroll = UiWidgets.scroll_area()
 	_scroll.name = "ResultScroll"
-	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	body.add_child(_scroll)
 
 	_results = VBoxContainer.new()
@@ -294,7 +291,7 @@ func _make_row(entry: Dictionary) -> Button:
 	var refused := _saved_refusal != "" and str(entry.get("section", "")) == PaletteModel.SAVED_SECTION
 	var label_variation: StringName = UiTheme.MUTED_LABEL if refused else variation
 
-	var row := Button.new()
+	var row := UiWidgets.button("", "", UiTheme.SELECTED_ROW)
 	row.name = "Row"
 	row.focus_mode = Control.FOCUS_NONE
 	# The keyboard path is the field: ↑/↓ move the cursor, Enter runs it. Say so
@@ -302,7 +299,6 @@ func _make_row(entry: Dictionary) -> Button:
 	# oversight.
 	KeyboardFocus.declare_mouse_only(row, "arrow keys move the cursor and Enter runs it from the field")
 	row.toggle_mode = true
-	row.theme_type_variation = UiTheme.SELECTED_ROW
 	row.custom_minimum_size.y = ROW_HEIGHT
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.accessibility_name = label

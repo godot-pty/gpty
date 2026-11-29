@@ -223,16 +223,15 @@ func restore_position():
 
 
 ## A titlebar control is the shared icon-button treatment at the bar's own
-## target size; `Icons.icon_button` draws the glyph in a child Label (Button
+## target size; `UiWidgets.icon_button` draws the glyph in a child Label (Button
 ## text with theme font overrides does not render PUA codepoints reliably) and
-## names it. The size is set first so the bar's 36 px target wins over the
-## shared floor.
+## names it. The size is set after construction so the bar's 36 px target wins
+## over the shared floor.
 func _make_titlebar_button(icon: String, callback: Callable, accessible_name: String) -> Button:
-	var btn = Button.new()
+	var btn := UiWidgets.icon_button(icon, accessible_name)
 	btn.mouse_filter = Control.MOUSE_FILTER_STOP
 	btn.custom_minimum_size = Vector2(36, HEIGHT)
 	btn.pressed.connect(callback)
-	Icons.icon_button(btn, icon, accessible_name)
 	return btn
 
 

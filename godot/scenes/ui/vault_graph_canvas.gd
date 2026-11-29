@@ -147,8 +147,7 @@ func _label_for(id: String) -> String:
 
 
 func _make_button(text: String, tooltip: String) -> Button:
-	var button := Button.new()
-	button.text = text
+	var button := UiWidgets.button(text)
 	button.tooltip_text = tooltip
 	button.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
 	return button

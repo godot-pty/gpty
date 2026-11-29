@@ -39,6 +39,9 @@ const RING_GAP := 1.75
 const RING_START := -PI / 2.0
 const WORKING_TURN := 0.9
 const PULSE_HZ := 1.2
+## How far the attention pulse grows the plate, in pixels. Small on purpose: it
+## has to read as movement at 22x18 without pushing on the buttons beside it.
+const PULSE_TRAVEL := 0.75
 
 ## Every visible state, in one table. `kind` names the silhouette (asserted
 ## distinct: four states, four shapes); `glyph` is the Phosphor codepoint for
@@ -99,6 +102,28 @@ func _refresh_animation() -> void:
 static func animated(state: String) -> bool:
 	return state == "working" or state == "needs-attention"
 
+## The ink of a state, always at full alpha.
+##
+## `phase` is part of the signature because the animation used to fold it into
+## the ink: `needs-attention` drew its triangle at `0.55 + 0.45 * sin(phase)`,
+## which measured 2.2:1 (light) and 3.6:1 (dark) against the badge's own plate at
+## phase 0 and lower in the trough - under the 4.5:1 `UiPalette.CONTRAST_PAIRS`
+## floor the plate exists to guarantee. `WARNING` on `SURFACE_RAISED` is 8.40:1
+## dark and only 4.80:1 light, so *no* alpha below 1.0 survives the light set: the
+## pulse cannot be an ink effect at all. It moves the plate instead
+## (`plate_growth`), which is a motion cue with no contrast budget of its own.
+static func tint(state: String, _phase: float) -> Color:
+	var spec: Dictionary = STATES.get(state, {})
+	if spec.is_empty():
+		return Color.TRANSPARENT
+	return UiPalette.active().color(str(spec["role"]))
+
+## How far the plate grows at an animation phase: 0 at phase 0 (the frame a
+## capture pins and the frame the badge appears at) and `PULSE_TRAVEL` at the
+## crest. The pulse is a scale, so the ink and the graded backdrop never move.
+static func plate_growth(phase: float) -> float:
+	return PULSE_TRAVEL * (0.5 - 0.5 * cos(phase * TAU * PULSE_HZ))
+
 ## The arc `working` paints for an animation phase, as (from, to) radians.
 static func ring_angles(phase: float) -> Vector2:
 	var from := RING_START + phase
@@ -143,11 +168,12 @@ func _draw() -> void:
 	if spec.is_empty():
 		return
 	_plate.bg_color = UiPalette.active().color(PLATE_ROLE)
-	draw_style_box(_plate, plate_rect())
-	var colour: Color = UiPalette.active().color(str(spec["role"]))
+	# The attention pulse is the plate's scale, never the ink's alpha (GUI-213).
+	var plate := plate_rect()
 	if _state == "needs-attention":
-		# Pulsing amber; phase 0 is the frame the badge appears at.
-		colour.a = 0.55 + 0.45 * sin(_phase * TAU * PULSE_HZ)
+		plate = plate.grow(plate_growth(_phase))
+	draw_style_box(_plate, plate)
+	var colour := tint(_state, _phase)
 	if str(spec["kind"]) == "ring":
 		var span := ring_angles(_phase * TAU / WORKING_TURN)
 		draw_arc(size * 0.5, RING_RADIUS, span.x, span.y, 24, colour, RING_STROKE, true)
