@@ -116,24 +116,24 @@ The chosen stack also brings with it more costs, much more than terminal emulato
 
 ### Trade-offs
 
-Hosting a terminal inside a game engine is expensive, in terms of RAM & power usage. The following are measured on the shipped v0.8.6 Linux build (captured on CachyOS with `Godot 4.7.2`, the `NVIDIA 620.73.04` driver and `Vulkan 1.4.363` loader, `VmRSS` from `/proc` in a private sandbox, five readings per row after the app answers on its control socket; the OpenGL3 row is warmed by a discarded launch). The newest measured build in `docs/data/cost-history.json` owns these figures; a release without a GPU session keeps them, and `scripts/measure-cost --stamp` requires the stamp to name that newest entry:
+Hosting a terminal inside a game engine is expensive, in terms of RAM & power usage. The following are measured on the shipped v0.8.7 Linux build (captured on CachyOS with `Godot 4.7.2`, the `NVIDIA 620.73.04` driver and `Vulkan 1.4.363` loader, `VmRSS` from `/proc` in a private sandbox, five readings per row after the app answers on its control socket; the OpenGL3 row is warmed by a discarded launch). The newest measured build in `docs/data/cost-history.json` owns these figures; a release without a GPU session keeps them, and `scripts/measure-cost --stamp` requires the stamp to name that newest entry:
 
 | Configuration | Resident Memory |
 |---|---|
-| One pane, idle (Forward+, the default) | 798 MB |
-| Eight panes, idle (Forward+, the default) | 798 MB - eight panes cost the same as one |
-| Zero panes, renderer still up | 798 MB - the cost is the renderer, not the terminals |
-| First launch, cold pipeline cache | 1226 MB, back to ~798 MB on every later run |
-| Same build, `--rendering-driver opengl3`, warm | 321 MB |
+| One pane, idle (Forward+, the default) | 805 MB |
+| Eight panes, idle (Forward+, the default) | 804 MB - eight panes cost the same as one |
+| Zero panes, renderer still up | 805 MB - the cost is the renderer, not the terminals |
+| First launch, cold pipeline cache | 1228 MB, back to ~805 MB on every later run |
+| Same build, `--rendering-driver opengl3`, warm | 332 MB |
 | 30,000 lines through one pane, past the 10,000-row scrollback cap | +52 MB, then flat |
 
 ![Memory cost by release: an idle one-pane window on Forward+ and on OpenGL3, and the first launch of a release with a cold pipeline cache](docs/static/images/cost-history.svg)
 
-Every release from `v0.1.0` was measured from its own shipped Linux archive on one machine (`scripts/backfill-cost-history` for the ones that shipped before the harness existed, `scripts/measure-cost --record` for `v0.8.x` onwards), `docs/data/cost-history.json` holds the ledger, and `scripts/render-cost-chart` draws it - so the line is the project's own record, not a hand-drawn impression. Each point is what that build cost as shipped, its Godot engine included; a run is one launch sampled five times, so neighbours within a percent of each other are run-to-run noise rather than a change. OpenGL3 points through v0.8.5 were taken with a cold GL pipeline cache (the old method warmed only Vulkan); the table's 321 MB is the warm figure, and the arm is warmed per renderer from v0.8.6's ledger entry onward. v0.1.0 and v0.2.0 predate the control socket, so they are measured as they open (one terminal) rather than driven to a known pane count. The `max_fps` setting and the terminal flood back-off limit how often a pane redraws.
+Every release from `v0.1.0` was measured from its own shipped Linux archive on one machine (`scripts/backfill-cost-history` for the ones that shipped before the harness existed, `scripts/measure-cost --record` for `v0.8.x` onwards), `docs/data/cost-history.json` holds the ledger, and `scripts/render-cost-chart` draws it - so the line is the project's own record, not a hand-drawn impression. Each point is what that build cost as shipped, its Godot engine included; a run is one launch sampled five times, so neighbours within a percent of each other are run-to-run noise rather than a change. OpenGL3 points through v0.8.5 were taken with a cold GL pipeline cache (the old method warmed only Vulkan); the table's 332 MB is the warm figure, and the arm is warmed per renderer from v0.8.6's ledger entry onward. v0.1.0 and v0.2.0 predate the control socket, so they are measured as they open (one terminal) rather than driven to a known pane count. The `max_fps` setting and the terminal flood back-off limit how often a pane redraws.
 
 The above is Electron-level memory (or more!) for what a TUI does inside a terminal window, and power follows from it: the window is GPU-composited and repaints while idle, so an idle gPTY is not "free" the way an idle shell (basically) is. Both of these issues are acknowledged, and are treated as debts with a plan, rather than leaving them as a permanent tax.
 
-Compatibility (OpenGL3) is 2.5x lighter than Forward+ on the same build (321 against 798 MB warm) and the 2026-11-22 bake-off found no material repaint penalty, but the orbital vault graph's bloom and the v0.8.6 visual identity need Forward+; Compatibility stays the documented opt-in (`--rendering-driver opengl3`), with the bake-off's captures and numbers in the [v0.9.0 budget](docs/content/docs/agents/testing.md#performance-budget). A per-platform flip is one verified project-setting override (`rendering/renderer/rendering_method.<os>`, no export-preset key). Windows ships the full chain already - Vulkan, then D3D12/WARP, then native OpenGL 3, then the statically linked ANGLE - pinned in `godot/project.godot` and exercised by `scripts/smoke_pane_api.py --renderer-smoke` in the `windows` CI job.
+Compatibility (OpenGL3) is 2.4x lighter than Forward+ on the same build (332 against 805 MB warm) and the 2026-11-22 bake-off found no material repaint penalty, but the orbital vault graph's bloom and the v0.8.6 visual identity need Forward+; Compatibility stays the documented opt-in (`--rendering-driver opengl3`), with the bake-off's captures and numbers in the [v0.9.0 budget](docs/content/docs/agents/testing.md#performance-budget). A per-platform flip is one verified project-setting override (`rendering/renderer/rendering_method.<os>`, no export-preset key). Windows ships the full chain already - Vulkan, then D3D12/WARP, then native OpenGL 3, then the statically linked ANGLE - pinned in `godot/project.godot` and exercised by `scripts/smoke_pane_api.py --renderer-smoke` in the `windows` CI job.
 
 ---
 
