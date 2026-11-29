@@ -3374,7 +3374,9 @@ Commits: 7796775
 ## GUI-139
 
 **One widget factory builds every button, and the sidebar and Settings share one elevated treatment** - measured:
-111 `Button.new()` sites across 21 files; the sidebar uses the default box (`SURFACE_RAISED` plus a
+74 `Button.new()` sites across 20 files, and 200 interactive-control sites across 23 files under
+`godot/scenes/{ui,terminal,panes}` (re-counted on `a5a3045` with the constructor regex the gate
+later used; the first pass of this row said 111 across 21); the sidebar uses the default box (`SURFACE_RAISED` plus a
 1 px `BORDER`, `godot/scenes/ui/ui_theme.gd:300-312`), the Settings rail uses `RAIL_ROW` whose
 pressed state is the command palette's `_selected_row_box` with a 2 px accent leading edge
 (`ui_theme.gd:188-197`, `:316-323`), and pane chrome uses `ICON_BUTTON` (`:271-276`). Add
@@ -3425,8 +3427,8 @@ Commits: c07bdb8
 
 **Every control, row and card is built by `UiWidgets`, and a gate keeps controls there** - the
 factory is only half the rule while `OptionButton.new()`, `CheckBox.new()`, `CheckButton.new()`,
-`LineEdit.new()` and `SpinBox.new()` stay scattered (`settings_panel.gd` alone has 39 `Button.new()`
-and 29 option/check/spin sites). Add the remaining builders (`toggle`, `radio_group`, `option`,
+`LineEdit.new()` and `SpinBox.new()` stay scattered (`settings_panel.gd` alone has 19 `Button.new()`
+and 36 option/check/spin sites; the first pass of this row said 39 and 29). Add the remaining builders (`toggle`, `radio_group`, `option`,
 `text_field`, `number_field`, `section_header`, `group_card`, `setting_field`, `scroll_area`,
 `text_area`, `color_picker`) and migrate every construction site under
 `godot/scenes/{ui,terminal,panes}`; `option` is only for lists longer than four or numeric presets,
@@ -5338,7 +5340,7 @@ the product. Cross-ref GUI-137, GUI-198 and DOCS-60.
 
 **The sidebar's icon+text action row is still hand-built, so `UiWidgets.button(text, icon)` cannot make one** - found
 2026-11-29 while migrating every control constructor to the factory (GUI-139/GUI-140).
-`Sidebar._make_sidebar_button` (`godot/scenes/ui/sidebar.gd:282`) builds a glyph-plus-label action
+`Sidebar._make_sidebar_button` (`godot/scenes/ui/sidebar.gd:280`) builds a glyph-plus-label action
 by hand: an `HBoxContainer` named `IconTextRow` with two child `Label`s (the glyph `Label` carries a
 `font` override for `Icons.font_resource` and `FS_HEADING`), full-rect anchors, `ALIGNMENT_CENTER`,
 `mouse_filter = IGNORE` on the row and both labels, and `custom_minimum_size.y = 28`.
