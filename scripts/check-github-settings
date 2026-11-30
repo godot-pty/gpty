@@ -13,10 +13,14 @@ Run it before a release and after changing a ruleset or the release
 environment. It needs a maintainer-authenticated `gh` with admin read access;
 it is not part of CI because the normal Actions token cannot read rulesets.
 
-The required contexts are the aggregate `ci-gate`, the four CodeQL analysis
-jobs (`Analyze (…)`) and Secret scan, not one context per CI job; the code
+The required contexts are the aggregate `ci-gate`, the CodeQL gate
+(`codeql-gate`) and Secret scan, not one context per CI job; the code
 scanning summary `CodeQL` check is emitted on pull requests but not on
-merge-group heads, so requiring it would leave the queue waiting forever. The
+merge-group heads, so requiring it would leave the queue waiting forever. Each
+CodeQL analysis job still publishes `Analyze (…)`, but one gate replaces the
+four as the required context: it holds the diff's language bits, so it fails an
+analysis that was needed but did not run, and a skipped analysis is the
+classifier's own fast path rather than an unproven skip. The
 merge queue is the up-to-date guarantee that replaced the strict
 "branches must be up to date" setting. The `release branch protection` ruleset
 covers `refs/heads/release/v*` with a pull request, a review and signed
@@ -41,16 +45,10 @@ import sys
 # The live rulesets are the source of truth; run ./scripts/check-github-settings
 # after editing this list or a ruleset. Code scanning's summary `CodeQL` check
 # reports on pull_request, not on merge_group, so requiring it would hang the
-# queue. The four analysis jobs report on both events and are the checks to
-# require.
-MAIN_CHECKS = [
-    "Analyze (actions)",
-    "Analyze (javascript-typescript)",
-    "Analyze (python)",
-    "Analyze (rust)",
-    "ci-gate",
-    "secret-scan",
-]
+# queue. The four `Analyze (…)` jobs are not contexts of their own: one
+# `codeql-gate` knows which analyses the diff needed and fails any that did not
+# run (BUILD-162).
+MAIN_CHECKS = ["ci-gate", "codeql-gate", "secret-scan"]
 # Classic protection predates the ruleset and does not carry secret-scan.
 CLASSIC_CHECKS = [name for name in MAIN_CHECKS if name != "secret-scan"]
 

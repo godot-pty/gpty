@@ -1,17 +1,40 @@
 #!/usr/bin/env bash
 # Print the changed-path class bits for a newline-separated path list on stdin.
 #
-# Usage: git diff --name-only BASE HEAD | scripts/classify-changes
+# Usage: git diff --name-only BASE HEAD | scripts/classify-changes [--codeql]
 #
-# Output, always four lines: rust=<bool>, godot=<bool>, node=<bool>,
-# macos=<bool>. The patterns live in scripts/ci-classes.env, shared with
-# scripts/ci-check. Empty input prints all false (the docs-only fast path); an
-# unclassified path prints all true so a new directory is never silently
-# skipped.
+# Default output, always four lines: rust=<bool>, godot=<bool>, node=<bool>,
+# macos=<bool> - the ci.yml matrix. `--codeql` prints actions=<bool>,
+# js=<bool>, python=<bool>, rust=<bool> instead - the CodeQL analyses this
+# diff needs (BUILD-162). Empty input prints all false (the docs-only fast
+# path); an unclassified path prints all true so a new directory is never
+# silently skipped.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # shellcheck source=scripts/ci-classes.env
 . scripts/ci-classes.env
+
+usage() {
+    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+codeql=false
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    --codeql)
+        codeql=true
+        ;;
+    "")
+        ;;
+    *)
+        echo "classify-changes: unknown option '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
 
 match_any() {
     local path=$1 pat
@@ -21,6 +44,24 @@ match_any() {
     done
     return 1
 }
+
+if $codeql; then
+    actions=false js=false python=false rust=false
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        seen=false
+        if match_any "$path" "${CODEQL_ACTIONS_PATTERNS[@]}"; then actions=true; seen=true; fi
+        if match_any "$path" "${CODEQL_JS_PATTERNS[@]}"; then js=true; seen=true; fi
+        if match_any "$path" "${CODEQL_PYTHON_PATTERNS[@]}"; then python=true; seen=true; fi
+        if match_any "$path" "${CODEQL_RUST_PATTERNS[@]}"; then rust=true; seen=true; fi
+        if $seen; then continue; fi
+        if match_any "$path" "${DOCS_PATTERNS[@]}"; then continue; fi
+        if match_any "$path" "${CODEQL_NONE_PATTERNS[@]}"; then continue; fi
+        actions=true js=true python=true rust=true
+    done
+    printf 'actions=%s\njs=%s\npython=%s\nrust=%s\n' "$actions" "$js" "$python" "$rust"
+    exit 0
+fi
 
 rust=false
 godot=false

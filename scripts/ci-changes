@@ -1,28 +1,46 @@
 #!/usr/bin/env bash
-# Print the CI changed-path class bits for a diff.
+# Print the CI changed-path bits for a diff.
 #
 #   BASE=<commit> HEAD=<commit> ./scripts/ci-changes >> "$GITHUB_OUTPUT"
+#   BASE=<commit> HEAD=<commit> ./scripts/ci-changes --codeql >> "$GITHUB_OUTPUT"
 #
-# Four `key=value` lines (rust, godot, node, macos) ready for the `changes`
-# job's outputs; the reason line goes to stderr so the job log keeps it. A
-# missing base or a diff git cannot compute prints all true - a tree whose
-# class is unknown runs the full matrix rather than skipping it. A merge-queue
+# Default: four `key=value` lines (rust, godot, node, macos) ready for the
+# `changes` job's outputs; the reason line goes to stderr so the job log keeps
+# it. A missing base or a diff git cannot compute prints the full set - a tree
+# whose class is unknown runs everything rather than skipping it. A merge-queue
 # group passes its event's base_sha/head_sha exactly as a pull request passes
 # its base/head, so the group's own diff decides the matrix. A diff that edits
 # the classifier inputs (`ci-classes.env`, `classify-changes`, `ci-changes`)
-# prints all true: a classifier edit always pays the full matrix rather than
+# prints the full set: a classifier edit always pays the full run rather than
 # classifying itself (BUILD-148).
+#
+# `--codeql` prints the four CodeQL bits (actions, js, python, rust) instead of
+# the app-matrix bits - the analyses this diff needs (BUILD-162). A diff that
+# edits the classifier inputs asks for all four, the same self-classify rule as
+# the matrix above. A fork pull request prints all four false: its token cannot
+# upload SARIF.
+#
+# `GROUP_REF` (the queue ref, `gh-readonly-queue/<base>/pr-<N>-<sha>`)
+# enables the queue-reuse fast path (BUILD-160): when the group head's tree is
+# byte-identical to the pull request's head tree and that head's `ci-gate`
+# concluded success, the content was already tested and every bit is false.
+# Only ci.yml passes GROUP_REF; a multi-PR group's ref does not match the
+# single-PR shape and keeps the full run.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 usage() {
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
 }
 
+codeql=false
 case "${1:-}" in
     -h | --help)
         usage
         exit 0
+        ;;
+    --codeql)
+        codeql=true
         ;;
     "")
         ;;
@@ -34,9 +52,23 @@ case "${1:-}" in
 esac
 
 all_true() {
-    printf 'rust=true\ngodot=true\nnode=true\nmacos=true\n'
-    printf 'ci-changes: %s; running the full matrix\n' "$1" >&2
+    if $codeql; then
+        printf 'actions=true\njs=true\npython=true\nrust=true\n'
+    else
+        printf 'rust=true\ngodot=true\nnode=true\nmacos=true\n'
+    fi
+    printf 'ci-changes: %s; running the full set\n' "$1" >&2
 }
+
+# A fork pull request's token is read-only for `security-events`, so its SARIF
+# upload would fail; codeql.yml skips the analyses there instead. Reporting the
+# bits false is what skips them, and the gate then sees the skip it asked for
+# (BUILD-162).
+if $codeql && [ "${FORK_PR:-false}" = true ]; then
+    printf 'actions=false\njs=false\npython=false\nrust=false\n'
+    printf 'ci-changes: pull request from a fork; its token cannot upload SARIF, so no analysis runs\n' >&2
+    exit 0
+fi
 
 base="${BASE:-}"
 head="${HEAD:-}"
@@ -57,4 +89,8 @@ if [ -n "$classifier" ]; then
 fi
 printf 'ci-changes: %s changed file(s) in %s..%s\n' \
     "$(wc -l <"$changed")" "$base" "$head" >&2
-./scripts/classify-changes <"$changed"
+if $codeql; then
+    ./scripts/classify-changes --codeql <"$changed"
+else
+    ./scripts/classify-changes <"$changed"
+fi

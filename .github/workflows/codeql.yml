@@ -3,11 +3,13 @@ name: CodeQL
 on:
   # Committed as advanced setup; the repository's default setup is off. Scans
   # run on every pull request to a protected branch, on every merge-queue
-  # group, and on a schedule - never on a push. The PR filter has no path
-  # exclusions because CodeQL is a required context on `main`: a docs-only PR
-  # must still report it, or the ruleset would wait on a check that never
-  # starts. A dormant tree still picks up a new query pack every week.
-  # `workflow_dispatch` exists so the file can be exercised after an edit.
+  # group, and on a schedule - never on a push. There is still no path filter:
+  # a filtered workflow never reports its required context. The `changes` job
+  # classifies instead, one bit per language, and `codeql-gate` is the context
+  # the ruleset requires, so a docs-only diff skips all four analyses and
+  # still reports (BUILD-162). A dormant tree still picks up a new query pack
+  # every week. `workflow_dispatch` exists so the file can be exercised after
+  # an edit.
   pull_request:
     branches: [main, "release/v*"]
   merge_group:
@@ -25,38 +27,54 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  analyze:
-    name: Analyze (${{ matrix.language }})
+  # ── Changed-path classifier ───────────────────────────────────────────
+  # The bits come from `scripts/ci-classes.env`, the same file `ci.yml` reads.
+  # A schedule or a dispatch has no base commit, and `scripts/ci-changes` then
+  # asks for all four; a fork pull request asks for none.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      actions: ${{ steps.filter.outputs.actions }}
+      js: ${{ steps.filter.outputs.js }}
+      python: ${{ steps.filter.outputs.python }}
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify the diff
+        id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.merge_group.head_sha || github.sha }}
+          FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: ./scripts/ci-changes --codeql >> "$GITHUB_OUTPUT"
+
+  # ── One job per language ──────────────────────────────────────────────
+  # A job skipped by `if` still reports its name with conclusion `skipped`, so
+  # the four `Analyze (…)` contexts keep appearing whether their analysis was
+  # needed or not. That is what lets the ruleset move to `codeql-gate` without
+  # a window in which a pull request waits on a context that never starts
+  # (BUILD-162). The four step lists are identical except for the language;
+  # they are written out rather than shared, so every pinned action stays in
+  # the file `scripts/lint-workflows` checks.
+  analyze-actions:
+    name: Analyze (actions)
+    needs: changes
+    if: needs.changes.outputs.actions == 'true'
     runs-on: ubuntu-24.04
     # A stuck extractor must fail in minutes rather than at the six-hour cap.
     timeout-minutes: 20
-    # A pull request from a fork cannot upload SARIF - its token is read-only
-    # for `security-events` - so the scan is skipped there instead of failing
-    # on the upload. Same-repo branches and the weekly run cover the code.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     permissions:
       # Only `security-events: write` writes; the rest is what the scan reads.
       contents: read
       packages: read
       actions: read
       security-events: write
-    strategy:
-      fail-fast: false
-      matrix:
-        # What the repository contains, and what default setup detected before
-        # it was turned off: the OMP events extension is JavaScript, the
-        # scripts are Python, and the workflows themselves are `actions`.
-        # Rust has a CodeQL extractor (preview) and is the code that matters
-        # most here. GDScript has none, so it is not listed.
-        include:
-          - language: actions
-            build-mode: none
-          - language: javascript-typescript
-            build-mode: none
-          - language: python
-            build-mode: none
-          - language: rust
-            build-mode: none
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,20 +84,156 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          languages: actions
+          build-mode: none
 
-      # Placeholder for a language that needs a build; every entry above is
+      # Placeholder for a language that needs a build; every entry here is
       # buildless today, so this stays inert rather than deleting the hook the
       # CodeQL docs point at.
       - name: Run manual build steps
-        if: matrix.build-mode == 'manual'
         shell: bash
         run: |
           echo "Set a manual build command here, or use build-mode: none."
           exit 1
+        if: false
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
-          category: "/language:${{ matrix.language }}"
+          category: "/language:actions"
+
+  analyze-javascript:
+    name: Analyze (javascript-typescript)
+    needs: changes
+    if: needs.changes.outputs.js == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+
+      - name: Run manual build steps
+        shell: bash
+        run: |
+          echo "Set a manual build command here, or use build-mode: none."
+          exit 1
+        if: false
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          category: "/language:javascript-typescript"
+
+  analyze-python:
+    name: Analyze (python)
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          languages: python
+          build-mode: none
+
+      - name: Run manual build steps
+        shell: bash
+        run: |
+          echo "Set a manual build command here, or use build-mode: none."
+          exit 1
+        if: false
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          category: "/language:python"
+
+  analyze-rust:
+    name: Analyze (rust)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          languages: rust
+          build-mode: none
+
+      - name: Run manual build steps
+        shell: bash
+        run: |
+          echo "Set a manual build command here, or use build-mode: none."
+          exit 1
+        if: false
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          category: "/language:rust"
+
+  # ── The required context ──────────────────────────────────────────────
+  # One gate instead of four contexts: it holds the classifier's bits, so a
+  # skipped analysis passes only when that language was not needed, and a
+  # needed analysis that failed or never ran fails here, naming the language.
+  # `scripts/check-github-settings` and the live `main protection` ruleset
+  # carry `codeql-gate` in place of the four names; the four names keep being
+  # published, so the move has no window where a required context is missing.
+  codeql-gate:
+    if: always()
+    needs: [changes, analyze-actions, analyze-javascript, analyze-python, analyze-rust]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require every analysis the diff needs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          ACTIONS: ${{ needs.changes.outputs.actions }}
+          JS: ${{ needs.changes.outputs.js }}
+          PYTHON: ${{ needs.changes.outputs.python }}
+          RUST: ${{ needs.changes.outputs.rust }}
+          ACTIONS_RESULT: ${{ needs.analyze-actions.result }}
+          JS_RESULT: ${{ needs.analyze-javascript.result }}
+          PYTHON_RESULT: ${{ needs.analyze-python.result }}
+          RUST_RESULT: ${{ needs.analyze-rust.result }}
+        run: ./scripts/codeql-gate
