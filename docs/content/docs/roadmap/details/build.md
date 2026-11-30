@@ -3238,6 +3238,8 @@ keep `-d` for any branch the script did not prove merged. Test: a self-test case
 selftest` that creates a repo, merges a branch into `main`, checks out a second branch **whose
 history predates the merge**, and expects the merged one gone and the unmerged one kept.
 
+Commits: 865c65d
+
 ## BUILD-160
 
 **A code PR that is already up to date with main pays the full matrix twice: PR run and queue run** - found
@@ -3260,6 +3262,8 @@ reuse sound, and a moved base or a multi-PR group must keep the full run. Test: 
 fixture for the equal-tree and moved-base cases (the skip must fire for the first and never for the
 second), plus one queued merge observed end to end.
 
+Commits: 14ac0e0
+
 ## BUILD-161
 
 **After a hand force-push, no command makes the bot the last pusher again, so nobody can approve** - found
@@ -3277,6 +3281,8 @@ a file, and have `pr land` print that remedy (or run it) when the PR is `BLOCKED
 `require_last_push_approval` rather than leaving the maintainer to discover it. Test: `scripts/pr
 selftest` case for "remote == HEAD, reclaim produces a same-tree child pushed as the bot, and the
 tree hash is unchanged", plus a `land` case that names the remedy.
+
+Commits: f56a76a
 
 ## BUILD-162
 
@@ -3303,3 +3309,17 @@ gating is the only lever. Acceptance: a docs-only PR reports the gate in under a
 skipped analyses; a `crates/**` PR runs only `Analyze (rust)`; a `.github/workflows/**` PR runs only
 `Analyze (actions)`; the weekly schedule still runs all four; and a fixture proves `codeql-gate`
 fails when a needed analysis fails rather than passing a skip as a success.
+
+Commits: 9e0aa6d
+
+## BUILD-163
+
+**A queue group that repeats a pull request's tree still runs the Rust CodeQL extractor** - found
+2026-11-29 with BUILD-160. `scripts/ci-changes` reuses a pull request's `ci-gate` when the group
+head's tree is byte-identical, so `ci.yml`'s matrix skips; `codeql.yml` passes no `GROUP_REF`, so
+the same tree is analysed again and the buildless Rust extractor is the whole cost (7 min 34 s on
+run 46325595209). The reuse argument is identical - same tree, and the pull request's analyses
+already concluded there - so a group could skip what that pull request's `codeql-gate` covered. Fix
+direction: pass `GROUP_REF` in codeql.yml's `changes` job and require the pull request's
+`codeql-gate` to be green on the same tree in `scripts/ci-changes --codeql`; `schedule` and a
+multi-PR group keep the full run.
