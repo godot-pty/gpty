@@ -34,6 +34,13 @@ jobs:
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # The queue-reuse fast path (BUILD-163) reads the pull request's head tree
+    # and its `codeql-gate` check run. A job-level block replaces the
+    # workflow's scope for this job, so `contents` is repeated.
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     outputs:
       actions: ${{ steps.filter.outputs.actions }}
       js: ${{ steps.filter.outputs.js }}
@@ -52,6 +59,10 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD: ${{ github.event.merge_group.head_sha || github.sha }}
           FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          # The queue ref for the tree-reuse decision; a pull request's
+          # ref_name does not match the queue shape, so this is inert there.
+          GROUP_REF: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/ci-changes --codeql >> "$GITHUB_OUTPUT"
 
   # ── One job per language ──────────────────────────────────────────────

@@ -729,22 +729,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The body lives in scripts/ci-gate so the fixture in tooling-smoke can
+      # reach it; this step only hands over the `needs` context (BUILD-164).
       - name: Require every needed job to pass or be skipped
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          failures="$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$RESULTS")"
-          macos="$(jq -r '.macos.result // "missing"' <<<"$RESULTS")"
-          case "$macos" in
-            abandoned|cancelled)
-              echo "::warning::macOS was $macos before a runner ran it; the job remains in the matrix when a runner is available, and a real macOS failure still fails"
-              failures="$(printf '%s\n' "$failures" | grep -v '^macos: ' || true)"
-              ;;
-          esac
-          if [ -n "$failures" ]; then
-            echo "::error::CI gate failed"
-            printf '%s\n' "$failures"
-            exit 1
-          fi
-          echo "CI gate passed (skipped jobs are the docs-only fast path)"
+        run: ./scripts/ci-gate

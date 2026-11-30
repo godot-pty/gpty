@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Fail unless every job the diff needed passed or was skipped (BUILD-164).
+#
+# Usage: scripts/ci-gate
+#
+# Reads the `ci-gate` job's inputs from the environment:
+#   RESULTS          the `needs` context as JSON (`toJSON(needs)`)
+# A failed, cancelled or timed-out job fails the gate and is named. The one
+# exception is macOS: GitHub repeatedly abandons a queued macOS runner before
+# a step runs, and the job still runs whenever a runner is available, so an
+# abandoned/cancelled macOS job is a warning. A real macOS failure (or a
+# timeout) still fails. The fixture in scripts/tooling-smoke pins every case;
+# the body lived inline in ci.yml until BUILD-164.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+usage() {
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    "")
+        ;;
+    *)
+        echo "ci-gate: unknown option '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+if [ -z "${RESULTS:-}" ] || ! printf '%s' "$RESULTS" | jq empty 2>/dev/null; then
+    printf 'ci-gate: RESULTS is not readable JSON\n' >&2
+    exit 1
+fi
+
+failures="$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$RESULTS")"
+macos="$(jq -r '.macos.result // "missing"' <<<"$RESULTS")"
+case "$macos" in
+    abandoned | cancelled)
+        echo "::warning::macOS was $macos before a runner ran it; the job remains in the matrix when a runner is available, and a real macOS failure still fails"
+        failures="$(printf '%s\n' "$failures" | grep -v '^macos: ' || true)"
+        ;;
+esac
+if [ -n "$failures" ]; then
+    echo "::error::CI gate failed"
+    printf '%s\n' "$failures"
+    exit 1
+fi
+echo "CI gate passed (skipped jobs are the docs-only fast path)"

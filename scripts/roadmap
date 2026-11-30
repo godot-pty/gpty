@@ -456,40 +456,74 @@ def cmd_next_id(args):
 
 
 def cmd_close(args):
+    """Close one row or a batch (BUILD-158).
+
+    Every row is validated, and every record read, before the first write, so
+    a refusal (an already-closed row, a missing trailer, a bad record title)
+    leaves the ledger untouched. `--record-dir` holds one `<ID>.md` per row; a
+    row without a file keeps its body.
+    """
     ledger = Ledger()
-    row = ledger.row(args.id)
-    if row.status != '⬜':
-        die(f'{row.id} is {roadmap_lib.STATUS[row.status]}; close requires an open row')
-    detail_page, sec = ledger.section(row)
-    title, _ = title_body(sec, rel(detail_page.path))
-    if args.record:
-        sec.body = recorded_body(args.record, row)
-    hashes = trailer_commits_for(row)
-    evidence = 'trailers'
-    if not hashes and not args.force:
-        history = title_history_for(row)
-        if history:
-            die(f'no commit carries `Roadmap: {row.id}`; the title search would record '
-                f'{", ".join(history)} - the row\'s creation and bookkeeping included. '
-                f'Add the trailer to the fix commit, or pass --force to accept that history')
-        die(f'no commit names {row.id}; add a `Roadmap: {row.id}` trailer '
-            f'to the fix commit, or pass --force to record it as unrecorded')
-    if not hashes:
-        hashes = title_history_for(row)
-        evidence = 'title search (forced)'
-    commit_text = ', '.join(hashes) if hashes else 'unrecorded'
+    if args.record and args.record_dir:
+        die('close: --record and --record-dir are mutually exclusive')
+    if args.record and len(args.ids) > 1:
+        die('close: --record names one file; use --record-dir for a batch')
+    if args.record_dir and not os.path.isdir(args.record_dir):
+        die(f'close: {args.record_dir}: not a directory')
+    plan, seen = [], set()
+    for rid in args.ids:
+        if rid in seen:
+            die(f'{rid}: named twice')
+        seen.add(rid)
+        row = ledger.row(rid)
+        if row.status != '⬜':
+            die(f'{row.id} is {roadmap_lib.STATUS[row.status]}; close requires an open row')
+        detail_page, sec = ledger.section(row)
+        title, _ = title_body(sec, rel(detail_page.path))
+        record = args.record
+        if args.record_dir:
+            candidate = os.path.join(args.record_dir, f'{rid}.md')
+            record = candidate if os.path.exists(candidate) else None
+        body = recorded_body(record, row) if record else sec.clean()
+        hashes = trailer_commits_for(row)
+        evidence = 'trailers'
+        if not hashes and not args.force:
+            history = title_history_for(row)
+            if history:
+                die(f'no commit carries `Roadmap: {row.id}`; the title search would '
+                    f'record {", ".join(history)} - the row\'s creation and bookkeeping '
+                    'included. Add the trailer to the fix commit, or pass --force to '
+                    'accept that history')
+            die(f'no commit names {row.id}; add a `Roadmap: {row.id}` trailer '
+                f'to the fix commit, or pass --force to record it as unrecorded')
+        if not hashes:
+            hashes = title_history_for(row)
+            evidence = 'title search (forced)'
+        commit_text = ', '.join(hashes) if hashes else 'unrecorded'
+        plan.append((row, detail_page, sec, title, body, commit_text, evidence))
     if args.dry_run:
-        print(f'would close {row.id} ({title})')
-        print(f'  index:   {rel(row.page.path)}:{row.line} ⬜ -> ✅')
-        print(f'  detail:  {rel(detail_page.path)} (Commits: {commit_text}; {evidence})')
+        for row, detail_page, sec, title, body, commit_text, evidence in plan:
+            print(f'would close {row.id} ({title})')
+            print(f'  index:   {rel(row.page.path)}:{row.line} ⬜ -> ✅')
+            print(f'  detail:  {rel(detail_page.path)} (Commits: {commit_text}; {evidence})')
         return
-    row.page.lines[row.line - 1] = row.page.lines[row.line - 1].replace('| ⬜ |', '| ✅ |', 1)
-    write(row.page.path, '\n'.join(row.page.lines))
-    sec.body = f'{sec.clean()}\n\nCommits: {commit_text}'
-    write(detail_page.path, detail_page.text())
-    row.status = '✅'
+    pages, details = {}, {}
+    for row, detail_page, sec, title, body, commit_text, evidence in plan:
+        line = row.page.lines[row.line - 1]
+        row.page.lines[row.line - 1] = line.replace('| ⬜ |', '| ✅ |', 1)
+        sec.body = f'{body}\n\nCommits: {commit_text}'
+        row.status = '✅'
+        pages[row.page.path] = row.page
+        details[detail_page.path] = detail_page
+    for page in pages.values():
+        write(page.path, '\n'.join(page.lines))
+    for detail in details.values():
+        write(detail.path, detail.text())
     write_counts(ledger)
-    print(f'closed {row.id}: ✅ {commit_text}')
+    for row, _detail_page, _sec, _title, _body, commit_text, _evidence in plan:
+        print(f'closed {row.id}: ✅ {commit_text}')
+    if len(plan) > 1:
+        print(f'closed {len(plan)} rows')
 
 
 def cmd_rearea(args):
@@ -548,6 +582,8 @@ def cmd_add(args):
         die('add: --after and --before are mutually exclusive')
     raw = read(args.body_file)
     title, _ = title_body(Section('new', raw), args.body_file)
+    if '\n' in title:
+        die(f'{args.body_file}: the **Title** span must stay on one line; it becomes the index row verbatim')
     for line in raw.split('\n'):
         if roadmap_lib.COMMIT_LINE.match(line):
             die(f'{args.body_file}: a new row cannot carry the Commits: line; close owns it')
@@ -559,6 +595,11 @@ def cmd_add(args):
     at = target_index(page, heading, args.after, args.before)
     rid = ledger.next_id(area)
     line = f'| ⬜ | [{rid}]({roadmap_lib.detail_link(rid)}) | **{title}** |'
+    size = len(line.encode('utf-8'))
+    if size > roadmap_lib.MAX_LINE:
+        die(f'{args.body_file}: the index row would be {size} bytes; the cap is '
+            f'{roadmap_lib.MAX_LINE}, so the title fits {roadmap_lib.MAX_LINE - (size - len(title.encode("utf-8")))} '
+            'bytes at most')
     release = line_release(page, min(at, len(page.lines) - 1))
     if args.dry_run:
         print(f'  {line}')
@@ -1041,6 +1082,19 @@ def cmd_selftest(args):
         write(untitled, 'no title line\n')
         expect(child(edits, 'add', 'TEST', '--body-file', untitled), 1,
                'must start with **Title** - text', 'add refuses a body without a title')
+        before = read(edits_queue)
+        split_title = os.path.join(root, 'split-title.md')
+        write(split_title, '**A title that would be split\nacross two lines** - body.\n')
+        expect(child(edits, 'add', 'TEST', '--body-file', split_title), 1,
+               'must stay on one line', 'add refuses a split title (BUILD-165)')
+        if read(edits_queue) != before:
+            die('selftest: a split-title refusal wrote the queue')
+        huge_title = os.path.join(root, 'huge-title.md')
+        write(huge_title, '**' + 'word ' * 160 + '** - body.\n')
+        expect(child(edits, 'add', 'TEST', '--body-file', huge_title), 1,
+               'the cap is 768', 'add refuses a title too long for the index row')
+        if read(edits_queue) != before:
+            die('selftest: an over-long-title refusal wrote the queue')
 
         replaced = os.path.join(root, 'replaced.md')
         write(replaced, '**First fixture row** - replaced body.\n')
@@ -1163,8 +1217,47 @@ def cmd_selftest(args):
         line = next(x for x in read(hist_detail).split('\n') if x.startswith('Commits: '))
         if line != f'Commits: {trailer}':
             die(f'selftest: close wrote {line!r}, wanted only the trailer {trailer}')
-    print('selftest: ok (fixture: next/show/close/close-record/rearea/add/move/record/'
-          'stats/release-check/audit/json/dry-run/pipe/trailer-commits/close-evidence)')
+
+        # BUILD-158: a batch close validates every row and record before
+        # writing, reads records from --record-dir and prints one summary.
+        batch = os.path.join(root, 'batch')
+        fixture(batch)
+        subprocess.run(['git', '-C', batch, 'init', '-q'], env=base_env,
+                       check=True, capture_output=True)
+        fixture_commit(batch, 'fixture: add the rows')
+        batch_page = os.path.join(batch, 'docs/content/docs/roadmap/v0.0.md')
+        batch_detail = os.path.join(batch, 'docs/content/docs/roadmap/details/test.md')
+        write(os.path.join(batch, 'first.txt'), 'first\n')
+        first = fixture_commit(batch, 'fixture: first fix\n\nRoadmap: TEST-1')
+        write(os.path.join(batch, 'second.txt'), 'second\n')
+        second = fixture_commit(batch, 'fixture: second fix\n\nRoadmap: TEST-2')
+        records = os.path.join(root, 'batch-records')
+        os.makedirs(records)
+        write(os.path.join(records, 'TEST-1.md'),
+              '**First fixture row** - batch record.\n')
+        before = read(batch_page)
+        expect(child(batch, 'close', 'TEST-2', 'TEST-3'), 1, 'close requires an open row',
+               'a batch refuses a closed row before writing')
+        if read(batch_page) != before or 'Commits: ' in read(batch_detail):
+            die('selftest: a refused batch wrote the ledger')
+        batch_out = child(batch, 'close', 'TEST-1', 'TEST-2', '--record-dir', records)
+        expect(batch_out, 0, 'closed 2 rows', 'a batch closes every row in one call')
+        expect(batch_out, 0, f'closed TEST-1: ✅ {first}',
+               'the batch records the first trailer')
+        expect(batch_out, 0, f'closed TEST-2: ✅ {second}',
+               'the batch records the second trailer')
+        if read(batch_page).count('| ✅ |') != 2:
+            die('selftest: the batch did not flip both index rows')
+        batch_text = read(batch_detail)
+        if 'batch record' not in batch_text:
+            die('selftest: the batch ignored --record-dir')
+        if f'Commits: {second}' not in batch_text:
+            die('selftest: the batch lost the second row Commits line')
+        expect(child(batch, 'close', 'TEST-1', '--record', os.path.join(records, 'TEST-1.md')),
+               1, 'close requires an open row', 'a batch cannot re-close a closed row')
+    print('selftest: ok (fixture: next/show/close/close-record/batch-close/rearea/add/move/'
+          'record/split-title/over-long-row/stats/release-check/audit/json/dry-run/pipe/'
+          'trailer-commits/close-evidence)')
 
 
 def positive_int(text):
@@ -1212,9 +1305,10 @@ def main():
     p.add_argument('--append', action='store_true')
     p.add_argument('--dry-run', action='store_true')
     p.set_defaults(func=cmd_record)
-    p = sub.add_parser('close', help='mark a row done and record its commits')
-    p.add_argument('id', metavar='ID')
+    p = sub.add_parser('close', help='mark one or more rows done and record their commits')
+    p.add_argument('ids', metavar='ID', nargs='+')
     p.add_argument('--record', metavar='FILE')
+    p.add_argument('--record-dir', metavar='DIR')
     p.add_argument('--force', action='store_true')
     p.add_argument('--dry-run', action='store_true')
     p.set_defaults(func=cmd_close)

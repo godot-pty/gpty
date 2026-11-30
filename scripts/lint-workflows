@@ -37,9 +37,33 @@ WORKFLOW_DIR = Path(os.environ.get("GPTY_WORKFLOW_DIR", ".github/workflows"))
 WORKFLOWS = sorted(
     set(WORKFLOW_DIR.glob("*.yml")) | set(WORKFLOW_DIR.glob("*.yaml"))
 )
+# Composite actions live outside the workflow glob, so without this pass the
+# first `.github/actions` entry would land unlinted (BUILD-166). The directory
+# may not exist - the repository has none today - and that is not an error.
+ACTION_DIR = Path(os.environ.get("GPTY_ACTION_DIR", ".github/actions"))
+ACTIONS = sorted(
+    set(ACTION_DIR.glob("*/action.yml")) | set(ACTION_DIR.glob("*/action.yaml"))
+)
 if not WORKFLOWS:
     print(f"  ERROR: no workflows found under {WORKFLOW_DIR}", file=sys.stderr)
     sys.exit(1)
+
+
+def check_uses(uses, where, bad):
+    """One `uses:` value against the pin floor: local paths are fine, a Docker
+    image needs its digest, everything else a full commit SHA. A workflow can
+    call a composite action, so both files answer to the same rule."""
+    if not isinstance(uses, str) or not uses:
+        bad(where, "uses must be a non-empty string")
+    elif uses.startswith("./"):
+        return
+    elif uses.startswith("docker://"):
+        if not re.search(r"@sha256:[0-9a-f]{64}$", uses):
+            bad(where, f"unpinned Docker action {uses!r}")
+    elif not re.search(r"@[0-9a-f]{40}$", uses):
+        bad(where, f"unpinned action {uses!r}")
+
+
 errors = []
 for path in WORKFLOWS:
     name = path.name
@@ -104,15 +128,15 @@ for path in WORKFLOWS:
 
             if job_uses is not None:
                 steps = []
-                check_uses = (where, job_uses)
+                job_call = (where, job_uses)
             else:
                 steps = job.get("steps")
-                check_uses = None
+                job_call = None
                 if not isinstance(steps, list) or not steps:
                     bad(where, "job has no steps")
                     steps = []
-            if check_uses is not None:
-                uses = check_uses[1]
+            if job_call is not None:
+                uses = job_call[1]
                 if not (isinstance(uses, str) and (
                     uses.startswith("./")
                     or re.search(r"@[0-9a-f]{40}$", uses)
@@ -128,20 +152,88 @@ for path in WORKFLOWS:
                 uses = step.get("uses")
                 if uses is None:
                     continue
-                if not isinstance(uses, str) or not uses:
-                    bad(step_where, "uses must be a non-empty string")
-                    continue
-                if uses.startswith("./"):
-                    pass
-                elif uses.startswith("docker://"):
-                    if not re.search(r"@sha256:[0-9a-f]{64}$", uses):
-                        bad(step_where, f"unpinned Docker action {uses!r}")
-                elif not re.search(r"@[0-9a-f]{40}$", uses):
-                    bad(step_where, f"unpinned action {uses!r}")
-                if uses.startswith("actions/checkout@"):
+                check_uses(uses, step_where, bad)
+                if isinstance(uses, str) and uses.startswith("actions/checkout@"):
                     with_ = step.get("with")
                     if not isinstance(with_, dict) or with_.get("persist-credentials") not in (False, "false"):
                         bad(step_where, "actions/checkout must set with.persist-credentials: false")
+
+    # The job graph is a claim the gate acts on (BUILD-169): a `needs` name
+    # must be a job in this file, and `ci-gate` - the aggregate whose `needs`
+    # list is the only place the gate learns which jobs exist - must name
+    # every other job. A job left out of that list still runs and can fail
+    # while the gate prints its pass line.
+    if isinstance(jobs, dict) and jobs:
+        job_names = set(jobs)
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict) or job.get("needs") is None:
+                continue
+            needs = job["needs"]
+            wanted = [needs] if isinstance(needs, str) else needs
+            if not isinstance(wanted, list) or not all(isinstance(n, str) for n in wanted):
+                bad(f": {job_name}", "needs must be a job name or a list of them")
+                continue
+            unknown = [n for n in wanted if n not in job_names]
+            if unknown:
+                bad(f": {job_name}", f"needs unknown job(s): {', '.join(unknown)}")
+            if job_name in wanted:
+                bad(f": {job_name}", "needs itself")
+        gate = jobs.get("ci-gate")
+        if isinstance(gate, dict):
+            needs = gate.get("needs")
+            wanted = {needs} if isinstance(needs, str) else set(needs or [])
+            missing = sorted(job_names - {"ci-gate"} - wanted)
+            if missing:
+                bad(": ci-gate", f"needs does not list {', '.join(missing)}")
+
+    if file_errors:
+        errors.extend(file_errors)
+    else:
+        print(f"  OK: {name}")
+
+# Composite actions: the pin floor and the run-step shell (BUILD-166). The
+# permission, concurrency and timeout rules are workflow-only - GitHub
+# rejects those keywords in an action file, so they are not required here.
+for path in ACTIONS:
+    name = f"actions/{path.parent.name}/{path.name}"
+    try:
+        doc = yaml.safe_load(path.read_text())
+    except Exception as exc:
+        errors.append(f"{name}: {exc}")
+        continue
+    if not isinstance(doc, dict):
+        errors.append(f"{name}: not a YAML mapping")
+        continue
+
+    file_errors = []
+
+    def bad(where, message, _name=name, _errors=file_errors):
+        _errors.append(f"{_name}{where}: {message}")
+
+    runs = doc.get("runs")
+    steps = []
+    if not isinstance(runs, dict):
+        bad("", "no runs mapping")
+    else:
+        using = runs.get("using")
+        steps = runs.get("steps")
+        if using == "composite":
+            if not isinstance(steps, list) or not steps:
+                bad(".runs", "a composite action has no steps")
+                steps = []
+        elif not isinstance(steps, list):
+            steps = []
+    for index, step in enumerate(steps):
+        step_where = f": step {index + 1}"
+        if not isinstance(step, dict):
+            bad(step_where, "step is not a mapping")
+            continue
+        if step.get("uses") is not None:
+            check_uses(step["uses"], step_where, bad)
+        if "run" in step:
+            shell = step.get("shell")
+            if not isinstance(shell, str) or not shell:
+                bad(step_where, "a run step needs a shell")
 
     if file_errors:
         errors.extend(file_errors)

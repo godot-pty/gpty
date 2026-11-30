@@ -885,3 +885,5 @@ summaries (`unnamed=0`, `unaccounted=0`) instead of tailing the control list, an
 `ci-check` once. Cross-check the existing `skill://commit` guidance and the `gpty-roadmap-task`
 skill; add only what the guide does not already own. Verify with `python3 scripts/docs-check` and
 `./scripts/build-docs`.
+
+Commits: e669671

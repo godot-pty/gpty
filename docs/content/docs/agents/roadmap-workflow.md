@@ -63,6 +63,10 @@ Ties break toward the smaller item.
 
 A plan handed to another agent is an execution spec: signatures, paths, edge cases, exact commands and the acceptance check - never code or prose bodies. The reader has the repository, and a pasted body is re-read on every later turn and stale the moment the code moves. Quote only a load-bearing literal - a message, a wire key, a search token, a section that must be exact - and name paths and symbols for the rest.
 
+## Session cost
+
+A long session re-sends its whole transcript on every turn, so the savings that repeat belong here. Batch two or three rows per session and close them in one call (`./scripts/roadmap close ID ID --record-dir DIR`). Ask a scout for a 2 KB report of findings and `file:line` locations; open an agent's full report only for the row in hand. Selection output is the largest avoidable spend in the commit loop - the commit skill's `silent=True` rule and its "`show` only for a file that must be split" rule are the gate, not a preference. Filter a long audit at the source (`grep` one summary key, read the `--summary` block) instead of tailing the control list. Run the full `./scripts/ci-check` once, after the last edit; the checks that run per row are the targeted gates in `gpty-roadmap-task`'s table.
+
 ## Screenshots
 
 Screenshots live on their own page per chain, `docs/content/docs/roadmap/screenshots/<page>.md`, under `## Screenshots`. The chain page is the queue and carries no captures; it links the release page in one line, and a capture that covers rows from several areas stays there instead of being duplicated into each area file. A row's detail links the caption and the page anchor:
@@ -76,14 +80,14 @@ Never embed an image in an index row, a detail section or a chain page. Release 
 ## Commit provenance
 
 - A commit that advances a row carries a `Roadmap: <ID>` trailer (e.g. `Roadmap: GUI-188`).
-- `./scripts/roadmap close <ID>` reads those trailers only and writes the oldest-first `Commits:` list. Pre-ledger work takes `--force`, which falls back to the row's title-line history and is printed in the refusal; a close with neither refuses. Never hand-type a hash.
+- `./scripts/roadmap close <ID> [<ID> ...]` reads those trailers only and writes the oldest-first `Commits:` list per row; several rows close in one call, with `--record-dir DIR` supplying a `<ID>.md` per row. Pre-ledger work takes `--force`, which falls back to the row's title-line history and is printed in the refusal; a close with neither refuses. Never hand-type a hash.
 - `Commits: unrecorded` is written only under `--force`, when no commit can be attributed. It is a gap to fix, not a value to reuse.
 - `./scripts/roadmap release-check vX.Y.Z` fails a release that still has an open row in its section, or a closed row without a `Commits:` line; `--open` lists the open rows (id and title) instead of failing on them.
 
 ## Adding a row
 
 1. Write the detail body to a file. Its first paragraph is `**Title** - evidence`, and the evidence is what makes the row actionable: the failure observation (build, date, command), the code location, the fix direction, the tests to add, the measured numbers.
-2. Add it: `./scripts/roadmap add <AREA> --body-file FILE`. It allocates the next ID, writes the `## <ID>` section and places the index row at the end of the working section of the *earliest unfinished* chain; `--after ROW` and `--before ROW` put it at its priority position (the anchor must be a row on that page), `--chain PAGE` names another release chain (`--chain v0.9.md` for a row in v0.9.4), and `--dry-run` prints the row and writes nothing. The body is wrapped at 100 columns.
+2. Add it: `./scripts/roadmap add <AREA> --body-file FILE`. It allocates the next ID, writes the `## <ID>` section and places the index row at the end of the working section of the *earliest unfinished* chain; `--after ROW` and `--before ROW` put it at its priority position (the anchor must be a row on that page), `--chain PAGE` names another release chain (`--chain v0.9.md` for a row in v0.9.4), and `--dry-run` prints the row and writes nothing. The body is wrapped at 100 columns, but the `**Title**` span must stay on one line and the index row it makes must fit 768 bytes; `add` refuses such a file before writing anything and names the bytes a title may still use.
 3. Rewrite a row's evidence later with `./scripts/roadmap record <ID> --body-file FILE`, or add a paragraph with `--append`. A retitle is a two-file edit: `record` refuses a body whose title differs from the index row's.
 4. `./scripts/roadmap move <ID> <release>` moves an open row between releases or chains; the ID and the detail section do not change.
 5. A defect or follow-up discovered while working another row gets its own row in priority position - never a silent fix, a comment, or a fold into an unrelated commit.
@@ -91,7 +95,7 @@ Never embed an image in an index row, a detail section or a chain page. Release 
 
 ## Closing a row
 
-1. Write the record to a file whose first line is the row's `**Title** - ...`; `./scripts/roadmap close <ID> --record FILE` validates and writes it and closes in one call. The title must match the index row and the body cannot carry a `Commits:` line; a refusal leaves the row open. `record` remains for rewriting an open row without closing it.
+1. Write the record to a file whose first line is the row's `**Title** - ...`; `./scripts/roadmap close <ID> --record FILE` validates and writes it and closes in one call. A batch closes in one call too: `./scripts/roadmap close ID ID --record-dir DIR` reads `<ID>.md` per row (a row without a file keeps its body), validates every row and every record before writing anything, and prints one summary - a refusal leaves the ledger untouched. The title must match the index row and the body cannot carry a `Commits:` line; a refusal leaves the row open. `record` remains for rewriting an open row without closing it.
 2. If close cannot find a trailer, add the `Roadmap: <ID>` trailer to the fix commit and retry. `--force` is the opt-in for pre-ledger work: it records the title-line history the refusal prints, or `unrecorded` when even that is empty. A close with no trailer and no `--force` refuses.
 3. If the row closed a bug, the fix commit carries a `Cause: <class>` trailer matching [Defect classes](defect-classes.md).
 4. A screenshot reference links the release's `screenshots/<page>.md` as above.

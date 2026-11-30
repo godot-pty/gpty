@@ -86,9 +86,42 @@ check_fixture_git_env() {
     fi
 }
 
+# BUILD-167: bash keeps the last of two same-named functions, so a duplicated
+# body is dead code that `bash -n` compiles and a selftest may exercise; no
+# other gate looks for one. The pattern is a top-level definition, the house
+# style for every function in scripts/.
+dup_function_names() {
+    grep -oE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$1" | sed 's/()$//' | sort | uniq -d
+}
+
+check_shell_function_dups() {
+    local f dups name rc=0
+    for f in scripts/*; do
+        [ -f "$f" ] || continue
+        head -n1 "$f" | grep -q '^#!.*sh' || continue
+        dups="$(dup_function_names "$f" || true)"
+        [ -n "$dups" ] || continue
+        while IFS= read -r name; do
+            printf 'scripts/%s: defines %s twice (bash keeps the last - delete the stale copy)\n' \
+                "$(basename "$f")" "$name" >&2
+        done <<<"$dups"
+        rc=1
+    done
+    cp scripts/export-check "$tmp/dup-copy.sh"
+    cat scripts/export-check >>"$tmp/dup-copy.sh"
+    if [ -z "$(dup_function_names "$tmp/dup-copy.sh" || true)" ]; then
+        echo 'the duplicate-function check missed a two-copy script'
+        return 1
+    fi
+    return "$rc"
+}
+
+check "shell duplicate functions" check_shell_function_dups
+
 # bash -n for the shells; ci-check and this file are included so a syntax
 # error in the gate itself fails the gate.
 for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/codeql-gate \
+    scripts/ci-gate \
     scripts/measure-cost scripts/backfill-cost-history \
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
@@ -471,7 +504,7 @@ help_scripts=(
     scripts/install-godot scripts/release-prepare scripts/dev-linker scripts/export-check
     scripts/build-wiki scripts/build-docs scripts/docs-check scripts/ui-capture
     scripts/ui-capture-check scripts/ci-check scripts/ci-changes scripts/tooling-smoke
-    scripts/classify-changes scripts/codeql-gate
+    scripts/classify-changes scripts/codeql-gate scripts/ci-gate
 )
 for f in "${help_scripts[@]}"; do
     check "help $f" "$f" --help
@@ -697,14 +730,22 @@ check_ci_changes_fixture() {
     }
 
     # BUILD-160: a group whose tree is the pull request's tree reuses that
-    # pull request's gate; a moved base, a red gate, a multi-PR group and the
-    # codeql mode keep the full run.
+    # pull request's gate; a moved base, a red gate and a multi-PR group keep
+    # the full run. BUILD-163: the reuse is per mode - the matrix reads
+    # `ci-gate`, `--codeql` reads `codeql-gate`, and neither stands in for the
+    # other.
     mkdir -p "$repo/bin"
     cat >"$repo/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
     *"/pulls/"*) printf '%s\n' "${STUB_PR_HEAD}" ;;
-    *"/check-runs"*) [ "${STUB_GATE}" = success ] && printf 'success\n' ;;
+    *"/check-runs"*)
+        if [[ "$*" == *codeql-gate* ]]; then
+            [ "${STUB_CODEQL_GATE}" = success ] && printf 'success\n'
+        else
+            [ "${STUB_GATE}" = success ] && printf 'success\n'
+        fi
+        ;;
     *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
 esac
 exit 0
@@ -754,13 +795,27 @@ STUB
         printf 'a multi-PR group reused a single pull request gate:\n%s\n' "$out"
         return 1
     }
-    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+    out=$(env "${reuse_env[@]}" STUB_GATE=success STUB_CODEQL_GATE=failure \
         GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
         bash "$repo/scripts/ci-changes" --codeql) || return 1
     grep -qx 'rust=true' <<<"$out" || {
         printf 'the codeql mode took the ci.yml reuse path:\n%s\n' "$out"
         return 1
     }
+    out=$(env "${reuse_env[@]}" STUB_GATE=failure STUB_CODEQL_GATE=success \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes" --codeql) || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=false')" ]; then
+        printf 'an identical-tree group did not reuse the pull request codeql-gate:\n%s\n' "$out"
+        return 1
+    fi
+    out=$(env "${reuse_env[@]}" STUB_GATE=success STUB_CODEQL_GATE=failure \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes") || return 1
+    if [ "$out" != "$(printf 'rust=false\ngodot=false\nnode=false\nmacos=false')" ]; then
+        printf 'a red codeql-gate blocked the matrix reuse:\n%s\n' "$out"
+        return 1
+    fi
 
     printf 'an/unclassified/path\n' | ./scripts/classify-changes | grep -qx 'godot=true' || {
         echo 'classify-changes let an unclassified path skip the matrix'
@@ -802,6 +857,169 @@ check_codeql_gate() {
     return 0
 }
 
+# BUILD-166: lint-workflows reads `.github/actions/*/action.yml` too, so a
+# composite action's `uses:` lines land behind the same pin floor as the
+# workflows that call it.
+check_lint_workflows_fixture() {
+    local wf="$tmp/lint-wf" act="$tmp/lint-act" out
+    mkdir -p "$wf" "$act/good/good" "$act/bad-pin/bad-pin" "$act/bad-shell/bad-shell"
+    cat >"$wf/probe.yml" <<'YAML'
+name: probe
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: probe
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+YAML
+    cat >"$act/good/good/action.yml" <<'YAML'
+name: good
+description: fixture composite action
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - run: echo ok
+      shell: bash
+YAML
+    cat >"$act/bad-pin/bad-pin/action.yml" <<'YAML'
+name: bad
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+    - run: echo ok
+      shell: bash
+YAML
+    cat >"$act/bad-shell/bad-shell/action.yml" <<'YAML'
+name: bad
+runs:
+  using: composite
+  steps:
+    - run: echo ok
+YAML
+    out="$(env GPTY_WORKFLOW_DIR="$wf" GPTY_ACTION_DIR="$act/good" ./scripts/lint-workflows 2>&1)" || {
+        printf 'the good action fixture failed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'OK: actions/good/action.yml' || {
+        printf 'lint-workflows did not read the action file:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$wf" GPTY_ACTION_DIR="$act/bad-pin" ./scripts/lint-workflows 2>&1)" && {
+        printf 'an unpinned action passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'unpinned action' || {
+        printf 'lint-workflows did not name the unpinned action:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$wf" GPTY_ACTION_DIR="$act/bad-shell" ./scripts/lint-workflows 2>&1)" && {
+        printf 'a run step without a shell passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'needs a shell' || {
+        printf 'lint-workflows did not name the missing shell:\n%s\n' "$out"
+        return 1
+    }
+    env GPTY_WORKFLOW_DIR="$wf" ./scripts/lint-workflows >/dev/null 2>&1 || {
+        echo 'lint-workflows failed a workflow-only run'
+        return 1
+    }
+
+    # BUILD-169: the job graph is a claim. A `needs` name that is not a job
+    # fails, and the ci-gate aggregate must name every other job.
+    local graph="$tmp/lint-graph"
+    mkdir -p "$graph/good" "$graph/missing" "$graph/unknown"
+    cat >"$graph/good/probe.yml" <<'YAML'
+name: graph
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: graph
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo a
+        shell: bash
+  b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo b
+        shell: bash
+  ci-gate:
+    needs: [a, b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo gate
+        shell: bash
+YAML
+    sed 's/needs: \[a, b\]/needs: [a]/' "$graph/good/probe.yml" >"$graph/missing/probe.yml"
+    cat >"$graph/unknown/probe.yml" <<'YAML'
+name: graph
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: graph
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo a
+        shell: bash
+  b:
+    needs: [c]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo b
+        shell: bash
+  ci-gate:
+    needs: [a, b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo gate
+        shell: bash
+YAML
+    out="$(env GPTY_WORKFLOW_DIR="$graph/good" ./scripts/lint-workflows 2>&1)" || {
+        printf 'a complete job graph failed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$graph/missing" ./scripts/lint-workflows 2>&1)" && {
+        printf 'a job missing from ci-gate.needs passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'needs does not list b' || {
+        printf 'lint-workflows did not name the job the gate misses:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$graph/unknown" ./scripts/lint-workflows 2>&1)" && {
+        printf 'a needs name that is not a job passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'needs unknown job(s): c' || {
+        printf 'lint-workflows did not name the unknown needs entry:\n%s\n' "$out"
+        return 1
+    }
+}
+
+check "lint-workflows action fixtures" check_lint_workflows_fixture
+
 check_ci_summary() {
     local out logs="$tmp/ci-logs"
     out="$(CI_CHECK_LOG_DIR="$logs" ./scripts/ci-check --only docs --summary 2>&1)" || {
@@ -825,6 +1043,53 @@ check_ci_summary() {
         return 1
     }
 }
+
+# BUILD-164: the ci-gate body is a script with a fixture. Every-green and the
+# macOS abandon/cancel exception pass; a real failure, a macOS failure and
+# unreadable input fail.
+check_ci_gate() {
+    local out
+    local -a green=(RESULTS='{"changes":{"result":"success"},"docs":{"result":"skipped"},"rust-tests":{"result":"success"},"macos":{"result":"success"}}')
+    env "${green[@]}" ./scripts/ci-gate >/dev/null || {
+        echo 'ci-gate failed an all-green run'
+        return 1
+    }
+    out=$(env "${green[@]}" ./scripts/ci-gate 2>&1) || true
+    printf '%s\n' "$out" | grep -q 'CI gate passed' || {
+        echo 'ci-gate did not print the pass line'
+        return 1
+    }
+    env "${green[@]}" RESULTS='{"changes":{"result":"success"},"rust-tests":{"result":"failure"}}' \
+        ./scripts/ci-gate >/dev/null && {
+        echo 'ci-gate passed a failed job'
+        return 1
+    }
+    out=$(env "${green[@]}" RESULTS='{"changes":{"result":"success"},"rust-tests":{"result":"failure"}}' \
+        ./scripts/ci-gate 2>&1 || true)
+    printf '%s\n' "$out" | grep -q 'rust-tests: failure' || {
+        printf 'ci-gate did not name the failed job:\n%s\n' "$out"
+        return 1
+    }
+    for abandoned in abandoned cancelled; do
+        env "${green[@]}" RESULTS="{\"changes\":{\"result\":\"success\"},\"macos\":{\"result\":\"$abandoned\"}}" \
+            ./scripts/ci-gate >/dev/null || {
+            echo "ci-gate failed an $abandoned macOS job"
+            return 1
+        }
+    done
+    env "${green[@]}" RESULTS='{"changes":{"result":"success"},"macos":{"result":"failure"}}' \
+        ./scripts/ci-gate >/dev/null && {
+        echo 'the macOS exception swallowed a real macOS failure'
+        return 1
+    }
+    env "${green[@]}" RESULTS='not json' ./scripts/ci-gate >/dev/null && {
+        echo 'ci-gate passed unreadable RESULTS'
+        return 1
+    }
+    return 0
+}
+
+check "ci-gate fixture" check_ci_gate
 
 check "ci-check --list-steps" check_ci_list_steps
 check "ci-check --only docs" check_ci_only_docs

@@ -56,7 +56,7 @@ Types:
 - `test` — test additions or fixes
 - `style` — formatting, whitespace
 
-Scopes: match the project's approved scopes per AGENTS.md (`githooks/commit-msg` enforces them): `settings`, `terminal`, `layout`, `workspace`, `sidebar`, `ui`, `gdext`, `core`, `cli`, `ipc`, `profiles`, `concepts`, `icons`, `ci`, `ai`, `inspector`, `media`, `plugin`, `wiki`, `deps`, `docs`, `build`, `sec`, `project`, `roadmap`. For cross-cutting core changes, use `core`.
+Scopes: match the project's approved scopes per AGENTS.md (`githooks/commit-msg` enforces them): `settings`, `terminal`, `layout`, `workspace`, `sidebar`, `ui`, `gdext`, `core`, `cli`, `ipc`, `profiles`, `concepts`, `icons`, `ci`, `ai`, `inspector`, `media`, `plugin`, `wiki`, `deps`, `docs`, `build`, `sec`, `project`, `roadmap`. For cross-cutting core changes, use `core`. `scripts/pr` and the CI/workflow tooling take `ci` (there is no `pr` scope).
 
 ### 5. Commit
 

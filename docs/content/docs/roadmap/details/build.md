@@ -3218,6 +3218,8 @@ row, read each fix commit's `Roadmap:` trailer, and print one summary; keep the 
 the batch to the script's fixture tests (a temporary roadmap with two rows and two trailers), then
 `python3 scripts/docs-check` and `./scripts/roadmap audit`.
 
+Commits: 65fd202
+
 ## BUILD-159
 
 **`scripts/pr prune` keeps a branch it just proved merged when another branch is checked out** - found
@@ -3324,6 +3326,8 @@ direction: pass `GROUP_REF` in codeql.yml's `changes` job and require the pull r
 `codeql-gate` to be green on the same tree in `scripts/ci-changes --codeql`; `schedule` and a
 multi-PR group keep the full run.
 
+Commits: 240152f
+
 ## BUILD-164
 
 **The `ci-gate` body is inline in `ci.yml`, so the macOS exception has no fixture** - found
@@ -3337,6 +3341,8 @@ body to `scripts/ci-gate`, reading the `needs` JSON and the macOS result from th
 fails, `macos: abandoned` passes, `macos: failure` fails. Add the script to `TOOLING_PATTERNS`, the
 `bash -n` list and the help contract.
 
+Commits: 4bd9b83
+
 ## BUILD-165
 
 **`roadmap add` wraps a long title, splitting the index row it writes** - found 2026-11-30 adding
@@ -3348,6 +3354,8 @@ title, and an in-place retitle is refused (`record` compares the title to the in
 the broken one). Fix direction: refuse a `--body-file` whose title span exceeds what the index row
 can hold (or measure the row, not the title, and report the limit), before writing anything; the
 selftest gains the long-title case.
+
+Commits: 23f4ce5
 
 ## BUILD-166
 
@@ -3361,6 +3369,8 @@ covered only because it lives under `workflows/`. Fix direction: have `scripts/l
 and point a fixture at a directory (`GPTY_WORKFLOW_DIR` or a sibling `GPTY_ACTION_DIR`) that proves
 an unpinned action fails.
 
+Commits: 4597de5
+
 ## BUILD-167
 
 **A duplicated shell function is shadowed silently, and no gate looks for one** - found 2026-11-30
@@ -3370,3 +3380,32 @@ the stale copy, `bash -n` compiles both, and `pr selftest` exercises whichever o
 direction: `tooling-smoke` reads every `scripts/*` shell for a function defined twice
 (`^[A-Za-z_][A-Za-z0-9_]*\(\)`), names the pair, and its fixture is a copied script with a
 duplicated body; a `grep`-only check needs no shellcheck, which the gate does not install.
+
+Commits: 1b25b24
+
+## BUILD-168
+
+**`scripts/pr` reports `merge=UNKNOWN` on an already-merged pull request** - observed 2026-11-30
+testing `scripts/pr status` against a merged PR: `build_checks_doc` (`scripts/pr:307`) forwards
+`$pr.mergeStateStatus` verbatim into `merge`, and GitHub returns `UNKNOWN` for `mergeStateStatus`
+once a PR is merged (`state == "MERGED"`), so `scripts/pr status` prints `merge=UNKNOWN` beside
+`state=MERGED`. Fix direction: when `$pr.state == "MERGED"` (or `mergedAt != null`), omit `merge=`
+or normalize it to `merged` / empty in `build_checks_doc` / `checks_report`, and add a merged-PR
+fixture assertion in `scripts/pr selftest`.
+
+Commits: 6711f0b
+
+## BUILD-169
+
+**`ci-gate`'s needs list is prose, so a new ci.yml job can escape the gate** - found 2026-11-30 with
+BUILD-164: `ci.yml` tells the maintainer to "keep this `needs` list complete when a job is added",
+and that comment is the only enforcement. A job added to `ci.yml` but not to `ci-gate.needs` still
+runs, can fail, and `scripts/ci-gate` prints its pass line because it never saw the job;
+`lint-workflows` has no rule about the job graph, and the ci-gate fixture hands the script whatever
+`RESULTS` the test writes, so a hand edit to the list is silently unchecked. Fix direction: a gate
+reads `ci.yml`'s job keys, subtracts `ci-gate` itself, and fails when the `needs` list differs - in
+`scripts/lint-workflows` (a rule that also rejects a `needs` name that is not a job in the same
+file) or a `tooling-smoke` fixture that parses the workflow; either way the fixture is a minimal
+workflow with a job missing from `needs`, proving the refusal.
+
+Commits: d51951d
