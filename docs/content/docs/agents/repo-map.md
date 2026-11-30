@@ -27,13 +27,14 @@ gpty/
 ├── scripts/                    # CI runner and setup scripts
 │   ├── ci-check                # Run all CI checks locally (--fast for quick)
 │   ├── ci-classes.env         # Changed-path patterns shared by ci-check and classify-changes
-│   ├── classify-changes        # Print the rust/godot/node/macos bits for a path list
+│   ├── classify-changes        # Print the rust/godot/node/macos bits (or the CodeQL bits with --codeql) for a path list
 │   ├── ci-changes              # The changes job's BASE..HEAD bits, via classify-changes
 │   ├── tooling-smoke           # bash -n / py_compile / backfill / secret-scan / pr selftest
 │   ├── check-secrets           # Refuse credential formats in the git index (ci-check --fast)
 │   ├── check-ui-widgets        # Fail a control built outside UiWidgets (ci-check --fast)
 │   ├── check-macos-minos       # Fail a Mach-O slice built for a newer macOS than the app
 │   ├── check-github-settings   # Read back rulesets, release environment and Actions policy
+│   ├── codeql-gate             # Fail unless every CodeQL analysis the diff needs ran
 │   ├── bot-token               # Mint the gpty-bot app installation token (--check for setup)
 │   ├── pr                      # Push/open/wait/land a branch through the merge queue
 │   ├── git-askpass-token       # GIT_ASKPASS helper used by scripts/pr

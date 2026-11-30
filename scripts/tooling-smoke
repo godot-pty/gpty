@@ -88,7 +88,8 @@ check_fixture_git_env() {
 
 # bash -n for the shells; ci-check and this file are included so a syntax
 # error in the gate itself fails the gate.
-for f in scripts/ci-check scripts/ci-changes scripts/measure-cost scripts/backfill-cost-history \
+for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/codeql-gate \
+    scripts/measure-cost scripts/backfill-cost-history \
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
     scripts/dev-linker scripts/export-check scripts/screenshot-gpty; do
@@ -470,6 +471,7 @@ help_scripts=(
     scripts/install-godot scripts/release-prepare scripts/dev-linker scripts/export-check
     scripts/build-wiki scripts/build-docs scripts/docs-check scripts/ui-capture
     scripts/ui-capture-check scripts/ci-check scripts/ci-changes scripts/tooling-smoke
+    scripts/classify-changes scripts/codeql-gate
 )
 for f in "${help_scripts[@]}"; do
     check "help $f" "$f" --help
@@ -612,21 +614,29 @@ EOF
 # A merge-queue group classifies its own diff: the same base/head fallbacks as
 # a pull_request run, with all-true on anything git cannot diff (BUILD-142).
 check_ci_changes_fixture() {
-    local repo="$tmp/ci-changes" base out
+    local repo="$tmp/ci-changes" base docs cls out
     rm -rf "$repo"
     mkdir -p "$repo/scripts"
     cp scripts/ci-changes scripts/classify-changes scripts/ci-classes.env "$repo/scripts/"
     git -C "$repo" init -q
+    git -C "$repo" config user.name 'Tooling fixture'
+    git -C "$repo" config user.email 'fixture@example.invalid'
     printf 'fixture\n' >"$repo/README.md"
     fixture_commit "$repo" base
     base="$(git -C "$repo" rev-parse HEAD)"
     mkdir -p "$repo/docs/content/docs"
     printf 'fixture\n' >"$repo/docs/content/docs/note.md"
     fixture_commit "$repo" docs
+    docs="$(git -C "$repo" rev-parse HEAD)"
     out="$(env BASE="$base" HEAD="$(git -C "$repo" rev-parse HEAD)" \
         bash "$repo/scripts/ci-changes")" || return 1
     if [ "$out" != "$(printf 'rust=false\ngodot=false\nnode=false\nmacos=false')" ]; then
         printf 'a docs-only diff classified as:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(env BASE="$base" HEAD="$docs" bash "$repo/scripts/ci-changes" --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=false')" ]; then
+        printf 'a docs-only diff asked for analyses:\n%s\n' "$out"
         return 1
     fi
     mkdir -p "$repo/crates/gpty-core/src"
@@ -642,6 +652,12 @@ check_ci_changes_fixture() {
         printf 'a Rust-only diff selected godot:\n%s\n' "$out"
         return 1
     }
+    out="$(env BASE="$base" HEAD="$(git -C "$repo" rev-parse HEAD)" \
+        bash "$repo/scripts/ci-changes" --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=true')" ]; then
+        printf 'a Rust-only diff did not ask for exactly the Rust analysis:\n%s\n' "$out"
+        return 1
+    fi
     printf "\nDOCS_PATTERNS+=('scripts/ci-classes.env' 'crates/*')\n" \
         >>"$repo/scripts/ci-classes.env"
     printf '// fixture change\n' >>"$repo/crates/gpty-core/src/lib.rs"
@@ -658,10 +674,132 @@ check_ci_changes_fixture() {
         printf 'a missing base did not fall back:\n%s\n' "$out"
         return 1
     }
+    cls="$(git -C "$repo" rev-parse HEAD)"
+    out="$(env BASE="$cls^" HEAD="$cls" bash "$repo/scripts/ci-changes" --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=true\njs=true\npython=true\nrust=true')" ]; then
+        printf 'a classifier edit did not ask for all four analyses:\n%s\n' "$out"
+        return 1
+    fi
+    mkdir -p "$repo/.github/workflows"
+    printf 'name: probe\n' >"$repo/.github/workflows/probe.yml"
+    fixture_commit "$repo" workflow
+    cls="$(git -C "$repo" rev-parse HEAD)"
+    out="$(env BASE="$cls^" HEAD="$cls" bash "$repo/scripts/ci-changes" --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=true\njs=false\npython=false\nrust=false')" ]; then
+        printf 'a workflow-only diff did not ask for exactly the actions analysis:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(env BASE="$cls^" HEAD="$cls" FORK_PR=true \
+        bash "$repo/scripts/ci-changes" --codeql)" || return 1
+    grep -qx 'actions=false' <<<"$out" || {
+        printf 'a fork pull request asked for an analysis its token cannot upload:\n%s\n' "$out"
+        return 1
+    }
+
+    # BUILD-160: a group whose tree is the pull request's tree reuses that
+    # pull request's gate; a moved base, a red gate, a multi-PR group and the
+    # codeql mode keep the full run.
+    mkdir -p "$repo/bin"
+    cat >"$repo/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *"/pulls/"*) printf '%s\n' "${STUB_PR_HEAD}" ;;
+    *"/check-runs"*) [ "${STUB_GATE}" = success ] && printf 'success\n' ;;
+    *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
+esac
+exit 0
+STUB
+    chmod +x "$repo/bin/gh"
+    local pr_head reuse_base reuse_ref tree group moved_tree group2 reuse_env
+    # A dedicated pair of commits whose diff is one Rust file, so an all-false
+    # result can only come from the reuse decision (an earlier classifier edit
+    # would otherwise force the full set).
+    reuse_base=$(git -C "$repo" rev-parse 'HEAD^')
+    printf '// reuse\n' >>"$repo/crates/gpty-core/src/lib.rs"
+    fixture_commit "$repo" reuse-code
+    pr_head=$(git -C "$repo" rev-parse HEAD)
+    tree=$(git -C "$repo" rev-parse "$pr_head^{tree}")
+    group=$(git -C "$repo" commit-tree "$tree" -p "$reuse_base" -p "$pr_head" -m group)
+    printf 'moved\n' >"$repo/moved.txt"
+    fixture_commit "$repo" moved
+    moved_tree=$(git -C "$repo" rev-parse 'HEAD^{tree}')
+    group2=$(git -C "$repo" commit-tree "$moved_tree" -p "$reuse_base" -m group2)
+    reuse_env=(PATH="$repo/bin:$PATH" GITHUB_REPOSITORY=fixture/repo STUB_PR_HEAD="$pr_head")
+    reuse_ref="gh-readonly-queue/main/pr-7-$(git -C "$repo" rev-parse "$reuse_base")"
+    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes") || return 1
+    if [ "$out" != "$(printf 'rust=false\ngodot=false\nnode=false\nmacos=false')" ]; then
+        printf 'an identical-tree group did not reuse the pull request gate:\n%s\n' "$out"
+        return 1
+    fi
+    out=$(env "${reuse_env[@]}" STUB_GATE=failure \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes") || return 1
+    grep -qx 'rust=true' <<<"$out" || {
+        printf 'a red pull request gate was reused:\n%s\n' "$out"
+        return 1
+    }
+    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group2" \
+        bash "$repo/scripts/ci-changes") || return 1
+    grep -qx 'godot=true' <<<"$out" || {
+        printf 'a moved base reused the pull request gate:\n%s\n' "$out"
+        return 1
+    }
+    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+        GROUP_REF="$reuse_ref-pr-8-$(git -C "$repo" rev-parse "$reuse_base")" \
+        BASE="$reuse_base" HEAD="$group" bash "$repo/scripts/ci-changes") || return 1
+    grep -qx 'rust=true' <<<"$out" || {
+        printf 'a multi-PR group reused a single pull request gate:\n%s\n' "$out"
+        return 1
+    }
+    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes" --codeql) || return 1
+    grep -qx 'rust=true' <<<"$out" || {
+        printf 'the codeql mode took the ci.yml reuse path:\n%s\n' "$out"
+        return 1
+    }
+
     printf 'an/unclassified/path\n' | ./scripts/classify-changes | grep -qx 'godot=true' || {
         echo 'classify-changes let an unclassified path skip the matrix'
         return 1
     }
+}
+
+# BUILD-162: the gate fails a needed analysis that did not run, and passes
+# only the skips the classifier asked for.
+check_codeql_gate() {
+    local out
+    local -a need=(CHANGES=success ACTIONS=true JS=false PYTHON=false RUST=false
+        ACTIONS_RESULT=success JS_RESULT=skipped PYTHON_RESULT=skipped RUST_RESULT=skipped)
+    env "${need[@]}" ./scripts/codeql-gate >/dev/null || {
+        echo 'codeql-gate failed a run where the needed analysis passed'
+        return 1
+    }
+    env "${need[@]}" ACTIONS_RESULT=skipped ./scripts/codeql-gate >/dev/null && {
+        echo 'codeql-gate passed a skipped analysis the classifier needed'
+        return 1
+    }
+    env "${need[@]}" ACTIONS_RESULT=failure ./scripts/codeql-gate >/dev/null && {
+        echo 'codeql-gate passed a failed analysis'
+        return 1
+    }
+    out=$(env "${need[@]}" ACTIONS_RESULT=skipped ./scripts/codeql-gate 2>&1 || true)
+    printf '%s\n' "$out" | grep -q 'the actions analysis was needed but the job is skipped' || {
+        printf 'codeql-gate did not name the language it refused:\n%s\n' "$out"
+        return 1
+    }
+    env "${need[@]}" CHANGES=failure ./scripts/codeql-gate >/dev/null && {
+        echo 'codeql-gate passed a failed changes job'
+        return 1
+    }
+    env "${need[@]}" RUST=true RUST_RESULT=skipped ./scripts/codeql-gate >/dev/null && {
+        echo 'codeql-gate passed a skipped Rust analysis'
+        return 1
+    }
+    return 0
 }
 
 check_ci_summary() {
@@ -695,5 +833,6 @@ check "ci-check stamp fixture" check_ci_stamp
 check "ci-check selection fixture" check_ci_selection_fixture
 check "pre-push refs" check_pre_push_refs
 check "ci-changes fixture" check_ci_changes_fixture
+check "codeql-gate fixture" check_codeql_gate
 
 exit "$fail"

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Fail unless every CodeQL analysis the diff needs actually ran (BUILD-162).
+#
+# Usage: scripts/codeql-gate
+#
+# Reads the `codeql-gate` job's inputs from the environment:
+#   CHANGES          the changes job's result
+#   ACTIONS|JS|PYTHON|RUST
+#                    the classifier's bit for that language
+#   ACTIONS_RESULT|JS_RESULT|PYTHON_RESULT|RUST_RESULT
+#                    that language's analyze job result
+# A skipped analysis is a pass only when the classifier asked for none, which
+# is what makes a skip safe to require: a bit that is true with a job that is
+# not `success` fails the gate and names the language.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+usage() {
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    "")
+        ;;
+    *)
+        echo "codeql-gate: unknown option '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+fail=0
+
+# One language: the bit said whether its analysis was needed, the result says
+# whether it ran.
+gate_language() {
+    local lang=$1 bit=$2 result=$3
+    case "$bit" in
+        true)
+            if [ "$result" != success ]; then
+                printf 'codeql-gate: the %s analysis was needed but the job is %s\n' "$lang" "$result" >&2
+                fail=1
+            fi
+            ;;
+        false)
+            case "$result" in
+                skipped | success)
+                    ;;
+                *)
+                    printf 'codeql-gate: no %s analysis was needed, but the job is %s\n' "$lang" "$result" >&2
+                    fail=1
+                    ;;
+            esac
+            ;;
+        *)
+            printf 'codeql-gate: the classifier produced no %s bit (%s)\n' "$lang" "$bit" >&2
+            fail=1
+            ;;
+    esac
+}
+
+changes=${CHANGES:-missing}
+if [ "$changes" != success ]; then
+    printf 'codeql-gate: the changes job is %s; the analyses cannot be trusted\n' "$changes" >&2
+    fail=1
+fi
+gate_language actions "${ACTIONS:-missing}" "${ACTIONS_RESULT:-missing}"
+gate_language javascript "${JS:-missing}" "${JS_RESULT:-missing}"
+gate_language python "${PYTHON:-missing}" "${PYTHON_RESULT:-missing}"
+gate_language rust "${RUST:-missing}" "${RUST_RESULT:-missing}"
+
+[ "$fail" -eq 0 ] || exit 1
+echo "codeql-gate: OK"

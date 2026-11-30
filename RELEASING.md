@@ -384,8 +384,7 @@ active line and `$BRANCH` for a maintenance release:
 ```
 
 Wait until the PR's checks are green: on the active line the required checks are
-`ci-gate`, secret-scan and the four CodeQL analysis jobs (`Analyze (actions)`,
-`Analyze (javascript-typescript)`, `Analyze (python)`, `Analyze (rust)`); on a
+`ci-gate`, `codeql-gate` and secret-scan; on a
 maintenance branch its CI, CodeQL and secret-scan runs. The branch's suite is the suite that shipped with it; if a
 pinned action or runner has retired so the suite cannot start, record the
 failing job and the equivalent local gate in the PR, and do not merge a real

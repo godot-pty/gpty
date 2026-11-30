@@ -2,7 +2,7 @@
 # Ship a work branch as a gpty-bot pull request.
 #
 # Usage:
-#   scripts/pr push   [--key PATH] [--base BRANCH] [--dry-run] [BRANCH]
+#   scripts/pr push   [--key PATH] [--base BRANCH] [--reclaim] [--dry-run] [BRANCH]
 #   scripts/pr open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
 #   scripts/pr wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
 #   scripts/pr checks [PR] [--json]
@@ -14,12 +14,20 @@
 # `push` splits a branch that edits .github/workflows/**: the newest
 # workflow-touching commit is pushed with the maintainer's credential (the App
 # has no `workflows` permission), then HEAD is pushed as the bot so the bot is
-# the last pusher and the maintainer's approval can count. `open` creates the
-# PR as the bot; `wait` follows the merge queue; `land` checks the bot author,
-# optionally approves, enqueues, waits, prunes and prints the post-merge runs.
+# the last pusher and the maintainer's approval can count. A hand push makes the
+# maintainer the last pusher, which the ruleset's last-push approval then blocks;
+# `--reclaim` pushes a same-tree child commit as the bot when the remote already
+# equals HEAD, so no file changes and the bot is the last pusher again. `open`
+# creates the PR as the bot; `wait` follows the merge queue; `land` checks the
+# bot author, optionally approves, enqueues, waits, prunes and prints the
+# post-merge runs.
 # `checks` prints the required set and names a run that is wedged (every job
 # recorded, still in_progress past 10 minutes) with its cancel/re-run commands;
 # `checks --wait` blocks until the set settles and prints only when it changes.
+# `prune` deletes a local branch only after `git merge-base` proves it merged
+# into `origin/main` - the delete is `-D`, because `-d` tests HEAD, which may be
+# a sibling that predates the merge; a branch checked out in any worktree is
+# kept.
 #
 # The script never force-pushes, never approves as the bot, and never bypasses
 # a hook. Tokens are passed through GIT_ASKPASS files, never argv.
@@ -36,7 +44,7 @@ usage() {
 usage: scripts/pr <command> [options]
 
 commands:
-  push   [--key PATH] [--base BRANCH] [--dry-run] [BRANCH]
+  push   [--key PATH] [--base BRANCH] [--reclaim] [--dry-run] [BRANCH]
   open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
   wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
   checks [PR] [--json|--wait [--timeout SEC] [--interval SEC]]
@@ -109,6 +117,39 @@ land_refusal() {
         printf 'pr: PR is %s; the maintainer must approve it\n' "${decision:-unreviewed}" >&2
         return 1
     }
+}
+
+# A same-tree child of `parent`, signed off like `git commit -s` because
+# commit-lint reads every non-bot commit. Pushing it as the bot makes the bot
+# the last pusher without changing a file, which is the only way back from a
+# hand push under `require_last_push_approval` (BUILD-161).
+reclaim_commit() {
+    local parent=$1 name email
+    name=$(git config user.name 2>/dev/null || true)
+    email=$(git config user.email 2>/dev/null || true)
+    if [ -z "$name" ] || [ -z "$email" ]; then
+        printf 'pr: reclaim needs git user.name and user.email (the commit carries a DCO sign-off)\n' >&2
+        return 1
+    fi
+    git commit-tree "$(git rev-parse "$parent^{tree}")" -p "$parent" \
+        -m "chore(ci): re-push as the bot" \
+        -m "Signed-off-by: $name <$email>"
+}
+
+# The remedy for a refused approval: a hand push made the maintainer the last
+# pusher, and only a bot push can undo that (BUILD-161).
+reclaim_hint() {
+    local base=$1
+    printf 'pr: if a hand push made you the last pusher, the last-push rule blocks your approval;\n' >&2
+    printf 'pr: run scripts/pr push --reclaim --base %s to push a same-tree commit as the bot, then approve again\n' "$base" >&2
+}
+
+# Push `sha` to refs/heads/<branch> with the bot's token file `bt`.
+push_bot() {
+    local sha=$1 branch=$2 bt=$3
+    GIT_ASKPASS="$PWD/scripts/git-askpass-token" GIT_TERMINAL_PROMPT=0 \
+        GPTY_GIT_TOKEN_FILE= GPTY_BOT_TOKEN_FILE="$bt" \
+        git push "https://x-access-token@github.com/$repo.git" "$sha:refs/heads/$branch"
 }
 
 queue_state() {
@@ -408,47 +449,63 @@ cmd_checks() {
     fi
 }
 
+# Decide and act for one local branch. The merged test is `origin/main`, so the
+# delete cannot be `-d`: that tests HEAD, and HEAD may be a sibling whose
+# history predates the merge (BUILD-159). A branch checked out in any worktree
+# is kept, because `-D` refuses it anyway.
+prune_branch() {
+    local branch=$1 open_prs=$2 current=$3 worktrees=$4 dry=$5
+    case "$branch" in
+        main|release/*) return 0 ;;
+    esac
+    if [[ "$branch" == "$current" ]]; then
+        echo "keep   $branch (checked out)"
+        return 0
+    fi
+    if printf '%s\n' "$worktrees" | grep -Fxq "$branch"; then
+        echo "keep   $branch (checked out in a worktree)"
+        return 0
+    fi
+    if printf '%s\n' "$open_prs" | grep -Fxq "$branch"; then
+        echo "keep   $branch (open PR)"
+        return 0
+    fi
+    if ! git merge-base --is-ancestor "$branch" origin/main; then
+        echo "keep   $branch (unmerged)"
+        return 0
+    fi
+    if [ "$dry" = true ]; then
+        echo "delete $branch (merged into origin/main)"
+        return 0
+    fi
+    git branch -D "$branch"
+}
+
 prune_branches() {
     local dry=$1
     git fetch --prune origin || return 1
-    local open_prs current branch
+    local open_prs current worktrees
     open_prs=$(gh pr list --state open --json headRefName --jq '.[].headRefName') || {
         printf 'pr: cannot list open pull requests; refusing to delete branches\n' >&2
         return 1
     }
     current=$(git branch --show-current)
+    worktrees=$(git worktree list --porcelain | sed -n 's/^branch refs\/heads\///p')
 
     git for-each-ref --format='%(refname:short)' refs/heads/ | while IFS= read -r branch; do
-        case "$branch" in
-            main|release/*) continue ;;
-        esac
-        if [[ "$branch" == "$current" ]]; then
-            echo "keep   $branch (checked out)"
-            continue
-        fi
-        if printf '%s\n' "$open_prs" | grep -Fxq "$branch"; then
-            echo "keep   $branch (open PR)"
-            continue
-        fi
-        if git merge-base --is-ancestor "$branch" origin/main; then
-            if [ "$dry" = true ]; then
-                echo "delete $branch (merged into origin/main)"
-            else
-                git branch -d "$branch"
-            fi
-        else
-            echo "keep   $branch (unmerged)"
-        fi
+        prune_branch "$branch" "$open_prs" "$current" "$worktrees" "$dry" \
+            || printf 'pr: kept %s after a failed delete\n' "$branch" >&2
     done
     git remote prune origin
 }
 
 cmd_push() {
-    local key="" dry=false base=main branch=""
+    local key="" dry=false reclaim=false base=main branch=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --key) [ $# -ge 2 ] || die "push: --key needs a value"; key=$2; shift 2 ;;
             --base) [ $# -ge 2 ] || die "push: --base needs a value"; base=$2; shift 2 ;;
+            --reclaim) reclaim=true; shift ;;
             --dry-run) dry=true; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "push: unknown option $1" ;;
@@ -472,31 +529,53 @@ cmd_push() {
     if $dry; then
         printf 'pr: base origin/%s at %s\n' "$base" "$(git rev-parse "origin/$base")"
         printf 'pr: branch head %s\n' "$head"
+        if remote=$(git ls-remote --heads origin "refs/heads/$branch" 2>/dev/null | cut -f1); then
+            :
+        else
+            remote=""
+            echo "pr: cannot read the remote branch (offline); planning the maintainer push"
+        fi
+        if [ "$remote" = "$head" ]; then
+            if $reclaim; then
+                echo "pr: already at HEAD; would push a same-tree child commit as the bot (--reclaim)"
+            else
+                echo "pr: already at HEAD; no push (--reclaim pushes a same-tree commit as the bot)"
+            fi
+            return 0
+        fi
         if [ -z "$w" ]; then
             echo "pr: no workflow-touching commit; bot push only"
         elif [ "$w" = "$head" ]; then
             echo "pr: REFUSED: the newest commit $w touches .github/workflows; add a non-workflow commit after it"
             exit 2
+        elif needs_maintainer "$w" "$remote"; then
+            printf 'pr: maintainer push %s\npr: bot push %s\n' "$w" "$head"
         else
-            if remote=$(git ls-remote --heads origin "refs/heads/$branch" 2>/dev/null | cut -f1); then
-                :
-            else
-                remote=""
-                echo "pr: cannot read the remote branch (offline); planning the maintainer push"
-            fi
-            if needs_maintainer "$w" "$remote"; then
-                printf 'pr: maintainer push %s\npr: bot push %s\n' "$w" "$head"
-            else
-                printf 'pr: workflow commit %s is already on origin/%s; bot push %s\n' \
-                    "$w" "$branch" "$head"
-            fi
+            printf 'pr: workflow commit %s is already on origin/%s; bot push %s\n' \
+                "$w" "$branch" "$head"
         fi
         return 0
     fi
 
     remote=$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1) || die "cannot read the remote branch"
     if [ "$remote" = "$head" ]; then
-        echo "pr: already at HEAD; no push (a new commit is what makes the bot the last pusher)"
+        if ! $reclaim; then
+            echo "pr: already at HEAD; no push (--reclaim pushes a same-tree commit as the bot, which makes the bot the last pusher)"
+            return 0
+        fi
+        # The pushed range is one commit with HEAD's tree, so it carries no
+        # workflow-file change: the App's push is allowed and the split below
+        # is not needed (BUILD-161).
+        local child token bt
+        child=$(reclaim_commit "$head") || die "cannot create the reclaim commit"
+        token=$(./scripts/bot-token) || die "cannot mint the bot token"
+        bt=$(token_file "$token")
+        push_bot "$child" "$branch" "$bt" || die "bot push failed"
+        if [ "$(git symbolic-ref --short -q HEAD || true)" = "$branch" ]; then
+            git merge --ff-only -q "$child" 2>/dev/null \
+                || printf 'pr: local %s is one commit behind; run git merge --ff-only %s\n' "$branch" "$child" >&2
+        fi
+        echo "pr: reclaimed: bot push $child (tree unchanged)"
         return 0
     fi
     if [ "$w" = "$head" ]; then
@@ -528,10 +607,7 @@ cmd_push() {
     elif [ -n "$w" ]; then
         echo "pr: workflow commit $w is already on origin/$branch; bot push only"
     fi
-    GIT_ASKPASS="$PWD/scripts/git-askpass-token" GIT_TERMINAL_PROMPT=0 \
-        GPTY_GIT_TOKEN_FILE= GPTY_BOT_TOKEN_FILE="$bt" \
-        git push "https://x-access-token@github.com/$repo.git" "$head:refs/heads/$branch" \
-        || die "bot push failed"
+    push_bot "$head" "$branch" "$bt" || die "bot push failed"
     echo "pr: bot push $head"
 }
 
@@ -638,8 +714,10 @@ cmd_land() {
     fi
 
     if $approve && [ "$decision" != "APPROVED" ]; then
-        gh pr review "$pr" --approve --body "Approved after the bot's last push." \
-            || die "cannot approve PR #$pr"
+        if ! gh pr review "$pr" --approve --body "Approved after the bot's last push."; then
+            reclaim_hint "$base"
+            die "cannot approve PR #$pr"
+        fi
         local i
         for i in $(seq 1 30); do
             decision=$(gh pr view "$pr" --json reviewDecision --jq '.reviewDecision // ""')
@@ -648,6 +726,10 @@ cmd_land() {
         done
     fi
     if [ "$decision" != "APPROVED" ]; then
+        # An approval that was posted and did not count is the last-push rule.
+        if $approve; then
+            reclaim_hint "$base"
+        fi
         land_refusal "$author" "$decision" || exit 2
     fi
 
@@ -800,7 +882,66 @@ cmd_selftest() {
     else
         printf 'pr: selftest: skip checks report (jq not installed)\n'
     fi
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, land refusals, checks report, wedged run)\n'
+
+    # BUILD-159: the merged branch is decided against origin/main while `-d`
+    # tests HEAD, so the delete must not depend on the checkout's ancestry.
+    local topic sibling merge
+    fixture_git switch -q main
+    printf 'topic\n' > "$dir/topic.txt"
+    fixture_git add -A
+    fixture_git commit -qm topic
+    fixture_git branch topic
+    printf 'mainline\n' > "$dir/mainline.txt"
+    fixture_git add -A
+    fixture_git commit -qm mainline
+    fixture_git switch -qc sibling "$base"
+    printf 'sibling\n' > "$dir/sibling.txt"
+    fixture_git add -A
+    fixture_git commit -qm sibling
+    fixture_git switch -q main
+    fixture_git merge -q --no-ff -m merge topic
+    merge=$(fixture_git rev-parse HEAD)
+    fixture_git update-ref refs/remotes/origin/main "$merge"
+    fixture_git switch -q sibling
+    if ! ( clean_git_env; cd "$dir" && prune_branch topic topic sibling "" true ) \
+        | grep -q 'keep   topic (open PR)'; then
+        die 'selftest: an open pull request did not keep its branch'
+    fi
+    ( clean_git_env; cd "$dir" && prune_branch topic "" sibling "" true ) \
+        | grep -q 'delete topic (merged into origin/main)' \
+        || die 'selftest: the dry run did not plan the merged branch'
+    fixture_git rev-parse --verify --quiet refs/heads/topic >/dev/null \
+        || die 'selftest: the dry run deleted the merged branch'
+    ( clean_git_env; cd "$dir" && prune_branch topic "" sibling "" false )
+    if fixture_git rev-parse --verify --quiet refs/heads/topic >/dev/null; then
+        die 'selftest: the merged branch survived a sibling checkout (BUILD-159)'
+    fi
+    ( clean_git_env; cd "$dir" && prune_branch sibling "" sibling "" false ) \
+        | grep -q 'keep   sibling (checked out)' \
+        || die 'selftest: the checked-out branch was not kept'
+    fixture_git switch -q main
+    ( clean_git_env; cd "$dir" && prune_branch sibling "" main "" false ) \
+        | grep -q 'keep   sibling (unmerged)' \
+        || die 'selftest: the unmerged branch was not kept'
+    fixture_git rev-parse --verify --quiet refs/heads/sibling >/dev/null \
+        || die 'selftest: the unmerged branch was deleted'
+
+    # BUILD-161: reclaim is a same-tree child, so the bot's push changes the
+    # last-push marker and no file.
+    local tree child hint
+    fixture_git switch -q main
+    tree=$(fixture_git rev-parse 'HEAD^{tree}')
+    child=$( ( clean_git_env; cd "$dir" && reclaim_commit HEAD ) )
+    [ -n "$child" ] || die 'selftest: reclaim produced no commit'
+    [ "$(fixture_git rev-parse "$child^{tree}")" = "$tree" ] \
+        || die 'selftest: reclaim changed the tree'
+    [ "$(fixture_git rev-parse "$child^")" = "$(fixture_git rev-parse HEAD)" ] \
+        || die 'selftest: reclaim is not a child of HEAD'
+    hint=$( ( clean_git_env; cd "$dir" && reclaim_hint main ) 2>&1 )
+    printf '%s\n' "$hint" | grep -q 'push --reclaim' \
+        || die 'selftest: the land hint does not name --reclaim'
+
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, land refusals, checks report, wedged run)\n'
 }
 
 case "${1:-}" in
