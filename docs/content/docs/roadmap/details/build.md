@@ -3323,3 +3323,40 @@ already concluded there - so a group could skip what that pull request's `codeql
 direction: pass `GROUP_REF` in codeql.yml's `changes` job and require the pull request's
 `codeql-gate` to be green on the same tree in `scripts/ci-changes --codeql`; `schedule` and a
 multi-PR group keep the full run.
+
+## BUILD-164
+
+**The `ci-gate` body is inline in `ci.yml`, so the macOS exception has no fixture** - found
+2026-11-30 with BUILD-162, which gave the new `codeql-gate` a script and a fixture and left the
+older gate as it was. `ci-gate` computes the failures with a jq one-liner over `toJSON(needs)` and
+then removes `macos: abandoned|cancelled` with a `grep -v`; both the failure filter and the
+exception are prose in a workflow no fixture can reach, and the exception's shape (a queued runner
+GitHub abandons before a step runs) is the case a hand edit breaks silently. Fix direction: move the
+body to `scripts/ci-gate`, reading the `needs` JSON and the macOS result from the environment, keep
+`ci.yml`'s step a one-line call, and add `tooling-smoke` cases - every-green passes, one failure
+fails, `macos: abandoned` passes, `macos: failure` fails. Add the script to `TOOLING_PATTERNS`, the
+`bash -n` list and the help contract.
+
+## BUILD-165
+
+**`roadmap add` wraps a long title, splitting the index row it writes** - found 2026-11-30 adding
+BUILD-165: a `**Title**` span longer than the 100-column wrap came back split across two lines in
+`docs/content/docs/roadmap/v0.9.md`, which `./scripts/roadmap audit` then rejects as `malformed
+index row`. The body wrapper and the index-row writer share one title span, so the constraint is
+only discoverable after the row exists; the recovery is to revert the page and re-add with a shorter
+title, and an in-place retitle is refused (`record` compares the title to the index row's, which is
+the broken one). Fix direction: refuse a `--body-file` whose title span exceeds what the index row
+can hold (or measure the row, not the title, and report the limit), before writing anything; the
+selftest gains the long-title case.
+
+## BUILD-166
+
+**`lint-workflows` never reads `.github/actions`, so a composite action's pins are unguarded** - found
+2026-11-30 choosing the CodeQL job shape for BUILD-162: the four jobs were written out instead of
+sharing a composite action, partly because `action.yml` files sit outside the linter that enforces
+the SHA-pin floor and the vendored `uses:` lines would have had no gate. `.github/actions/**` does
+not exist yet, so the first one to land would be unlinted by construction; a reusable workflow is
+covered only because it lives under `workflows/`. Fix direction: have `scripts/lint-workflows` read
+`.github/actions/*/action.yml` too - pin every `runs.steps[].uses`, require `shell` on `run` steps,
+and point a fixture at a directory (`GPTY_WORKFLOW_DIR` or a sibling `GPTY_ACTION_DIR`) that proves
+an unpinned action fails.

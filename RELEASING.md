@@ -87,7 +87,10 @@ per release.
   maintainer-authenticated `gh`: it reads back the rulesets, classic protection,
   the merge-queue parameters, auto-merge/head-branch deletion, the `release`
   environment, SHA-pinning and sign-off flags instead of trusting the settings
-  to stay put.
+  to stay put. To move a required check, `PUT` the `main protection` ruleset and
+  `PATCH /repos/{owner}/{repo}/branches/main/protection/required_status_checks`
+  - that sub-endpoint answers a `PUT` with 404, which reads like a permission
+  error and is not one.
 - `./scripts/ci-check` passes. Its Windows step cross-compiles only; the
   runtime legs (`windows`, GUT on Windows) exist only in CI and must be green
   on the release PR's head. Also run the
