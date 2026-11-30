@@ -3225,14 +3225,18 @@ the batch to the script's fixture tests (a temporary roadmap with two rows and t
 the correct decision (`delete feat/v088-ui-widgets (merged into origin/main)`), then the delete
 fails: `git branch -d` tests merge into **HEAD**, and HEAD was the other branch
 (`docs/commit-uid-companions`), so the branch the script had just verified is an ancestor of
-`origin/main` survives and the run ends with git's hint to `git branch -D`. Reproduction: merge any
-PR through the queue, check out a second branch based on `main`, run `pr prune`; the merged local
-branch is kept. Fix direction: since the script already gates the decision on `git merge-base
+`origin/main` survives and the run ends with git's hint to `git branch -D`. Reproduction: merge a PR
+through the queue, check out a second branch that **does not contain the merged tip** (one created
+before the merge landed, or a sibling off an older `main`), then run `pr prune`; the merged local
+branch is kept. On `main` itself, or on a branch that already descends from the merge commit, the
+same command deletes it - the outcome turns on the checkout's ancestry, which is the bug: the
+decision was made against `origin/main` while `-d` tests HEAD. Fix direction: since the script
+already gates the decision on `git merge-base
 --is-ancestor <tip> origin/main`, delete those branches with `git branch -D` (the ancestry test is
 the safety, not `-d`'s HEAD test), or run the delete from a detached `origin/main` checkout, and
 keep `-d` for any branch the script did not prove merged. Test: a self-test case in `scripts/pr
-selftest` that creates a repo, merges a branch into `main`, checks out a second branch, and expects
-the merged one gone and the unmerged one kept.
+selftest` that creates a repo, merges a branch into `main`, checks out a second branch **whose
+history predates the merge**, and expects the merged one gone and the unmerged one kept.
 
 ## BUILD-160
 
