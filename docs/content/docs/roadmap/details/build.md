@@ -3273,3 +3273,29 @@ a file, and have `pr land` print that remedy (or run it) when the PR is `BLOCKED
 `require_last_push_approval` rather than leaving the maintainer to discover it. Test: `scripts/pr
 selftest` case for "remote == HEAD, reclaim produces a same-tree child pushed as the bot, and the
 tree hash is unchanged", plus a `land` case that names the remedy.
+
+## BUILD-162
+
+**CodeQL runs all four analyses on a docs-only PR, and the Rust extractor is the whole cost** - found
+2026-11-29 on PR #97 (documentation only): run 46325595209 reports `Analyze (actions)` 46 s,
+`Analyze (javascript-typescript)` 49 s, `Analyze (python)` 54 s, and `Analyze (rust)` **7 min 34 s**
+(23:51:58→23:59:32). CodeQL's four `Analyze (…)` jobs are required contexts on `main`, and the
+workflow carries no path filter on purpose - a path-filtered workflow never reports its required
+context, so the ruleset would wait on a check that never starts (`codeql.yml`'s header says exactly
+this). The result is ~8 minutes of Rust extraction on every changeset that has no Rust at all, and
+the same for JavaScript on a Rust-only diff. Fix direction: the `ci-gate` pattern, inside
+`codeql.yml`. A classifier job emits one bit per language and each matrix entry is gated on its bit:
+`actions` for `.github/workflows/**`, `.github/actions/**` and `action.yml`; `js` for
+`extensions/**` and `*.js|mjs|ts`; `python` for `scripts/**` and `*.py`; `rust` for `crates/**`,
+`*.rs` and `Cargo.toml|lock`. The patterns belong in `scripts/ci-changes` + `ci-classes.env`, which
+already own every other class (BUILD-127), not in a second YAML copy. `schedule` and
+`workflow_dispatch` run all four (the weekly run is how a dormant tree picks up a new query pack),
+and a `merge_group` classifies `base_sha..head_sha` as `ci.yml` does. A `codeql-gate` job (`if:
+always()`, `needs: [changes, analyze]`, failing anything but `success`/`skipped`) replaces the four
+`Analyze (…)` names as the required context - `scripts/check-github-settings` and ruleset `main
+protection` (27405614) must move in the same change, or every PR blocks on a context that never
+appears. Note the Rust extractor is buildless (`build-mode: none`) and there is no cheaper mode, so
+gating is the only lever. Acceptance: a docs-only PR reports the gate in under a minute with four
+skipped analyses; a `crates/**` PR runs only `Analyze (rust)`; a `.github/workflows/**` PR runs only
+`Analyze (actions)`; the weekly schedule still runs all four; and a fixture proves `codeql-gate`
+fails when a needed analysis fails rather than passing a skip as a success.
