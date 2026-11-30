@@ -58,10 +58,40 @@ reasonix.toml
 # Local audit (delete when resolved)
 TEMP*
 AUDIT.md
+
+# ── Agent Harnesses & Skills ─────────────────────────────────────────────
+# Canonical public skills live in .agents/skills/ and are symlinked into each
+# harness directory. Personal skills and local overrides stay gitignored here.
+AGENTS.local.md
+CLAUDE.local.md
+GEMINI.local.md
+.agents/*
+!.agents/skills/
+!.agents/skills/**
+.agents/skills/*.local/
+.agents/skills/*.local/**
+.agents/skills/personal-*/
+.agents/skills/personal-*/**
+
 .omp/*
-# Committed agent skills: OMP's native project provider scans .omp/skills/<name>/SKILL.md
-!.omp/skills/
-!.omp/skills/**
+!.omp/skills
+.pi/*
+!.pi/skills
+!.pi/extensions/
+!.pi/extensions/**
+.claude/*
+!.claude/skills
+.cursor/*
+!.cursor/skills
+!.cursor/rules/
+!.cursor/rules/agents.mdc
+.cursor/rules/*.local.*
+.gemini/*
+!.gemini/skills
+.opencode/*
+!.opencode/skills
+.grok/*
+!.grok/skills
 
 docs/public/
 docs/.hugo_build.lock

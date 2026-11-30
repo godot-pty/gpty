@@ -573,6 +573,7 @@ def cmd_add(args):
     page.rows.append(new_row)
     page.rows.sort(key=lambda r: r.line)
     write_counts(ledger)
+    print(f'  {line}')
     print(f'added {rid} to {page.name} ({release}) and {rel(detail.path)}')
 
 

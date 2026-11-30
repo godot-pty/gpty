@@ -7,6 +7,7 @@
 #   scripts/pr wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
 #   scripts/pr checks [PR] [--json]
 #   scripts/pr checks [PR] --wait [--timeout SEC] [--interval SEC]
+#   scripts/pr status PR [--json] [--base BRANCH]
 #   scripts/pr land   PR [--approve] [--dry-run] [--base BRANCH] [--timeout SEC] [--interval SEC]
 #   scripts/pr prune  [--dry-run]
 #   scripts/pr selftest
@@ -24,6 +25,8 @@
 # `checks` prints the required set and names a run that is wedged (every job
 # recorded, still in_progress past 10 minutes) with its cancel/re-run commands;
 # `checks --wait` blocks until the set settles and prints only when it changes.
+# `status` adds the review, merge and queue state to that view, so one command
+# answers "where is this PR".
 # `prune` deletes a local branch only after `git merge-base` proves it merged
 # into `origin/main` - the delete is `-D`, because `-d` tests HEAD, which may be
 # a sibling that predates the merge; a branch checked out in any worktree is
@@ -48,6 +51,7 @@ commands:
   open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
   wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
   checks [PR] [--json|--wait [--timeout SEC] [--interval SEC]]
+  status PR [--json] [--base BRANCH]
   land   PR [--approve] [--dry-run] [--base BRANCH] [--timeout SEC] [--interval SEC]
   prune  [--dry-run]
   selftest
@@ -234,35 +238,16 @@ wait_pr() {
     done
 }
 
-# Format a checks document and return 0/1 on its `ok`. Pure, so `pr selftest`
-# feeds it fixtures without gh or the network.
-checks_report() {
-    local doc=$1
-    jq -r '
-      "pr: #\(.pr) \(.head.ref) \(.head.sha[0:7])",
-      (if .ci == null then "pr: CI run none"
-       else "pr: CI \(.ci.run) \(.ci.conclusion // .ci.status) - \(.ci.jobs.total) jobs: \(.ci.jobs.success) success, \(.ci.jobs.skipped) skipped, \(.ci.jobs.failed) failed, \(.ci.jobs.pending) pending" end),
-      (if ((.ci // {} | .jobs // {} | .skipped_names // []) | length) > 0
-       then "pr: skipped \(.ci.jobs.skipped_names | join(", "))" else empty end),
-      (if (.required | length) == 0 then "pr: required none"
-       else ("pr: required \(([.required[] | select(.bucket == "pass")] | length))/\(.required | length) pass" +
-         (if ([.required[] | select(.bucket != "pass")] | length) > 0
-          then " (\([.required[] | select(.bucket != "pass") | "\(.name): \(.bucket)"] | join(", ")))" else "" end))
-       end)
-    ' <<<"$doc"
-    [ "$(jq -r '.ok' <<<"$doc")" = "true" ]
-}
-
 # A transient gh failure should not end a wait: read the PR up to three times.
 # The extra fields cost nothing and let `land` reuse the same read.
 read_pr() {
     local pr=$1 out i
     for i in 1 2 3; do
         if [ -n "$pr" ]; then
-            out=$(gh pr view "$pr" --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest 2>/dev/null) \
+            out=$(gh pr view "$pr" --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest,mergeStateStatus,url 2>/dev/null) \
                 || { sleep 2; continue; }
         else
-            out=$(gh pr view --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest 2>/dev/null) \
+            out=$(gh pr view --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest,mergeStateStatus,url 2>/dev/null) \
                 || { sleep 2; continue; }
         fi
         printf '%s' "$out"
@@ -317,6 +302,11 @@ build_checks_doc() {
         {
           pr: $pr.number,
           head: {ref: $pr.headRefName, sha: $pr.headRefOid},
+          state: $pr.state,
+          review: ($pr.reviewDecision // ""),
+          merge: ($pr.mergeStateStatus // ""),
+          merged: ($pr.mergeCommit.oid // ""),
+          url: ($pr.url // ""),
           wedge_minutes: $wedge_minutes,
           ci: (if $run == null then null else
             {run: $run.databaseId, status: $run.status, conclusion: $run.conclusion,
@@ -339,6 +329,14 @@ build_checks_doc() {
           required: [ $required[] as $name | ((first($checks[] | select(.name == $name))) // {name: $name, state: "missing", bucket: "missing"}) ],
           ok: ((([ $required[] as $name | ((first($checks[] | select(.name == $name))) // {bucket: "missing"}) | .bucket ] | all(.[]; . == "pass")) and (($required | length) > 0)))
         }'
+}
+
+# One line describing a PR's review, merge and queue state. Pure, so
+# `pr selftest` formats fixture values without gh.
+status_line() {
+    local state=$1 review=$2 merge=$3 queue=$4
+    printf 'state=%s review=%s merge=%s queue=%s' \
+        "$state" "${review:-none}" "${merge:-unknown}" "${queue:-none}"
 }
 
 # Format a checks document and return 0/1 on its `ok`. Pure, so `pr selftest`
@@ -447,6 +445,50 @@ cmd_checks() {
     else
         checks_report "$doc"
     fi
+}
+
+# One view of a PR: the required set plus review, merge and queue state, which
+# is otherwise two commands (`checks` then `wait`). `--json` is `checks --json`
+# plus `state`, `review`, `merge`, `merged`, `url` and `queue`.
+cmd_status() {
+    local pr="" json=false base=main
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) json=true; shift ;;
+            --base) [ $# -ge 2 ] || die "status: --base needs a value"; base=$2; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "status: unknown option $1" ;;
+            *) [ -z "$pr" ] || die "status: one PR number only"; pr=$1; shift ;;
+        esac
+    done
+    need_gh
+    local doc state queue="" owner name repo_fields
+    doc=$(build_checks_doc "$pr") || return 2
+    state=$(jq -r '.state' <<<"$doc")
+    if [ "$state" != "MERGED" ]; then
+        repo_fields=$(gh repo view --json owner,name --jq '.owner.login + " " + .name' 2>/dev/null || true)
+        owner=${repo_fields%% *}
+        name=${repo_fields#* }
+        if [ -n "$repo_fields" ] && [ "$name" != "$owner" ]; then
+            queue=$(queue_state "$(jq -r '.pr' <<<"$doc")" "$base" "$owner" "$name")
+        fi
+    fi
+    if $json; then
+        jq --arg queue "$queue" '. + {queue: (if $queue == "" then null else $queue end)}' <<<"$doc"
+        return 0
+    fi
+    checks_report "$doc" || true
+    printf 'pr: %s\n' "$(status_line "$state" "$(jq -r '.review' <<<"$doc")" \
+        "$(jq -r '.merge' <<<"$doc")" "$queue")"
+    if [ "$state" = "MERGED" ]; then
+        printf 'pr: merged as %s\n' "$(jq -r '.merged' <<<"$doc")"
+    fi
+    local url
+    url=$(jq -r '.url' <<<"$doc")
+    if [ -n "$url" ]; then
+        printf 'pr: %s\n' "$url"
+    fi
+    return 0
 }
 
 # Decide and act for one local branch. The merged test is `origin/main`, so the
@@ -941,7 +983,13 @@ cmd_selftest() {
     printf '%s\n' "$hint" | grep -q 'push --reclaim' \
         || die 'selftest: the land hint does not name --reclaim'
 
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, land refusals, checks report, wedged run)\n'
+    [ "$(status_line OPEN REVIEW_REQUIRED BLOCKED QUEUED)" = \
+        'state=OPEN review=REVIEW_REQUIRED merge=BLOCKED queue=QUEUED' ] \
+        || die 'selftest: status_line lost a field'
+    [ "$(status_line OPEN "" "" "")" = 'state=OPEN review=none merge=unknown queue=none' ] \
+        || die 'selftest: status_line did not name the empty fields'
+
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, status line, land refusals, checks report, wedged run)\n'
 }
 
 case "${1:-}" in
@@ -949,6 +997,7 @@ case "${1:-}" in
     open) shift; cmd_open "$@" ;;
     wait) shift; cmd_wait "$@" ;;
     checks) shift; cmd_checks "$@" ;;
+    status) shift; cmd_status "$@" ;;
     land) shift; cmd_land "$@" ;;
     prune) shift; cmd_prune "$@" ;;
     selftest) shift; cmd_selftest "$@" ;;

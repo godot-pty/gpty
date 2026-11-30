@@ -25,7 +25,7 @@ project:
     quickstart-guide: https://github.com/godot-pty/gpty/blob/main/README.md#installation--usage
     detailed-guide: https://gpty.dev/docs/
     code-of-conduct: https://github.com/godot-pty/gpty/blob/main/CODE_OF_CONDUCT.md
-    release-process: https://github.com/godot-pty/gpty/blob/main/.omp/skills/release/SKILL.md
+    release-process: https://github.com/godot-pty/gpty/blob/main/.agents/skills/release/SKILL.md
     support-policy: https://github.com/godot-pty/gpty/blob/main/SECURITY.md#supported-versions
     signature-verification: https://github.com/godot-pty/gpty/blob/main/README.md#verifying-releases
   repositories:

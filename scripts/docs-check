@@ -71,6 +71,8 @@ def markdown_files():
         for name in filenames:
             if name.endswith('.md'):
                 path = rel(os.path.join(dirpath, name))
+                if os.path.islink(os.path.join(ROOT, path)):
+                    continue
                 if not path.startswith(SKIP_PREFIXES):
                     out.append(path)
     return sorted(out)

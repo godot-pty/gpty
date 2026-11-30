@@ -2,7 +2,7 @@
 
 This is the canonical release process. It is written for the maintainer and for
 anyone preparing a release under their direction. The agent execution checklist
-is `.omp/skills/release/SKILL.md`; it follows this page and records only the
+is `.agents/skills/release/SKILL.md`; it follows this page and records only the
 agent-specific checkpoints, not a second runbook. Release authority is in
 [MAINTAINERS.md](https://github.com/godot-pty/gpty/blob/main/MAINTAINERS.md).
 
