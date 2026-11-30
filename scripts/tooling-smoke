@@ -89,6 +89,7 @@ check_fixture_git_env() {
 # bash -n for the shells; ci-check and this file are included so a syntax
 # error in the gate itself fails the gate.
 for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/codeql-gate \
+    scripts/ci-gate \
     scripts/measure-cost scripts/backfill-cost-history \
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
@@ -471,7 +472,7 @@ help_scripts=(
     scripts/install-godot scripts/release-prepare scripts/dev-linker scripts/export-check
     scripts/build-wiki scripts/build-docs scripts/docs-check scripts/ui-capture
     scripts/ui-capture-check scripts/ci-check scripts/ci-changes scripts/tooling-smoke
-    scripts/classify-changes scripts/codeql-gate
+    scripts/classify-changes scripts/codeql-gate scripts/ci-gate
 )
 for f in "${help_scripts[@]}"; do
     check "help $f" "$f" --help
@@ -847,6 +848,53 @@ check_ci_summary() {
         return 1
     }
 }
+
+# BUILD-164: the ci-gate body is a script with a fixture. Every-green and the
+# macOS abandon/cancel exception pass; a real failure, a macOS failure and
+# unreadable input fail.
+check_ci_gate() {
+    local out
+    local -a green=(RESULTS='{"changes":{"result":"success"},"docs":{"result":"skipped"},"rust-tests":{"result":"success"},"macos":{"result":"success"}}')
+    env "${green[@]}" ./scripts/ci-gate >/dev/null || {
+        echo 'ci-gate failed an all-green run'
+        return 1
+    }
+    out=$(env "${green[@]}" ./scripts/ci-gate 2>&1) || true
+    printf '%s\n' "$out" | grep -q 'CI gate passed' || {
+        echo 'ci-gate did not print the pass line'
+        return 1
+    }
+    env "${green[@]}" RESULTS='{"changes":{"result":"success"},"rust-tests":{"result":"failure"}}' \
+        ./scripts/ci-gate >/dev/null && {
+        echo 'ci-gate passed a failed job'
+        return 1
+    }
+    out=$(env "${green[@]}" RESULTS='{"changes":{"result":"success"},"rust-tests":{"result":"failure"}}' \
+        ./scripts/ci-gate 2>&1 || true)
+    printf '%s\n' "$out" | grep -q 'rust-tests: failure' || {
+        printf 'ci-gate did not name the failed job:\n%s\n' "$out"
+        return 1
+    }
+    for abandoned in abandoned cancelled; do
+        env "${green[@]}" RESULTS="{\"changes\":{\"result\":\"success\"},\"macos\":{\"result\":\"$abandoned\"}}" \
+            ./scripts/ci-gate >/dev/null || {
+            echo "ci-gate failed an $abandoned macOS job"
+            return 1
+        }
+    done
+    env "${green[@]}" RESULTS='{"changes":{"result":"success"},"macos":{"result":"failure"}}' \
+        ./scripts/ci-gate >/dev/null && {
+        echo 'the macOS exception swallowed a real macOS failure'
+        return 1
+    }
+    env "${green[@]}" RESULTS='not json' ./scripts/ci-gate >/dev/null && {
+        echo 'ci-gate passed unreadable RESULTS'
+        return 1
+    }
+    return 0
+}
+
+check "ci-gate fixture" check_ci_gate
 
 check "ci-check --list-steps" check_ci_list_steps
 check "ci-check --only docs" check_ci_only_docs
