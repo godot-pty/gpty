@@ -76,7 +76,7 @@ Never embed an image in an index row, a detail section or a chain page. Release 
 ## Commit provenance
 
 - A commit that advances a row carries a `Roadmap: <ID>` trailer (e.g. `Roadmap: GUI-188`).
-- `./scripts/roadmap close <ID>` reads those trailers only and writes the oldest-first `Commits:` list. Pre-ledger work takes `--force`, which falls back to the row's title-line history and is printed in the refusal; a close with neither refuses. Never hand-type a hash.
+- `./scripts/roadmap close <ID> [<ID> ...]` reads those trailers only and writes the oldest-first `Commits:` list per row; several rows close in one call, with `--record-dir DIR` supplying a `<ID>.md` per row. Pre-ledger work takes `--force`, which falls back to the row's title-line history and is printed in the refusal; a close with neither refuses. Never hand-type a hash.
 - `Commits: unrecorded` is written only under `--force`, when no commit can be attributed. It is a gap to fix, not a value to reuse.
 - `./scripts/roadmap release-check vX.Y.Z` fails a release that still has an open row in its section, or a closed row without a `Commits:` line; `--open` lists the open rows (id and title) instead of failing on them.
 
@@ -91,7 +91,7 @@ Never embed an image in an index row, a detail section or a chain page. Release 
 
 ## Closing a row
 
-1. Write the record to a file whose first line is the row's `**Title** - ...`; `./scripts/roadmap close <ID> --record FILE` validates and writes it and closes in one call. The title must match the index row and the body cannot carry a `Commits:` line; a refusal leaves the row open. `record` remains for rewriting an open row without closing it.
+1. Write the record to a file whose first line is the row's `**Title** - ...`; `./scripts/roadmap close <ID> --record FILE` validates and writes it and closes in one call. A batch closes in one call too: `./scripts/roadmap close ID ID --record-dir DIR` reads `<ID>.md` per row (a row without a file keeps its body), validates every row and every record before writing anything, and prints one summary - a refusal leaves the ledger untouched. The title must match the index row and the body cannot carry a `Commits:` line; a refusal leaves the row open. `record` remains for rewriting an open row without closing it.
 2. If close cannot find a trailer, add the `Roadmap: <ID>` trailer to the fix commit and retry. `--force` is the opt-in for pre-ledger work: it records the title-line history the refusal prints, or `unrecorded` when even that is empty. A close with no trailer and no `--force` refuses.
 3. If the row closed a bug, the fix commit carries a `Cause: <class>` trailer matching [Defect classes](defect-classes.md).
 4. A screenshot reference links the release's `screenshots/<page>.md` as above.
