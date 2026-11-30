@@ -3218,6 +3218,8 @@ row, read each fix commit's `Roadmap:` trailer, and print one summary; keep the 
 the batch to the script's fixture tests (a temporary roadmap with two rows and two trailers), then
 `python3 scripts/docs-check` and `./scripts/roadmap audit`.
 
+Commits: 65fd202
+
 ## BUILD-159
 
 **`scripts/pr prune` keeps a branch it just proved merged when another branch is checked out** - found
