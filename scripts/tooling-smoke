@@ -697,14 +697,22 @@ check_ci_changes_fixture() {
     }
 
     # BUILD-160: a group whose tree is the pull request's tree reuses that
-    # pull request's gate; a moved base, a red gate, a multi-PR group and the
-    # codeql mode keep the full run.
+    # pull request's gate; a moved base, a red gate and a multi-PR group keep
+    # the full run. BUILD-163: the reuse is per mode - the matrix reads
+    # `ci-gate`, `--codeql` reads `codeql-gate`, and neither stands in for the
+    # other.
     mkdir -p "$repo/bin"
     cat >"$repo/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
     *"/pulls/"*) printf '%s\n' "${STUB_PR_HEAD}" ;;
-    *"/check-runs"*) [ "${STUB_GATE}" = success ] && printf 'success\n' ;;
+    *"/check-runs"*)
+        if [[ "$*" == *codeql-gate* ]]; then
+            [ "${STUB_CODEQL_GATE}" = success ] && printf 'success\n'
+        else
+            [ "${STUB_GATE}" = success ] && printf 'success\n'
+        fi
+        ;;
     *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
 esac
 exit 0
@@ -754,13 +762,27 @@ STUB
         printf 'a multi-PR group reused a single pull request gate:\n%s\n' "$out"
         return 1
     }
-    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+    out=$(env "${reuse_env[@]}" STUB_GATE=success STUB_CODEQL_GATE=failure \
         GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
         bash "$repo/scripts/ci-changes" --codeql) || return 1
     grep -qx 'rust=true' <<<"$out" || {
         printf 'the codeql mode took the ci.yml reuse path:\n%s\n' "$out"
         return 1
     }
+    out=$(env "${reuse_env[@]}" STUB_GATE=failure STUB_CODEQL_GATE=success \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes" --codeql) || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=false')" ]; then
+        printf 'an identical-tree group did not reuse the pull request codeql-gate:\n%s\n' "$out"
+        return 1
+    fi
+    out=$(env "${reuse_env[@]}" STUB_GATE=success STUB_CODEQL_GATE=failure \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes") || return 1
+    if [ "$out" != "$(printf 'rust=false\ngodot=false\nnode=false\nmacos=false')" ]; then
+        printf 'a red codeql-gate blocked the matrix reuse:\n%s\n' "$out"
+        return 1
+    fi
 
     printf 'an/unclassified/path\n' | ./scripts/classify-changes | grep -qx 'godot=true' || {
         echo 'classify-changes let an unclassified path skip the matrix'

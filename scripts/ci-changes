@@ -22,10 +22,12 @@
 #
 # `GROUP_REF` (the queue ref, `gh-readonly-queue/<base>/pr-<N>-<sha>`)
 # enables the queue-reuse fast path (BUILD-160): when the group head's tree is
-# byte-identical to the pull request's head tree and that head's `ci-gate`
+# byte-identical to the pull request's head tree and that head's gate
 # concluded success, the content was already tested and every bit is false.
-# Only ci.yml passes GROUP_REF; a multi-PR group's ref does not match the
-# single-PR shape and keeps the full run.
+# The gate is per mode: the matrix asks for `ci-gate`, `--codeql` for
+# `codeql-gate` (BUILD-163), and the two never stand in for each other. Both
+# ci.yml and codeql.yml pass GROUP_REF; a multi-PR group's ref does not match
+# the single-PR shape and keeps the full run.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -61,12 +63,14 @@ all_true() {
 }
 
 # The queue-reuse decision (BUILD-160). 0 when this merge-queue group's head
-# tree is the tree a pull request's own `ci-gate` already passed: the content
-# is tested even though the group commit is new, and the group's matrix can
-# skip. Every read that can fail falls back to the full run, and a multi-PR
-# group's ref does not match the single-PR shape.
+# tree is the tree a pull request's own gate already passed: the content is
+# tested even though the group commit is new, and the group's matrix can skip.
+# The gate name comes from the mode - `ci-gate` for the app matrix,
+# `codeql-gate` for the analyses (BUILD-163). Every read that can fail falls
+# back to the full run, and a multi-PR group's ref does not match the
+# single-PR shape.
 queue_reuse() {
-    local head=$1 ref=${GROUP_REF:-} repo=${GITHUB_REPOSITORY:-} pr pr_head group_tree verdict
+    local head=$1 ref=${GROUP_REF:-} repo=${GITHUB_REPOSITORY:-} pr pr_head group_tree verdict gate
     [ -n "$head" ] || return 1
     [[ "$ref" =~ ^gh-readonly-queue/[^/]+/pr-([0-9]+)-[0-9a-f]+$ ]] || return 1
     pr=${BASH_REMATCH[1]}
@@ -78,12 +82,14 @@ queue_reuse() {
         git fetch --no-tags origin "$pr_head" >/dev/null 2>&1 || return 1
     fi
     [ "$group_tree" = "$(git rev-parse "$pr_head^{tree}")" ] || return 1
+    gate=ci-gate
+    $codeql && gate=codeql-gate
     verdict=$(gh api --paginate "repos/$repo/commits/$pr_head/check-runs?per_page=100" \
-        --jq ".check_runs[] | select(.name == \"ci-gate\" and .head_sha == \"$pr_head\") | .conclusion" \
+        --jq ".check_runs[] | select(.name == \"$gate\" and .head_sha == \"$pr_head\") | .conclusion" \
         2>/dev/null | grep -m1 -x success || true)
     [ "$verdict" = success ] || return 1
-    printf 'ci-changes: PR #%s already passed ci-gate on tree %s; the group adds nothing\n' \
-        "$pr" "$group_tree" >&2
+    printf 'ci-changes: PR #%s already passed %s on tree %s; the group adds nothing\n' \
+        "$pr" "$gate" "$group_tree" >&2
     return 0
 }
 
@@ -109,8 +115,12 @@ if ! git diff --name-only "$base" "$head" >"$changed"; then
     all_true "cannot diff $base..$head"
     exit 0
 fi
-if ! $codeql && queue_reuse "$head"; then
-    printf 'rust=false\ngodot=false\nnode=false\nmacos=false\n'
+if queue_reuse "$head"; then
+    if $codeql; then
+        printf 'actions=false\njs=false\npython=false\nrust=false\n'
+    else
+        printf 'rust=false\ngodot=false\nnode=false\nmacos=false\n'
+    fi
     exit 0
 fi
 classifier="$(grep -m1 -E '^scripts/(ci-classes\.env|classify-changes|ci-changes)$' "$changed" || true)"
