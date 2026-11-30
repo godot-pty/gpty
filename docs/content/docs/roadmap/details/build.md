@@ -3360,3 +3360,13 @@ covered only because it lives under `workflows/`. Fix direction: have `scripts/l
 `.github/actions/*/action.yml` too - pin every `runs.steps[].uses`, require `shell` on `run` steps,
 and point a fixture at a directory (`GPTY_WORKFLOW_DIR` or a sibling `GPTY_ACTION_DIR`) that proves
 an unpinned action fails.
+
+## BUILD-167
+
+**A duplicated shell function is shadowed silently, and no gate looks for one** - found 2026-11-30
+adding `pr status`: `scripts/pr` carried two `checks_report` bodies, and the first (from before
+BUILD-153, so without the wedge line) was dead because bash keeps the last definition. A reader got
+the stale copy, `bash -n` compiles both, and `pr selftest` exercises whichever one survived. Fix
+direction: `tooling-smoke` reads every `scripts/*` shell for a function defined twice
+(`^[A-Za-z_][A-Za-z0-9_]*\(\)`), names the pair, and its fixture is a copied script with a
+duplicated body; a `grep`-only check needs no shellcheck, which the gate does not install.
