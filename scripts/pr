@@ -279,7 +279,7 @@ build_checks_doc() {
         return 2
     }
     number=$(jq -r '.number' <<<"$pr_json")
-    merge=$(pr_merge_value <<<"$pr_json")
+    merge=$(pr_merge_value "$pr_json")
     head_sha=$(jq -r '.headRefOid' <<<"$pr_json")
     run_json=$(gh run list --commit "$head_sha" --event pull_request --workflow CI --limit 1 \
         --json databaseId,status,conclusion,updatedAt 2>/dev/null | jq '.[0] // empty' || true)
@@ -938,6 +938,36 @@ cmd_selftest() {
             || die 'selftest: an open pull request lost its merge state'
         [ -z "$(pr_merge_value '{"state":"OPEN"}')" ] \
             || die 'selftest: an absent merge state did not read empty'
+
+        # BUILD-168's wiring, end to end: build_checks_doc reads the PR, the
+        # run, the checks and the ruleset through gh, so a stub answers each
+        # call and the document it builds must carry merge=merged and ok=true.
+        local stub_dir="$tmp/gh-stub" stub_doc
+        mkdir -p "$stub_dir"
+        cat >"$stub_dir/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "pr view") printf '%s\n' '{"number":91,"headRefName":"docs/x","headRefOid":"0123456789abcdef0123456789abcdef01234567","author":{"login":"app/gpty-bot"},"reviewDecision":"APPROVED","state":"MERGED","mergedAt":"2026-11-30T00:00:00Z","mergeCommit":{"oid":"89abcdef0123456789abcdef0123456789abcdef"},"autoMergeRequest":null,"mergeStateStatus":"UNKNOWN","url":"https://example.invalid/pull/91"}' ;;
+    "run list") printf '[]\n' ;;
+    "pr checks") printf '[{"name":"ci-gate","state":"SUCCESS","bucket":"pass"}]\n' ;;
+    "repo view") printf 'fixture/repo\n' ;;
+    "api "*)
+        case "$2" in
+            *"/rulesets/"*) printf '["ci-gate"]\n' ;;
+            *) printf '7\n' ;;
+        esac ;;
+    *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
+esac
+STUB
+        chmod +x "$stub_dir/gh"
+        stub_doc="$(PATH="$stub_dir:$PATH" build_checks_doc "")" \
+            || die 'selftest: build_checks_doc failed behind the gh stub'
+        [ "$(jq -r '.state' <<<"$stub_doc")" = MERGED ] \
+            || die 'selftest: the stub document lost the merged state'
+        [ "$(jq -r '.merge' <<<"$stub_doc")" = merged ] \
+            || die 'selftest: build_checks_doc forwarded UNKNOWN for a merged pull request'
+        [ "$(jq -r '.ok' <<<"$stub_doc")" = true ] \
+            || die 'selftest: build_checks_doc did not read the required set as pass'
     else
         printf 'pr: selftest: skip checks report (jq not installed)\n'
     fi
@@ -1006,7 +1036,7 @@ cmd_selftest() {
     [ "$(status_line OPEN "" "" "")" = 'state=OPEN review=none merge=unknown queue=none' ] \
         || die 'selftest: status_line did not name the empty fields'
 
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, status line, land refusals, checks report, wedged run, merged merge state)\n'
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document)\n'
 }
 
 case "${1:-}" in
