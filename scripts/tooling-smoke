@@ -933,6 +933,89 @@ YAML
         echo 'lint-workflows failed a workflow-only run'
         return 1
     }
+
+    # BUILD-169: the job graph is a claim. A `needs` name that is not a job
+    # fails, and the ci-gate aggregate must name every other job.
+    local graph="$tmp/lint-graph"
+    mkdir -p "$graph/good" "$graph/missing" "$graph/unknown"
+    cat >"$graph/good/probe.yml" <<'YAML'
+name: graph
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: graph
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo a
+        shell: bash
+  b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo b
+        shell: bash
+  ci-gate:
+    needs: [a, b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo gate
+        shell: bash
+YAML
+    sed 's/needs: \[a, b\]/needs: [a]/' "$graph/good/probe.yml" >"$graph/missing/probe.yml"
+    cat >"$graph/unknown/probe.yml" <<'YAML'
+name: graph
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: graph
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo a
+        shell: bash
+  b:
+    needs: [c]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo b
+        shell: bash
+  ci-gate:
+    needs: [a, b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo gate
+        shell: bash
+YAML
+    out="$(env GPTY_WORKFLOW_DIR="$graph/good" ./scripts/lint-workflows 2>&1)" || {
+        printf 'a complete job graph failed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$graph/missing" ./scripts/lint-workflows 2>&1)" && {
+        printf 'a job missing from ci-gate.needs passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'needs does not list b' || {
+        printf 'lint-workflows did not name the job the gate misses:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$graph/unknown" ./scripts/lint-workflows 2>&1)" && {
+        printf 'a needs name that is not a job passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'needs unknown job(s): c' || {
+        printf 'lint-workflows did not name the unknown needs entry:\n%s\n' "$out"
+        return 1
+    }
 }
 
 check "lint-workflows action fixtures" check_lint_workflows_fixture

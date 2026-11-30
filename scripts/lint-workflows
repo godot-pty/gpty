@@ -158,6 +158,34 @@ for path in WORKFLOWS:
                     if not isinstance(with_, dict) or with_.get("persist-credentials") not in (False, "false"):
                         bad(step_where, "actions/checkout must set with.persist-credentials: false")
 
+    # The job graph is a claim the gate acts on (BUILD-169): a `needs` name
+    # must be a job in this file, and `ci-gate` - the aggregate whose `needs`
+    # list is the only place the gate learns which jobs exist - must name
+    # every other job. A job left out of that list still runs and can fail
+    # while the gate prints its pass line.
+    if isinstance(jobs, dict) and jobs:
+        job_names = set(jobs)
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict) or job.get("needs") is None:
+                continue
+            needs = job["needs"]
+            wanted = [needs] if isinstance(needs, str) else needs
+            if not isinstance(wanted, list) or not all(isinstance(n, str) for n in wanted):
+                bad(f": {job_name}", "needs must be a job name or a list of them")
+                continue
+            unknown = [n for n in wanted if n not in job_names]
+            if unknown:
+                bad(f": {job_name}", f"needs unknown job(s): {', '.join(unknown)}")
+            if job_name in wanted:
+                bad(f": {job_name}", "needs itself")
+        gate = jobs.get("ci-gate")
+        if isinstance(gate, dict):
+            needs = gate.get("needs")
+            wanted = {needs} if isinstance(needs, str) else set(needs or [])
+            missing = sorted(job_names - {"ci-gate"} - wanted)
+            if missing:
+                bad(": ci-gate", f"needs does not list {', '.join(missing)}")
+
     if file_errors:
         errors.extend(file_errors)
     else:
