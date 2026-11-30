@@ -3405,3 +3405,5 @@ reads `ci.yml`'s job keys, subtracts `ci-gate` itself, and fails when the `needs
 `scripts/lint-workflows` (a rule that also rejects a `needs` name that is not a job in the same
 file) or a `tooling-smoke` fixture that parses the workflow; either way the fixture is a minimal
 workflow with a job missing from `needs`, proving the refusal.
+
+Commits: d51951d
