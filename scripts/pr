@@ -20,6 +20,10 @@
 # `checks` prints the required set and names a run that is wedged (every job
 # recorded, still in_progress past 10 minutes) with its cancel/re-run commands;
 # `checks --wait` blocks until the set settles and prints only when it changes.
+# `prune` deletes a local branch only after `git merge-base` proves it merged
+# into `origin/main` - the delete is `-D`, because `-d` tests HEAD, which may be
+# a sibling that predates the merge; a branch checked out in any worktree is
+# kept.
 #
 # The script never force-pushes, never approves as the bot, and never bypasses
 # a hook. Tokens are passed through GIT_ASKPASS files, never argv.
@@ -408,37 +412,52 @@ cmd_checks() {
     fi
 }
 
+# Decide and act for one local branch. The merged test is `origin/main`, so the
+# delete cannot be `-d`: that tests HEAD, and HEAD may be a sibling whose
+# history predates the merge (BUILD-159). A branch checked out in any worktree
+# is kept, because `-D` refuses it anyway.
+prune_branch() {
+    local branch=$1 open_prs=$2 current=$3 worktrees=$4 dry=$5
+    case "$branch" in
+        main|release/*) return 0 ;;
+    esac
+    if [[ "$branch" == "$current" ]]; then
+        echo "keep   $branch (checked out)"
+        return 0
+    fi
+    if printf '%s\n' "$worktrees" | grep -Fxq "$branch"; then
+        echo "keep   $branch (checked out in a worktree)"
+        return 0
+    fi
+    if printf '%s\n' "$open_prs" | grep -Fxq "$branch"; then
+        echo "keep   $branch (open PR)"
+        return 0
+    fi
+    if ! git merge-base --is-ancestor "$branch" origin/main; then
+        echo "keep   $branch (unmerged)"
+        return 0
+    fi
+    if [ "$dry" = true ]; then
+        echo "delete $branch (merged into origin/main)"
+        return 0
+    fi
+    git branch -D "$branch"
+}
+
 prune_branches() {
     local dry=$1
     git fetch --prune origin || return 1
-    local open_prs current branch
+    local open_prs current worktrees
     open_prs=$(gh pr list --state open --json headRefName --jq '.[].headRefName') || {
         printf 'pr: cannot list open pull requests; refusing to delete branches\n' >&2
         return 1
     }
     current=$(git branch --show-current)
+    worktrees=$(git worktree list --porcelain | sed -n 's/^branch refs\/heads\///p')
 
     git for-each-ref --format='%(refname:short)' refs/heads/ | while IFS= read -r branch; do
-        case "$branch" in
-            main|release/*) continue ;;
-        esac
-        if [[ "$branch" == "$current" ]]; then
-            echo "keep   $branch (checked out)"
-            continue
-        fi
-        if printf '%s\n' "$open_prs" | grep -Fxq "$branch"; then
-            echo "keep   $branch (open PR)"
-            continue
-        fi
-        if git merge-base --is-ancestor "$branch" origin/main; then
-            if [ "$dry" = true ]; then
-                echo "delete $branch (merged into origin/main)"
-            else
-                git branch -d "$branch"
-            fi
-        else
-            echo "keep   $branch (unmerged)"
-        fi
+        prune_branch "$branch" "$open_prs" "$current" "$worktrees" "$dry" \
+            || printf 'pr: kept %s after a failed delete\n' "$branch" >&2
     done
     git remote prune origin
 }
@@ -800,7 +819,51 @@ cmd_selftest() {
     else
         printf 'pr: selftest: skip checks report (jq not installed)\n'
     fi
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, land refusals, checks report, wedged run)\n'
+
+    # BUILD-159: the merged branch is decided against origin/main while `-d`
+    # tests HEAD, so the delete must not depend on the checkout's ancestry.
+    local topic sibling merge
+    fixture_git switch -q main
+    printf 'topic\n' > "$dir/topic.txt"
+    fixture_git add -A
+    fixture_git commit -qm topic
+    fixture_git branch topic
+    printf 'mainline\n' > "$dir/mainline.txt"
+    fixture_git add -A
+    fixture_git commit -qm mainline
+    fixture_git switch -qc sibling "$base"
+    printf 'sibling\n' > "$dir/sibling.txt"
+    fixture_git add -A
+    fixture_git commit -qm sibling
+    fixture_git switch -q main
+    fixture_git merge -q --no-ff -m merge topic
+    merge=$(fixture_git rev-parse HEAD)
+    fixture_git update-ref refs/remotes/origin/main "$merge"
+    fixture_git switch -q sibling
+    if ! ( clean_git_env; cd "$dir" && prune_branch topic topic sibling "" true ) \
+        | grep -q 'keep   topic (open PR)'; then
+        die 'selftest: an open pull request did not keep its branch'
+    fi
+    ( clean_git_env; cd "$dir" && prune_branch topic "" sibling "" true ) \
+        | grep -q 'delete topic (merged into origin/main)' \
+        || die 'selftest: the dry run did not plan the merged branch'
+    fixture_git rev-parse --verify --quiet refs/heads/topic >/dev/null \
+        || die 'selftest: the dry run deleted the merged branch'
+    ( clean_git_env; cd "$dir" && prune_branch topic "" sibling "" false )
+    if fixture_git rev-parse --verify --quiet refs/heads/topic >/dev/null; then
+        die 'selftest: the merged branch survived a sibling checkout (BUILD-159)'
+    fi
+    ( clean_git_env; cd "$dir" && prune_branch sibling "" sibling "" false ) \
+        | grep -q 'keep   sibling (checked out)' \
+        || die 'selftest: the checked-out branch was not kept'
+    fixture_git switch -q main
+    ( clean_git_env; cd "$dir" && prune_branch sibling "" main "" false ) \
+        | grep -q 'keep   sibling (unmerged)' \
+        || die 'selftest: the unmerged branch was not kept'
+    fixture_git rev-parse --verify --quiet refs/heads/sibling >/dev/null \
+        || die 'selftest: the unmerged branch was deleted'
+
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, land refusals, checks report, wedged run)\n'
 }
 
 case "${1:-}" in
