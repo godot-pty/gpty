@@ -548,6 +548,8 @@ def cmd_add(args):
         die('add: --after and --before are mutually exclusive')
     raw = read(args.body_file)
     title, _ = title_body(Section('new', raw), args.body_file)
+    if '\n' in title:
+        die(f'{args.body_file}: the **Title** span must stay on one line; it becomes the index row verbatim')
     for line in raw.split('\n'):
         if roadmap_lib.COMMIT_LINE.match(line):
             die(f'{args.body_file}: a new row cannot carry the Commits: line; close owns it')
@@ -559,6 +561,11 @@ def cmd_add(args):
     at = target_index(page, heading, args.after, args.before)
     rid = ledger.next_id(area)
     line = f'| ⬜ | [{rid}]({roadmap_lib.detail_link(rid)}) | **{title}** |'
+    size = len(line.encode('utf-8'))
+    if size > roadmap_lib.MAX_LINE:
+        die(f'{args.body_file}: the index row would be {size} bytes; the cap is '
+            f'{roadmap_lib.MAX_LINE}, so the title fits {roadmap_lib.MAX_LINE - (size - len(title.encode("utf-8")))} '
+            'bytes at most')
     release = line_release(page, min(at, len(page.lines) - 1))
     if args.dry_run:
         print(f'  {line}')
@@ -1041,6 +1048,19 @@ def cmd_selftest(args):
         write(untitled, 'no title line\n')
         expect(child(edits, 'add', 'TEST', '--body-file', untitled), 1,
                'must start with **Title** - text', 'add refuses a body without a title')
+        before = read(edits_queue)
+        split_title = os.path.join(root, 'split-title.md')
+        write(split_title, '**A title that would be split\nacross two lines** - body.\n')
+        expect(child(edits, 'add', 'TEST', '--body-file', split_title), 1,
+               'must stay on one line', 'add refuses a split title (BUILD-165)')
+        if read(edits_queue) != before:
+            die('selftest: a split-title refusal wrote the queue')
+        huge_title = os.path.join(root, 'huge-title.md')
+        write(huge_title, '**' + 'word ' * 160 + '** - body.\n')
+        expect(child(edits, 'add', 'TEST', '--body-file', huge_title), 1,
+               'the cap is 768', 'add refuses a title too long for the index row')
+        if read(edits_queue) != before:
+            die('selftest: an over-long-title refusal wrote the queue')
 
         replaced = os.path.join(root, 'replaced.md')
         write(replaced, '**First fixture row** - replaced body.\n')
@@ -1164,7 +1184,8 @@ def cmd_selftest(args):
         if line != f'Commits: {trailer}':
             die(f'selftest: close wrote {line!r}, wanted only the trailer {trailer}')
     print('selftest: ok (fixture: next/show/close/close-record/rearea/add/move/record/'
-          'stats/release-check/audit/json/dry-run/pipe/trailer-commits/close-evidence)')
+          'split-title/over-long-row/stats/release-check/audit/json/dry-run/pipe/'
+          'trailer-commits/close-evidence)')
 
 
 def positive_int(text):
