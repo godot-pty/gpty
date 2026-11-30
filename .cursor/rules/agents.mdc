@@ -1,0 +1,6 @@
+---
+description: Project instructions and agent skills for gPTY
+alwaysApply: true
+---
+
+Read [AGENTS.md](../../AGENTS.md) for all project rules, architecture boundaries, and guide references. Project skills live in `.agents/skills/` (symlinked at `.cursor/skills/`).
