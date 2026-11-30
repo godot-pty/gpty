@@ -63,6 +63,10 @@ Ties break toward the smaller item.
 
 A plan handed to another agent is an execution spec: signatures, paths, edge cases, exact commands and the acceptance check - never code or prose bodies. The reader has the repository, and a pasted body is re-read on every later turn and stale the moment the code moves. Quote only a load-bearing literal - a message, a wire key, a search token, a section that must be exact - and name paths and symbols for the rest.
 
+## Session cost
+
+A long session re-sends its whole transcript on every turn, so the savings that repeat belong here. Batch two or three rows per session and close them in one call (`./scripts/roadmap close ID ID --record-dir DIR`). Ask a scout for a 2 KB report of findings and `file:line` locations; open an agent's full report only for the row in hand. Selection output is the largest avoidable spend in the commit loop - the commit skill's `silent=True` rule and its "`show` only for a file that must be split" rule are the gate, not a preference. Filter a long audit at the source (`grep` one summary key, read the `--summary` block) instead of tailing the control list. Run the full `./scripts/ci-check` once, after the last edit; the checks that run per row are the targeted gates in `gpty-roadmap-task`'s table.
+
 ## Screenshots
 
 Screenshots live on their own page per chain, `docs/content/docs/roadmap/screenshots/<page>.md`, under `## Screenshots`. The chain page is the queue and carries no captures; it links the release page in one line, and a capture that covers rows from several areas stays there instead of being duplicated into each area file. A row's detail links the caption and the page anchor:
