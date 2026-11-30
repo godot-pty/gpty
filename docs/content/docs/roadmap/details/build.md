@@ -3392,3 +3392,16 @@ or normalize it to `merged` / empty in `build_checks_doc` / `checks_report`, and
 fixture assertion in `scripts/pr selftest`.
 
 Commits: 6711f0b
+
+## BUILD-169
+
+**`ci-gate`'s needs list is prose, so a new ci.yml job can escape the gate** - found 2026-11-30 with
+BUILD-164: `ci.yml` tells the maintainer to "keep this `needs` list complete when a job is added",
+and that comment is the only enforcement. A job added to `ci.yml` but not to `ci-gate.needs` still
+runs, can fail, and `scripts/ci-gate` prints its pass line because it never saw the job;
+`lint-workflows` has no rule about the job graph, and the ci-gate fixture hands the script whatever
+`RESULTS` the test writes, so a hand edit to the list is silently unchecked. Fix direction: a gate
+reads `ci.yml`'s job keys, subtracts `ci-gate` itself, and fails when the `needs` list differs - in
+`scripts/lint-workflows` (a rule that also rejects a `needs` name that is not a job in the same
+file) or a `tooling-smoke` fixture that parses the workflow; either way the fixture is a minimal
+workflow with a job missing from `needs`, proving the refusal.

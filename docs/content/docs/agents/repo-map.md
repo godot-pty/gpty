@@ -36,6 +36,7 @@ gpty/
 │   ├── check-macos-minos       # Fail a Mach-O slice built for a newer macOS than the app
 │   ├── check-github-settings   # Read back rulesets, release environment and Actions policy
 │   ├── codeql-gate             # Fail unless every CodeQL analysis the diff needs ran
+│   ├── ci-gate                 # Fail unless every needed ci.yml job passed or was skipped
 │   ├── bot-token               # Mint the gpty-bot app installation token (--check for setup)
 │   ├── pr                      # Push/open/wait/land a branch through the merge queue
 │   ├── git-askpass-token       # GIT_ASKPASS helper used by scripts/pr
