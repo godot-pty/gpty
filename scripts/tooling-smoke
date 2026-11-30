@@ -86,6 +86,38 @@ check_fixture_git_env() {
     fi
 }
 
+# BUILD-167: bash keeps the last of two same-named functions, so a duplicated
+# body is dead code that `bash -n` compiles and a selftest may exercise; no
+# other gate looks for one. The pattern is a top-level definition, the house
+# style for every function in scripts/.
+dup_function_names() {
+    grep -oE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$1" | sed 's/()$//' | sort | uniq -d
+}
+
+check_shell_function_dups() {
+    local f dups name rc=0
+    for f in scripts/*; do
+        [ -f "$f" ] || continue
+        head -n1 "$f" | grep -q '^#!.*sh' || continue
+        dups="$(dup_function_names "$f" || true)"
+        [ -n "$dups" ] || continue
+        while IFS= read -r name; do
+            printf 'scripts/%s: defines %s twice (bash keeps the last - delete the stale copy)\n' \
+                "$(basename "$f")" "$name" >&2
+        done <<<"$dups"
+        rc=1
+    done
+    cp scripts/export-check "$tmp/dup-copy.sh"
+    cat scripts/export-check >>"$tmp/dup-copy.sh"
+    if [ -z "$(dup_function_names "$tmp/dup-copy.sh" || true)" ]; then
+        echo 'the duplicate-function check missed a two-copy script'
+        return 1
+    fi
+    return "$rc"
+}
+
+check "shell duplicate functions" check_shell_function_dups
+
 # bash -n for the shells; ci-check and this file are included so a syntax
 # error in the gate itself fails the gate.
 for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/codeql-gate \
