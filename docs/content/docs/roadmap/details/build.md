@@ -3217,3 +3217,85 @@ several IDs and a `--record-dir` (or `ID=FILE` pairs): write each detail section
 row, read each fix commit's `Roadmap:` trailer, and print one summary; keep the single-ID form. Add
 the batch to the script's fixture tests (a temporary roadmap with two rows and two trailers), then
 `python3 scripts/docs-check` and `./scripts/roadmap audit`.
+
+## BUILD-159
+
+**`scripts/pr prune` keeps a branch it just proved merged when another branch is checked out** - found
+2026-11-29 while closing the v0.8.8 UI batch, right after PR #96 merged. `./scripts/pr prune` prints
+the correct decision (`delete feat/v088-ui-widgets (merged into origin/main)`), then the delete
+fails: `git branch -d` tests merge into **HEAD**, and HEAD was the other branch
+(`docs/commit-uid-companions`), so the branch the script had just verified is an ancestor of
+`origin/main` survives and the run ends with git's hint to `git branch -D`. Reproduction: merge any
+PR through the queue, check out a second branch based on `main`, run `pr prune`; the merged local
+branch is kept. Fix direction: since the script already gates the decision on `git merge-base
+--is-ancestor <tip> origin/main`, delete those branches with `git branch -D` (the ancestry test is
+the safety, not `-d`'s HEAD test), or run the delete from a detached `origin/main` checkout, and
+keep `-d` for any branch the script did not prove merged. Test: a self-test case in `scripts/pr
+selftest` that creates a repo, merges a branch into `main`, checks out a second branch, and expects
+the merged one gone and the unmerged one kept.
+
+## BUILD-160
+
+**A code PR that is already up to date with main pays the full matrix twice: PR run and queue run** - found
+2026-11-29 closing PR #96. `ci.yml` runs on both `pull_request` and `merge_group`, and a check is
+keyed by (context, ref, sha), so the group must satisfy `ci-gate` on the `gh-readonly-queue/...` ref
+even when its tree is byte-identical to the PR head's. #96 proved that case: run 46316754033
+(`windows` 22:23→22:31) and run 46318937002 (`windows` 22:39→22:49) both tested tree
+`4ade353af697…`, because the PR was based on main's tip (`0bb0b01`) and the merge commit added
+nothing. BUILD-142 gave a *docs-only* group the classifier's fast path; a code group still runs
+`windows`, `macos`, `gut-tests`, `rust-tests` and the rest, so every up-to-date merge pays the
+Windows-bound ~10-minute critical path and the queue is serialized behind it. Fix direction: in the
+`changes` job on `merge_group` only, parse the PR number out of `github.ref_name`
+(`gh-readonly-queue/<base>/pr-<N>-<base_sha>`, so multi-PR groups never qualify), compare the group
+head's `HEAD^{tree}` with PR N's head tree (fetched, `rev-parse`d), and when they are equal **and**
+PR N's `ci-gate` concluded success on that tree, emit every classifier bit `false` so the matrix
+skips and `ci-gate` passes on the cheap set; `secret-scan` and CodeQL are separate workflows and
+still run. Needs `permissions: {checks: read, pull-requests: read}` scoped to `changes`. Do not
+shortcut on "the PR's gate passed" without the tree comparison: identical tree is what makes the
+reuse sound, and a moved base or a multi-PR group must keep the full run. Test: a `ci-changes`
+fixture for the equal-tree and moved-base cases (the skip must fire for the first and never for the
+second), plus one queued merge observed end to end.
+
+## BUILD-161
+
+**After a hand force-push, no command makes the bot the last pusher again, so nobody can approve** - found
+2026-11-29 repairing PR #97. `scripts/pr push` refuses to force-push by design, so a branch rebuilt
+on a new base (`reset`/`rebase`, which the merge queue's own no-update-branch rule makes routine)
+must be pushed by hand with the maintainer credential. The ruleset's `require_last_push_approval`
+then blocks the maintainer from approving, and `pr push` cannot undo it: on an up-to-date branch it
+prints "already at HEAD; no push (a new commit is what makes the bot the last pusher)". The PR is
+left `BLOCKED` with `reviewRequired` and no visible cause - the author is still `app/gpty-bot`, so
+it reads as a self-approval refusal - and the only working move is an undocumented empty commit
+pushed by the bot. Fix direction: an explicit `pr push --reclaim` that, when the remote already
+equals HEAD, pushes a same-tree child commit (`git commit-tree "$(git rev-parse HEAD^{tree})" -p
+HEAD -m "chore(ci): re-push as the bot"`) as the bot so the bot is the last pusher without changing
+a file, and have `pr land` print that remedy (or run it) when the PR is `BLOCKED` on
+`require_last_push_approval` rather than leaving the maintainer to discover it. Test: `scripts/pr
+selftest` case for "remote == HEAD, reclaim produces a same-tree child pushed as the bot, and the
+tree hash is unchanged", plus a `land` case that names the remedy.
+
+## BUILD-162
+
+**CodeQL runs all four analyses on a docs-only PR, and the Rust extractor is the whole cost** - found
+2026-11-29 on PR #97 (documentation only): run 46325595209 reports `Analyze (actions)` 46 s,
+`Analyze (javascript-typescript)` 49 s, `Analyze (python)` 54 s, and `Analyze (rust)` **7 min 34 s**
+(23:51:58→23:59:32). CodeQL's four `Analyze (…)` jobs are required contexts on `main`, and the
+workflow carries no path filter on purpose - a path-filtered workflow never reports its required
+context, so the ruleset would wait on a check that never starts (`codeql.yml`'s header says exactly
+this). The result is ~8 minutes of Rust extraction on every changeset that has no Rust at all, and
+the same for JavaScript on a Rust-only diff. Fix direction: the `ci-gate` pattern, inside
+`codeql.yml`. A classifier job emits one bit per language and each matrix entry is gated on its bit:
+`actions` for `.github/workflows/**`, `.github/actions/**` and `action.yml`; `js` for
+`extensions/**` and `*.js|mjs|ts`; `python` for `scripts/**` and `*.py`; `rust` for `crates/**`,
+`*.rs` and `Cargo.toml|lock`. The patterns belong in `scripts/ci-changes` + `ci-classes.env`, which
+already own every other class (BUILD-127), not in a second YAML copy. `schedule` and
+`workflow_dispatch` run all four (the weekly run is how a dormant tree picks up a new query pack),
+and a `merge_group` classifies `base_sha..head_sha` as `ci.yml` does. A `codeql-gate` job (`if:
+always()`, `needs: [changes, analyze]`, failing anything but `success`/`skipped`) replaces the four
+`Analyze (…)` names as the required context - `scripts/check-github-settings` and ruleset `main
+protection` (27405614) must move in the same change, or every PR blocks on a context that never
+appears. Note the Rust extractor is buildless (`build-mode: none`) and there is no cheaper mode, so
+gating is the only lever. Acceptance: a docs-only PR reports the gate in under a minute with four
+skipped analyses; a `crates/**` PR runs only `Analyze (rust)`; a `.github/workflows/**` PR runs only
+`Analyze (actions)`; the weekly schedule still runs all four; and a fixture proves `codeql-gate`
+fails when a needed analysis fails rather than passing a skip as a success.

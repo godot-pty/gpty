@@ -141,7 +141,7 @@ Do not guess, and do not re-run until it passes by luck.
 ## Rules
 
 - NEVER commit files that are throwaway/test scripts, generated build artifacts, or editor temp files (`test_key.rs`, `*.tmp`, etc.)
-- In Godot 4 projects, `.uid` files MUST be committed — they are essential for stable resource referencing across renames. Always pair a new `.gd` file with its `.uid`.
+- In Godot 4 projects, `.uid` files MUST be committed — they are essential for stable resource referencing across renames. Always pair a new `.gd` file with its `.uid`. A selective commit contains only the paths you take, so after adding a `.gd` read `git status --porcelain` for its untracked `.uid` and take it in the same commit: the tree stays runnable without it, so nothing local fails, and the missing sidecar ships as a broken reference (v0.8.8 shipped one that way and needed a follow-up commit).
 - NEVER commit `.godot/` or `.import/` directories unless explicitly asked
 - Each commit MUST be self-contained and buildable
 - Group by logical change, not by file type or directory
