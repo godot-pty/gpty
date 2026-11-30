@@ -696,6 +696,72 @@ check_ci_changes_fixture() {
         return 1
     }
 
+    # BUILD-160: a group whose tree is the pull request's tree reuses that
+    # pull request's gate; a moved base, a red gate, a multi-PR group and the
+    # codeql mode keep the full run.
+    mkdir -p "$repo/bin"
+    cat >"$repo/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *"/pulls/"*) printf '%s\n' "${STUB_PR_HEAD}" ;;
+    *"/check-runs"*) [ "${STUB_GATE}" = success ] && printf 'success\n' ;;
+    *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
+esac
+exit 0
+STUB
+    chmod +x "$repo/bin/gh"
+    local pr_head reuse_base reuse_ref tree group moved_tree group2 reuse_env
+    # A dedicated pair of commits whose diff is one Rust file, so an all-false
+    # result can only come from the reuse decision (an earlier classifier edit
+    # would otherwise force the full set).
+    reuse_base=$(git -C "$repo" rev-parse 'HEAD^')
+    printf '// reuse\n' >>"$repo/crates/gpty-core/src/lib.rs"
+    fixture_commit "$repo" reuse-code
+    pr_head=$(git -C "$repo" rev-parse HEAD)
+    tree=$(git -C "$repo" rev-parse "$pr_head^{tree}")
+    group=$(git -C "$repo" commit-tree "$tree" -p "$reuse_base" -p "$pr_head" -m group)
+    printf 'moved\n' >"$repo/moved.txt"
+    fixture_commit "$repo" moved
+    moved_tree=$(git -C "$repo" rev-parse 'HEAD^{tree}')
+    group2=$(git -C "$repo" commit-tree "$moved_tree" -p "$reuse_base" -m group2)
+    reuse_env=(PATH="$repo/bin:$PATH" GITHUB_REPOSITORY=fixture/repo STUB_PR_HEAD="$pr_head")
+    reuse_ref="gh-readonly-queue/main/pr-7-$(git -C "$repo" rev-parse "$reuse_base")"
+    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes") || return 1
+    if [ "$out" != "$(printf 'rust=false\ngodot=false\nnode=false\nmacos=false')" ]; then
+        printf 'an identical-tree group did not reuse the pull request gate:\n%s\n' "$out"
+        return 1
+    fi
+    out=$(env "${reuse_env[@]}" STUB_GATE=failure \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes") || return 1
+    grep -qx 'rust=true' <<<"$out" || {
+        printf 'a red pull request gate was reused:\n%s\n' "$out"
+        return 1
+    }
+    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group2" \
+        bash "$repo/scripts/ci-changes") || return 1
+    grep -qx 'godot=true' <<<"$out" || {
+        printf 'a moved base reused the pull request gate:\n%s\n' "$out"
+        return 1
+    }
+    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+        GROUP_REF="$reuse_ref-pr-8-$(git -C "$repo" rev-parse "$reuse_base")" \
+        BASE="$reuse_base" HEAD="$group" bash "$repo/scripts/ci-changes") || return 1
+    grep -qx 'rust=true' <<<"$out" || {
+        printf 'a multi-PR group reused a single pull request gate:\n%s\n' "$out"
+        return 1
+    }
+    out=$(env "${reuse_env[@]}" STUB_GATE=success \
+        GROUP_REF="$reuse_ref" BASE="$reuse_base" HEAD="$group" \
+        bash "$repo/scripts/ci-changes" --codeql) || return 1
+    grep -qx 'rust=true' <<<"$out" || {
+        printf 'the codeql mode took the ci.yml reuse path:\n%s\n' "$out"
+        return 1
+    }
+
     printf 'an/unclassified/path\n' | ./scripts/classify-changes | grep -qx 'godot=true' || {
         echo 'classify-changes let an unclassified path skip the matrix'
         return 1
