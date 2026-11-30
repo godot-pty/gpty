@@ -111,6 +111,7 @@ UI-bound), and per-frame `Image` reuse for video (copy-on-write; the upload is t
   it) separately in the roadmap row. A row lands only with a number and a test; if its gate
   misses, revert the code and close the row with the number. A micro-number is never presented as
   the user-visible gain; quote the end-to-end number with the probe that produced it.
+- Sample engine budgets via `Performance.get_monitor(...)` (`TIME_FPS`, `RENDER_TOTAL_DRAW_CALLS_IN_FRAME`, `RENDER_VIDEO_MEM_USED`, `MEMORY_STATIC`, `OBJECT_COUNT`), detect the active backend with `RenderingServer.get_current_rendering_method()` (respects `--rendering-driver` and fallback), and configure `SubViewport` AA/scaling and `render_target_update_mode` (`UPDATE_WHEN_VISIBLE`/`ONCE`/`DISABLED`) explicitly (`SubViewport` does not inherit root AA/scaling). Always free nodes with `queue_free()` rather than `free()` — `free()` mid-signal-emission is rejected in debug and causes undefined behavior in release exports.
 
 ## What is not a defect
 

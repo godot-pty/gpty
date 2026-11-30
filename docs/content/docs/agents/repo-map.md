@@ -10,10 +10,11 @@ owns a behaviour; it is a map, not an inventory - `rg --files <dir>` enumerates.
 gpty/
 ├── Cargo.toml                  # Workspace root
 ├── rust-toolchain.toml         # Pinned Rust 1.96.0 for local and CI builds
-├── AGENTS.md                   # Agent guide core; topic pages live in docs/content/docs/agents/
+├── AGENTS.md                   # Agent guide core (CLAUDE.md, GEMINI.md, .github/copilot-instructions.md symlink here; AGENTS.local.md gitignored)
 ├── ROADMAP.md                  # Opening text + links to the release-chain pages
 ├── CHANGELOG.md                # Opening text + links to the per-release pages
-├── RELEASING.md                # Canonical release process; the agent checklist is .omp/skills/release/SKILL.md
+├── RELEASING.md                # Canonical release process; the agent checklist is .agents/skills/release/SKILL.md
+├── .agents/skills/             # Canonical public skills (symlinked into .omp/skills, .pi/skills, .claude/skills, .cursor/skills, .gemini/skills, .opencode/skills, .github/skills, .grok/skills; personal-* gitignored)
 ├── docs/
 │   ├── content/docs/agents/    # Agent guide topic pages (Rust, GDScript, security, ...)
 │   ├── content/docs/roadmap/   # Queue: one page per release chain (v0.N.md, future.md); details/<area>.md holds each row's evidence, screenshots/<chain>.md the captures
