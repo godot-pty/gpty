@@ -3370,3 +3370,13 @@ the stale copy, `bash -n` compiles both, and `pr selftest` exercises whichever o
 direction: `tooling-smoke` reads every `scripts/*` shell for a function defined twice
 (`^[A-Za-z_][A-Za-z0-9_]*\(\)`), names the pair, and its fixture is a copied script with a
 duplicated body; a `grep`-only check needs no shellcheck, which the gate does not install.
+
+## BUILD-168
+
+**`scripts/pr` reports `merge=UNKNOWN` on an already-merged pull request** - observed 2026-11-30
+testing `scripts/pr status` against a merged PR: `build_checks_doc` (`scripts/pr:307`) forwards
+`$pr.mergeStateStatus` verbatim into `merge`, and GitHub returns `UNKNOWN` for `mergeStateStatus`
+once a PR is merged (`state == "MERGED"`), so `scripts/pr status` prints `merge=UNKNOWN` beside
+`state=MERGED`. Fix direction: when `$pr.state == "MERGED"` (or `mergedAt != null`), omit `merge=`
+or normalize it to `merged` / empty in `build_checks_doc` / `checks_report`, and add a merged-PR
+fixture assertion in `scripts/pr selftest`.
