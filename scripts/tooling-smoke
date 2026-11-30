@@ -825,6 +825,86 @@ check_codeql_gate() {
     return 0
 }
 
+# BUILD-166: lint-workflows reads `.github/actions/*/action.yml` too, so a
+# composite action's `uses:` lines land behind the same pin floor as the
+# workflows that call it.
+check_lint_workflows_fixture() {
+    local wf="$tmp/lint-wf" act="$tmp/lint-act" out
+    mkdir -p "$wf" "$act/good/good" "$act/bad-pin/bad-pin" "$act/bad-shell/bad-shell"
+    cat >"$wf/probe.yml" <<'YAML'
+name: probe
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: probe
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+YAML
+    cat >"$act/good/good/action.yml" <<'YAML'
+name: good
+description: fixture composite action
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - run: echo ok
+      shell: bash
+YAML
+    cat >"$act/bad-pin/bad-pin/action.yml" <<'YAML'
+name: bad
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+    - run: echo ok
+      shell: bash
+YAML
+    cat >"$act/bad-shell/bad-shell/action.yml" <<'YAML'
+name: bad
+runs:
+  using: composite
+  steps:
+    - run: echo ok
+YAML
+    out="$(env GPTY_WORKFLOW_DIR="$wf" GPTY_ACTION_DIR="$act/good" ./scripts/lint-workflows 2>&1)" || {
+        printf 'the good action fixture failed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'OK: actions/good/action.yml' || {
+        printf 'lint-workflows did not read the action file:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$wf" GPTY_ACTION_DIR="$act/bad-pin" ./scripts/lint-workflows 2>&1)" && {
+        printf 'an unpinned action passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'unpinned action' || {
+        printf 'lint-workflows did not name the unpinned action:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$wf" GPTY_ACTION_DIR="$act/bad-shell" ./scripts/lint-workflows 2>&1)" && {
+        printf 'a run step without a shell passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out" | grep -q 'needs a shell' || {
+        printf 'lint-workflows did not name the missing shell:\n%s\n' "$out"
+        return 1
+    }
+    env GPTY_WORKFLOW_DIR="$wf" ./scripts/lint-workflows >/dev/null 2>&1 || {
+        echo 'lint-workflows failed a workflow-only run'
+        return 1
+    }
+}
+
+check "lint-workflows action fixtures" check_lint_workflows_fixture
+
 check_ci_summary() {
     local out logs="$tmp/ci-logs"
     out="$(CI_CHECK_LOG_DIR="$logs" ./scripts/ci-check --only docs --summary 2>&1)" || {
