@@ -151,3 +151,19 @@ func test_a_declared_mouse_only_button_reports_its_reason():
 	assert_eq(KeyboardFocus.mouse_only_reason(btn), "",
 		"an empty reason clears the declaration")
 	btn.free()
+
+## GUI-218: the group's arrow path is its own declaration, not the mouse-only
+## one: a radio option is keyboard-reachable through its group's Tab stop and
+## arrows, and the audit must be able to say which kind it found.
+func test_a_group_arrow_option_declares_the_group_path_not_mouse_only():
+	var btn := Button.new()
+	btn.focus_mode = Control.FOCUS_NONE
+	KeyboardFocus.declare_group_arrow_only(btn, "Radio option: the arrows select it.")
+	assert_eq(KeyboardFocus.group_arrow_reason(btn), "Radio option: the arrows select it.",
+		"the group path is what the audit reads")
+	assert_eq(KeyboardFocus.mouse_only_reason(btn), "",
+		"the declaration is not the mouse-only reason")
+	KeyboardFocus.declare_group_arrow_only(btn, "")
+	assert_eq(KeyboardFocus.group_arrow_reason(btn), "",
+		"the selected stop clears its siblings' declaration")
+	btn.free()

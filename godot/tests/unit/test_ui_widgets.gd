@@ -152,19 +152,21 @@ func test_radio_siblings_declare_the_group_keyboard_path():
 		var btn := box.get_child(i) as Button
 		if i == 1:
 			assert_eq(btn.focus_mode, Control.FOCUS_ALL, "the selected option is the Tab stop")
-			assert_eq(KeyboardFocus.mouse_only_reason(btn), "",
+			assert_eq(KeyboardFocus.group_arrow_reason(btn), "",
 				"the focusable option is not declared away")
 		else:
 			assert_eq(btn.focus_mode, Control.FOCUS_NONE,
 				"an unselected option is not a second Tab stop")
-			assert_ne(KeyboardFocus.mouse_only_reason(btn), "",
-				"its arrow-key path is declared to the focus audit")
+			assert_ne(KeyboardFocus.group_arrow_reason(btn), "",
+				"its arrow-key path is declared to the focus audit by its own name")
+		assert_eq(KeyboardFocus.mouse_only_reason(btn), "",
+			"a group option is never the mouse-only case (GUI-218)")
 	UiWidgets.set_radio_index(box, 2)
 	assert_eq((box.get_child(1) as Button).focus_mode, Control.FOCUS_NONE)
-	assert_ne(KeyboardFocus.mouse_only_reason(box.get_child(1)), "",
+	assert_ne(KeyboardFocus.group_arrow_reason(box.get_child(1)), "",
 		"the previous stop becomes an arrow-only sibling")
 	assert_eq((box.get_child(2) as Button).focus_mode, Control.FOCUS_ALL)
-	assert_eq(KeyboardFocus.mouse_only_reason(box.get_child(2)), "")
+	assert_eq(KeyboardFocus.group_arrow_reason(box.get_child(2)), "")
 
 
 func test_programmatic_selection_does_not_announce():

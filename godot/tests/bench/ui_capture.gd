@@ -612,6 +612,24 @@ const STATES := {
 	},
 	# The same four states on a light title bar that is not a palette token:
 	# the plate is the graded backdrop, so the tint does not depend on the bar.
+	# v0.8.8's release images: the state names are stable for the release
+	# page, so a later v0.8.9 recapture does not rewrite these rows' evidence.
+	# Aurora's five writes applied directly (`ATMOSPHERE_PRESETS` entry 4:
+	# backdrop Gradient, aurora, intensity Subtle = 1, motion Subtle = 1,
+	# graph theme planetary), so the frame is the preset's result and not a
+	# click mid-transition. The presets sit at the top of Appearance, so no
+	# `scroll_to` is needed.
+	"v088-settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Appearance",
+		"settings": {"cfg_backdrop": 1, "cfg_effect": "aurora",
+			"cfg_effect_intensity": 1, "cfg_motion": 1,
+			"cfg_wiki_graph_theme": "planetary"}},
+	"v088-titlebar-workspace": {"size": DEFAULT_SIZE, "panes": 4,
+		"settings": {"cfg_window_mode": 1}},
+	"v088-pane-settings": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "pane-settings", "cwd": "/"},
+	"v088-shortcuts": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Shortcuts"},
 	"v088-badge-contrast": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
@@ -1868,8 +1886,11 @@ func _is_terminal(body) -> bool:
 ## `tab-order`, the rest as `ring[n]` (closed) or `flow[n]` (runs into a claimed
 ## control), plus the totals. A mouse-only control is declared with
 ## `KeyboardFocus.declare_mouse_only` when its action has a keyboard path
-## elsewhere (the palette's rows, the search strip's step buttons); the report
-## prints that reason and counts only the undeclared ones as `unaccounted`. An
+## elsewhere (the palette's rows, the search strip's step buttons), and a
+## group option whose path is its group's Tab stop plus arrows is declared
+## with `KeyboardFocus.declare_group_arrow_only` instead (GUI-218 - a radio
+## option is not mouse-only); the report prints that reason and counts only
+## the undeclared ones as `unaccounted`. An
 ## open overlay is snapshotted before the Escape that closes it, or its own rows
 ## would be counted as zero.
 func _audit_focus(state_name: String) -> void:
@@ -2211,11 +2232,17 @@ func _mouse_only_entries(node: Node, scope: String) -> Array[Dictionary]:
 		var button := c as BaseButton
 		if button.disabled:
 			continue
+		var reason := KeyboardFocus.mouse_only_reason(button)
+		if reason == "":
+			# A radio group's unselected option is not mouse-only: its keyboard
+			# path is the group's Tab stop plus arrows (GUI-218), declared by
+			# its own name so the audit can say which kind it found.
+			reason = KeyboardFocus.group_arrow_reason(button)
 		out.append({
 			"scope": scope,
 			"text": button.text,
 			"tooltip": button.tooltip_text,
-			"reason": KeyboardFocus.mouse_only_reason(button),
+			"reason": reason,
 			"path": _short_path(button),
 		})
 	return out

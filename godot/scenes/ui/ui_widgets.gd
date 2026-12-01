@@ -398,9 +398,11 @@ static func _select_radio(group: Control, index: int, emit: bool) -> void:
 		btn.button_pressed = i == clamped
 		btn.focus_mode = Control.FOCUS_ALL if i == clamped else Control.FOCUS_NONE
 		# The unselected options are deliberately not Tab stops; the group's
-		# arrows select them. Declare that path so the focus audit does not
-		# count them as an oversight.
-		KeyboardFocus.declare_mouse_only(btn, "" if i == clamped
+		# arrows select them. Declare that path by its own name (GUI-218): a
+		# group option is keyboard-reachable through the group, so it is not
+		# the mouse-only case, and the focus audit counts the two apart.
+		KeyboardFocus.declare_mouse_only(btn, "")
+		KeyboardFocus.declare_group_arrow_only(btn, "" if i == clamped
 			else "Radio option: the selected option and the group's arrow keys select it.")
 	group.set_meta(RADIO_CURRENT, clamped)
 	if held:

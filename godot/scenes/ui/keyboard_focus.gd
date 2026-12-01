@@ -18,9 +18,12 @@ class_name KeyboardFocus
 ## `declare_mouse_only` + `mouse_only_reason` are the third pair: the focus
 ## audit (`scripts/ui-capture --audit-focus`) cannot tell a deliberately
 ## mouse-only control from an oversight, so a control that leaves its action to
-## a chord or to a field declares the reason on itself. `next_index` is the one
-## clamped cursor step, shared by the palette and the terminal's history
-## results.
+## a chord or to a field declares the reason on itself. The fourth pair,
+## `declare_group_arrow_only` + `group_arrow_reason` (GUI-218), is for the
+## arrow-reachable option of a single-stop group: its keyboard path is the
+## group, not a chord, and calling that mouse-only was the semantic error the
+## row closed. `next_index` is the one clamped cursor step, shared by the
+## palette and the terminal's history results.
 
 ## The controls under `root` that keyboard traversal can visit, in tree order:
 ## visible, not queued for deletion, not `FOCUS_NONE`, and not a disabled
@@ -142,6 +145,30 @@ static func mouse_only_reason(control: Control) -> String:
 	if not control.has_meta(MOUSE_ONLY_META):
 		return ""
 	return str(control.get_meta(MOUSE_ONLY_META))
+
+## The meta a control carries once it declares itself a group's arrow-reachable
+## option: not the Tab stop - the group's selected member is - but reached by
+## the group's arrow keys, which is a keyboard path and not mouse-only.
+const GROUP_ARROW_META := &"gpty_group_arrow_path"
+
+## Record that a `FOCUS_NONE` control is one option of a group that keeps a
+## single Tab stop and moves the selection with arrows (GUI-218). The focus
+## audit counts such a control as declared with the group's path, not as an
+## oversight; the declaration belongs on the arrow-reachable siblings, never
+## on the selected stop itself, and an empty reason clears it. This is not the
+## mouse-only pair: a control whose action only a chord or a field carries
+## declares `declare_mouse_only` instead.
+static func declare_group_arrow_only(control: Control, reason: String) -> void:
+	if reason == "":
+		control.remove_meta(GROUP_ARROW_META)
+		return
+	control.set_meta(GROUP_ARROW_META, reason)
+
+## The declared group path, or "" when the control is not one.
+static func group_arrow_reason(control: Control) -> String:
+	if not control.has_meta(GROUP_ARROW_META):
+		return ""
+	return str(control.get_meta(GROUP_ARROW_META))
 
 ## The index a list cursor moves to from `current` by `delta`: clamped to
 ## `0..count-1`, so the ends stay put and holding an arrow cannot tour the list;
