@@ -1,0 +1,115 @@
+extends GutTest
+# WindowChrome — the titlebar's brand cluster (GUI-197).
+#
+# The bar carries the app mark, the wordmark and the active workspace's pill,
+# and the cluster must not steal pointer or keyboard from what the bar is for:
+# a press anywhere on it drags the window (the bar is STOP, the cluster IGNORE,
+# and only the pill is PASS so its tooltip hovers while the drag still
+# reaches). The pill's width and visibility are the bar's own two rules, and
+# the window controls remain the only focus stops.
+
+var _host: Control
+var _chrome: WindowChrome
+var _bar: Control
+
+
+func before_each():
+	UiPalette.use(UiPalette.MODE_DARK)
+	_host = Control.new()
+	_host.theme = UiTheme.build()
+	add_child_autofree(_host)
+	_host.size = Vector2(1280, 800)
+	_chrome = WindowChrome.new()
+	_bar = _chrome.build(_host)
+	# Nothing to free in `after_each`: the autofreed host owns the bar, and
+	# WindowChrome is a RefCounted. `build` only touches
+	# `DisplayServer.window_set_min_size` and `KeyboardFocus.ring`, both safe
+	# headless.
+
+
+func test_the_brand_carries_the_wordmark_and_the_mark():
+	var wordmark := _bar.find_child("AppWordmark", true, false) as Label
+	assert_not_null(wordmark, "the bar carries the wordmark")
+	assert_eq(wordmark.text, "gPTY", "the wordmark spells the display name")
+	var mark := _bar.find_child("AppMark", true, false) as TextureRect
+	assert_not_null(mark, "the bar carries the app mark")
+	if mark != null:
+		assert_not_null(mark.texture, "the mark loads the app icon")
+
+
+func test_the_brand_takes_no_pointer():
+	assert_eq(_bar.mouse_filter, Control.MOUSE_FILTER_STOP,
+		"the bar is the drag surface")
+	var brand := _bar.find_child("Brand", true, false) as HBoxContainer
+	assert_not_null(brand, "the cluster is one box")
+	_assert_pointer(brand)
+
+
+func _assert_pointer(node: Node) -> void:
+	for child in node.get_children():
+		if not child is Control:
+			continue
+		var c := child as Control
+		if c.name == &"WorkspacePill":
+			# PASS: the pill reports the hover (its tooltip opens) and still
+			# propagates the press to the bar's drag.
+			assert_eq(c.mouse_filter, Control.MOUSE_FILTER_PASS,
+				"the pill hovers and still lets the bar drag")
+		else:
+			assert_eq(c.mouse_filter, Control.MOUSE_FILTER_IGNORE,
+				"%s takes no pointer" % c.name)
+		_assert_pointer(c)
+
+
+func test_set_workspace_shows_the_pill():
+	await wait_frames(1)
+	_chrome.set_workspace("Work")
+	var pill := _bar.find_child("WorkspacePill", true, false) as PanelContainer
+	var name_label := _bar.find_child("WorkspaceName", true, false) as Label
+	assert_true(pill.visible, "a named workspace shows the pill")
+	assert_eq(name_label.text, "Work", "the pill reads the workspace name")
+	assert_eq(pill.tooltip_text, "Workspace: Work",
+		"the pill's tooltip names what it is")
+	assert_eq(name_label.accessibility_name, "Workspace Work",
+		"the name is announced with its role word")
+	assert_eq(name_label.accessibility_live, A11y.LIVE_POLITE,
+		"switching workspaces announces politely")
+
+
+func test_an_empty_workspace_hides_the_pill():
+	await wait_frames(1)
+	_chrome.set_workspace("Work")
+	_chrome.set_workspace("")
+	var pill := _bar.find_child("WorkspacePill", true, false)
+	var name_label := _bar.find_child("WorkspaceName", true, false) as Label
+	assert_false(pill.visible,
+		"a first launch with no workspace keeps the brand plain")
+	assert_eq(name_label.text, "", "the pill carries no stale name")
+
+
+func test_the_narrow_bar_drops_the_pill_then_the_wordmark():
+	await wait_frames(1)
+	_chrome.set_workspace("Work")
+	var pill := _bar.find_child("WorkspacePill", true, false)
+	var wordmark := _bar.find_child("AppWordmark", true, false)
+	assert_true(pill.visible and wordmark.visible, "wide shows both")
+	_host.size = Vector2(419, 800)
+	await wait_frames(1)
+	assert_false(pill.visible, "the pill goes first: the controls need the room")
+	assert_true(wordmark.visible, "the wordmark survives until 260")
+	_host.size = Vector2(259, 800)
+	await wait_frames(1)
+	assert_false(wordmark.visible, "a very narrow bar keeps only the mark")
+	_host.size = Vector2(500, 800)
+	await wait_frames(1)
+	assert_true(pill.visible and wordmark.visible,
+		"widening again brings both back")
+
+
+func test_the_bar_adds_no_focus_stop():
+	_bar.visible = true
+	await wait_frames(1)
+	# The walk skips a hidden bar, and `build` rings the three controls while
+	# they are still reachable; the brand must not join the ring.
+	assert_eq(KeyboardFocus.reachable_children(_chrome._controls).size(), 3,
+		"the window controls remain the bar's only stops")

@@ -95,6 +95,11 @@ const COMMAND_FIXTURE := [
 const STATES := {
 	"first-launch": {"size": DEFAULT_SIZE, "panes": 0},
 	"sidebar": {"size": DEFAULT_SIZE, "panes": 4},
+	# The v0.8.8 titlebar (row *The titlebar carries the app mark, its wordmark,
+	# and the active workspace*): borderless mode draws the bar, and the seeded
+	# workspace's name is the pill's text.
+	"titlebar-workspace": {"size": DEFAULT_SIZE, "panes": 4,
+		"settings": {"cfg_window_mode": 1}},
 	# Workspaces and Profiles folded to their headers, the Pane list holding the
 	# height they gave back (row *The sidebar's three sections cannot be folded*).
 	# The toggles are pressed through their own accessible names, the way a

@@ -61,6 +61,10 @@ var _window_menu: PopupMenu = null
 ## The header's collapse glyph, which is the expanded mode's three-state control
 ## (the content margin hides it with the rest of the column in the other modes).
 var _collapse_arrow: Button = null
+## The expanded header's own "gPTY" label. The titlebar's brand replaces it
+## while the bar is visible (GUI-197); `set_brand_shown` is the workspace's
+## one-line handoff.
+var _header_title: Label = null
 var _wm_dropdown: OptionButton
 var _pane_list: VBoxContainer
 var _profile_list: VBoxContainer
@@ -300,6 +304,7 @@ func _add_header(v: VBoxContainer):
 	h.add_theme_constant_override("separation", 0)
 	var title = Label.new(); title.text = " gPTY"; title.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
 	title.name = "SidebarTitle"; title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_header_title = title
 	h.add_child(title)
 	var arrow := UiWidgets.icon_button(Icons.COLLAPSE, "Sidebar mode")
 	arrow.name = "SidebarHeaderModeBtn"
@@ -1044,6 +1049,13 @@ func _on_collapsed_pressed():
 
 func mode() -> int:
 	return _mode
+
+## Whether the sidebar's header shows its own "gPTY" title. The titlebar's
+## brand owns the row while the custom bar is visible (GUI-197); the mode
+## arrow always stays, so the control never loses its click target.
+func set_brand_shown(shown: bool) -> void:
+	if _header_title != null:
+		_header_title.visible = shown
 
 func width_for(m: int) -> float:
 	match clampi(m, SettingsManager.SIDEBAR_EXPANDED, SettingsManager.SIDEBAR_COLLAPSED):
