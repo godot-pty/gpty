@@ -69,6 +69,9 @@ RELEASE_RULES = {"deletion", "non_fast_forward", "required_signatures", "pull_re
 # `creation` is deliberately absent: it restricts ref creation to bypass actors, and this
 # ruleset has none, so a tag could never be pushed at all. Signatures protect a tag; the
 # update/deletion rules keep a bad one from being repaired or removed.
+# The Nightly workflow force-moves its rolling tag every build, so `refs/tags/nightly` is
+# excluded from the match by condition (not by a bypass actor, which would expose every tag
+# to every workflow). Every other tag, all `v*` releases included, stays immutable.
 TAG_RULES = {"update", "deletion", "non_fast_forward", "required_signatures"}
 
 
@@ -248,9 +251,9 @@ def main() -> int:
     check("tag: enforcement active", tag.get("enforcement") == "active", repr(tag.get("enforcement")))
     equal("tag: no bypass actors", tag.get("bypass_actors"), [])
     equal(
-        "tag: covers all tags",
+        "tag: covers every tag but the rolling nightly",
         tag.get("conditions", {}).get("ref_name", {}),
-        {"include": ["~ALL"], "exclude": []},
+        {"include": ["~ALL"], "exclude": ["refs/tags/nightly"]},
     )
     equal("tag: rule types", set(rules(tag)), TAG_RULES)
 
