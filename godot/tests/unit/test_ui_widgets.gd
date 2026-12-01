@@ -37,7 +37,7 @@ func after_each():
 	UiPalette.use(UiPalette.MODE_DARK)
 
 
-func _group(labels: PackedStringArray, selected: int = 0) -> HBoxContainer:
+func _group(labels: PackedStringArray, selected: int = 0) -> Container:
 	var box := UiWidgets.radio_group(labels, selected, func(index: int): _selection.record(index))
 	_host.add_child(box)
 	return box
@@ -50,6 +50,7 @@ func test_every_builder_stamps_the_factory_meta():
 		UiWidgets.button("Save"),
 		UiWidgets.icon_button(Icons.CLOSE, "Close"),
 		UiWidgets.rail_button("System", ButtonGroup.new()),
+		UiWidgets.icon_text_button("Search", Icons.SEARCH),
 		UiWidgets.toggle("Blink", true),
 		UiWidgets.option(["a", "b"]),
 		UiWidgets.text_field("x"),
@@ -143,6 +144,27 @@ func test_arrows_move_the_selection_and_wrap():
 	assert_eq(_selection.calls, [1, 2, 0, 2], "every arrow emits exactly one selection")
 	assert_eq(KeyboardFocus.reachable_children(box).size(), 1,
 		"the single Tab stop follows the selection")
+
+
+func test_radio_siblings_declare_the_group_keyboard_path():
+	var box := _group(PackedStringArray(["A", "B", "C"]), 1)
+	for i in box.get_child_count():
+		var btn := box.get_child(i) as Button
+		if i == 1:
+			assert_eq(btn.focus_mode, Control.FOCUS_ALL, "the selected option is the Tab stop")
+			assert_eq(KeyboardFocus.mouse_only_reason(btn), "",
+				"the focusable option is not declared away")
+		else:
+			assert_eq(btn.focus_mode, Control.FOCUS_NONE,
+				"an unselected option is not a second Tab stop")
+			assert_ne(KeyboardFocus.mouse_only_reason(btn), "",
+				"its arrow-key path is declared to the focus audit")
+	UiWidgets.set_radio_index(box, 2)
+	assert_eq((box.get_child(1) as Button).focus_mode, Control.FOCUS_NONE)
+	assert_ne(KeyboardFocus.mouse_only_reason(box.get_child(1)), "",
+		"the previous stop becomes an arrow-only sibling")
+	assert_eq((box.get_child(2) as Button).focus_mode, Control.FOCUS_ALL)
+	assert_eq(KeyboardFocus.mouse_only_reason(box.get_child(2)), "")
 
 
 func test_programmatic_selection_does_not_announce():
@@ -254,6 +276,51 @@ func test_a_setting_field_stamps_the_row_metas():
 			"the label column is the shared floor, so rows align on one x")
 	assert_true(bool(row.get_meta(UiWidgets.WIDE_META)))
 	assert_same(row.get_child(1), control, "the control fills the rest of the row")
+
+
+func test_an_icon_text_button_owns_the_glyph_and_text_row():
+	var btn := UiWidgets.icon_text_button("Search", Icons.SEARCH)
+	_host.add_child(btn)
+	assert_true(btn.has_meta(UiWidgets.META))
+	assert_eq(btn.text, "", "the words are the accessible name, not Button.text")
+	assert_eq(btn.accessibility_name, "Search")
+	assert_eq(btn.custom_minimum_size.y, 28.0, "the action row keeps its measured height")
+	var row := btn.get_node_or_null("IconTextRow") as HBoxContainer
+	assert_not_null(row, "the factory owns the child row")
+	if row == null:
+		return
+	assert_eq(row.get_child_count(), 2, "the row holds the glyph then the text label")
+	var glyph := row.get_child(0) as Label
+	var text := row.get_child(1) as Label
+	assert_eq(glyph.text, Icons.SEARCH)
+	assert_same(glyph.get_theme_font("font"), Icons.font_resource,
+		"the glyph uses the one Phosphor font")
+	assert_eq(text.text, "Search")
+	assert_eq(Icons.glyph(btn), "",
+		"the composite is not the icon-only shape `Icons.glyph` owns")
+	assert_same(UiWidgets.icon_text_glyph(btn), glyph)
+	assert_same(UiWidgets.icon_text_label(btn), text)
+
+
+func test_fitting_a_label_column_aligns_the_control_column():
+	var host := VBoxContainer.new()
+	_host.add_child(host)
+	var short := UiWidgets.setting_field("A:", UiWidgets.number_field())
+	var long := UiWidgets.setting_field(
+		"A label long enough to pass the default column width:", UiWidgets.number_field())
+	host.add_child(short)
+	host.add_child(long)
+	var width := UiWidgets.fit_label_column([short, long])
+	assert_gt(width, UiWidgets.LABEL_COLUMN, "the long label widens the shared column")
+	assert_lte(width, UiWidgets.LABEL_COLUMN_MAX, "the column is clamped")
+	for row in [short, long]:
+		var label := row.get_meta(UiWidgets.LABEL_NODE_META) as Label
+		assert_eq(label.custom_minimum_size.x, width,
+			"every label takes the one measured column")
+	await get_tree().process_frame
+	assert_eq((short.get_meta(UiWidgets.CONTROL_META) as Control).get_global_rect().position.x,
+		(long.get_meta(UiWidgets.CONTROL_META) as Control).get_global_rect().position.x,
+		"the controls start at one x")
 
 
 func test_a_group_card_is_the_raised_surface():

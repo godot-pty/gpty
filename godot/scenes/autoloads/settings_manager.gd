@@ -115,6 +115,9 @@ var cfg_effect_scope := UiEffects.SCOPE_PANES
 ## The terminal's ground: `BACKDROP_FLAT` (the scheme background exactly) or
 ## `BACKDROP_GRADIENT` (its two-stop backdrop). Pushed by `apply_to_terminal`.
 var cfg_backdrop := BACKDROP_FLAT
+## The default theme for a wiki pane's link map, loaded through
+## `GraphTheme.normalize`; a pane's own `graph_theme` choice wins over it.
+var cfg_wiki_graph_theme := "default"
 ## Concept name -> reactive cue id (`UiEffects.REACTIVE`), empty by default.
 ## `UiEffects.sanitize_reactive` owns the cap and the closed effect values.
 var cfg_reactive_effects := {}
@@ -137,6 +140,11 @@ var cfg_sidebar_folded: Array[String] = []
 ## The sidebar's current position (`SIDEBAR_EXPANDED` by default). Chrome: no
 ## pane draw reads it, so a change writes the file without `settings_changed`.
 var cfg_sidebar_mode := SIDEBAR_EXPANDED
+## The Settings rail's two positions: its measured label column or the 48 px
+## icon column. Chrome-only, like the sidebar mode; the panel applies it.
+const SETTINGS_RAIL_TEXT := 0
+const SETTINGS_RAIL_ICONS := 1
+var cfg_settings_rail := SETTINGS_RAIL_TEXT
 
 ## Emitted when the resolved mode moves — a settings save, or the desktop theme
 ## flipping while `Follow system` is selected. The workspace rebuilds its Theme
@@ -170,6 +178,16 @@ func set_sidebar_mode(mode: int) -> void:
 	if cfg_sidebar_mode == clamped:
 		return
 	cfg_sidebar_mode = clamped
+	_save_settings_file()
+
+## Record the Settings rail's position and write it. Chrome-only, like the
+## sidebar mode: no pane draw reads it, so the signature stays off
+## `settings_changed`.
+func set_settings_rail(mode: int) -> void:
+	var clamped := clampi(mode, SETTINGS_RAIL_TEXT, SETTINGS_RAIL_ICONS)
+	if cfg_settings_rail == clamped:
+		return
+	cfg_settings_rail = clamped
 	_save_settings_file()
 
 ## A stored `sidebar_folded` list, reduced to ids this build has a section for, in
@@ -345,6 +363,8 @@ func load_settings():
 	cfg_sidebar_folded = _sidebar_folded_from(_as_array(d, "sidebar_folded", []))
 	cfg_sidebar_mode = clampi(_as_int(d, "sidebar_mode", SIDEBAR_EXPANDED),
 		SIDEBAR_EXPANDED, SIDEBAR_COLLAPSED)
+	cfg_settings_rail = clampi(_as_int(d, "settings_rail", SETTINGS_RAIL_TEXT),
+		SETTINGS_RAIL_TEXT, SETTINGS_RAIL_ICONS)
 	# Motion is a closed vocabulary: an id this build does not know, or one that
 	# serves another transition, falls back to the kind's default, and a
 	# property outside its schema range is clamped. A store from another build
@@ -363,6 +383,8 @@ func load_settings():
 	cfg_reactive_effects = UiEffects.sanitize_reactive(_as_dict(d, "reactive_effects", {}))
 	cfg_backdrop = clampi(_as_int(d, "backdrop", BACKDROP_FLAT),
 		BACKDROP_FLAT, BACKDROP_GRADIENT)
+	cfg_wiki_graph_theme = GraphTheme.normalize(
+		_as_string(d, "wiki_graph_theme", "default"))
 
 func save_settings():
 	_save_settings_file()
@@ -387,6 +409,7 @@ func _save_settings_file():
 	d["history_lines"] = cfg_history_lines
 	d["sidebar_folded"] = cfg_sidebar_folded.duplicate()
 	d["sidebar_mode"] = cfg_sidebar_mode
+	d["settings_rail"] = cfg_settings_rail
 	d["motion"] = cfg_motion
 	d["pane_animations"] = cfg_pane_animation.duplicate(true)
 	d["pane_animation_params"] = cfg_pane_animation_params.duplicate(true)
@@ -395,6 +418,7 @@ func _save_settings_file():
 	d["effect_scope"] = cfg_effect_scope
 	d["reactive_effects"] = cfg_reactive_effects.duplicate()
 	d["backdrop"] = cfg_backdrop
+	d["wiki_graph_theme"] = cfg_wiki_graph_theme
 	_write_file(SETTINGS_FILE, d)
 
 func apply_to_terminal(body: Control):

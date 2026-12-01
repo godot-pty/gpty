@@ -24,9 +24,10 @@ class_name WikiPane
 ## choice on a software rasterizer). Geometry is session state in the
 ## active view and rides the pane's layout state as `graph_positions`; the map
 ## style is the `graph_mode` setting (`auto`/`3d`/`2d`) plus the `graph_theme`
-## setting (`default`/`planetary`, [GraphTheme]'s closed table). Nothing there
-## writes to the vault: clicking a note opens it through the same leave guard
-## the list uses, and clicking a ghost runs the same resolution a preview
+## setting: the pane's own id, or an empty value that follows
+## `SettingsManager.cfg_wiki_graph_theme` ([GraphTheme]'s closed table). Nothing
+## there writes to the vault: clicking a note opens it through the same leave
+## guard the list uses, and clicking a ghost runs the same resolution a preview
 ## mention does. A right-click on an edge sets or clears a **declared weight**
 ## — the authored layer over measured mentions, kept in the user's
 ## `user://link_weights.json` (never `vaults.db`, which a rebuild may replace)
@@ -47,11 +48,12 @@ class_name WikiPane
 ## Link map: `auto` (the orbital map on a hardware adapter, the planar canvas
 ## on a software rasterizer) | `3d` (the orbital map) | `2d` (the planar canvas).
 @export var graph_mode := "auto"
-## The link map's own theme id ([GraphTheme.IDS]; `default` or `planetary`).
-## Display state like `graph_mode`, not vault content: both presentations read
-## it, the pane's Pane Settings sets it, and a bad saved value never reaches it
-## (the closed schema drops it).
-@export var graph_theme := "default"
+## The link map's own theme id ([GraphTheme.IDS]), or `""` to inherit the app
+## default (`SettingsManager.cfg_wiki_graph_theme`). Display state like
+## `graph_mode`, not vault content: both presentations read it, the pane's Pane
+## Settings sets it, and a bad saved value never reaches it (the closed schema
+## drops it).
+@export var graph_theme := ""
 
 ## The link graph's outcome: `true` once the canvas is up, `false` with the
 ## reason it is not (the vault failed, or the pane left the graph before the
@@ -761,6 +763,15 @@ func _effective_graph_mode() -> String:
 	return auto_graph_mode(RenderingServer.get_video_adapter_name())
 
 
+## The theme the map draws with: the pane's own choice when it has one, else
+## the app default. A pane created before the app setting existed and saved
+## without `graph_theme` inherits; an explicit `"default"` stays explicit.
+func _effective_graph_theme() -> String:
+	if graph_theme != "":
+		return GraphTheme.normalize(graph_theme)
+	return GraphTheme.normalize(str(SettingsManager.cfg_wiki_graph_theme))
+
+
 ## One view instance for `mode`, with the shared signals wired to this pane.
 func _make_graph_view(mode: String) -> VaultGraphCanvas:
 	var view: VaultGraphCanvas = VaultGraph3D.new() if mode == "3d" else VaultGraphView.new()
@@ -772,7 +783,7 @@ func _make_graph_view(mode: String) -> VaultGraphCanvas:
 	view.weight_set_requested.connect(_ask_declared_weight)
 	view.weight_cleared.connect(_clear_declared_weight)
 	view.mode_requested.connect(_on_graph_mode_requested)
-	view.apply_graph_theme(graph_theme)
+	view.apply_graph_theme(_effective_graph_theme())
 	return view
 
 
@@ -2079,12 +2090,14 @@ func apply_settings(settings: Dictionary):
 	var previous_vault := vault_path
 	var previous_root := _vault_root
 	var previous_mode := graph_mode
-	var previous_theme := graph_theme
+	var previous_theme := _effective_graph_theme()
 	super.apply_settings(settings)
 	# A theme is display-only and must reach the live view before the vault
 	# branch below can return (a vault switch must not leave the old palette).
-	if graph_theme != previous_theme and _graph_view != null:
-		_graph_view.apply_graph_theme(graph_theme)
+	# Compare the effective value: switching to inherit changes what is drawn
+	# even when the pane's stored id stays "".
+	if _effective_graph_theme() != previous_theme and _graph_view != null:
+		_graph_view.apply_graph_theme(_effective_graph_theme())
 	# Remember what a restore asked for; only the spawn-time call (before the
 	# node is in the tree) is ever replayed, by `_restore_view`.
 	if settings.has("open_note") or settings.has("graph"):
@@ -2144,7 +2157,6 @@ func _get_layout_state() -> Dictionary:
 		saved = VaultGraphModel.sanitize_positions(_saved_positions)
 	state.merge({
 		"vault_path": vault_path, "view_mode": view_mode, "graph_mode": graph_mode,
-		"graph_theme": graph_theme,
 		# Where the user left off: the open note, the graph, and the map's
 		# arrangement. Unsaved text is not part of this (the recovery copy
 		# covers a crash). A graph that is still building counts as
@@ -2154,6 +2166,10 @@ func _get_layout_state() -> Dictionary:
 		"graph": _graph_wanted or (_graph_view != null and _graph_view.visible),
 		"graph_positions": saved,
 	})
+	# Inherit is the absence of the key: an old layout without it follows the
+	# app default, while a layout carrying `"default"` stays explicit.
+	if graph_theme != "":
+		state["graph_theme"] = graph_theme
 	return state
 
 func _pane_type() -> String:
@@ -2228,7 +2244,7 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 
 	var theme_labels := PackedStringArray()
 	for theme_id in PaneTypes.WIKI_GRAPH_THEMES:
-		theme_labels.append(str(PaneTypes.WIKI_GRAPH_THEME_LABELS.get(theme_id, theme_id)))
+		theme_labels.append(PaneTypes.wiki_graph_theme_label(str(theme_id)))
 	var theme_opt := UiWidgets.radio_group(theme_labels,
 			maxi(0, PaneTypes.WIKI_GRAPH_THEMES.find(graph_theme)),
 			func(_idx): panel._debounce_timer.start())
@@ -2244,7 +2260,7 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 			"vault_path": vault_le.text.strip_edges(),
 			"view_mode": PaneTypes.WIKI_VIEW_MODES[mode_idx] if mode_idx >= 0 else "split",
 			"graph_mode": PaneTypes.WIKI_GRAPH_MODES[graph_idx] if graph_idx >= 0 else "auto",
-			"graph_theme": PaneTypes.WIKI_GRAPH_THEMES[theme_idx] if theme_idx >= 0 else "default",
+			"graph_theme": PaneTypes.WIKI_GRAPH_THEMES[theme_idx] if theme_idx >= 0 else "",
 		}
 
 	return v

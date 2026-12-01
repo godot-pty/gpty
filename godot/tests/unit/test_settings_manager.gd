@@ -16,6 +16,7 @@ func after_each():
 	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_DARK
 	SettingsManager.cfg_sidebar_folded.clear()
 	SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_EXPANDED
+	SettingsManager.cfg_settings_rail = SettingsManager.SETTINGS_RAIL_TEXT
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	SettingsManager.cfg_window_opacity = SettingsManager.OPACITY_DEFAULT
 	SettingsManager.cfg_terminal_padding = PaneTypes.TERMINAL_PADDING_DEFAULT
@@ -26,6 +27,7 @@ func after_each():
 	SettingsManager.cfg_effect_scope = UiEffects.SCOPE_PANES
 	SettingsManager.cfg_reactive_effects = {}
 	SettingsManager.cfg_backdrop = SettingsManager.BACKDROP_FLAT
+	SettingsManager.cfg_wiki_graph_theme = "default"
 	SettingsManager.system_is_dark = func() -> bool:
 		return DisplayServer.is_dark_mode() if DisplayServer.is_dark_mode_supported() else true
 	SettingsManager.apply_appearance()
@@ -350,6 +352,36 @@ func test_the_sidebar_mode_round_trips_and_clamps():
 	SettingsManager.load_settings()
 	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_EXPANDED,
 		"a value below the picker clamps to expanded")
+
+func test_the_settings_rail_mode_round_trips_and_clamps():
+	SettingsManager.set_settings_rail(SettingsManager.SETTINGS_RAIL_ICONS)
+	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_ICONS)
+	SettingsManager.cfg_settings_rail = SettingsManager.SETTINGS_RAIL_TEXT
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_ICONS,
+		"the rail mode must survive a restart")
+	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"settings_rail": 99})
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_ICONS,
+		"a value above the picker clamps to icons")
+	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"settings_rail": -5})
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_TEXT,
+		"a value below the picker clamps to text")
+
+
+func test_the_wiki_graph_theme_round_trips_and_falls_back():
+	SettingsManager.cfg_wiki_graph_theme = "planetary"
+	SettingsManager.save_settings()
+	SettingsManager.cfg_wiki_graph_theme = "default"
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_wiki_graph_theme, "planetary",
+		"the graph theme must survive a restart")
+	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"wiki_graph_theme": "nope"})
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_wiki_graph_theme, "default",
+		"a value outside the table falls back to the default")
+
 
 func test_reactive_rules_drop_unknown_effects_on_load():
 	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {

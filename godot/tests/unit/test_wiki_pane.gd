@@ -31,6 +31,7 @@ func after_each():
 	TestPaths.remove_tree(_scratch_tmp)
 	TestPaths.remove_tree(TestPaths.user_path("wiki_probe_outside"))
 	TestPaths.remove_tree(_tmp)
+	SettingsManager.cfg_wiki_graph_theme = "default"
 	MockAutoloads.teardown()
 
 
@@ -840,9 +841,15 @@ func test_layout_state_carries_the_graph_mode_and_positions():
 func test_the_graph_theme_is_a_closed_published_vocabulary():
 	assert_eq(
 		PaneTypes.settings_schema("wiki")["graph_theme"]["values"],
-		GraphTheme.IDS,
+		PaneTypes.WIKI_GRAPH_THEMES,
 		"the Pane Settings picker and the layout gate read the registry"
 	)
+	assert_eq(PaneTypes.WIKI_GRAPH_THEMES.slice(1), GraphTheme.IDS,
+		"the explicit themes are the registry's list")
+	for id in GraphTheme.IDS:
+		assert_eq(PaneTypes.WIKI_GRAPH_THEME_LABELS[id], GraphTheme.LABELS[id],
+			"%s keeps the registry's label" % id)
+	assert_eq(PaneTypes.WIKI_GRAPH_THEME_LABELS[""], "App default")
 	_seed_linked_vault()
 	var pane := _make_pane(_tmp)
 	pane.graph_mode = "3d"
@@ -854,6 +861,35 @@ func test_the_graph_theme_is_a_closed_published_vocabulary():
 	pane.apply_settings({"graph_theme": "nope"})
 	assert_eq(pane.graph_theme, "planetary", "a value outside the table is dropped")
 	assert_eq(pane._graph_view.graph_theme, "planetary")
+
+
+func test_an_empty_graph_theme_inherits_the_app_default():
+	SettingsManager.cfg_wiki_graph_theme = "planetary"
+	_seed_linked_vault()
+	var pane := _make_pane(_tmp)
+	assert_eq(pane.graph_theme, "", "a fresh pane inherits")
+	assert_eq(pane._effective_graph_theme(), "planetary",
+		"the effective theme is the app default")
+	pane.graph_mode = "3d"
+	pane._apply_graph_mode()
+	await _open_graph(pane)
+	assert_eq(pane._graph_view.graph_theme, "planetary",
+		"the live map draws the app default")
+	var inherited: Dictionary = pane._get_layout_state()
+	assert_false(inherited.has("graph_theme"), "inherit is the absence of the key")
+
+	pane.apply_settings({"graph_theme": "default"})
+	assert_eq(pane.graph_theme, "default")
+	assert_eq(pane._graph_view.graph_theme, "default",
+		"the pane's own choice wins over the app default")
+	var explicit: Dictionary = pane._get_layout_state()
+	assert_eq(str(explicit.get("graph_theme", "")), "default",
+		"an explicit theme rides the layout state")
+
+	var twin := _make_pane(_tmp)
+	twin.apply_settings(explicit)
+	assert_eq(twin.graph_theme, "default")
+	assert_eq(twin._effective_graph_theme(), "default")
 
 
 func test_a_layout_restores_graph_positions_and_ignores_missing_notes():

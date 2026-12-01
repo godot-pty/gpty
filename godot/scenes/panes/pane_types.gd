@@ -601,9 +601,18 @@ const WIKI_GRAPH_MODE_LABELS := {
 }
 
 ## The wiki link-map themes. The registry owns the ids and labels so the Pane
-## Settings picker and the layout schema cannot drift.
-const WIKI_GRAPH_THEMES := GraphTheme.IDS
-const WIKI_GRAPH_THEME_LABELS := GraphTheme.LABELS
+## Settings picker and the layout schema cannot drift. The empty id is the
+## app-level default (`SettingsManager.cfg_wiki_graph_theme`); an existing
+## layout carrying `"default"` stays explicit.
+const WIKI_GRAPH_THEMES := ["", "default", "planetary"]
+const WIKI_GRAPH_THEME_LABELS := {
+	"": "App default", "default": "Default", "planetary": "Planetary",
+}
+
+static func wiki_graph_theme_label(id: String) -> String:
+	if id == "":
+		return "App default"
+	return str(GraphTheme.LABELS.get(id, id))
 
 const CODE_VIEWER_SETTINGS := {
 	"file_path": {"kind": "text", "max": 4096},

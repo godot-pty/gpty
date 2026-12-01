@@ -2574,10 +2574,7 @@ func _build_pane_settings_ui(panel: Control) -> Control:
 	env_te.placeholder_text = "KEY=value (one per line) — empty inherits the global environment"
 	env_te.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
 	env_te.text_changed.connect(func(): panel._debounce_timer.start())
-	var env_lbl = Label.new()
-	env_lbl.text = "Environment:"
-	v.add_child(env_lbl)
-	v.add_child(env_te)
+	_add_setting_row(v, "Environment:", env_te)
 
 	v.add_child(HSeparator.new())
 
