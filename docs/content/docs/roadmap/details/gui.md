@@ -5436,3 +5436,15 @@ option" reason, which is semantically awkward for controls that *are* keyboard-r
 their group. Fix direction: add a named declaration such as `declare_group_arrow_only(control,
 reason)` (or have the audit recognise `radio_index` siblings), update the owning guide/skill, and
 keep the existing generic mouse-only path for true mouse-only actions.
+
+## GUI-219
+
+**Settings sections overflow their content host at the 560x340 floor** - GUI-141's compact mode
+makes every field wide, but a `radio_group` still reports the sum of its unwrapped options as its
+minimum. A measured probe on the current branch gives the System section 429 px content and a 461 px
+section host against a 388 px content host. The existing floor test compares the content minimum
+with its own inflated scroll child, so it missed the overflow. Fix: make radio groups responsive at
+narrow available widths (a two-column grid or another fitting pattern based on the measured option
+sum), or otherwise cap the section minimum to the panel's real content host. Add a test asserting
+every converted section's host and content fit `_content_host` at the 560x340 floor; GUI-217 then
+generalizes the probe.
