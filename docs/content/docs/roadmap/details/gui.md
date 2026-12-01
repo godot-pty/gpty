@@ -3501,6 +3501,8 @@ column in a section, two fields per band where declared, no horizontal clip at t
 `test_pane_settings_panel.gd` builds a FileTree and a Terminal card at 380x420, asserts one
 label-column x across rows, no horizontal clipping, and the three row metas.
 
+Commits: 9628c85
+
 ## GUI-142
 
 **Motion and Effects each have a master toggle, horizontal radios, and children that disable when off** - Motion
@@ -3517,6 +3519,8 @@ sidebar, Sidebar only), and the reactive table disables when off. No new setting
 remembers the last non-off level for the session. `UiWidgets.master_toggle(children)` owns the
 disabled sweep and the dimmed labels. Test: off disables every child and saves OFF, on restores the
 level and enables them, and a radio selection saves and applies.
+
+Commits: 9628c85
 
 ## GUI-143
 
@@ -3545,6 +3549,8 @@ in both modes. `test_icons.gd` iterates
 `load("res://scenes/ui/icons.gd").get_script_constant_map()` and asserts
 `Icons.font_resource.has_char(value.unicode_at(0))` for every one-character constant, naming the
 constant on failure.
+
+Commits: 9628c85
 
 ## GUI-144
 
@@ -3579,6 +3585,8 @@ and the build order, and update
 (`remove_child` plus `free`). Test: the group tests in `test_settings_panel.gd` read
 `GridContainer`s inside cards (the `_row_chord` descendant search already does), the section order
 test in `test_settings_about_tab.gd:95-105`, and the `shortcuts` capture state still opens by name.
+
+Commits: 9628c85
 
 ## GUI-146
 
@@ -4762,6 +4770,8 @@ default). `test_ipc_dispatch_contract` still sets `"planetary"` on a pane. Accep
 reproduce the four rows; a new pane follows the app theme; a pane's own choice wins; the preset row
 is one line at the design card.
 
+Commits: 9628c85
+
 ## GUI-197
 
 **The titlebar carries the app mark, its wordmark, and the active workspace** - `WindowChrome.build`
@@ -5357,3 +5367,5 @@ and writing the icon-only treatment, so the two shapes must not share a child na
 Test: the factory call returns a button stamped `UiWidgets.META` whose row holds the glyph then the
 text label; `scripts/check-ui-widgets` stays at zero findings without a `# widgets-ok:` marker at
 the sidebar site; the sidebar's Add Pane grid keeps its measured row height.
+
+Commits: 9628c85
