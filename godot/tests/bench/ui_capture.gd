@@ -554,6 +554,15 @@ const STATES := {
 	# README rendered by the shared Markdown view (row *The README and every
 	# document it links are readable inside Settings*).
 	"settings-about": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings", "tab": "About"},
+	# The first heading with a fenced block under it, in both palettes (row *The
+	# About capture stops at the README intro and never shows a code fence*).
+	# `doc_fragment` is the heading's *rendered* text: MarkdownView scrolls by
+	# the line it draws, so the Markdown `###` is not part of the needle.
+	"settings-about-fence": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "settings", "tab": "About", "doc_fragment": "Nightly builds"},
+	"settings-about-fence-light": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "settings", "tab": "About", "doc_fragment": "Nightly builds",
+		"settings": {"cfg_appearance_mode": 1}},
 	# The sidebar's section Help popup: the Add Pane glyph table, opened through
 	# the section's own Help button (same row).
 	"pane-help": {"size": DEFAULT_SIZE, "panes": 1, "open": "help"},
@@ -1177,6 +1186,32 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 					var top := int(target.get_global_rect().position.y
 						- sc.get_global_rect().position.y) + sc.scroll_vertical
 					sc.scroll_vertical = max(top, 0)
+					await _wait_frames(2)
+				# `"doc_fragment": "<rendered heading>"` scrolls the About
+				# viewer to a heading (which is how a code fence below the fold
+				# gets an image). The viewer resolves it against the rendered
+				# text, so the needle has no `###`.
+				if state.has("doc_fragment"):
+					# The viewer is reached untyped on purpose: `DocsViewer`
+					# names the `ToastManager` autoload (directly, and through
+					# `MarkdownView`'s `ExternalLink`), and an autoload-bearing
+					# class compiled into this harness's dependency graph
+					# breaks the script-mode load (the trap
+					# `scripts/ui-capture --check` gates).
+					var viewer = _workspace._settings_panel.find_child(
+						"DocsViewer", true, false)
+					if viewer == null:
+						_fail("the About tab has no DocsViewer")
+						return false
+					viewer.ensure_loaded()
+					# `DocsViewer.open` answers true for the page already on
+					# screen even when the fragment misses, so the scroll
+					# itself is the check.
+					if not bool(viewer._view.scroll_to_heading(
+							str(state["doc_fragment"]))):
+						_fail("the bundled README has no '%s' heading"
+							% str(state["doc_fragment"]))
+						return false
 					await _wait_frames(2)
 		"sidebar-flyout":
 			var flyout_id := str(state.get("flyout", ""))
