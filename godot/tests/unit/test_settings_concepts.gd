@@ -60,11 +60,16 @@ func test_a_plugin_concepts_provenance_is_a_readable_tooltip():
 	assert_eq(lbl.mouse_filter, Control.MOUSE_FILTER_STOP,
 		"a MOUSE_FILTER_IGNORE label is never a hover target, so the tooltip would never show")
 
-## A rule the user wrote came from nowhere, so it carries no provenance.
-func test_a_concept_without_a_source_carries_no_tooltip():
+## A rule the user wrote came from nowhere, so the provenance slot instead
+## carries the full `name → trigger`: the row clips at the card's width
+## (GUI-219 held a long pattern the section open past the content host), and
+## an ellipsized text with no hover is text nobody can finish reading.
+func test_a_concept_without_a_source_tooltips_its_full_text():
 	var row := _panel._make_concept_row({"name": "mine", "trigger": "x"}, true, "", 0)
 	var lbl := row.get_node_or_null("ConceptName") as Label
 	assert_not_null(lbl)
 	if lbl == null:
 		return
-	assert_eq(lbl.tooltip_text, "")
+	assert_eq(lbl.tooltip_text, "mine  →  x")
+	assert_eq(lbl.mouse_filter, Control.MOUSE_FILTER_STOP,
+		"the hover target is the clipped label itself")

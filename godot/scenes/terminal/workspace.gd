@@ -601,6 +601,16 @@ func _apply_layout(refresh_dividers := true):
 	var bottom_offset = StatusBar.HEIGHT if _status_bar else 0.0
 	var m = _sidebar_bg.size.x if (_sidebar_bg and _sidebar_bg.visible) else 0.0
 
+	# The column starts below the bar when the bar is visible: the titlebar's
+	# brand (GUI-197) is the window's brand row, so the sidebar never paints
+	# over it (it used to cover the cluster whole), and the sidebar's own
+	# header title yields while the bar shows it. Decorated mode is unchanged:
+	# there the top offset is 0 and the sidebar keeps its title.
+	if _sidebar_bg:
+		_sidebar_bg.offset_top = top_offset
+		if _sidebar:
+			_sidebar.set_brand_shown(top_offset == 0.0)
+
 	_grid.offset_left = m; _grid.offset_right = 0
 	_grid.offset_top = top_offset; _grid.offset_bottom = -bottom_offset
 	_grid.anchor_left = 0.0; _grid.anchor_right = 1.0
@@ -1298,6 +1308,10 @@ func _do_reset_now():
 func _update_workspace_ui():
 	if _sidebar:
 		_sidebar.update_workspace_list(_workspace_names(), _active, _workspace_dirs())
+	# This hook already runs on switch, create, close, rename, move and the
+	# launch restore, and `_chrome.build` precedes all of them.
+	if _chrome != null and _chrome.titlebar != null:
+		_chrome.set_workspace(str(_active_workspace().get("name", "")))
 
 ## Every pane is addressed over IPC by its `attachment_id`, and resolution
 ## returns the first match — so two panes sharing an id make inject, read,
@@ -2889,10 +2903,8 @@ func _cycle_sidebar_mode():
 func _on_sidebar_toggled():
 	# Sync background rect to sidebar's new width
 	_sidebar_bg.offset_right = _sidebar.offset_right
-	# Show titlebar label only when the column is the expanded one
-	if _titlebar:
-		var lbl = _titlebar.get_node_or_null("AppTitle")
-		if lbl: lbl.visible = _sidebar.offset_right > Sidebar.ICONS_WIDTH
+	# The titlebar's brand owns its own width rules now (the bar spans the
+	# window, not the sidebar column), so nothing here touches it.
 	_sync_sidebar_effect()
 	_apply_layout()
 	# The width and the grid's reflow are already final; the shell fades in

@@ -135,6 +135,36 @@ func test_settings_rows_do_not_clip_at_the_800x500_floor():
 			assert_lte((band as Control).get_child_count(), 2,
 				"%s band holds at most two fields" % title)
 
+## GUI-219: at the 560x340 floor every section fits the content host. The
+## opacity-hint overflow is what hardened the packer: a row whose minimum
+## exceeds its slot now wraps inside its flow band instead of holding the
+## section open past the card.
+func test_every_settings_section_fits_the_content_host_at_the_floor():
+	var ws = await _make_workspace(Vector2(560, 340))
+	var panel := await _open_settings(ws)
+	var content_host := panel._content_host
+	for id in SettingsPanel.SETTINGS_SECTIONS:
+		if id == "about":
+			continue  # fill section: the DocsViewer owns its scroll
+		panel.show_section(id)
+		await wait_frames(2)
+		var host := panel.section_host(id)
+		assert_not_null(host, "%s has a host" % id)
+		if host == null:
+			continue
+		assert_lte(host.get_combined_minimum_size().x, content_host.size.x + 0.5,
+			"%s's host fits the content host" % id)
+		var content := panel.section_content(id) as SettingBands
+		assert_not_null(content, "%s is a packer section" % id)
+		if content == null:
+			continue
+		# `UiWidgets.setting_rows` scans direct children; a packer's rows live
+		# inside its bands, so the packer's own accessor is the row list.
+		for row in content.rows():
+			assert_lte((row as Control).get_global_rect().end.x,
+				content_host.get_global_rect().end.x + 0.5,
+				"%s's row stays inside the content host" % id)
+
 # ── The Pane Settings card ────────────────────────────────────────────
 
 func test_the_pane_settings_card_fits_a_560x340_window():

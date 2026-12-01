@@ -386,6 +386,13 @@ func section_scroll(name: String) -> ScrollContainer:
 		return null
 	return _sections[id]["body"] as ScrollContainer
 
+## The section's host column, for the layout floor test and the audit.
+func section_host(name: String) -> Control:
+	var id := _section_id(name)
+	if id == "":
+		return null
+	return _sections[id]["host"] as Control
+
 ## Show a section by id or title. Pushes one history step only when the
 ## section changes; `focus_rail` is the palette-deep-link path (the keyboard
 ## lands on the rail row it selected), while a manual pick and Back/Forward
@@ -1781,7 +1788,7 @@ func _add_sidebar_mode_control(v: SettingBands) -> Control:
 		_on_sidebar_mode_selected)
 	group.name = "SidebarModeOpt"
 	group.accessibility_name = "Sidebar mode"
-	group.tooltip_text = "The sidebar's width: the full column, an icon rail with section flyouts, or the collapsed 20 px handle"
+	group.tooltip_text = "The sidebar's width: the full column, an icon rail with section flyouts, or the collapsed 24 px handle"
 	v.field("Sidebar:", group)
 	return group
 
@@ -1847,7 +1854,12 @@ func _add_window_opacity_control(v: SettingBands) -> OptionButton:
 		var hint := Label.new()
 		hint.name = "WindowOpacityHint"
 		hint.theme_type_variation = UiTheme.MUTED_LABEL
-		hint.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		# The hint shares the row with the picker, and the row must fit the
+		# content host: it takes the remaining width and wraps, so a
+		# display-server name can never widen the section. The full sentence
+		# stays on the tooltip.
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		hint.mouse_filter = Control.MOUSE_FILTER_STOP  # a tooltip needs a hover target
 		hint.text = opacity_hint(driver)
 		hint.tooltip_text = opacity_hint_tooltip(driver)
@@ -2035,6 +2047,11 @@ func _refresh_shortcut_list() -> void:
 		var desc_lbl := Label.new()
 		desc_lbl.text = str(row["label"])
 		desc_lbl.add_theme_font_size_override("font_size", UiTokens.FS_SMALL)
+		# The description wraps rather than reporting the whole sentence as its
+		# minimum: at the 560x340 floor the table is inside the card, and a
+		# label that cannot shrink would hold the section past the host
+		# (GUI-219's measured 449 px came from exactly this column).
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		desc_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(desc_lbl)
 
@@ -2100,12 +2117,20 @@ func _make_concept_row(c: Dictionary, enabled: bool, provenance: String, row: in
 	var lbl = Label.new()
 	lbl.text = "%s  →  %s" % [c.get("name", "?"), c.get("trigger", "?")]
 	lbl.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
+	# A trigger is a regex, and the row sits inside the card: the name clips
+	# with an ellipsis (a clipped Label reports no width minimum, so one long
+	# pattern cannot widen the section past the host - GUI-219's 460 px), and
+	# the hover carries the whole text when there is nothing else to say.
+	lbl.clip_text = true
+	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	if provenance != "":
 		# The provenance belongs on the text a reader points at, and a Label
 		# defaults to MOUSE_FILTER_IGNORE - which the tooltip lookup skips - so
 		# the one sentence explaining where a concept came from could never show.
 		lbl.tooltip_text = provenance
-		lbl.mouse_filter = Control.MOUSE_FILTER_STOP
+	else:
+		lbl.tooltip_text = lbl.text
+	lbl.mouse_filter = Control.MOUSE_FILTER_STOP
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if not enabled:
 		lbl.theme_type_variation = UiTheme.MUTED_LABEL

@@ -18,6 +18,9 @@ extends RefCounted
 ## built here stamps `META`, which is what the scene-tree walk in
 ## `test_ui_widgets.gd` checks: a subclass that cannot be seen by the
 ## constructor scan (today: `SchemePicker`) stamps itself in its `_init`.
+## The scan also refuses a hand-written `IconTextRow`/`IconTextGlyph`/
+## `IconTextLabel` name (or a `UiWidgets.ICON_TEXT_*` constant) outside this
+## file: the composite's named shape belongs to `icon_text_button` alone.
 ##
 ## `Label` and the plain containers (`VBoxContainer`, `HBoxContainer`,
 ## `GridContainer`, `MarginContainer`, `PanelContainer`, `HSeparator`,
@@ -47,6 +50,12 @@ const MASTER_CHILDREN := &"master_children"
 const ICON_TEXT_ROW := &"IconTextRow"
 const ICON_TEXT_GLYPH := &"IconTextGlyph"
 const ICON_TEXT_LABEL := &"IconTextLabel"
+## `arrow_pair`'s two carets. Deliberately not `Icons.GLYPH_NAME` and not the
+## icon+text names: `Icons.glyph` owns the icon-only shape and must not read a
+## pair as one glyph.
+const ARROW_PAIR_ROW := &"ArrowPairRow"
+const ARROW_PAIR_FIRST := &"ArrowPairFirst"
+const ARROW_PAIR_SECOND := &"ArrowPairSecond"
 ## `radio_group` stamps the unwrapped width of its options here. A flow group
 ## wraps at narrow widths, so its own minimum width is only the widest option;
 ## the band packer reads this to decide whether the whole group is a short field.
@@ -158,6 +167,56 @@ static func icon_text_label(btn: Button) -> Label:
 		return null
 	return btn.get_node_or_null(
 		NodePath(str(ICON_TEXT_ROW) + "/" + str(ICON_TEXT_LABEL))) as Label
+
+## Two Phosphor carets in one button: the sidebar's three-position ladder. Both
+## carets point the way the next press moves, so the control says what it does.
+## `set_arrow_pair` owns the four states (expanded, icons entered from either
+## side, collapsed).
+static func arrow_pair(accessible_name: String) -> Button:
+	var btn := button("", "", UiTheme.ICON_BUTTON)
+	btn.accessibility_name = accessible_name
+	var row := HBoxContainer.new()
+	row.name = ARROW_PAIR_ROW
+	row.add_theme_constant_override("separation", 0)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	btn.add_child(row)
+	var first := Label.new()
+	first.name = ARROW_PAIR_FIRST
+	var second := Label.new()
+	second.name = ARROW_PAIR_SECOND
+	for label in [first, second]:
+		label.add_theme_font_override("font", Icons.font_resource)
+		label.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(label)
+	# A Button's minimum ignores its children, so the pair is measured once
+	# here; a caller sets only the height it needs.
+	btn.custom_minimum_size.x = maxf(UiTokens.BUTTON_MIN_WIDTH,
+		first.get_combined_minimum_size().x + second.get_combined_minimum_size().x)
+	return btn
+
+## Point a pair. `direction` is -1 (left) or +1 (right); `first_accent` and
+## `second_accent` choose which caret carries `UiTheme.ACCENT_LABEL`, the other
+## taking the plain Label foreground.
+static func set_arrow_pair(btn: Button, direction: int,
+		first_accent: bool, second_accent: bool) -> void:
+	if btn == null or not is_instance_valid(btn):
+		return
+	var glyph := Icons.COLLAPSE if direction < 0 else Icons.EXPAND
+	var first := btn.get_node_or_null(
+		NodePath(str(ARROW_PAIR_ROW) + "/" + str(ARROW_PAIR_FIRST))) as Label
+	var second := btn.get_node_or_null(
+		NodePath(str(ARROW_PAIR_ROW) + "/" + str(ARROW_PAIR_SECOND))) as Label
+	for pair in [[first, first_accent], [second, second_accent]]:
+		var label := pair[0] as Label
+		if label == null:
+			continue
+		label.text = glyph
+		label.theme_type_variation = UiTheme.ACCENT_LABEL if bool(pair[1]) else &""
 
 ## One section row in the Settings rail: a toggle in the caller's `ButtonGroup`,
 ## ellipsized so a long title cannot widen the rail, and named by its own text.
@@ -339,9 +398,11 @@ static func _select_radio(group: Control, index: int, emit: bool) -> void:
 		btn.button_pressed = i == clamped
 		btn.focus_mode = Control.FOCUS_ALL if i == clamped else Control.FOCUS_NONE
 		# The unselected options are deliberately not Tab stops; the group's
-		# arrows select them. Declare that path so the focus audit does not
-		# count them as an oversight.
-		KeyboardFocus.declare_mouse_only(btn, "" if i == clamped
+		# arrows select them. Declare that path by its own name (GUI-218): a
+		# group option is keyboard-reachable through the group, so it is not
+		# the mouse-only case, and the focus audit counts the two apart.
+		KeyboardFocus.declare_mouse_only(btn, "")
+		KeyboardFocus.declare_group_arrow_only(btn, "" if i == clamped
 			else "Radio option: the selected option and the group's arrow keys select it.")
 	group.set_meta(RADIO_CURRENT, clamped)
 	if held:
@@ -425,9 +486,11 @@ static func apply_label_column(label: Label, width: float) -> void:
 	label.tooltip_text = label.text if label_text_width(label) > width + 0.5 else ""
 
 ## The one label column for a group of `setting_field` rows: the widest label,
-## clamped to `[LABEL_COLUMN, LABEL_COLUMN_MAX]`, applied to every row so the
-## control column starts at one x. Returns the width.
-static func fit_label_column(rows: Array) -> float:
+## clamped to `[LABEL_COLUMN, max_width]`, applied to every row so the control
+## column starts at one x. Returns the width. The packer passes `LABEL_COLUMN`
+## as the ceiling at compact widths, where the widest label's own column would
+## leave too little room for the control.
+static func fit_label_column(rows: Array, max_width := LABEL_COLUMN_MAX) -> float:
 	var widest := LABEL_COLUMN
 	for row in rows:
 		if row == null or not is_instance_valid(row):
@@ -435,7 +498,7 @@ static func fit_label_column(rows: Array) -> float:
 		var label := row.get_meta(LABEL_NODE_META, null) as Label
 		if label != null and is_instance_valid(label):
 			widest = maxf(widest, label_text_width(label))
-	var width := clampf(widest, LABEL_COLUMN, LABEL_COLUMN_MAX)
+	var width := clampf(widest, LABEL_COLUMN, max_width)
 	for row in rows:
 		if row == null or not is_instance_valid(row):
 			continue

@@ -38,6 +38,11 @@ extends SceneTree
 ##                      descriptions, live modes, recorded values, glyph
 ##                      buttons with no name) and exit;
 ##                      `scripts/ui-capture --audit-accessibility <state>`
+##   --audit-layout     stage the state, print every settings section's
+##                      available width, its bands, and each row's minimum,
+##                      label x and control x against the width it is offered,
+##                      then exit 1 when a row does not fit (0 when all do);
+##                      `scripts/ui-capture --audit-layout <state>`
 ##   --list             print the state names, one per line, and exit
 ##   --compare a b      compare two PNGs pixel for pixel and exit 0/1
 ##
@@ -95,6 +100,11 @@ const COMMAND_FIXTURE := [
 const STATES := {
 	"first-launch": {"size": DEFAULT_SIZE, "panes": 0},
 	"sidebar": {"size": DEFAULT_SIZE, "panes": 4},
+	# The v0.8.8 titlebar (row *The titlebar carries the app mark, its wordmark,
+	# and the active workspace*): borderless mode draws the bar, and the seeded
+	# workspace's name is the pill's text.
+	"titlebar-workspace": {"size": DEFAULT_SIZE, "panes": 4,
+		"settings": {"cfg_window_mode": 1}},
 	# Workspaces and Profiles folded to their headers, the Pane list holding the
 	# height they gave back (row *The sidebar's three sections cannot be folded*).
 	# The toggles are pressed through their own accessible names, the way a
@@ -544,6 +554,15 @@ const STATES := {
 	# README rendered by the shared Markdown view (row *The README and every
 	# document it links are readable inside Settings*).
 	"settings-about": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings", "tab": "About"},
+	# The first heading with a fenced block under it, in both palettes (row *The
+	# About capture stops at the README intro and never shows a code fence*).
+	# `doc_fragment` is the heading's *rendered* text: MarkdownView scrolls by
+	# the line it draws, so the Markdown `###` is not part of the needle.
+	"settings-about-fence": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "settings", "tab": "About", "doc_fragment": "Nightly builds"},
+	"settings-about-fence-light": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "settings", "tab": "About", "doc_fragment": "Nightly builds",
+		"settings": {"cfg_appearance_mode": 1}},
 	# The sidebar's section Help popup: the Add Pane glyph table, opened through
 	# the section's own Help button (same row).
 	"pane-help": {"size": DEFAULT_SIZE, "panes": 1, "open": "help"},
@@ -593,6 +612,27 @@ const STATES := {
 	},
 	# The same four states on a light title bar that is not a palette token:
 	# the plate is the graded backdrop, so the tint does not depend on the bar.
+	# v0.8.8's release images: the state names are stable for the release
+	# page, so a later v0.8.9 recapture does not rewrite these rows' evidence.
+	# Aurora's five writes applied directly (`ATMOSPHERE_PRESETS` entry 4:
+	# backdrop Gradient, aurora, intensity Subtle = 1, motion Subtle = 1,
+	# graph theme planetary), so the frame is the preset's result and not a
+	# click mid-transition. The presets sit at the top of Appearance, so no
+	# `scroll_to` is needed; `preview_effect` pins the preview's sample the
+	# way `settings-preview-effect` does - the card's open preview otherwise
+	# breathes at the aurora's 30 Hz and the state is not deterministic.
+	"v088-settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Appearance",
+		"settings": {"cfg_backdrop": 1, "cfg_effect": "aurora",
+			"cfg_effect_intensity": 1, "cfg_motion": 1,
+			"cfg_wiki_graph_theme": "planetary"},
+		"preview_effect": true},
+	"v088-titlebar-workspace": {"size": DEFAULT_SIZE, "panes": 4,
+		"settings": {"cfg_window_mode": 1}},
+	"v088-pane-settings": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "pane-settings", "cwd": "/"},
+	"v088-shortcuts": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Shortcuts"},
 	"v088-badge-contrast": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
@@ -709,8 +749,12 @@ func _initialize() -> void:
 			+ "writes through WorkspaceStore and the app binds its control socket.")
 		return
 	if not args.has("out") and not args.get("hold", false) \
-			and not args.get("audit_focus", false) and not args.get("audit_accessibility", false):
-		_fail("--out <dir> is required unless --hold, --audit-focus or --audit-accessibility is given")
+			and not args.get("audit_focus", false) \
+			and not args.get("audit_accessibility", false) \
+			and not args.get("audit_layout", false):
+		_fail(
+			"--out <dir> is required unless --hold, --audit-focus, "
+			+ "--audit-accessibility or --audit-layout is given")
 		return
 
 	await _run(state_name, STATES[state_name], args)
@@ -791,6 +835,14 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 		# this surface, printed instead of captured. Same staged state.
 		await _audit_accessibility(state_name)
 		quit(0)
+		return
+
+	if args.get("audit_layout", false):
+		# The layout half of the audit: every settings row's own minimum
+		# against the width it is offered. Its exit code is the verdict (the
+		# focus and accessibility audits print and always quit 0; a geometry
+		# regression has to fail a script). Same staged state.
+		quit(await _audit_layout())
 		return
 
 	if args.get("hold", false):
@@ -1155,6 +1207,32 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 					var top := int(target.get_global_rect().position.y
 						- sc.get_global_rect().position.y) + sc.scroll_vertical
 					sc.scroll_vertical = max(top, 0)
+					await _wait_frames(2)
+				# `"doc_fragment": "<rendered heading>"` scrolls the About
+				# viewer to a heading (which is how a code fence below the fold
+				# gets an image). The viewer resolves it against the rendered
+				# text, so the needle has no `###`.
+				if state.has("doc_fragment"):
+					# The viewer is reached untyped on purpose: `DocsViewer`
+					# names the `ToastManager` autoload (directly, and through
+					# `MarkdownView`'s `ExternalLink`), and an autoload-bearing
+					# class compiled into this harness's dependency graph
+					# breaks the script-mode load (the trap
+					# `scripts/ui-capture --check` gates).
+					var viewer = _workspace._settings_panel.find_child(
+						"DocsViewer", true, false)
+					if viewer == null:
+						_fail("the About tab has no DocsViewer")
+						return false
+					viewer.ensure_loaded()
+					# `DocsViewer.open` answers true for the page already on
+					# screen even when the fragment misses, so the scroll
+					# itself is the check.
+					if not bool(viewer._view.scroll_to_heading(
+							str(state["doc_fragment"]))):
+						_fail("the bundled README has no '%s' heading"
+							% str(state["doc_fragment"]))
+						return false
 					await _wait_frames(2)
 		"sidebar-flyout":
 			var flyout_id := str(state.get("flyout", ""))
@@ -1811,8 +1889,11 @@ func _is_terminal(body) -> bool:
 ## `tab-order`, the rest as `ring[n]` (closed) or `flow[n]` (runs into a claimed
 ## control), plus the totals. A mouse-only control is declared with
 ## `KeyboardFocus.declare_mouse_only` when its action has a keyboard path
-## elsewhere (the palette's rows, the search strip's step buttons); the report
-## prints that reason and counts only the undeclared ones as `unaccounted`. An
+## elsewhere (the palette's rows, the search strip's step buttons), and a
+## group option whose path is its group's Tab stop plus arrows is declared
+## with `KeyboardFocus.declare_group_arrow_only` instead (GUI-218 - a radio
+## option is not mouse-only); the report prints that reason and counts only
+## the undeclared ones as `unaccounted`. An
 ## open overlay is snapshotted before the Escape that closes it, or its own rows
 ## would be counted as zero.
 func _audit_focus(state_name: String) -> void:
@@ -1954,6 +2035,77 @@ func _audit_accessibility(state_name: String) -> void:
 		% [controls.size(), live_regions, glyph_buttons, unnamed])
 
 
+## Every settings row's own minimum against the width it is offered: the
+## packer's `_available` for a SettingBands section, the parent's rect for a
+## card that is not one (Pane Settings). A row wider than its slot is the
+## measured overflow that GUI-219 closed, and this is the script a later
+## change fails instead of a screenshot review.
+func _audit_layout() -> int:
+	var over := 0
+	var sections := 0
+	var rows_seen := 0
+	var settings_panel = _workspace._settings_panel if _workspace != null else null
+	if settings_panel != null and settings_panel.visible:
+		print("layout: content_host=%d" % int(settings_panel._content_host.size.x))
+	for bands in _workspace.find_children("*", "SettingBands", true, false):
+		var content := bands as SettingBands
+		if not content.is_visible_in_tree():
+			continue
+		sections += 1
+		# The audit reads the packer's own width; every other number below is
+		# a public accessor or a node's own rect.
+		var available := content._available
+		if available <= 1.0:
+			available = content.size.x
+		print("layout: section=%s available=%d" % [content.name, int(available)])
+		for band in content.bands():
+			print("layout: band=%s children=%d" % [(band as Control).name,
+				(band as Control).get_child_count()])
+		for row in content.rows():
+			rows_seen += 1
+			over += _audit_row(row as Control, available)
+	# A card that is not a packer (Pane Settings) holds setting_field rows
+	# directly; measure each against the card that owns it.
+	for node in _workspace.find_children("*", "Control", true, false):
+		if not node.has_meta(UiWidgets.LABEL_NODE_META) or _inside_bands(node):
+			continue
+		var row := node as Control
+		var host := row.get_parent() as Control
+		if host == null:
+			continue
+		rows_seen += 1
+		over += _audit_row(row, host.size.x)
+	print("layout: sections=%d rows=%d over=%d" % [sections, rows_seen, over])
+	return 0 if over == 0 else 1
+
+
+func _inside_bands(node: Node) -> bool:
+	var parent := node.get_parent()
+	while parent != null:
+		if parent is SettingBands:
+			return true
+		parent = parent.get_parent()
+	return false
+
+
+## `0` when the row fits, `1` when it does not; prints one line either way, with
+## the label and control x so a column that drifts from its neighbours is a
+## number in the log rather than a judgement about the screenshot.
+func _audit_row(row: Control, limit: float) -> int:
+	if row == null:
+		return 0
+	var min_width := row.get_combined_minimum_size().x
+	var label := row.get_meta(UiWidgets.LABEL_NODE_META, null) as Control
+	var control := row.get_meta(UiWidgets.CONTROL_META, null) as Control
+	var fits := min_width <= limit + 0.5
+	print("layout: row=%s min=%d limit=%d label_x=%d control_x=%d %s" % [
+		str(row.get_meta(UiWidgets.LABEL_META)), int(min_width), int(limit),
+		int(label.get_global_rect().position.x) if label != null else -1,
+		int(control.get_global_rect().position.x) if control != null else -1,
+		"fit" if fits else "over"])
+	return 0 if fits else 1
+
+
 ## The private-use glyph a button renders: its own text, or a child Label's
 ## (the window controls paint the codepoint into a Label). "" for a text button.
 func _button_glyph(button: BaseButton) -> String:
@@ -2083,11 +2235,17 @@ func _mouse_only_entries(node: Node, scope: String) -> Array[Dictionary]:
 		var button := c as BaseButton
 		if button.disabled:
 			continue
+		var reason := KeyboardFocus.mouse_only_reason(button)
+		if reason == "":
+			# A radio group's unselected option is not mouse-only: its keyboard
+			# path is the group's Tab stop plus arrows (GUI-218), declared by
+			# its own name so the audit can say which kind it found.
+			reason = KeyboardFocus.group_arrow_reason(button)
 		out.append({
 			"scope": scope,
 			"text": button.text,
 			"tooltip": button.tooltip_text,
-			"reason": KeyboardFocus.mouse_only_reason(button),
+			"reason": reason,
 			"path": _short_path(button),
 		})
 	return out
@@ -2211,6 +2369,8 @@ func _parse_args(raw: PackedStringArray) -> Dictionary:
 				out["audit_focus"] = true
 			"--audit-accessibility":
 				out["audit_accessibility"] = true
+			"--audit-layout":
+				out["audit_layout"] = true
 			"--list":
 				out["list"] = true
 			"--compare":

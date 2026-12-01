@@ -43,7 +43,7 @@ class in the right-hand column is caught by whoever remembers the earlier fix.
 | `gate-lies` | `scripts/ci-check`'s fail-closed SKIP, `scripts/gut-check`'s output gate, and `scripts/check-test-guards` for an index on a call's result | |
 | `doc-drift` | `scripts/docs-check` | |
 | `platform-parity` | the `windows` and `macos` jobs in `.github/workflows/ci.yml`; the BSD cross-check in `scripts/ci-check` | |
-| `input-ownership` | `scripts/ui-capture --audit-focus`; `KeyboardFocus.declare_mouse_only` in `godot/scenes/ui/keyboard_focus.gd` | |
+| `input-ownership` | `scripts/ui-capture --audit-focus`; `KeyboardFocus.declare_mouse_only` / `declare_group_arrow_only` in `godot/scenes/ui/keyboard_focus.gd` | |
 | `untrusted-input` | | review tool only: `scripts/audit-probes.py` |
 | `missed-call-site` | | [pitfalls.md](pitfalls.md#missed-call-site) |
 | `silent-failure` | | [pitfalls.md](pitfalls.md#silent-failure), `docs/content/docs/agents/testing.md` |

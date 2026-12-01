@@ -107,6 +107,12 @@ func test_headings_and_a_fence_render_through_the_one_renderer():
 	assert_false(parsed.contains("bash"), "a fence's language is not a code line")
 	DirAccess.remove_absolute(path)
 
+func test_the_readme_heading_the_about_capture_pins_still_resolves():
+	var viewer := _make_viewer()
+	await wait_frames(2)
+	assert_true(viewer._view.scroll_to_heading("Nightly builds"),
+		"the fence capture's anchor is the README's own heading")
+
 func test_a_missing_bundle_shows_a_notice_instead_of_a_document():
 	DocsBundle.bundle_path = TestPaths.user_path("no-such-about-bundle.json")
 	DocsBundle.reset()

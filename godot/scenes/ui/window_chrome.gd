@@ -8,6 +8,11 @@ class_name WindowChrome
 const HEIGHT = 30.0
 const MIN_WINDOW_W = 500
 const MIN_WINDOW_H = 300
+## The brand cluster's two width rules: the pill needs room for a name and the
+## window controls' 120 px reserve, and the wordmark keeps the mark readable.
+const PILL_HIDE_BELOW := 420.0
+const WORDMARK_HIDE_BELOW := 260.0
+const PILL_MAX_WIDTH := 220.0
 
 ## Test seam: -1 asks the display server, 0 and 1 answer for it. The GUT
 ## runner is headless and this desktop's Forward+ window reports no
@@ -38,6 +43,13 @@ var _ws: Control = null
 var _max_btn: Button = null
 ## The three window controls as one keyboard ring; `focus_controls` enters it.
 var _controls: HBoxContainer = null
+## The brand cluster: mark, wordmark and the active workspace's pill.
+var _brand: HBoxContainer = null
+var _mark: TextureRect = null
+var _wordmark: Label = null
+var _pill: PanelContainer = null
+var _pill_name: Label = null
+var _workspace_name := ""
 ## The mode `apply_mode` last put the OS window into, or -1 before the first
 ## call. A mode change reaches here from the Settings control, the titlebar
 ## toggle and the startup apply; every other caller (a settings broadcast, a
@@ -65,18 +77,64 @@ func build(ws: Control) -> Control:
 	titlebar.add_child(bg)
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	var label = Label.new()
-	label.name = "AppTitle"
-	label.text = "gpty"
-	label.anchor_left = 0.0
-	label.anchor_right = 0.0
-	label.offset_left = 10
-	label.offset_right = 200
-	label.offset_top = 0
-	label.offset_bottom = HEIGHT
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	titlebar.add_child(label)
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# The brand cluster replaces the old fixed `AppTitle` label: the app mark,
+	# the wordmark and the active workspace's pill, in one box the bar's own
+	# width rules trim (see `_sync_brand_visibility`).
+	_brand = HBoxContainer.new()
+	_brand.name = "Brand"
+	_brand.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_brand.offset_left = 10
+	_brand.offset_right = 400
+	_brand.offset_top = 0
+	_brand.offset_bottom = HEIGHT
+	_brand.anchor_left = 0.0
+	_brand.anchor_right = 0.0
+	_brand.alignment = BoxContainer.ALIGNMENT_BEGIN
+	_brand.add_theme_constant_override("separation", UiTokens.SPACE_LG)
+	titlebar.add_child(_brand)
+
+	_mark = TextureRect.new()
+	_mark.name = "AppMark"
+	_mark.texture = load("res://icon.png")
+	_mark.custom_minimum_size = Vector2(16, 16)
+	_mark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_mark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_mark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_brand.add_child(_mark)
+
+	_wordmark = Label.new()
+	_wordmark.name = "AppWordmark"
+	_wordmark.text = "gPTY"
+	_wordmark.add_theme_font_size_override("font_size", UiTokens.FS_BODY)
+	_wordmark.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_wordmark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_wordmark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_wordmark.visible = true
+	_brand.add_child(_wordmark)
+
+	_pill = PanelContainer.new()
+	_pill.name = "WorkspacePill"
+	_pill.theme_type_variation = UiTheme.PILL
+	_pill.visible = false
+	_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_pill.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_pill.custom_minimum_size.y = 20
+	# PASS is what makes the pill's tooltip and the bar's drag both work: the
+	# pill reports the hover (so its tooltip opens) and still propagates the
+	# press to the bar, whose `gui_input` starts the window drag.
+	_pill.mouse_filter = Control.MOUSE_FILTER_PASS
+	_brand.add_child(_pill)
+
+	_pill_name = Label.new()
+	_pill_name.name = "WorkspaceName"
+	_pill_name.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
+	_pill_name.clip_text = true
+	_pill_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_pill_name.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_pill_name.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pill_name.accessibility_live = A11y.LIVE_POLITE
+	_pill.add_child(_pill_name)
 
 	var btn_cont = HBoxContainer.new()
 	btn_cont.name = "WinControls"
@@ -102,16 +160,46 @@ func build(ws: Control) -> Control:
 	var close_btn = _make_titlebar_button(Icons.CLOSE, func(): _ws.request_quit(), "Close window")
 	close_btn.name = "Close"
 	btn_cont.add_child(close_btn)
-
 	titlebar.add_child(btn_cont)
-	titlebar.gui_input.connect(_on_titlebar_gui_input)
 
 	ws.add_child(titlebar)
+	titlebar.gui_input.connect(_on_titlebar_gui_input)
+	titlebar.resized.connect(_sync_brand_visibility)
 	# After the bar joins the tree: `ring` stores `get_path_to` results, which
 	# are empty for nodes that are not yet in the same tree.
 	KeyboardFocus.ring(KeyboardFocus.reachable_children(_controls))
 	titlebar.visible = false
+	# The anchor layout has run by now, so the first frame already shows the
+	# right brand nodes; `resized` covers everything after.
+	_sync_brand_visibility()
 	return titlebar
+
+
+## The titlebar's workspace pill. `""` is a first launch with no workspace yet:
+## the pill hides and the brand keeps the mark and the wordmark.
+func set_workspace(name: String) -> void:
+	_workspace_name = name
+	if _pill_name != null:
+		_pill_name.text = name
+		_pill_name.accessibility_name = "Workspace " + name
+		# A clipped Label has no minimum of its own, so the pill's width is the
+		# measured name capped at PILL_MAX_WIDTH; the cap is what stops a long
+		# workspace name from reaching the window controls.
+		_pill_name.custom_minimum_size.x = minf(
+			UiWidgets.label_text_width(_pill_name) + 1.0, PILL_MAX_WIDTH)
+		_pill.tooltip_text = "Workspace: " + name
+	_sync_brand_visibility()
+
+
+## The two width rules. Called after the bar is in the tree and on every
+## resize; a pre-layout call (size 0) leaves the built state alone.
+func _sync_brand_visibility() -> void:
+	if titlebar == null or titlebar.size.x < 1.0:
+		return
+	if _pill != null:
+		_pill.visible = _workspace_name != "" and titlebar.size.x >= PILL_HIDE_BELOW
+	if _wordmark != null:
+		_wordmark.visible = titlebar.size.x >= WORDMARK_HIDE_BELOW
 
 
 ## Put the configured window mode on the window. `force` re-applies it even
@@ -135,6 +223,14 @@ func apply_mode(force := false):
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 			if titlebar: titlebar.visible = true
 	_sync_max_button()
+	# A `BoxContainer` does not re-sort children on the visibility transition,
+	# and the bar spends its first frames hidden: show it, then pulse the
+	# brand's pill so the cluster's rects are real before the first drawn
+	# frame (the launch capture used to freeze the children stacked at the
+	# box's origin). One no-op toggle when the state already matches.
+	if titlebar != null and titlebar.visible and _pill != null:
+		_pill.visible = false
+		_pill.visible = _workspace_name != "" and titlebar.size.x >= PILL_HIDE_BELOW
 	_ws._apply_layout()
 
 

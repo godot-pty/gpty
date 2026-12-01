@@ -28,13 +28,16 @@ const BAND_GAP := UiTokens.SPACE_LG
 ## decision is recomputed per width and lives in `_shape_key`.
 var _entries: Array[Dictionary] = []
 ## The live band rows, so a rebuild can detach their field rows before freeing.
-var _bands: Array[HBoxContainer] = []
+## A band is an `HFlowContainer`: its minimum is its widest row, so a pair that
+## no longer fits wraps the second row underneath instead of widening the
+## section (the band's two-row cap still comes from `_shape`).
+var _bands: Array[Container] = []
 ## Every field row in the section, including the dynamic Motion parameter rows
 ## a caller registers with `track()`; the column fit reads them all.
 var _rows: Array[HBoxContainer] = []
 ## The band a following short field may still join; null after a wide field, a
 ## block, or a full two-field band.
-var _open_band: HBoxContainer = null
+var _open_band: Container = null
 var _compact := false
 ## The width the section really has (the content host less the scroll margins),
 ## supplied by the panel. The container's own `size.x` can be inflated by a
@@ -145,14 +148,38 @@ func _relayout() -> void:
 		return
 	_prune_rows()
 	_apply_column()
-	var available := _available if _available > 1.0 else size.x
-	if available <= 1.0:
+	# Only the panel's real width classifies the bands; the container's own
+	# size.x can be inflated by a minimum-width band, and `set_available_width`
+	# re-queues this pass when the width arrives.
+	if _available <= 1.0:
 		return
-	var shape := _shape(available)
+	var shape := _shape(_available)
 	if shape != _shape_key:
 		_shape_key = shape
 		_rebuild(shape)
 		_apply_column()
+	_apply_band_widths()
+
+
+## Give every row the width the band would have handed it before the flow
+## change: a pair splits the section, a lone row owns it. An `HFlowContainer`
+## sizes children to their minimum (`EXPAND_FILL` does nothing), so the old
+## stretch must be written as a width - and one second-control column across
+## bands needs the pair to be exactly half each. The widths come from the
+## panel-supplied `_available`, never the band's own size: a band inflated by
+## an old written minimum would otherwise re-write it and ratchet the section
+## open. A row whose own content is wider keeps it (the combined minimum
+## floors the written width), and flow then wraps its partner underneath
+## instead of widening the section.
+func _apply_band_widths() -> void:
+	if _available <= 1.0:
+		return
+	for band in _bands:
+		if band == null or not is_instance_valid(band):
+			continue
+		var width := (_available - BAND_GAP) * 0.5 if band.get_child_count() == 2 else _available
+		for row in band.get_children():
+			(row as Control).custom_minimum_size.x = width
 
 
 ## Drop freed rows before measuring; `_rows` also holds rows from a Motion
@@ -165,18 +192,32 @@ func _prune_rows() -> void:
 	_rows = kept
 
 
-## The measured wide decision per field, in `_entries` order.
+## The measured wide decision per field, in `_entries` order. It mirrors
+## `_rebuild`'s grouping (at most two fields per band, reset at a block) and
+## measures the pair exactly: two rows share a band only when their measured
+## widths plus the gap fit the available width - not half of it each, which
+## let a wide row pair with anything under the same half.
 func _shape(available: float) -> Array:
-	var half := (available - BAND_GAP) * 0.5
 	var shape: Array = []
+	var band_width := 0.0
+	var band_count := 0
 	for entry in _entries:
 		if str(entry["kind"]) != "field":
+			band_width = 0.0
+			band_count = 0
 			continue
 		var control: Control = entry["control"]
-		var wide := _compact or bool(entry["wide"])
-		if not wide:
-			wide = _column + UiTokens.SPACE_MD 				+ UiWidgets.natural_width(control) > half
+		var row_width := _column + UiTokens.SPACE_MD + UiWidgets.natural_width(control)
+		var wide := _compact or bool(entry["wide"]) or band_count >= 2
+		if not wide and band_count == 1:
+			wide = band_width + BAND_GAP + row_width > available
 		shape.append(wide)
+		if wide:
+			band_width = 0.0
+			band_count = 0
+		else:
+			band_width += (BAND_GAP if band_count == 1 else 0.0) + row_width
+			band_count += 1
 	return shape
 
 
@@ -235,13 +276,17 @@ func _rebuild(shape: Array) -> void:
 
 
 func _apply_column() -> void:
-	_column = UiWidgets.fit_label_column(_rows)
+	# At compact widths the widest label's own column would leave too little
+	# room for the controls, so the clamp floor is also the ceiling.
+	var clamp_width := UiWidgets.LABEL_COLUMN if _compact else UiWidgets.LABEL_COLUMN_MAX
+	_column = UiWidgets.fit_label_column(_rows, clamp_width)
 
 
-func _new_band() -> HBoxContainer:
-	var band := HBoxContainer.new()
+func _new_band() -> Container:
+	var band := HFlowContainer.new()
 	band.name = "Band"
-	band.add_theme_constant_override("separation", BAND_GAP)
+	band.add_theme_constant_override("h_separation", BAND_GAP)
+	band.add_theme_constant_override("v_separation", UiTokens.SPACE_XS)
 	band.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_child(band)
 	_bands.append(band)

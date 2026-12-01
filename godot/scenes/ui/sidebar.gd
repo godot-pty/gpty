@@ -33,7 +33,9 @@ signal mode_changed(mode: int)
 ## the result rather than repeating the numbers.
 const WIDTH := 180
 const ICONS_WIDTH := 48
-const COLLAPSED_WIDTH := 20
+## The collapsed column is the 24 px handle: a 22 px target (`BUTTON_MIN_WIDTH`)
+## and 1 px of margin each side.
+const COLLAPSED_WIDTH := 24
 
 
 var bg: ColorRect
@@ -51,6 +53,9 @@ var _rail_mode_btn: Button = null
 var _collapsed_btn: Button = null
 ## The current position (`SettingsManager.SIDEBAR_*`).
 var _mode := SettingsManager.SIDEBAR_EXPANDED
+## Which way the icons-mode pair points: -1 entered from expanded (the
+## default, and what a launch or a Settings pick means), +1 from collapsed.
+var _step_dir := -1
 ## The four flyout targets by id and their original parent/index, so taking a
 ## section for the flyout and releasing it restores the column's order.
 var _section_nodes := {}
@@ -61,6 +66,10 @@ var _window_menu: PopupMenu = null
 ## The header's collapse glyph, which is the expanded mode's three-state control
 ## (the content margin hides it with the rest of the column in the other modes).
 var _collapse_arrow: Button = null
+## The expanded header's own "gPTY" label. The titlebar's brand replaces it
+## while the bar is visible (GUI-197); `set_brand_shown` is the workspace's
+## one-line handoff.
+var _header_title: Label = null
 var _wm_dropdown: OptionButton
 var _pane_list: VBoxContainer
 var _profile_list: VBoxContainer
@@ -300,11 +309,12 @@ func _add_header(v: VBoxContainer):
 	h.add_theme_constant_override("separation", 0)
 	var title = Label.new(); title.text = " gPTY"; title.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
 	title.name = "SidebarTitle"; title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_header_title = title
 	h.add_child(title)
-	var arrow := UiWidgets.icon_button(Icons.COLLAPSE, "Sidebar mode")
+	var arrow := UiWidgets.arrow_pair("Sidebar mode")
 	arrow.name = "SidebarHeaderModeBtn"
-	arrow.custom_minimum_size = Vector2(UiTokens.BUTTON_MIN_WIDTH, UiTokens.BUTTON_MIN_HEIGHT)
-	arrow.pressed.connect(cycle_mode)
+	arrow.custom_minimum_size.y = UiTokens.BUTTON_MIN_HEIGHT
+	arrow.pressed.connect(step_mode)
 	h.add_child(arrow)
 	_collapse_arrow = arrow
 	v.add_child(h)
@@ -1029,21 +1039,27 @@ func _add_pane_list_ui(v: VBoxContainer):
 	_section_nodes["panes"] = section
 
 func _add_collapsed_button():
-	var btn := UiWidgets.icon_button(Icons.EXPAND, "Sidebar: collapsed. Press for expanded.")
+	var btn := UiWidgets.arrow_pair("Sidebar mode")
 	btn.name = "SidebarCollapsedBtn"
-	btn.custom_minimum_size = Vector2(18, 22)
+	var target := maxf(UiTokens.BUTTON_MIN_WIDTH, btn.custom_minimum_size.x)
+	btn.custom_minimum_size = Vector2(target, target)
 	btn.offset_left = 1; btn.offset_top = 2
-	btn.offset_right = 19; btn.visible = false
-	btn.pressed.connect(_on_collapsed_pressed)
+	btn.offset_right = 1 + target
+	btn.offset_bottom = 2 + target
+	btn.visible = false
+	btn.pressed.connect(step_mode)
 	add_child(btn)
 	_collapsed_btn = btn
 
-func _on_collapsed_pressed():
-	SettingsManager.set_sidebar_mode(SettingsManager.SIDEBAR_EXPANDED)
-	set_mode(SettingsManager.SIDEBAR_EXPANDED)
-
 func mode() -> int:
 	return _mode
+
+## Whether the sidebar's header shows its own "gPTY" title. The titlebar's
+## brand owns the row while the custom bar is visible (GUI-197); the mode
+## arrow always stays, so the control never loses its click target.
+func set_brand_shown(shown: bool) -> void:
+	if _header_title != null:
+		_header_title.visible = shown
 
 func width_for(m: int) -> float:
 	match clampi(m, SettingsManager.SIDEBAR_EXPANDED, SettingsManager.SIDEBAR_COLLAPSED):
@@ -1062,6 +1078,10 @@ func set_mode(m: int) -> void:
 	if clamped == _mode:
 		return
 	_mode = clamped
+	# A launch restore or a Settings pick names no entry side: the pair points
+	# back to expanded, which is the collapse direction.
+	if clamped == SettingsManager.SIDEBAR_ICONS:
+		_step_dir = -1
 	_apply_mode()
 	mode_changed.emit(_mode)
 
@@ -1070,6 +1090,34 @@ func cycle_mode() -> int:
 	SettingsManager.set_sidebar_mode(next)
 	set_mode(next)
 	return _mode
+
+## One position in the direction the pair points. A click in icons returns
+## where it came from, so the third position never arrives by accident.
+func step_mode() -> int:
+	var target: int
+	if _mode == SettingsManager.SIDEBAR_EXPANDED:
+		_step_dir = -1
+		target = SettingsManager.SIDEBAR_ICONS
+	elif _mode == SettingsManager.SIDEBAR_ICONS:
+		target = (SettingsManager.SIDEBAR_EXPANDED if _step_dir < 0
+			else SettingsManager.SIDEBAR_COLLAPSED)
+	else:
+		_step_dir = 1
+		target = SettingsManager.SIDEBAR_ICONS
+	SettingsManager.set_sidebar_mode(target)
+	_mode = target
+	_apply_mode()
+	mode_changed.emit(_mode)
+	return _mode
+
+## Where the pair sends the next press, for the accessible name.
+func next_mode() -> int:
+	if _mode == SettingsManager.SIDEBAR_EXPANDED:
+		return SettingsManager.SIDEBAR_ICONS
+	if _mode == SettingsManager.SIDEBAR_ICONS:
+		return (SettingsManager.SIDEBAR_EXPANDED if _step_dir < 0
+			else SettingsManager.SIDEBAR_COLLAPSED)
+	return SettingsManager.SIDEBAR_ICONS
 
 func _apply_mode() -> void:
 	if _content_margin != null:
@@ -1088,20 +1136,25 @@ func _apply_mode() -> void:
 
 func _sync_mode_controls() -> void:
 	var current: String = SettingsManager.SIDEBAR_MODE_LABELS[_mode]
-	var next: String = SettingsManager.SIDEBAR_MODE_LABELS[(_mode + 1) % 3]
-	var text := "Sidebar: %s. Press for %s (Ctrl+Shift+B)." % [current, next.to_lower()]
-	if _collapse_arrow != null:
-		_collapse_arrow.accessibility_name = text
-		_collapse_arrow.tooltip_text = text
-		Icons.set_glyph(_collapse_arrow, Icons.COLLAPSE)
-	if _rail_mode_btn != null:
-		_rail_mode_btn.accessibility_name = text
-		_rail_mode_btn.tooltip_text = text
-		Icons.set_glyph(_rail_mode_btn, Icons.COLLAPSE)
-	if _collapsed_btn != null:
-		var collapsed_text := "Sidebar: collapsed. Press for expanded."
-		_collapsed_btn.accessibility_name = collapsed_text
-		_collapsed_btn.tooltip_text = collapsed_text
+	var next := next_mode()
+	var text := "Sidebar: %s. Press for %s (Ctrl+Shift+B)." % [
+		current, SettingsManager.SIDEBAR_MODE_LABELS[next].to_lower()]
+	match _mode:
+		SettingsManager.SIDEBAR_EXPANDED:
+			_apply_pair(-1, true, true)
+		SettingsManager.SIDEBAR_ICONS:
+			_apply_pair(_step_dir, _step_dir < 0, _step_dir > 0)
+		_:
+			_apply_pair(1, true, true)
+	for btn in [_collapse_arrow, _rail_mode_btn, _collapsed_btn]:
+		if btn != null:
+			btn.accessibility_name = text
+			btn.tooltip_text = text
+
+func _apply_pair(direction: int, first_accent: bool, second_accent: bool) -> void:
+	for btn in [_collapse_arrow, _rail_mode_btn, _collapsed_btn]:
+		if btn != null:
+			UiWidgets.set_arrow_pair(btn, direction, first_accent, second_accent)
 
 ## The icons mode's one column: every direct action plus one icon per flyout
 ## section. The buttons are 40x30 in a 48 px rail, so the glyph targets stay
@@ -1121,9 +1174,12 @@ func _add_icon_rail():
 	sc.add_child(list)
 	_rail_list = list
 
-	_rail_mode_btn = _make_rail_button(Icons.COLLAPSE, "Sidebar mode")
+	_rail_mode_btn = UiWidgets.arrow_pair("Sidebar mode")
 	_rail_mode_btn.name = "SidebarRailModeBtn"
-	_rail_mode_btn.pressed.connect(cycle_mode)
+	_rail_mode_btn.custom_minimum_size = Vector2(40, 30)
+	_rail_mode_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rail_mode_btn.tooltip_text = "Sidebar mode"
+	_rail_mode_btn.pressed.connect(step_mode)
 	_rail_list.add_child(_rail_mode_btn)
 
 	var wm := _make_rail_button(Icons.WINDOW_MODE, "Window mode")

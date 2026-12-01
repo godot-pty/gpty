@@ -5,6 +5,7 @@
 #        scripts/ui-capture <state> --save <file>            # writes only <file>
 #        scripts/ui-capture --audit-focus <state> # print keyboard reachability
 #        scripts/ui-capture --audit-accessibility <state> # print the AT surface
+#        scripts/ui-capture --audit-layout <state> # print settings-row fit, exit 1 on overflow
 #        scripts/ui-capture --list                # the state names
 #        scripts/ui-capture --compare <a> <b>     # pixel comparison, exit 0/1
 #
@@ -41,7 +42,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-$(command -v godot || true)}"
 
-USAGE="usage: ui-capture [--renderer <method>] <state> [<out-dir>] [--perturb <state>] [--unpinned-arrival] [--save <file>] | --audit-focus <state> | --audit-accessibility <state> | --list | --check [--probe <res-path>] | --compare <a.png> <b.png>"
+USAGE="usage: ui-capture [--renderer <method>] <state> [<out-dir>] [--perturb <state>] [--unpinned-arrival] [--save <file>] | --audit-focus <state> | --audit-accessibility <state> | --audit-layout <state> | --list | --check [--probe <res-path>] | --compare <a.png> <b.png>"
 usage() {
     echo "$USAGE" >&2
     exit 2
@@ -117,6 +118,12 @@ case "${1:-}" in
         STATE="$2"
         shift 2
         ;;
+    --audit-layout)
+        [[ $# -eq 2 ]] || usage
+        MODE=audit_layout
+        STATE="$2"
+        shift 2
+        ;;
     "" | -*)
         usage
         ;;
@@ -174,7 +181,7 @@ if [[ "$MODE" == capture && -z "$OUT" ]]; then
     OUT="$TEMP_OUT_DIR"
 fi
 
-if [[ "$MODE" == capture || "$MODE" == audit || "$MODE" == audit_a11y ]]; then
+if [[ "$MODE" == capture || "$MODE" == audit || "$MODE" == audit_a11y || "$MODE" == audit_layout ]]; then
     case "$(uname -s)" in
         Linux)
             [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || {
@@ -379,5 +386,9 @@ EOF
     audit_a11y)
         run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync "${RENDER_FLAGS[@]}" \
             -s "$HARNESS" -- --state "$STATE" --audit-accessibility
+        ;;
+    audit_layout)
+        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync "${RENDER_FLAGS[@]}" \
+            -s "$HARNESS" -- --state "$STATE" --audit-layout
         ;;
 esac

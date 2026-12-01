@@ -3591,6 +3591,25 @@ accessible name/tooltip per state ("Sidebar: icons. Press for collapsed."). Test
 `test_sidebar_modes.gd` widths, cycle and persistence, a glyph-pair colour test, and Ctrl+Shift+B
 still cycles expanded → icons → collapsed → expanded.
 
+**Landed:** `UiWidgets.arrow_pair` builds two Phosphor carets in one icon button (row
+`ArrowPairRow`, children `ArrowPairFirst`/`ArrowPairSecond`, deliberately outside the `IconText*`
+and `Icons.glyph` vocabularies; measured once against `BUTTON_MIN_WIDTH`); `set_arrow_pair(btn,
+direction, first_accent, second_accent)` owns the four states, accent through
+`UiTheme.ACCENT_LABEL`, the muted caret on the plain Label ink. The header, rail and handle all
+press `step_mode()`: expanded shows two accent left carets; icons entered from expanded points left
+(first accent), entered from collapsed points right (second accent) and a press returns where it
+came from, so collapsed cannot arrive by accident; collapsed shows two accent right carets. The
+entry direction is session state and a Settings pick or launch restore into icons points back to
+expanded (`set_mode`). `cycle_mode` stays for `Ctrl+Shift+B`. `COLLAPSED_WIDTH` grew 20 -> 24 and
+the handle to `maxf(BUTTON_MIN_WIDTH, measured)` square at x=1, y=2, so the target meets the icon
+floor with 1 px of margin each side; the Settings tooltip and the README/repo-map prose say 24.
+Every control shares one name/tooltip: "Sidebar: <mode>. Press for <next> (Ctrl+Shift+B)." Tests:
+`test_ui_widgets.gd`'s pair case (stamp, child order, empty glyph slot, all four states),
+`test_sidebar_modes.gd`'s handle-step, pair-pointing, Settings-entry and floor cases plus the
+rewritten handle expectation. Commit `2625170`.
+
+Commits: 2625170
+
 ## GUI-145
 
 **The Shortcuts tab is bordered group cards and sits directly below Appearance** - the Settings >
@@ -4829,6 +4848,24 @@ Tests: `test_window_chrome` asserts the wordmark is `"gPTY"`, the mark texture i
 widths hide the pill/wordmark, and the drag path still receives the bar's input. Capture
 `titlebar-workspace`.
 
+**Landed:** `WindowChrome.build` assembles the Brand box: a 16 px `AppMark` from `res://icon.png`,
+the `gPTY` wordmark at `FS_BODY` in theme ink, and the `WorkspacePill` on the new `UiTheme.PILL`
+variation (`SURFACE_RAISED`, no border, no shadow, margins `SPACE_LG/2`) holding `WorkspaceName` at
+`FS_CAPTION` with clip + ellipsis and a 220 px measured cap (`label_text_width + 1`). The pill is
+`MOUSE_FILTER_PASS` so its tooltip hovers while the press reaches the bar's drag; every other
+cluster node is `IGNORE`. `set_workspace(name)` rides `_update_workspace_ui` (switch, create, close,
+rename, move, launch restore); `""` hides the pill. The two width rules (pill below 420, wordmark
+below 260) run on `titlebar.resized` and a pre-layout call leaves the built state alone. Two
+findings on the way, both fixed here: a `BoxContainer` does not re-sort children on the visibility
+transition, so the launch frame froze the cluster stacked at the box origin (`apply_mode` pulses the
+pill on bar show), and the sidebar column - and its own header `gPTY` - painted over the bar's left
+180 px, so the column now starts below a visible bar and yields its title while the bar shows
+(`Sidebar.set_brand_shown`). Tests: `test_window_chrome.gd` 6 cases / 23 asserts; capture state
+`titlebar-workspace` verified showing mark, wordmark, `Workspace 1` and the three controls. Commit
+`f6487b2`.
+
+Commits: f6487b2
+
 ## GUI-198
 
 **The v0.8.8 close-out recaptures the consolidated product** - the v0.8.8 surfaces ship across
@@ -4853,6 +4890,27 @@ Audit: `--audit-focus` and `--audit-accessibility` on the ten surfaces report `u
 concept-editor first-member count; no `SCRIPT ERROR`. The badge state uses a light title-bar colour
 and audits `unaccounted=0`, `unnamed=0`. `scripts/ui-capture-check` passes every changed state.
 DOCS-60 consumes the captures.
+
+**Landed:** the release set captured from the consolidated build on 2026-12-01: four new states
+(`v088-settings-atmosphere`, `v088-titlebar-workspace`, `v088-pane-settings`, `v088-shortcuts`)
+joined `v088-badge-contrast`, and the seventeen-name set (the five `v088-*` plus `settings`,
+`settings-rail`, `settings-rail-icons`, `settings-about`, `settings-about-fence`,
+`settings-about-fence-light`, `pane-settings`, `sidebar`, `shortcuts`, `pane-empty-states`,
+`ui-scale-125`, `first-launch`) is saved as `docs/static/images/v0.8.8_<n>_<state>.png` and listed
+under *v0.8.8 UI consistency* on the screenshots page with a caption naming each row. The borderless
+chrome also got the `scripts/screenshot-gpty` window grab (`v0.8.8_2_titlebar.png`) proving the
+OS-level bar; the viewport PNG carries the rest. The atmosphere state writes Aurora's five preset
+values directly and pins the open card's preview (`preview_effect`) - unpinned, the preview's aurora
+breathed at 30 Hz and the state failed `scripts/ui-capture-check` (caught here, fixed here). Audits:
+the ten surfaces (`--audit-focus` and `--audit-accessibility`) report `unaccounted=0`, `unnamed=0`,
+`reached == focusable` (`settings` measured 39/39), no `SCRIPT ERROR`; `v088-badge-contrast` holds
+both counters clean on its light bar. `scripts/ui-capture-check` runs every state twice plus the
+perturb locality pass.
+
+`ui-capture-check: PASS (95 states)` after the atmosphere pin; the images, the state table and the
+window grab are commit `764a2f8`, and this page's *v0.8.8 UI consistency* section carries them.
+
+Commits: 764a2f8
 
 ## GUI-199
 
@@ -5378,6 +5436,21 @@ or its scroll container, or a second `settings-about-fence` state) that pins and
 `###` heading and fence in both palette modes; the state must be deterministic and must not change
 the product. Cross-ref GUI-137, GUI-198 and DOCS-60.
 
+**Landed:** the `settings-about-fence` and `settings-about-fence-light` states scroll the About
+viewer to the README's `Nightly builds` heading through a new `doc_fragment` state key - the needle
+is the *rendered* heading text because `MarkdownView` scrolls by the line it draws, and a miss fails
+the capture rather than silently holding the fold position. Both PNGs show the heading and the
+`bash` fence under it, in the dark and the light palette, proving the fence's mono colours resolve
+from the theme. The viewer is reached untyped on purpose: `DocsViewer` names the `ToastManager`
+autoload (and `MarkdownView` reaches it through `ExternalLink`), and an autoload-bearing class
+compiled into the harness's dependency graph breaks the script-mode load - the trap
+`scripts/ui-capture --check` gates, hit and fixed during this row.
+`test_docs_viewer.gd::test_the_readme_heading_the_about_capture_pins_still_resolves` is the rot
+guard: renaming the heading fails a test, not only a capture run. The images themselves are #10 and
+#11 of the v0.8.8 screenshots page. Commit `c7190dc`.
+
+Commits: c7190dc
+
 ## GUI-215
 
 **The sidebar's icon+text action row is still hand-built, so `UiWidgets.button(text, icon)` cannot make one** - found
@@ -5417,6 +5490,17 @@ scanner to inspect children added directly to a `Button`/`BaseButton` for the tw
 shape (or a named `IconTextRow` that did not come from `UiWidgets.icon_text_button`), add a
 `--self-test` fixture, and fail the scan with `# widgets-ok:` as the only reviewed exception.
 
+**Landed:** `scripts/check-ui-widgets` now reads the composite names as well as the constructors: an
+`IconTextRow`/`IconTextGlyph`/`IconTextLabel` name or a `UiWidgets.ICON_TEXT_*` constant outside the
+factory is a finding, with `# widgets-ok:` the reviewed exception and a read-only guard so a
+`NodePath`/`get_node`/`find_child` lookup or a comparison never reads as a copy. A line can carry
+both a constructor and a composite finding. The limit is stated in the script and the factory
+header: the named shape is the detectable edge, an anonymous two-`Label` row passes. Self-test: 11
+checks including the three new fixtures (copy, marked copy, read-only use); the aggregate tripwire
+moved to 14 report lines over 9 files. Commit `3fb6049`.
+
+Commits: 3fb6049
+
 ## GUI-217
 
 **Settings layout regressions are caught by vision, not a deterministic gate** - GUI-141's band
@@ -5427,6 +5511,21 @@ new section can still regress without a human noticing. Fix direction: add a reu
 rows/bands/label/control x and the card columns, then run it for the Settings, Pane Settings and
 rail states so future changes fail a script, not the screenshot review.
 
+**Landed:** `scripts/ui-capture --audit-layout <state>` stages the state and prints `layout:
+content_host=...`, then per visible section `section=... available=...`, `band=... children=...`,
+and per row `row=... min=... limit=... label_x=... control_x=... fit|over`, exiting 1 when any row
+overflows (0 otherwise) - the packer sections are measured against their `_available`, a non-packer
+card (Pane Settings) against its owning parent via the row metas, and rows inside packers are
+excluded from the card sweep. The focus and accessibility audits print and quit 0; this audit's exit
+code is the verdict, and the wrapper forwards the flag with the same display requirement. Run clean
+after GUI-219 landed: `settings` (one section, four rows, `over=0`), `settings-rail-icons` (the
+rail's extra width re-pairs without change), `settings-about` (`sections=0` by design - the About
+fill owns its scroll), `pane-settings` (15 rows against the card) and `shortcuts` - no script errors
+in any. `docs/content/docs/agents/testing.md` names the five as the gate a Settings geometry change
+must pass. Commit `4b0b172`.
+
+Commits: 4b0b172
+
 ## GUI-218
 
 **The focus audit cannot distinguish an arrow-key-only radio option from a mouse-only oversight** - `radio_group`
@@ -5436,6 +5535,21 @@ option" reason, which is semantically awkward for controls that *are* keyboard-r
 their group. Fix direction: add a named declaration such as `declare_group_arrow_only(control,
 reason)` (or have the audit recognise `radio_index` siblings), update the owning guide/skill, and
 keep the existing generic mouse-only path for true mouse-only actions.
+
+**Landed:** `KeyboardFocus.declare_group_arrow_only` / `group_arrow_reason` is a named pair on its
+own meta: a `FOCUS_NONE` option of a single-stop group declares the group's Tab-stop-plus-arrows
+path, never the mouse-only one, which stays reserved for actions that live on a chord or a field.
+`UiWidgets._select_radio` stamps the unselected options and clears both declarations on the selected
+stop. The focus audit reads the group path when no mouse-only reason is present and counts both as
+declared: `--audit-focus settings` still reports `declared=4 unaccounted=0`, with the four radio
+options printing under the group's own reason. Tests: `test_keyboard_focus.gd`'s new case separates
+the two declarations (set, distinct, cleared by an empty reason); the radio-siblings case in
+`test_ui_widgets.gd` reads `group_arrow_reason` and asserts no radio option ever carries a
+mouse-only stamp. Guides updated: the declarations bullet in `gdscript.md`, the radio entry in
+`pitfalls-gdscript.md` and the `input-ownership` control cell in `defect-classes.md`. Commit
+`ad6a84b`.
+
+Commits: ad6a84b
 
 ## GUI-219
 
@@ -5448,3 +5562,37 @@ narrow available widths (a two-column grid or another fitting pattern based on t
 sum), or otherwise cap the section minimum to the panel's real content host. Add a test asserting
 every converted section's host and content fit `_content_host` at the 560x340 floor; GUI-217 then
 generalizes the probe.
+
+**Landed:** the cause reproduced as measured: the Window opacity row's unavailable hint was an
+unwrapped `Label` (~210 px at `FS_CAPTION` - shown whenever the display server cannot make the
+window transparent, which includes every headless run) beside the ~95 px picker in a ~420 px row
+against the 388 px content host. The hint now takes the row's remaining width and wraps
+(`AUTOWRAP_WORD_SMART` + `SIZE_EXPAND_FILL`; the full sentence stays on the tooltip). Two packer
+weaknesses let it hold the section open, and both are closed: `_shape` now mirrors the rebuild's
+grouping and measures a pair against the offered width instead of comparing each row with half of
+it, and the `size.x` fallback is gone so an inflated band cannot be read as available room; bands
+are `HFlowContainer`s, whose minimum is the widest row, so a pair that misses its slot wraps the
+second row underneath instead of widening the section, with the old HBox stretch (half each, full
+alone) re-written from the panel-supplied `_available` - never the band's own size, which ratcheted
+an old inflated width back in. `fit_label_column` gained the per-section clamp ceiling the packer
+passes at compact widths, and `SettingsPanel.section_host` exposes the measured column. The floor
+test named two more surfaces, and both were cut to size rather than excused: Shortcuts descriptions
+autowrap (the 449 px column) and concept rows clip with the full `name -> trigger` on hover (the 460
+px regex; the pinned no-tooltip contract in `test_settings_concepts.gd` was updated as the
+documented behaviour change). Gate:
+`test_small_window.gd::test_every_settings_section_fits_the_content_host_at_the_floor` - all seven
+packer sections at 560x340: every host's minimum fits the content host and every row's right edge
+stays inside it. Commit `e84bc1d`.
+
+Commits: e84bc1d
+
+## GUI-220
+
+**The titlebar brand is drawn in the theme foreground over a user-chosen title-bar colour** - found
+2026-12-01 while landing GUI-197. `WindowChrome` paints `cfg_title_bar_bg` behind the `AppWordmark`
+and the `WorkspacePill`, while the wordmark takes the theme's Label foreground and the pill its
+`SURFACE_RAISED` box: a light bar in dark chrome (or the reverse) leaves the wordmark unreadable and
+the pill low-contrast. GUI-184 solved the same problem for the agent badge with an opaque plate and
+`UiPalette.CONTRAST_PAIRS`; the brand needs the same treatment (a measured plate or a derived
+foreground from the bar colour), graded in both palettes, with a capture state that puts a light bar
+under the brand.

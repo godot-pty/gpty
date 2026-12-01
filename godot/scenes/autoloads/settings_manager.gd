@@ -127,7 +127,7 @@ var cfg_reactive_effects := {}
 ## a store written by another build and is dropped on load.
 const SIDEBAR_SECTIONS := ["workspaces", "profiles", "panes"]
 ## The sidebar's three positions, persisted as the index: the full column, an
-## icon rail whose icons open one section flyout, and the collapsed 20 px
+## icon rail whose icons open one section flyout, and the collapsed 24 px
 ## handle. `Sidebar.set_mode` and the System tab's Sidebar row both read these.
 const SIDEBAR_EXPANDED := 0
 const SIDEBAR_ICONS := 1

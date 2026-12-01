@@ -51,6 +51,9 @@ const TOAST_ERROR_PANEL := &"ToastErrorPanel"
 ## down-right, 8 px, from the palette's SHADOW token. A `StyleBoxFlat` shadow
 ## is one draw item; no blur shader.
 const FLOATING_PANEL := &"FloatingPanel"
+## The titlebar's workspace pill: the raised surface with no border and no
+## shadow (it sits on the bar, not above the page).
+const PILL := &"Pill"
 const ELEVATION_SHADOW_SIZE := 8
 const ELEVATION_SHADOW_OFFSET := Vector2(2, 4)
 
@@ -157,6 +160,13 @@ static func build() -> Theme:
 	t.set_type_variation(RAISED_PANEL, "PanelContainer")
 	t.set_stylebox("panel", RAISED_PANEL,
 		_padded(_flat(p.SURFACE_RAISED, p.BORDER, 1), UiTokens.SPACE_SM))
+
+	# The titlebar's workspace pill: the raised surface, no border, no shadow.
+	# It sits on the bar, not above the page, so it gets no elevation and no
+	# outline; the padding keeps the name off the pill's edges.
+	t.set_type_variation(PILL, "PanelContainer")
+	t.set_stylebox("panel", PILL,
+		_padded(_flat(p.SURFACE_RAISED), UiTokens.SPACE_LG / 2))
 
 	# Floating cards: one elevation rule, a type variation rather than a
 	# per-widget stylebox. A soft contact shadow down-right plus a 1 px inner

@@ -152,19 +152,21 @@ func test_radio_siblings_declare_the_group_keyboard_path():
 		var btn := box.get_child(i) as Button
 		if i == 1:
 			assert_eq(btn.focus_mode, Control.FOCUS_ALL, "the selected option is the Tab stop")
-			assert_eq(KeyboardFocus.mouse_only_reason(btn), "",
+			assert_eq(KeyboardFocus.group_arrow_reason(btn), "",
 				"the focusable option is not declared away")
 		else:
 			assert_eq(btn.focus_mode, Control.FOCUS_NONE,
 				"an unselected option is not a second Tab stop")
-			assert_ne(KeyboardFocus.mouse_only_reason(btn), "",
-				"its arrow-key path is declared to the focus audit")
+			assert_ne(KeyboardFocus.group_arrow_reason(btn), "",
+				"its arrow-key path is declared to the focus audit by its own name")
+		assert_eq(KeyboardFocus.mouse_only_reason(btn), "",
+			"a group option is never the mouse-only case (GUI-218)")
 	UiWidgets.set_radio_index(box, 2)
 	assert_eq((box.get_child(1) as Button).focus_mode, Control.FOCUS_NONE)
-	assert_ne(KeyboardFocus.mouse_only_reason(box.get_child(1)), "",
+	assert_ne(KeyboardFocus.group_arrow_reason(box.get_child(1)), "",
 		"the previous stop becomes an arrow-only sibling")
 	assert_eq((box.get_child(2) as Button).focus_mode, Control.FOCUS_ALL)
-	assert_eq(KeyboardFocus.mouse_only_reason(box.get_child(2)), "")
+	assert_eq(KeyboardFocus.group_arrow_reason(box.get_child(2)), "")
 
 
 func test_programmatic_selection_does_not_announce():
@@ -300,6 +302,43 @@ func test_an_icon_text_button_owns_the_glyph_and_text_row():
 		"the composite is not the icon-only shape `Icons.glyph` owns")
 	assert_same(UiWidgets.icon_text_glyph(btn), glyph)
 	assert_same(UiWidgets.icon_text_label(btn), text)
+
+
+func test_an_arrow_pair_owns_two_carets_and_leaves_the_glyph_slot_empty():
+	var btn := UiWidgets.arrow_pair("Sidebar mode")
+	_host.add_child(btn)
+	assert_true(btn.has_meta(UiWidgets.META))
+	assert_eq(btn.accessibility_name, "Sidebar mode")
+	assert_gte(btn.custom_minimum_size.x, UiTokens.BUTTON_MIN_WIDTH,
+		"the measured pair never falls under the icon floor")
+	var row := btn.get_node_or_null("ArrowPairRow") as HBoxContainer
+	assert_not_null(row, "the factory owns the child row")
+	if row == null:
+		return
+	assert_eq(row.get_child_count(), 2, "the row holds the pair in order")
+	var first := row.get_child(0) as Label
+	var second := row.get_child(1) as Label
+	assert_eq(first.name, String(UiWidgets.ARROW_PAIR_FIRST))
+	assert_eq(second.name, String(UiWidgets.ARROW_PAIR_SECOND))
+	assert_eq(Icons.glyph(btn), "",
+		"a pair is not the icon-only shape `Icons.glyph` owns")
+	UiWidgets.set_arrow_pair(btn, -1, true, false)
+	assert_eq(first.text, Icons.COLLAPSE)
+	assert_eq(second.text, Icons.COLLAPSE)
+	assert_eq(first.theme_type_variation, UiTheme.ACCENT_LABEL)
+	assert_eq(second.theme_type_variation, &"", "the muted caret takes the plain ink")
+	UiWidgets.set_arrow_pair(btn, 1, false, true)
+	assert_eq(first.text, Icons.EXPAND)
+	assert_eq(second.text, Icons.EXPAND)
+	assert_eq(first.theme_type_variation, &"")
+	assert_eq(second.theme_type_variation, UiTheme.ACCENT_LABEL)
+	UiWidgets.set_arrow_pair(btn, -1, true, true)
+	assert_eq(first.theme_type_variation, UiTheme.ACCENT_LABEL)
+	assert_eq(second.theme_type_variation, UiTheme.ACCENT_LABEL)
+	UiWidgets.set_arrow_pair(btn, 1, false, false)
+	assert_eq(first.text, Icons.EXPAND)
+	assert_eq(first.theme_type_variation, &"")
+	assert_eq(second.theme_type_variation, &"")
 
 
 func test_fitting_a_label_column_aligns_the_control_column():

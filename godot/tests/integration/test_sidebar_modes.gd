@@ -115,8 +115,76 @@ func test_the_header_control_and_the_collapsed_handle_move_between_modes():
 	assert_true(_sidebar()._collapsed_btn.visible)
 	_sidebar()._collapsed_btn.pressed.emit()
 	await wait_frames(1)
+	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_ICONS,
+		"the collapsed handle goes to icons first")
+	var rail := _sidebar().find_child("SidebarRailModeBtn", true, false) as Button
+	assert_not_null(rail, "the rail carries the mode pair in icons")
+	if rail != null:
+		assert_eq(_sidebar()._step_dir, 1, "the handle entered icons pointing right")
+		rail.pressed.emit()
+		await wait_frames(1)
+		assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_COLLAPSED,
+			"the icons pair returns where it came from, never the third position by accident")
+
+func test_the_mode_pair_points_at_the_next_step():
+	var header := _sidebar().find_child("SidebarHeaderModeBtn", true, false) as Button
+	var rail := _sidebar().find_child("SidebarRailModeBtn", true, false) as Button
+	assert_not_null(header)
+	assert_not_null(rail)
+	if header == null or rail == null:
+		return
+	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
+	await wait_frames(1)
+	# expanded: both carets left, both accent - the only next step is icons.
+	_assert_carets(header, Icons.COLLAPSE, UiTheme.ACCENT_LABEL, UiTheme.ACCENT_LABEL)
+	_sidebar().step_mode()
+	await wait_frames(1)
+	# icons entered from expanded: left, first accent, second muted.
+	_assert_carets(rail, Icons.COLLAPSE, UiTheme.ACCENT_LABEL, &"")
+	_sidebar().step_mode()
+	await wait_frames(1)
 	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_EXPANDED,
-		"the collapsed handle restores the expanded column")
+		"the icons pair returns where it came from")
+	_sidebar().cycle_mode()
+	_sidebar().cycle_mode()
+	await wait_frames(1)
+	# collapsed: both carets right, both accent - the only next step is icons.
+	_assert_carets(_sidebar()._collapsed_btn, Icons.EXPAND,
+		UiTheme.ACCENT_LABEL, UiTheme.ACCENT_LABEL)
+	_sidebar().step_mode()
+	await wait_frames(1)
+	# icons entered from collapsed: right, first muted, second accent.
+	_assert_carets(rail, Icons.EXPAND, &"", UiTheme.ACCENT_LABEL)
+
+func _assert_carets(btn: Button, glyph: String,
+		first: StringName, second: StringName) -> void:
+	var row := btn.get_node_or_null("ArrowPairRow") as HBoxContainer
+	assert_not_null(row, "%s is an arrow pair" % btn.name)
+	if row == null:
+		return
+	var first_caret := row.get_child(0) as Label
+	var second_caret := row.get_child(1) as Label
+	assert_eq(first_caret.text, glyph, "%s: first caret glyph" % btn.name)
+	assert_eq(second_caret.text, glyph, "%s: second caret glyph" % btn.name)
+	assert_eq(first_caret.theme_type_variation, first, "%s: first caret accent" % btn.name)
+	assert_eq(second_caret.theme_type_variation, second, "%s: second caret accent" % btn.name)
+
+func test_setting_the_icons_mode_from_settings_points_back_to_expanded():
+	SettingsManager.set_sidebar_mode(SettingsManager.SIDEBAR_ICONS)
+	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
+	assert_eq(_sidebar().next_mode(), SettingsManager.SIDEBAR_EXPANDED,
+		"a Settings pick names no entry side: the pair points back")
+
+func test_the_collapsed_handle_meets_the_icon_floor():
+	_sidebar().set_mode(SettingsManager.SIDEBAR_COLLAPSED)
+	await wait_frames(1)
+	var btn: Button = _sidebar()._collapsed_btn
+	assert_gte(btn.custom_minimum_size.x, float(UiTokens.BUTTON_MIN_WIDTH),
+		"the pair handle meets the icon width floor")
+	assert_gte(btn.custom_minimum_size.y, float(UiTokens.BUTTON_MIN_WIDTH),
+		"the pair handle meets the icon height floor")
+	assert_eq(Sidebar.COLLAPSED_WIDTH, 24,
+		"the collapsed column is the handle plus 1 px of margin each side")
 
 func test_the_expanded_and_collapsed_modes_keep_the_existing_layout():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
@@ -329,7 +397,7 @@ func test_the_sidebar_host_hides_in_collapsed_and_icons_keeps_it():
 	assert_true(_ws._sidebar_effects.visible, "the icons rail carries the effect")
 	_sidebar().set_mode(SettingsManager.SIDEBAR_COLLAPSED)
 	await wait_frames(1)
-	assert_false(_ws._sidebar_effects.visible, "the 20 px handle draws no effect")
+	assert_false(_ws._sidebar_effects.visible, "the 24 px handle draws no effect")
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
 	await wait_frames(1)
 	assert_true(_ws._sidebar_effects.visible)
