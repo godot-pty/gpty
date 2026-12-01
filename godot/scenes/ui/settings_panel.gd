@@ -1781,7 +1781,7 @@ func _add_sidebar_mode_control(v: SettingBands) -> Control:
 		_on_sidebar_mode_selected)
 	group.name = "SidebarModeOpt"
 	group.accessibility_name = "Sidebar mode"
-	group.tooltip_text = "The sidebar's width: the full column, an icon rail with section flyouts, or the collapsed 20 px handle"
+	group.tooltip_text = "The sidebar's width: the full column, an icon rail with section flyouts, or the collapsed 24 px handle"
 	v.field("Sidebar:", group)
 	return group
 

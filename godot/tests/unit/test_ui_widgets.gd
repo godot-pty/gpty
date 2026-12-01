@@ -302,6 +302,43 @@ func test_an_icon_text_button_owns_the_glyph_and_text_row():
 	assert_same(UiWidgets.icon_text_label(btn), text)
 
 
+func test_an_arrow_pair_owns_two_carets_and_leaves_the_glyph_slot_empty():
+	var btn := UiWidgets.arrow_pair("Sidebar mode")
+	_host.add_child(btn)
+	assert_true(btn.has_meta(UiWidgets.META))
+	assert_eq(btn.accessibility_name, "Sidebar mode")
+	assert_gte(btn.custom_minimum_size.x, UiTokens.BUTTON_MIN_WIDTH,
+		"the measured pair never falls under the icon floor")
+	var row := btn.get_node_or_null("ArrowPairRow") as HBoxContainer
+	assert_not_null(row, "the factory owns the child row")
+	if row == null:
+		return
+	assert_eq(row.get_child_count(), 2, "the row holds the pair in order")
+	var first := row.get_child(0) as Label
+	var second := row.get_child(1) as Label
+	assert_eq(first.name, String(UiWidgets.ARROW_PAIR_FIRST))
+	assert_eq(second.name, String(UiWidgets.ARROW_PAIR_SECOND))
+	assert_eq(Icons.glyph(btn), "",
+		"a pair is not the icon-only shape `Icons.glyph` owns")
+	UiWidgets.set_arrow_pair(btn, -1, true, false)
+	assert_eq(first.text, Icons.COLLAPSE)
+	assert_eq(second.text, Icons.COLLAPSE)
+	assert_eq(first.theme_type_variation, UiTheme.ACCENT_LABEL)
+	assert_eq(second.theme_type_variation, &"", "the muted caret takes the plain ink")
+	UiWidgets.set_arrow_pair(btn, 1, false, true)
+	assert_eq(first.text, Icons.EXPAND)
+	assert_eq(second.text, Icons.EXPAND)
+	assert_eq(first.theme_type_variation, &"")
+	assert_eq(second.theme_type_variation, UiTheme.ACCENT_LABEL)
+	UiWidgets.set_arrow_pair(btn, -1, true, true)
+	assert_eq(first.theme_type_variation, UiTheme.ACCENT_LABEL)
+	assert_eq(second.theme_type_variation, UiTheme.ACCENT_LABEL)
+	UiWidgets.set_arrow_pair(btn, 1, false, false)
+	assert_eq(first.text, Icons.EXPAND)
+	assert_eq(first.theme_type_variation, &"")
+	assert_eq(second.theme_type_variation, &"")
+
+
 func test_fitting_a_label_column_aligns_the_control_column():
 	var host := VBoxContainer.new()
 	_host.add_child(host)
