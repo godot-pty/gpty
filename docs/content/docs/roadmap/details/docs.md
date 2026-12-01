@@ -803,6 +803,19 @@ workspace pill. Use the v0.8.8 close-out captures (GUI-198: `settings`, `setting
 Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
 index and the release page agree on the linked version.
 
+**Landed:** `docs/content/docs/changelog/v0.8.8.md` dated the day the close-out lands (2026-12-01),
+opened with the `v0.8.7...v0.8.8` compare link, and sections the release by theme in the v0.8.7
+page's voice: the one widget vocabulary and its gates (GUI-139/140/215/216/218), the aligned row
+grid, the master and radio rules, the packer that absorbs a bad row and the audit that keeps it
+closed (GUI-141/142/219/217), the rail's icon column (GUI-143), the two-caret collapse ladder
+(GUI-144), the atmosphere presets (GUI-196), the branded titlebar (GUI-197), the empty-state and
+About/Markdown pass (GUI-136/137/214), the badge plates (GUI-184/213), the pane `max_fps` fix
+(GUI-188) and the search strip's own close (GUI-138). Row IDs only, no implementation detail.
+`CHANGELOG.md` links the page first; `scripts/docs-check` passes and the docs bundle carries it.
+Commit `1174a08`.
+
+Commits: 1174a08
+
 ## DOCS-61
 
 **The v0.8.10 changelog records the atmosphere release** - release-time: write
