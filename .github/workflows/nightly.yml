@@ -16,6 +16,9 @@ name: Nightly
 # - The tag moves with the build. `gh release edit --target` only updates the
 #   release's metadata (GitHub ignores it once the tag exists), so the ref is
 #   force-moved explicitly.
+#   That force-move needs the `tag` ruleset to exclude `nightly` from its
+#   `~ALL` match; the ruleset's `update` rule answers 422 otherwise, and
+#   scripts/check-github-settings pins the exclusion.
 #
 # This is also the writer of the release caches a tag only restores:
 # `release-build.yml` gates every save on `github.ref == 'refs/heads/main'`, and a
