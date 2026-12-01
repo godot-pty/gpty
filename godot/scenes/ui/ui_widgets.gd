@@ -41,11 +41,22 @@ const RADIO_CURRENT := &"radio_current"
 const RADIO_CALLBACK := &"radio_on_selected"
 const RADIO_SYNCING := &"radio_syncing"
 const MASTER_CHILDREN := &"master_children"
+## The stable child names of `icon_text_button`'s row. They are deliberately
+## different from `Icons.GLYPH_NAME`: `Icons.glyph`/`set_glyph` own the icon-only
+## shape, and a composite action is not that shape.
+const ICON_TEXT_ROW := &"IconTextRow"
+const ICON_TEXT_GLYPH := &"IconTextGlyph"
+const ICON_TEXT_LABEL := &"IconTextLabel"
+## `radio_group` stamps the unwrapped width of its options here. A flow group
+## wraps at narrow widths, so its own minimum width is only the widest option;
+## the band packer reads this to decide whether the whole group is a short field.
+const RADIO_NATURAL_WIDTH := &"radio_natural_width"
 
 ## The label column every setting row starts at, and the dim a disabled row's
 ## labels take. The column is a floor, not a ceiling: a label wider than this
 ## keeps its natural width, and GUI-141 clamps the column per section.
 const LABEL_COLUMN := 96.0
+const LABEL_COLUMN_MAX := 180.0
 const DISABLED_LABEL_ALPHA := 0.55
 
 # --- Buttons -----------------------------------------------------------------
@@ -94,16 +105,76 @@ static func style_icon_button(btn: Button, icon: String, accessible_name: String
 	Icons._fill(label, icon, accessible_name, tint)
 	btn.add_child(label)
 
+## A button whose child row draws a Phosphor glyph and a text label: the one
+## shape for a sidebar action and a Settings rail row that can fold to icons.
+## `text` is the accessible name and is never `Button.text` (a codepoint in
+## `text` reaches a screen reader as a raw codepoint). The row's children are
+## named separately from `Icons.GLYPH_NAME`, so `Icons.glyph`/`set_glyph` keep
+## reading only the icon-only shape.
+static func icon_text_button(text: String, glyph: String, variation := &"",
+		alignment: HorizontalAlignment = HORIZONTAL_ALIGNMENT_CENTER) -> Button:
+	var btn := button("", "", variation)
+	btn.accessibility_name = text
+	btn.custom_minimum_size.y = maxf(btn.custom_minimum_size.y, 28.0)
+	var row := HBoxContainer.new()
+	row.name = ICON_TEXT_ROW
+	row.add_theme_constant_override("separation", UiTokens.SPACE_MD)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	row.alignment = (BoxContainer.ALIGNMENT_CENTER
+		if alignment == HORIZONTAL_ALIGNMENT_CENTER else BoxContainer.ALIGNMENT_BEGIN)
+	btn.add_child(row)
+	var glyph_label := Label.new()
+	glyph_label.name = ICON_TEXT_GLYPH
+	glyph_label.text = glyph
+	glyph_label.add_theme_font_override("font", Icons.font_resource)
+	glyph_label.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
+	glyph_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	glyph_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(glyph_label)
+	var text_label := Label.new()
+	text_label.name = ICON_TEXT_LABEL
+	text_label.text = text
+	text_label.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
+	text_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	text_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	text_label.clip_text = true
+	text_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	text_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text_label.horizontal_alignment = alignment
+	row.add_child(text_label)
+	return btn
+
+## The glyph child of an `icon_text_button`, or null for another button shape.
+static func icon_text_glyph(btn: Button) -> Label:
+	if btn == null or not is_instance_valid(btn):
+		return null
+	return btn.get_node_or_null(
+		NodePath(str(ICON_TEXT_ROW) + "/" + str(ICON_TEXT_GLYPH))) as Label
+
+## The text child of an `icon_text_button`, or null for another button shape.
+static func icon_text_label(btn: Button) -> Label:
+	if btn == null or not is_instance_valid(btn):
+		return null
+	return btn.get_node_or_null(
+		NodePath(str(ICON_TEXT_ROW) + "/" + str(ICON_TEXT_LABEL))) as Label
+
 ## One section row in the Settings rail: a toggle in the caller's `ButtonGroup`,
 ## ellipsized so a long title cannot widen the rail, and named by its own text.
-static func rail_button(text: String, group: ButtonGroup) -> Button:
-	var btn := button(text)
+## `glyph` builds the icon+text shape `icon_text_button` owns, so the rail can
+## fold to its icon column without a second row construction.
+static func rail_button(text: String, group: ButtonGroup, glyph := "") -> Button:
+	var btn: Button
+	if glyph == "":
+		btn = button(text)
+		btn.clip_text = true
+		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	else:
+		btn = icon_text_button(text, glyph, &"", HORIZONTAL_ALIGNMENT_LEFT)
 	btn.toggle_mode = true
 	btn.button_group = group
 	btn.custom_minimum_size.y = 30
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn.clip_text = true
-	btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	btn.accessibility_name = text
 	btn.tooltip_text = text
 	return btn
@@ -147,15 +218,26 @@ static func option(labels: Array = [], selected := 0) -> OptionButton:
 ## the group once and the arrows are handled in `gui_input` (a `FOCUS_NONE`
 ## control is not a focus target, so `focus_neighbor_*` cannot walk them).
 ## `on_selected` fires on an arrow or pointer selection, never during
-## construction or a programmatic `set_radio_index`.
+## construction or a programmatic `set_radio_index`. A positive `columns` lays
+## the same radio buttons out in a grid instead of one flow row; five values do
+## not fit one line at the design card, and a grid keeps its minimum width to
+## two columns rather than the sum of all five.
 static func radio_group(labels: PackedStringArray, selected: int,
-		on_selected: Callable) -> HBoxContainer:
-	var box := HBoxContainer.new()
+		on_selected: Callable, columns := 0) -> Container:
+	var box: Container
+	if columns > 0:
+		var grid := GridContainer.new()
+		grid.columns = columns
+		box = grid
+	else:
+		box = HFlowContainer.new()
 	box.set_meta(META, true)
-	box.add_theme_constant_override("separation", UiTokens.SPACE_XS)
+	box.add_theme_constant_override("h_separation", UiTokens.SPACE_XS)
+	box.add_theme_constant_override("v_separation", UiTokens.SPACE_XS)
 	box.set_meta(RADIO_BUTTONS, [])
 	box.set_meta(RADIO_CALLBACK, on_selected)
 	box.set_meta(RADIO_CURRENT, -1)
+	box.set_meta(RADIO_NATURAL_WIDTH, 0.0)
 	if labels.is_empty():
 		return box
 	var group := ButtonGroup.new()
@@ -176,6 +258,12 @@ static func radio_group(labels: PackedStringArray, selected: int,
 		btn.gui_input.connect(_on_radio_gui_input.bind(box, i))
 	box.set_meta(RADIO_BUTTONS, buttons)
 	box.set_meta(RADIO_CURRENT, clamped)
+	# The unwrapped width is what tells the band packer whether this is a short
+	# field or a whole-row group; the flow box itself may wrap below it.
+	var natural := UiTokens.SPACE_XS * float(maxi(buttons.size() - 1, 0))
+	for btn in buttons:
+		natural += (btn as Button).get_combined_minimum_size().x
+	box.set_meta(RADIO_NATURAL_WIDTH, natural)
 	# The selection is applied after every option exists: a ButtonGroup with
 	# `allow_unpress = false` would otherwise press the first one on its own.
 	_select_radio(box, clamped, false)
@@ -250,6 +338,11 @@ static func _select_radio(group: Control, index: int, emit: bool) -> void:
 		var btn := buttons[i] as Button
 		btn.button_pressed = i == clamped
 		btn.focus_mode = Control.FOCUS_ALL if i == clamped else Control.FOCUS_NONE
+		# The unselected options are deliberately not Tab stops; the group's
+		# arrows select them. Declare that path so the focus audit does not
+		# count them as an oversight.
+		KeyboardFocus.declare_mouse_only(btn, "" if i == clamped
+			else "Radio option: the selected option and the group's arrow keys select it.")
 	group.set_meta(RADIO_CURRENT, clamped)
 	if held:
 		_focus_radio(group, clamped)
@@ -308,10 +401,90 @@ static func _set_enabled(node: Node, on: bool) -> void:
 	for child in node.get_children():
 		_set_enabled(child, on)
 
+## The measured text width of a label, using the font and size it resolves now.
+## Used by `fit_label_column` and the Settings rail; it reads `text`, so a
+## `clip_text` label still measures the words it would draw.
+static func label_text_width(label: Label) -> float:
+	if label == null or not is_instance_valid(label):
+		return 0.0
+	var font := label.get_theme_font("font")
+	if font == null:
+		return 0.0
+	return font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1,
+		label.get_theme_font_size("font_size")).x
+
+## Give one setting label the section's shared column width. Clipping is the
+## fallback for a label wider than the clamp; the full text stays readable on
+## hover.
+static func apply_label_column(label: Label, width: float) -> void:
+	if label == null or not is_instance_valid(label):
+		return
+	label.custom_minimum_size.x = width
+	label.clip_text = true
+	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	label.tooltip_text = label.text if label_text_width(label) > width + 0.5 else ""
+
+## The one label column for a group of `setting_field` rows: the widest label,
+## clamped to `[LABEL_COLUMN, LABEL_COLUMN_MAX]`, applied to every row so the
+## control column starts at one x. Returns the width.
+static func fit_label_column(rows: Array) -> float:
+	var widest := LABEL_COLUMN
+	for row in rows:
+		if row == null or not is_instance_valid(row):
+			continue
+		var label := row.get_meta(LABEL_NODE_META, null) as Label
+		if label != null and is_instance_valid(label):
+			widest = maxf(widest, label_text_width(label))
+	var width := clampf(widest, LABEL_COLUMN, LABEL_COLUMN_MAX)
+	for row in rows:
+		if row == null or not is_instance_valid(row):
+			continue
+		var label := row.get_meta(LABEL_NODE_META, null) as Label
+		if label != null and is_instance_valid(label):
+			apply_label_column(label, width)
+	return width
+
+## The unwrapped width a control wants when nothing forces it to wrap. A plain
+## control answers its combined minimum; a radio group answers its stamped
+## natural width (its flow box only reports the widest option); an HBox answers
+## the sum of its children plus separations, so a composite field that wraps a
+## radio group is measured by the whole group rather than by its first row.
+## The band packer uses this to decide whether a field can share a band.
+static func natural_width(control: Control) -> float:
+	if control == null or not is_instance_valid(control):
+		return 0.0
+	var stamped := float(control.get_meta(RADIO_NATURAL_WIDTH, -1.0))
+	if stamped >= 0.0:
+		return maxf(stamped, control.custom_minimum_size.x)
+	var natural := maxf(control.custom_minimum_size.x,
+		control.get_combined_minimum_size().x)
+	if control is HBoxContainer:
+		var total := 0.0
+		var count := 0
+		for child in control.get_children():
+			if child is Control and (child as Control).visible:
+				total += natural_width(child as Control)
+				count += 1
+		if count > 1:
+			total += float((control as HBoxContainer).get_theme_constant("separation")) * float(count - 1)
+		natural = maxf(natural, total)
+	return natural
+
+## The direct children of `parent` that are `setting_field` rows. A pane card's
+## content is a plain VBox, so this is how its deferred column fit finds them.
+static func setting_rows(parent: Node) -> Array:
+	var rows: Array = []
+	if parent == null or not is_instance_valid(parent):
+		return rows
+	for child in parent.get_children():
+		if child.has_meta(LABEL_NODE_META):
+			rows.append(child)
+	return rows
+
 ## One settings row: a label in the shared column, the control filling the rest.
 ## The three metas are what GUI-166's search reads, so a keyword search needs no
 ## label-text parsing. `wide` records the row's intent for the band packer
-## (GUI-141); until that lands every row is one per line.
+## (GUI-141); the packer still measures a short field before pairing it.
 static func setting_field(label: String, control: Control, wide := false) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.set_meta(META, true)

@@ -101,6 +101,8 @@ func test_sidebar_text_buttons_center_their_content():
 			"%s centres its glyph and text as one group" % label)
 		assert_eq(row.offset_left, 0.0,
 			"%s must not shift the centred group toward the edge" % label)
+		assert_eq(btn.custom_minimum_size.y, 28.0,
+			"%s keeps the action row's measured height" % label)
 
 	_sidebar.update_workspace_list(["Workspace 1"], 0)
 	var ws_row = _sidebar._workspace_list.get_child(0)

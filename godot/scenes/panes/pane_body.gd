@@ -182,7 +182,22 @@ static func empty_state_font(title: Label, hint: Label, font_px: int) -> void:
 func _add_setting_row(parent: Container, label: String, control: Control) -> HBoxContainer:
 	var row := UiWidgets.setting_field(label, control, true)
 	parent.add_child(row)
+	# The immediate fit keeps a card that is never laid out usable; the deferred
+	# one measures with the real theme once the panel's content enters the tree.
+	UiWidgets.fit_label_column(UiWidgets.setting_rows(parent))
+	_fit_setting_rows.call_deferred(parent.get_instance_id())
 	return row
+
+## Re-measure the card's shared label column after every row is built and the
+## content has inherited the app theme. One deferred call per add is cheap: the
+## last one sees the complete row list. The id is passed rather than the node:
+## a deferred argument that has been freed cannot be converted, while a freed
+## id resolves to null here.
+func _fit_setting_rows(parent_id: int) -> void:
+	var parent := instance_from_id(parent_id) as Container
+	if parent == null or not is_instance_valid(parent):
+		return
+	UiWidgets.fit_label_column(UiWidgets.setting_rows(parent))
 
 ## Re-apply the pane's text size to the views this type owns.
 ##

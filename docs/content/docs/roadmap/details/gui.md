@@ -3501,6 +3501,16 @@ column in a section, two fields per band where declared, no horizontal clip at t
 `test_pane_settings_panel.gd` builds a FileTree and a Terminal card at 380x420, asserts one
 label-column x across rows, no horizontal clipping, and the three row metas.
 
+**Landed:** `SettingBands` owns the section order and `UiWidgets.fit_label_column` owns the measured
+96-180 px column. The packer reads `UiWidgets.natural_width`, not just `custom_minimum_size`, so a
+composite radio row is measured by its full group; the panel supplies the layout width (card - rail -
+preview - margins - scrollbar) because the container's own minimum can feed back into its shape.
+Tests pass: aligned/paired Terminal and Reasoning, compact 560x340, no clip at 800x500, section host
+never overflows into the preview, and the new pane-card FileTree/Terminal tests. Capture states
+`settings`, `settings-terminal` and `pane-settings` show the result.
+
+Commits: 9628c85
+
 ## GUI-142
 
 **Motion and Effects each have a master toggle, horizontal radios, and children that disable when off** - Motion
@@ -3517,6 +3527,15 @@ sidebar, Sidebar only), and the reactive table disables when off. No new setting
 remembers the last non-off level for the session. `UiWidgets.master_toggle(children)` owns the
 disabled sweep and the dimmed labels. Test: off disables every child and saves OFF, on restores the
 level and enables them, and a radio selection saves and applies.
+
+**Landed:** Motion and Effects use `master_toggle` + `radio_group`; both masters remember only the
+session's last non-off level. The five ambient effect options and three scope options use the
+two-column radio layout because `HFlowContainer`'s minimum is the sum of its options and the flat
+flow row widened Appearance. `SettingBands.track()` carries rebuilt Motion parameter rows onto the
+shared section column. Tests cover off/on store values, disabled children, radio writes, and the
+preview replays; `settings-motion` and `settings-effects` captures show the one-line grid.
+
+Commits: 9628c85
 
 ## GUI-143
 
@@ -3545,6 +3564,14 @@ in both modes. `test_icons.gd` iterates
 `load("res://scenes/ui/icons.gd").get_script_constant_map()` and asserts
 `Icons.font_resource.has_char(value.unicode_at(0))` for every one-character constant, naming the
 constant on failure.
+
+**Landed:** the rail measures its glyph+label rows to 96-116 px and folds
+to `Sidebar.ICONS_WIDTH` (48 px); the selected glyph carries `UiTheme.ACCENT_LABEL`. The mode control
+has a 30 px target and writes chrome-only `settings_rail`. Tests cover text/icon widths, label
+visibility, accent glyph, reachability (9 rail buttons), and reload persistence. Captures:
+`settings-rail` and `settings-rail-icons`.
+
+Commits: 9628c85
 
 ## GUI-144
 
@@ -3579,6 +3606,12 @@ and the build order, and update
 (`remove_child` plus `free`). Test: the group tests in `test_settings_panel.gd` read
 `GridContainer`s inside cards (the `_row_chord` descendant search already does), the section order
 test in `test_settings_about_tab.gd:95-105`, and the `shortcuts` capture state still opens by name.
+
+**Landed:** Shortcuts is the fourth rail section and each group uses `UiWidgets.group_card`; the
+duplicate "Keyboard Shortcuts" heading is gone. Tests read cards -> body -> heading + grid and the
+`shortcuts` capture state proves bordered cards without a scroll-position guess.
+
+Commits: 9628c85
 
 ## GUI-146
 
@@ -4762,6 +4795,15 @@ default). `test_ipc_dispatch_contract` still sets `"planetary"` on a pane. Accep
 reproduce the four rows; a new pane follows the app theme; a pane's own choice wins; the preset row
 is one line at the design card.
 
+**Landed:** the preset row is one `HFlowContainer` of factory buttons; each tooltip combines its
+exact preset sentence with "Writes these settings now; the controls below show the result." and each
+press saves the five keys once. The row measures one line at 1920x1080 and wraps below the design
+card. The app `wiki_graph_theme` key is normalized on load and reset; Wiki pane `""` inherits while
+an explicit old `"default"` stays explicit. Tests: presets, manager round-trip, Appearance reset,
+inherit vs explicit, layout omission/round-trip. Capture: `settings-atmosphere`.
+
+Commits: 9628c85
+
 ## GUI-197
 
 **The titlebar carries the app mark, its wordmark, and the active workspace** - `WindowChrome.build`
@@ -5357,3 +5399,52 @@ and writing the icon-only treatment, so the two shapes must not share a child na
 Test: the factory call returns a button stamped `UiWidgets.META` whose row holds the glyph then the
 text label; `scripts/check-ui-widgets` stays at zero findings without a `# widgets-ok:` marker at
 the sidebar site; the sidebar's Add Pane grid keeps its measured row height.
+
+**Landed:** `UiWidgets.icon_text_button` owns the child row (`IconTextRow/IconTextGlyph/IconTextLabel`),
+28 px floor and clip/ellipsis; sidebar actions now call `_make_sidebar_action`. `rail_button` accepts
+a glyph and uses the same composite. Tests check factory stamp, child order, accessible name and that
+`Icons.glyph` does not mistake it for the icon-only shape.
+
+Commits: 9628c85
+
+## GUI-216
+
+**The widget gate cannot see a hand-built composite inside a factory control** - GUI-215 removed the
+sidebar's icon+text copy, but `scripts/check-ui-widgets` still only scans raw constructor calls. A
+caller can add an `HBoxContainer` with glyph and text `Label`s to a factory `Button` and pass the
+gate, recreating the treatment fork the factory exists to stop. Fix direction: teach the static
+scanner to inspect children added directly to a `Button`/`BaseButton` for the two-label icon+text
+shape (or a named `IconTextRow` that did not come from `UiWidgets.icon_text_button`), add a
+`--self-test` fixture, and fail the scan with `# widgets-ok:` as the only reviewed exception.
+
+## GUI-217
+
+**Settings layout regressions are caught by vision, not a deterministic gate** - GUI-141's band
+packer needed runtime evidence for one control x per column, two fields per band, compact mode,
+section width against the preview, and the pane cards. The current tests cover those cases, but a
+new section can still regress without a human noticing. Fix direction: add a reusable
+`scripts/ui-capture --audit-layout` (or a named GUT layout probe) that reports per-section
+rows/bands/label/control x and the card columns, then run it for the Settings, Pane Settings and
+rail states so future changes fail a script, not the screenshot review.
+
+## GUI-218
+
+**The focus audit cannot distinguish an arrow-key-only radio option from a mouse-only oversight** - `radio_group`
+keeps one Tab stop and moves the selection with arrows, but GUI-142's audit counted the other
+options as unaccounted. The current fix calls `KeyboardFocus.declare_mouse_only` with a long "radio
+option" reason, which is semantically awkward for controls that *are* keyboard-reachable through
+their group. Fix direction: add a named declaration such as `declare_group_arrow_only(control,
+reason)` (or have the audit recognise `radio_index` siblings), update the owning guide/skill, and
+keep the existing generic mouse-only path for true mouse-only actions.
+
+## GUI-219
+
+**Settings sections overflow their content host at the 560x340 floor** - GUI-141's compact mode
+makes every field wide, but a `radio_group` still reports the sum of its unwrapped options as its
+minimum. A measured probe on the current branch gives the System section 429 px content and a 461 px
+section host against a 388 px content host. The existing floor test compares the content minimum
+with its own inflated scroll child, so it missed the overflow. Fix: make radio groups responsive at
+narrow available widths (a two-column grid or another fitting pattern based on the measured option
+sum), or otherwise cap the section minimum to the panel's real content host. Add a test asserting
+every converted section's host and content fit `_content_host` at the 560x340 floor; GUI-217 then
+generalizes the probe.

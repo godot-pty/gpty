@@ -199,7 +199,7 @@ func _make_pane_row(body: Control, is_active: bool) -> HBoxContainer:
 	row.set_meta("body", body)
 
 	var label := _pane_label_of(body)
-	var btn = _make_sidebar_button(label)
+	var btn = _make_sidebar_row(label)
 	_apply_row_accent(btn, is_active)
 	btn.pressed.connect(func(): request_focus.emit(body))
 	row.add_child(btn)
@@ -267,49 +267,23 @@ func set_active_pane(body: Control):
 	_pane_active = body
 	_apply_pane_state()
 
-## The one constructor for a sidebar button that carries text: a section row's
-## label (`icon == ""`) and a full-width icon+text action (Search, Settings,
-## Feedback). Centering lives here so every new sidebar text button inherits it
-## instead of choosing its own alignment.
-##
-## Row labels keep `clip_text`: a user-authored name must not size the button to
-## its text and drag the fixed 180 px panel's other rows out of view; the
-## overrun ellipsizes instead of slicing the row. An icon+text action centers
-## its glyph and label as one group in a full-rect HBox; the Button itself has
-## no text, so it keeps its explicit 28 px height.
-func _make_sidebar_button(text: String, icon := "") -> Button:
-	var btn := UiWidgets.button("")
+## A sidebar row label: a text-only button whose clip keeps a user-authored name
+## from widening the fixed column. The icon+text action is
+## `_make_sidebar_action`, whose row is owned by `UiWidgets.icon_text_button`.
+func _make_sidebar_row(text: String) -> Button:
+	var btn := UiWidgets.button(text)
 	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	if icon == "":
-		btn.text = text
-		btn.clip_text = true
-		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		return btn
+	btn.clip_text = true
+	btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	return btn
 
-	btn.custom_minimum_size.y = 28
-	var h := HBoxContainer.new()
-	h.name = "IconTextRow"
-	h.add_theme_constant_override("separation", UiTokens.SPACE_MD)
-	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	h.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	h.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn.add_child(h)
-
-	var icon_lbl := Label.new()
-	icon_lbl.text = icon
-	icon_lbl.add_theme_font_override("font", Icons.font_resource)
-	icon_lbl.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
-	icon_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	icon_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	h.add_child(icon_lbl)
-
-	var text_lbl := Label.new()
-	text_lbl.text = text
-	text_lbl.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
-	text_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	text_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	h.add_child(text_lbl)
+## A full-width icon+text sidebar action (Search, Settings, Feedback). The row,
+## its glyph font, its clipped text label and its 28 px height are the factory's
+## job (GUI-215); the sidebar only makes the button fill its column.
+func _make_sidebar_action(text: String, icon: String) -> Button:
+	var btn := UiWidgets.icon_text_button(text, icon)
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return btn
 
 ## A trailing glyph on a section row (pane and profile rows). Glyph-only
@@ -345,16 +319,16 @@ func _add_buttons(v: VBoxContainer):
 	_section_nodes["add_pane"] = add_section
 	_add_pane_buttons(add_section)
 
-	var search_btn = _make_sidebar_button("Search", Icons.SEARCH)
+	var search_btn = _make_sidebar_action("Search", Icons.SEARCH)
 	search_btn.tooltip_text = _with_chord("Search the active terminal", "term:search")
 	search_btn.pressed.connect(func(): request_search.emit())
 	v.add_child(search_btn)
 
-	var settings_btn = _make_sidebar_button("Settings", Icons.SETTINGS)
+	var settings_btn = _make_sidebar_action("Settings", Icons.SETTINGS)
 	settings_btn.pressed.connect(func(): request_settings.emit())
 	v.add_child(settings_btn)
 
-	var feedback_btn = _make_sidebar_button("Feedback", Icons.FEEDBACK)
+	var feedback_btn = _make_sidebar_action("Feedback", Icons.FEEDBACK)
 	feedback_btn.tooltip_text = "Report a bug or request a feature - opens a prefilled GitHub issue in your browser"
 	feedback_btn.pressed.connect(_on_feedback_pressed)
 	v.add_child(feedback_btn)
@@ -383,7 +357,7 @@ func _add_pane_buttons(v: VBoxContainer):
 	_add_pane_heading.text = ADD_PANE_TITLE
 	# The heading renames itself on hover, so its text must never widen the
 	# section: `clip_text` drops the text from the label's minimum width (the
-	# mechanism `_make_sidebar_button` relies on) and the overrun ellipsizes.
+	# mechanism `_make_sidebar_row` relies on) and the overrun ellipsizes.
 	_add_pane_heading.clip_text = true
 	_add_pane_heading.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_add_pane_heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -905,7 +879,7 @@ func _make_workspace_row(idx: int, ws_name: String, is_active: bool, cwd := "") 
 	row.set_meta("workspace_index", idx)
 
 	var dir_hint := cwd if cwd != "" else "default (the user's home directory)"
-	var btn = _make_sidebar_button(ws_name)
+	var btn = _make_sidebar_row(ws_name)
 	btn.tooltip_text = "Switch workspace (double-click to rename)\nWorking directory: %s" % dir_hint
 	_apply_row_accent(btn, is_active)
 	btn.pressed.connect(func(): request_workspace_switch.emit(idx))
@@ -1334,7 +1308,7 @@ func _render_profiles(created: Array[int] = []):
 		var is_plugin: bool = p.get("plugin", false) == true
 		var row = HBoxContainer.new()
 		row.set_meta("profile_name", p_name)
-		var btn = _make_sidebar_button(p_name)
+		var btn = _make_sidebar_row(p_name)
 		btn.tooltip_text = str(p.get("description", ""))
 		_apply_row_accent(btn, p_name == _profile_active_name)
 		# Toggle-mode buttons flip on click; re-assert so a canceled
@@ -1447,7 +1421,7 @@ func _plugin_provenance(profile: Dictionary) -> String:
 ## it; pressing it opens the registry page.
 func _make_catalog_hint_row() -> HBoxContainer:
 	var row = HBoxContainer.new()
-	var btn = _make_sidebar_button(CATALOG_HINT_TEXT)
+	var btn = _make_sidebar_row(CATALOG_HINT_TEXT)
 	btn.name = "CatalogHintBtn"
 	btn.tooltip_text = "Browse the plugin registry"
 	btn.pressed.connect(func(): ExternalLink.open(PLUGINS_CATALOG_URL))

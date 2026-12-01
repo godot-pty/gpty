@@ -74,8 +74,8 @@ func test_every_settings_section_keeps_one_card_size():
 	assert_gte(first.y, 400.0, "the card keeps its height floor where the window has room")
 	_assert_inside(card.get_global_rect(), ws.get_global_rect(), "the Settings card")
 	# System is current on open; walking the other seven returns to it last.
-	for title in ["Terminal", "Appearance", "Reasoning", "Concepts", "Commands",
-			"Shortcuts", "About", "System"]:
+	for title in ["Shortcuts", "Reasoning", "Concepts", "Commands",
+			"Terminal", "Appearance", "About", "System"]:
 		await _select_settings_section(panel, title)
 		assert_eq(card.size, first, "%s must not move the card" % title)
 		_assert_inside(card.get_global_rect(), ws.get_global_rect(),
@@ -108,6 +108,32 @@ func test_the_card_reclamps_while_it_is_open():
 	await get_tree().process_frame
 	await get_tree().process_frame
 	assert_eq(panel._card.size, Vector2(544, 324), "a resize while open re-clamps the card")
+
+## GUI-141: at the 800x500 floor a field and its control stay inside the
+## section's scroll column; a band never holds more than two rows.
+func test_settings_rows_do_not_clip_at_the_800x500_floor():
+	var ws = await _make_workspace(Vector2(800, 500))
+	var panel := await _open_settings(ws)
+	for title in ["System", "Terminal", "Appearance", "Reasoning"]:
+		await _select_settings_section(panel, title)
+		var content := panel.section_content(title) as SettingBands
+		var sc: ScrollContainer = panel.section_scroll(title)
+		assert_not_null(content, "%s is a SettingBands section" % title)
+		assert_not_null(sc, "%s has a scroll column" % title)
+		if content == null or sc == null:
+			continue
+		for row in content.rows():
+			var control := row.get_meta(UiWidgets.CONTROL_META) as Control
+			assert_lte((row as Control).get_global_rect().end.x,
+				sc.get_global_rect().end.x + 0.5,
+				"%s row fits the scroll column" % title)
+			if control != null:
+				assert_lte(control.get_global_rect().end.x,
+					sc.get_global_rect().end.x + 0.5,
+					"%s control fits the scroll column" % title)
+		for band in content.bands():
+			assert_lte((band as Control).get_child_count(), 2,
+				"%s band holds at most two fields" % title)
 
 # ── The Pane Settings card ────────────────────────────────────────────
 

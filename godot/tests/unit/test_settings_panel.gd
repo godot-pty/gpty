@@ -26,6 +26,7 @@ func after_each():
 	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_DARK
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_EXPANDED
+	SettingsManager.cfg_settings_rail = SettingsManager.SETTINGS_RAIL_TEXT
 	SettingsManager.cfg_window_opacity = SettingsManager.OPACITY_DEFAULT
 	SettingsManager.cfg_terminal_padding = PaneTypes.TERMINAL_PADDING_DEFAULT
 	WindowChrome.force_transparency = -1
@@ -35,6 +36,7 @@ func after_each():
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_reactive_effects = {}
 	SettingsManager.cfg_backdrop = SettingsManager.BACKDROP_FLAT
+	SettingsManager.cfg_wiki_graph_theme = "default"
 	SettingsManager.apply_appearance()
 	# A failed assertion must not leave a small window for the rest of the
 	# process; the layout assertions in this file are the card's own minimums.
@@ -78,6 +80,7 @@ func test_appearance_reset_restores_only_appearance_settings():
 	SettingsManager.cfg_scheme_light = "res://schemes/one-light.json"
 	SettingsManager.cfg_ui_scale = 175
 	SettingsManager.cfg_backdrop = SettingsManager.BACKDROP_GRADIENT
+	SettingsManager.cfg_wiki_graph_theme = "planetary"
 	SettingsManager.cfg_shell_command = "/bin/zsh"  # Terminal-tab setting, must survive
 
 	var btn := _tab_reset_button("Appearance")
@@ -96,6 +99,10 @@ func test_appearance_reset_restores_only_appearance_settings():
 		"the terminal backdrop must reset to flat")
 	assert_eq(UiWidgets.radio_index(_panel.find_child("BackdropOpt", true, false)),
 		SettingsManager.BACKDROP_FLAT, "and the row must show it")
+	assert_eq(SettingsManager.cfg_wiki_graph_theme, "default",
+		"the app wiki graph theme resets to its default")
+	assert_eq(UiWidgets.radio_index(_panel.find_child("WikiGraphThemeOpt", true, false)),
+		0, "and the link-map theme row must show it")
 	assert_eq(SettingsManager.cfg_shell_command, "/bin/zsh",
 		"other tabs' settings must not be touched")
 
@@ -805,7 +812,11 @@ func test_every_section_is_a_rail_row():
 		assert_not_null(btn, "%s has a rail row" % id)
 		if btn == null:
 			continue
-		assert_eq(btn.text, SettingsPanel.SECTION_TITLES[id])
+		var text_label := UiWidgets.icon_text_label(btn)
+		assert_not_null(text_label, "%s draws an icon+text row" % id)
+		if text_label != null:
+			assert_eq(text_label.text, SettingsPanel.SECTION_TITLES[id])
+		assert_eq(btn.text, "", "the words live in the row, not Button.text")
 		assert_true(btn.toggle_mode, "%s is a selection row" % id)
 		assert_eq(btn.accessibility_name, SettingsPanel.SECTION_TITLES[id])
 		assert_true(btn.has_meta(UiWidgets.META),
@@ -814,11 +825,17 @@ func test_every_section_is_a_rail_row():
 	assert_true((_panel._rail_buttons["system"] as Button).button_pressed)
 
 func test_the_rail_lists_the_sections_in_registry_order():
+	assert_eq(_panel._rail.get_child(0), _panel._rail_mode_btn,
+		"the fold control sits at the top of the rail")
 	var titles: Array[String] = []
-	for i in _panel._rail.get_child_count():
-		titles.append((_panel._rail.get_child(i) as Button).text)
-	assert_eq(titles, ["System", "Terminal", "Appearance", "Reasoning", "Concepts",
-		"Commands", "Shortcuts", "About"], "the shipped sections keep their order")
+	for id in SettingsPanel.SETTINGS_SECTIONS:
+		var btn: Button = _panel._rail_buttons.get(id)
+		var text_label := UiWidgets.icon_text_label(btn)
+		titles.append(text_label.text if text_label != null else "")
+		assert_eq(SettingsPanel.SECTION_GLYPHS[id],
+			UiWidgets.icon_text_glyph(btn).text if UiWidgets.icon_text_glyph(btn) != null else "")
+	assert_eq(titles, ["System", "Terminal", "Appearance", "Shortcuts", "Reasoning",
+		"Concepts", "Commands", "About"], "Shortcuts sits directly below Appearance")
 
 ## GUI-139: the rail has no variation of its own any more. A section row is a
 ## factory button, so the sidebar's rows and the rail's rows resolve the same
@@ -937,9 +954,19 @@ func test_the_rail_and_preview_use_the_design_widths():
 	_panel.show_section("appearance")
 	await wait_frames(2)
 	assert_eq(_panel._card.size, SettingsPanel.CARD_SIZE)
-	assert_almost_eq(_panel._rail_scroll.size.x, SettingsPanel.RAIL_WIDTH, 0.5)
+	assert_gte(_panel._rail_scroll.size.x, SettingsPanel.RAIL_MIN_WIDTH)
+	assert_lte(_panel._rail_scroll.size.x, SettingsPanel.RAIL_MAX_WIDTH)
 	assert_true(_panel._preview.visible)
 	assert_almost_eq(_panel._preview.size.x, SettingsPanel.PREVIEW_WIDTH, 0.5)
+	var host := _panel._sections["appearance"]["host"] as Control
+	assert_lte(host.size.x, _panel._content_host.size.x + 0.5,
+		"the section never overflows into the preview column")
+	var reset := _tab_reset_button("Appearance")
+	assert_not_null(reset)
+	if reset != null:
+		assert_lte(reset.get_global_rect().end.x,
+			_panel._preview.get_global_rect().position.x + 0.5,
+			"the sticky Reset stops before the preview")
 	var content := _panel.section_content("appearance")
 	var sc := _panel.section_scroll("appearance")
 	assert_not_null(content)
@@ -961,7 +988,69 @@ func test_the_preview_hides_below_the_wide_layout():
 		"the 784 px card cannot hold the preview column")
 	assert_almost_eq(_panel._card.size.x, 784.0, 0.5)
 
-func test_the_rail_narrows_at_the_560x340_floor():
+## GUI-143: the rail measures its labels, folds to the 48 px icon column, and
+## the selected section's glyph is the accent one in both modes.
+func test_the_rail_folds_to_icons_and_keeps_its_targets():
+	_pin_window(Vector2i(1920, 1080))
+	SettingsManager.cfg_ui_scale = 100
+	SettingsManager.apply_ui_scale()
+	_panel.theme = UiTheme.build()
+	_panel.open()
+	await wait_frames(2)
+	var text_width := _panel._rail_scroll.size.x
+	assert_gte(text_width, SettingsPanel.RAIL_MIN_WIDTH)
+	assert_lte(text_width, SettingsPanel.RAIL_MAX_WIDTH, "the text rail takes its labels' width")
+	assert_almost_eq(SettingsPanel.RAIL_ICONS_WIDTH, float(Sidebar.ICONS_WIDTH), 0.5,
+		"the icon rail is the sidebar's 48 px column")
+	var content := _panel.section_content("system")
+	var text_content_width := content.size.x
+	var mode_btn := _panel.find_child("SettingsRailModeBtn", true, false) as Button
+	assert_not_null(mode_btn, "the rail carries its fold control")
+	if mode_btn == null:
+		return
+	assert_gt(mode_btn.size.y, 0.0, "the fold control has a visible target")
+	mode_btn.pressed.emit()
+	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_ICONS,
+		"the fold writes the chrome setting")
+	await wait_frames(2)
+	assert_almost_eq(_panel._rail_scroll.size.x, SettingsPanel.RAIL_ICONS_WIDTH, 0.5)
+	for id in SettingsPanel.SETTINGS_SECTIONS:
+		var btn: Button = _panel._rail_buttons[id]
+		var text_label := UiWidgets.icon_text_label(btn)
+		var glyph := UiWidgets.icon_text_glyph(btn)
+		assert_false(text_label.visible, "%s hides its words in icon mode" % id)
+		assert_true(glyph.visible, "%s keeps its glyph" % id)
+	var system_glyph := UiWidgets.icon_text_glyph(_panel._rail_buttons["system"])
+	var terminal_glyph := UiWidgets.icon_text_glyph(_panel._rail_buttons["terminal"])
+	assert_eq(system_glyph.theme_type_variation, UiTheme.ACCENT_LABEL,
+		"the selected section's glyph is the accent")
+	assert_ne(terminal_glyph.theme_type_variation, UiTheme.ACCENT_LABEL,
+		"an unselected glyph is not")
+	assert_eq(KeyboardFocus.reachable_children(_panel._rail).size(),
+		SettingsPanel.SETTINGS_SECTIONS.size() + 1,
+		"the fold control and every section are reachable")
+	await wait_frames(2)
+	assert_gt(_panel.section_content("system").size.x, text_content_width,
+		"the content column gains the rail's difference")
+
+	var other := SettingsPanel.new(_ws)
+	add_child_autofree(other)
+	other.theme = UiTheme.build()
+	other.open()
+	await wait_frames(2)
+	assert_almost_eq(other._rail_scroll.size.x, SettingsPanel.RAIL_ICONS_WIDTH, 0.5,
+		"the icon mode survives a reload")
+
+	mode_btn.pressed.emit()
+	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_TEXT)
+	await wait_frames(2)
+	assert_almost_eq(_panel._rail_scroll.size.x, text_width, 0.5,
+		"the text mode comes back at its measured width")
+	assert_almost_eq(_panel.section_content("system").size.x, text_content_width, 0.5,
+		"the content column gives the width back")
+
+
+func test_the_rail_fits_the_560x340_floor():
 	_pin_window(Vector2i(560, 340))
 	SettingsManager.cfg_ui_scale = 100
 	SettingsManager.apply_ui_scale()
@@ -977,8 +1066,9 @@ func test_the_rail_narrows_at_the_560x340_floor():
 		await wait_frames(1)
 	assert_almost_eq(_panel._card.size.x, 544.0, 0.5,
 		"the card clamps to 560 less the 8 px card edge on each side")
-	assert_almost_eq(_panel._rail_scroll.size.x, SettingsPanel.RAIL_NARROW_WIDTH, 0.5,
-		"the rail narrows at the floor")
+	assert_gte(_panel._rail_scroll.size.x, SettingsPanel.RAIL_MIN_WIDTH)
+	assert_lte(_panel._rail_scroll.size.x, SettingsPanel.RAIL_MAX_WIDTH,
+		"the measured rail stays inside its clamp at the floor")
 	for id in SettingsPanel.SETTINGS_SECTIONS:
 		_panel.show_section(id)
 		await wait_frames(1)
@@ -995,6 +1085,90 @@ func test_the_rail_narrows_at_the_560x340_floor():
 		assert_lte(content.get_combined_minimum_size().x, body.size.x + 0.5,
 			"%s must not clip horizontally at the floor" % id)
 	assert_false(_panel._preview.visible, "the preview hides at the floor")
+
+# ── The aligned row grid ───────────────────────────────────────────────
+
+## GUI-141: every setting field in a section starts its control at one x, and a
+## short field pairs with the next short field instead of spending a whole line.
+func test_settings_rows_share_one_control_column_and_pair_by_band():
+	_pin_window(Vector2i(1920, 1080))
+	SettingsManager.cfg_ui_scale = 100
+	SettingsManager.apply_ui_scale()
+	_panel.theme = UiTheme.build()
+	_panel.open()
+	await wait_frames(2)
+	for title in ["Terminal", "Reasoning"]:
+		_panel.show_section(title)
+		await wait_frames(2)
+		var content := _panel.section_content(title) as SettingBands
+		assert_not_null(content, "%s is a SettingBands section" % title)
+		if content == null:
+			continue
+		var bands: Array = content.bands()
+		assert_gt(bands.size(), 0, "%s has bands to check" % title)
+		var first_label_x := -1.0
+		var first_control_x := -1.0
+		var second_label_x := -1.0
+		var second_control_x := -1.0
+		var paired := false
+		for band in bands:
+			var band_ctl := band as Control
+			assert_lte(band_ctl.get_child_count(), 2,
+				"%s band holds at most two fields" % title)
+			if band_ctl.get_child_count() == 2:
+				paired = true
+			for i in band_ctl.get_child_count():
+				var row := band_ctl.get_child(i) as Control
+				var label := row.get_meta(UiWidgets.LABEL_NODE_META) as Label
+				var control := row.get_meta(UiWidgets.CONTROL_META) as Control
+				assert_not_null(label)
+				assert_not_null(control)
+				if label == null or control == null:
+					continue
+				if i == 0:
+					if first_label_x < 0.0:
+						first_label_x = label.get_global_rect().position.x
+						first_control_x = control.get_global_rect().position.x
+					assert_almost_eq(label.get_global_rect().position.x, first_label_x, 0.5,
+						"%s first label column stays on one x" % title)
+					assert_almost_eq(control.get_global_rect().position.x, first_control_x, 0.5,
+						"%s first control column stays on one x" % title)
+				else:
+					if second_label_x < 0.0:
+						second_label_x = label.get_global_rect().position.x
+						second_control_x = control.get_global_rect().position.x
+					assert_almost_eq(label.get_global_rect().position.x, second_label_x, 0.5,
+						"%s second label column stays on one x" % title)
+					assert_almost_eq(control.get_global_rect().position.x, second_control_x, 0.5,
+						"%s second control column stays on one x" % title)
+				if i > 0:
+					assert_false(bool(row.get_meta(UiWidgets.WIDE_META)),
+						"a declared-wide field never shares its band")
+		assert_true(paired, "%s pairs at least one short field" % title)
+
+
+## GUI-141: below the compact threshold every field owns its line.
+func test_below_720_card_every_field_is_wide():
+	_pin_window(Vector2i(560, 340))
+	SettingsManager.cfg_ui_scale = 100
+	SettingsManager.apply_ui_scale()
+	_panel.theme = UiTheme.build()
+	_panel.open()
+	await wait_frames(2)
+	if not is_equal_approx(_panel._card.size.x, 544.0):
+		_panel.size = Vector2(560, 340)
+		_panel._fit_settings_card()
+		await wait_frames(1)
+	_panel.show_section("Terminal")
+	await wait_frames(2)
+	var content := _panel.section_content("Terminal") as SettingBands
+	assert_not_null(content)
+	if content == null:
+		return
+	for band in content.bands():
+		assert_eq((band as Control).get_child_count(), 1,
+			"a compact card gives every field its own band")
+
 
 # ── Shortcuts: the keyboard-shortcut table ─────────────────────────────
 
@@ -1050,22 +1224,34 @@ func test_every_group_caption_precedes_its_rows_and_no_heading_is_empty():
 	_panel.open_shortcuts()
 	await wait_frames(2)
 	var list := _panel.find_child("ShortcutList", true, false) as VBoxContainer
-	# Read as pairs, not against a fixed count: another suite in this process
-	# may have registered the workspace's own app:* actions, so which groups
-	# appear depends on the run order - the structure does not.
-	var expect_caption := true
-	for child in list.get_children():
-		if expect_caption:
-			assert_true(child is Label, "a group starts with its heading")
-			assert_ne((child as Label).text, "")
-			assert_eq((child as Label).theme_type_variation, UiTheme.MUTED_LABEL,
-				"a heading recedes instead of competing with the chords")
-		else:
-			assert_true(child is GridContainer, "a heading is followed by its rows")
-			assert_gt(child.get_child_count(), 0,
-				"an unbound group contributes no heading, so no grid is ever empty")
-		expect_caption = not expect_caption
-	assert_true(expect_caption, "the list ends on a grid, never a dangling heading")
+	# Read the cards, not a fixed count: another suite in this process may have
+	# registered the workspace's own app:* actions, so which groups appear
+	# depends on the run order - the structure does not.
+	assert_gt(list.get_child_count(), 0, "the registry contributes at least one group")
+	for card in list.get_children():
+		assert_true(card is PanelContainer, "a group is one bordered card")
+		if not (card is PanelContainer):
+			continue
+		var margin := card.get_child(0) as MarginContainer
+		assert_not_null(margin, "the card pads its body")
+		if margin == null:
+			continue
+		var body := margin.get_child(0) as VBoxContainer
+		assert_not_null(body, "the card body holds the heading and grid")
+		if body == null:
+			continue
+		assert_eq(body.get_child_count(), 2, "one heading and one grid per card")
+		var heading := body.get_child(0) as Label
+		var grid := body.get_child(1) as GridContainer
+		assert_not_null(heading, "a group starts with its heading")
+		assert_not_null(grid, "a heading is followed by its rows")
+		if heading == null or grid == null:
+			continue
+		assert_ne(heading.text, "")
+		assert_eq(heading.theme_type_variation, UiTheme.MUTED_LABEL,
+			"a heading recedes instead of competing with the chords")
+		assert_gt(grid.get_child_count(), 0,
+			"an unbound group contributes no heading, so no grid is ever empty")
 
 # ── Motion ─────────────────────────────────────────────────────────────
 
@@ -1093,9 +1279,17 @@ func _spin_in(host: Node, spin_name: String) -> SpinBox:
 	return null
 
 func test_the_motion_section_lists_every_kind_and_its_animations():
-	var master := _find_option("MotionOpt")
-	assert_not_null(master, "the Appearance tab carries the Motion switch")
-	assert_eq(master.item_count, 3, "Off, Subtle, Full")
+	var master := _panel.find_child("MotionMaster", true, false) as CheckButton
+	assert_not_null(master, "the Appearance tab carries the Motion master")
+	if master != null:
+		assert_eq(master.text, "Enabled", "the heading names the section; the switch names its state")
+		assert_true(master.button_pressed, "Subtle is on by default")
+	var level := _panel.find_child("MotionLevelOpt", true, false) as Control
+	assert_not_null(level, "the level radios sit below the master")
+	if level != null:
+		assert_eq(level.get_child_count(), 2, "Subtle and Full; Off is the master")
+		assert_eq((level.get_child(0) as Button).text, "Subtle")
+		assert_eq((level.get_child(1) as Button).text, "Full")
 	for kind in PaneTransitions.KINDS:
 		var k := str(kind)
 		var picker := _find_option("%sAnimOpt" % k.capitalize())
@@ -1151,20 +1345,33 @@ func test_the_appearance_reset_restores_motion_defaults():
 	assert_eq(SettingsManager.cfg_motion, UiMotion.SUBTLE)
 	assert_eq(PaneTransitions.choice("create"), "fade_scale")
 	assert_true(SettingsManager.cfg_pane_animation_params.is_empty())
-	assert_eq(_find_option("MotionOpt").selected, UiMotion.SUBTLE)
+	var master := _panel.find_child("MotionMaster", true, false) as CheckButton
+	assert_true(master.button_pressed, "the reset turns Motion back on")
+	assert_eq(UiWidgets.radio_index(_panel.find_child("MotionLevelOpt", true, false)),
+		UiMotion.SUBTLE - 1, "the level radios show Subtle")
 
 func test_the_effects_section_lists_the_closed_table_and_intensity():
-	var effect_opt := _find_option("EffectOpt")
-	assert_not_null(effect_opt, "the Appearance tab carries the Terminal effect picker")
-	assert_eq(effect_opt.item_count, UiEffects.AMBIENT_IDS.size(),
-		"one item per effect in the closed table")
+	var effect_opt := _panel.find_child("EffectOpt", true, false) as Control
+	assert_not_null(effect_opt, "the Appearance tab carries the terminal effect radios")
+	if effect_opt == null:
+		return
+	assert_eq(effect_opt.get_child_count(), UiEffects.AMBIENT_IDS.size(),
+		"one radio per effect in the closed table")
 	for i in UiEffects.AMBIENT_IDS.size():
-		assert_eq(str(effect_opt.get_item_metadata(i)), UiEffects.AMBIENT_IDS[i],
-			"the picker's value is the table id, not its label")
-	var intensity_opt := _find_option("EffectIntensityOpt")
-	assert_not_null(intensity_opt, "the intensity picker sits beside it")
-	assert_eq(intensity_opt.item_count, UiEffects.LABELS.size(), "Off, Subtle, Full")
-	assert_eq(intensity_opt.selected, UiEffects.OFF, "effects are off by default")
+		assert_eq((effect_opt.get_child(i) as Button).text,
+			UiEffects.ambient_label(UiEffects.AMBIENT_IDS[i]),
+			"the radio's label is the table's label")
+	assert_eq(UiWidgets.radio_index(effect_opt),
+		UiEffects.AMBIENT_IDS.find(UiEffects.DEFAULT_AMBIENT),
+		"the default effect is selected")
+	var intensity_opt := _panel.find_child("EffectIntensityOpt", true, false) as Control
+	assert_not_null(intensity_opt, "the intensity radios sit beside it")
+	if intensity_opt != null:
+		assert_eq(intensity_opt.get_child_count(), 2, "Subtle and Full; Off is the master")
+	var master := _panel.find_child("EffectMaster", true, false) as CheckButton
+	assert_not_null(master)
+	if master != null:
+		assert_false(master.button_pressed, "effects are off by default")
 
 func test_the_appearance_reset_restores_the_effect_defaults():
 	SettingsManager.cfg_effect = "grain"
@@ -1180,10 +1387,100 @@ func test_the_appearance_reset_restores_the_effect_defaults():
 	assert_eq(SettingsManager.cfg_effect_intensity, UiEffects.OFF)
 	assert_true(SettingsManager.cfg_reactive_effects.is_empty(),
 		"the reset clears the reactive mapping too")
-	var effect_opt := _find_option("EffectOpt")
-	assert_eq(str(effect_opt.get_item_metadata(effect_opt.selected)), UiEffects.DEFAULT_AMBIENT,
-		"the visible picker follows the store")
-	assert_eq(_find_option("EffectIntensityOpt").selected, UiEffects.OFF)
+	var effect_opt := _panel.find_child("EffectOpt", true, false) as Control
+	assert_eq(UiWidgets.radio_index(effect_opt),
+		UiEffects.AMBIENT_IDS.find(UiEffects.DEFAULT_AMBIENT),
+		"the visible radios follow the store")
+	assert_eq(UiWidgets.radio_index(_panel.find_child("EffectIntensityOpt", true, false)),
+		0, "the intensity radios read Subtle while the master is off")
+	var master := _panel.find_child("EffectMaster", true, false) as CheckButton
+	assert_false(master.button_pressed, "the reset turns Effects off")
+
+## GUI-142: the Motion master is the only Off, and it owns every child.
+func test_motion_master_off_saves_off_and_disables_children():
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_panel._sync_motion_rows()
+	var master := _panel.find_child("MotionMaster", true, false) as CheckButton
+	assert_not_null(master)
+	if master == null:
+		return
+	var picker := _find_option("CreateAnimOpt")
+	assert_not_null(picker)
+	if picker == null:
+		return
+	var row := picker.get_parent().get_parent() as Control
+	var label := row.get_meta(UiWidgets.LABEL_NODE_META) as Label
+	var spin := _spin_in(_panel.find_child("CreateParams", true, false), "Create_scale_from")
+	assert_false(picker.disabled, "on starts enabled")
+	master.button_pressed = false
+	assert_eq(SettingsManager.cfg_motion, UiMotion.OFF, "off writes OFF")
+	assert_true(picker.disabled, "off disables a kind picker")
+	if spin != null:
+		assert_false(spin.editable, "off disables a rebuilt parameter field")
+	if label != null:
+		assert_lt(label.modulate.a, 1.0, "off dims the row label")
+	master.button_pressed = true
+	assert_eq(SettingsManager.cfg_motion, UiMotion.SUBTLE, "on restores the last level")
+	assert_false(picker.disabled, "on enables the kind picker")
+	if spin != null:
+		assert_true(spin.editable, "on enables the parameter field")
+	if label != null:
+		assert_eq(label.modulate.a, 1.0, "on restores the label")
+
+
+## GUI-142: the Effects master owns the ambient radios and the reactive table.
+func test_effects_master_off_saves_off_and_disables_children():
+	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_effect_intensity = UiEffects.FULL
+	_panel._sync_effect_rows()
+	_panel._sync_reactive_rows()
+	var master := _panel.find_child("EffectMaster", true, false) as CheckButton
+	assert_not_null(master)
+	if master == null:
+		return
+	var effect_group := _panel.find_child("EffectOpt", true, false) as Control
+	var scope_group := _panel.find_child("ScopeOpt", true, false) as Control
+	var add := _find_option("AddReactiveOpt")
+	master.button_pressed = false
+	assert_eq(SettingsManager.cfg_effect_intensity, UiEffects.OFF, "off writes OFF")
+	for i in effect_group.get_child_count():
+		assert_true((effect_group.get_child(i) as Button).disabled,
+			"off disables the effect radios")
+	for i in scope_group.get_child_count():
+		assert_true((scope_group.get_child(i) as Button).disabled,
+			"off disables the scope radios")
+	assert_true(add.disabled, "off disables the reactive Add picker")
+	var row := _reactive_row("cat_command")
+	assert_not_null(row)
+	if row != null:
+		var cue := row.get_child(1) as OptionButton
+		assert_true(cue.disabled, "off disables the rebuilt reactive cue picker")
+	master.button_pressed = true
+	assert_eq(SettingsManager.cfg_effect_intensity, UiEffects.FULL,
+		"on restores the last intensity")
+	assert_false((effect_group.get_child(0) as Button).disabled,
+		"on enables the effect radios")
+	assert_false(add.disabled, "on enables the reactive Add picker")
+
+
+func test_a_radio_selection_saves_and_applies():
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_panel._sync_motion_rows()
+	var level := _panel.find_child("MotionLevelOpt", true, false) as Control
+	UiWidgets.radio_step(level, 1)
+	assert_eq(SettingsManager.cfg_motion, UiMotion.FULL, "the level radio writes the store")
+	assert_string_contains(_panel._preview.caption_text(), "Create",
+		"the level change replays the create transition")
+
+	SettingsManager.cfg_effect = "crt"
+	SettingsManager.cfg_effect_intensity = UiEffects.SUBTLE
+	_panel._sync_effect_rows()
+	var effect_group := _panel.find_child("EffectOpt", true, false) as Control
+	UiWidgets.radio_step(effect_group, 1)
+	assert_eq(SettingsManager.cfg_effect, "grain", "the effect radio writes the closed id")
+	assert_string_contains(_panel._preview.caption_text(), "Film grain",
+		"the effect change replays the preview")
+
 
 ## The row for one concept in the reactive table, or null.
 func _reactive_row(concept: String) -> HBoxContainer:
@@ -1302,26 +1599,97 @@ func test_the_backdrop_picker_writes_the_setting():
 	assert_eq(UiWidgets.radio_index(group), SettingsManager.BACKDROP_GRADIENT,
 		"the picker reads the stored value back")
 
+## GUI-196: each preset writes five settings in one save, and every visible row
+## reads the result back. The preset is an action, so no row keeps a selection.
+func test_each_atmosphere_preset_writes_its_five_settings():
+	assert_eq(int(SettingsPanel.ATMOSPHERE_PRESETS[0]["backdrop"]),
+		SettingsManager.BACKDROP_FLAT, "the table's 0 is Flat")
+	assert_eq(int(SettingsPanel.ATMOSPHERE_PRESETS[1]["backdrop"]),
+		SettingsManager.BACKDROP_GRADIENT, "the table's 1 is Gradient")
+	for preset in SettingsPanel.ATMOSPHERE_PRESETS:
+		var name := "Atmosphere%sBtn" % str(preset["id"]).capitalize()
+		var btn := _panel.find_child(name, true, false) as Button
+		assert_not_null(btn, "%s exists" % name)
+		if btn == null:
+			continue
+		var writes := MockAutoloads.write_count(SettingsManager.SETTINGS_FILE)
+		btn.pressed.emit()
+		assert_eq(MockAutoloads.write_count(SettingsManager.SETTINGS_FILE), writes + 1,
+			"%s saves once" % name)
+		assert_eq(SettingsManager.cfg_backdrop, int(preset["backdrop"]))
+		assert_eq(SettingsManager.cfg_effect, str(preset["effect"]))
+		assert_eq(SettingsManager.cfg_effect_intensity, int(preset["intensity"]))
+		assert_eq(SettingsManager.cfg_motion, int(preset["motion"]))
+		assert_eq(SettingsManager.cfg_wiki_graph_theme, str(preset["graph_theme"]))
+		assert_eq(UiWidgets.radio_index(_panel.find_child("BackdropOpt", true, false)),
+			int(preset["backdrop"]), "the backdrop row follows the preset")
+		assert_eq(UiWidgets.radio_index(_panel.find_child("EffectOpt", true, false)),
+			UiEffects.AMBIENT_IDS.find(str(preset["effect"])),
+			"the effect row follows the preset")
+		var master := _panel.find_child("EffectMaster", true, false) as CheckButton
+		assert_eq(master.button_pressed, int(preset["intensity"]) != UiEffects.OFF,
+			"the Effects master follows the preset")
+		assert_eq(UiWidgets.radio_index(_panel.find_child("MotionLevelOpt", true, false)),
+			maxi(int(preset["motion"]) - 1, 0), "the Motion level follows the preset")
+		assert_eq(UiWidgets.radio_index(_panel.find_child("WikiGraphThemeOpt", true, false)),
+			GraphTheme.IDS.find(str(preset["graph_theme"])),
+			"the link-map theme follows the preset")
+
+
+func test_the_atmosphere_row_is_one_line_at_the_design_card():
+	_pin_window(Vector2i(1920, 1080))
+	SettingsManager.cfg_ui_scale = 100
+	SettingsManager.apply_ui_scale()
+	_panel.theme = UiTheme.build()
+	_panel.open()
+	_panel.show_section("appearance")
+	await wait_frames(2)
+	var first_y := -1.0
+	for preset in SettingsPanel.ATMOSPHERE_PRESETS:
+		var btn := _panel.find_child(
+			"Atmosphere%sBtn" % str(preset["id"]).capitalize(), true, false) as Control
+		assert_not_null(btn)
+		if btn == null:
+			continue
+		if first_y < 0.0:
+			first_y = btn.get_global_rect().position.y
+		assert_almost_eq(btn.get_global_rect().position.y, first_y, 0.5,
+			"all four presets share one line at the design card")
+
+
+func test_the_link_map_theme_row_writes_the_app_default():
+	var group := _panel.find_child("WikiGraphThemeOpt", true, false) as Control
+	assert_not_null(group, "the Appearance tab offers the app link-map theme")
+	if group == null:
+		return
+	assert_eq(UiWidgets.radio_index(group), 0, "Default is the app default")
+	UiWidgets.radio_step(group, 1)
+	assert_eq(SettingsManager.cfg_wiki_graph_theme, "planetary",
+		"the row writes the app default")
+	_panel._sync_wiki_theme_row()
+	assert_eq(UiWidgets.radio_index(group), GraphTheme.IDS.find("planetary"),
+		"the row reads the stored value back")
+
+
 ## The effect scope: a closed vocabulary, an immediate save, the panes-excluded
 ## hint only at Sidebar only, and the Appearance reset returns it to panes.
 func test_the_scope_picker_offers_the_closed_vocabulary():
-	var opt := _panel.find_child("ScopeOpt", true, false) as OptionButton
+	var opt := _panel.find_child("ScopeOpt", true, false) as Control
 	assert_not_null(opt, "the Effects section must offer a scope")
 	if opt == null:
 		return
-	assert_eq(opt.item_count, UiEffects.SCOPE_LABELS.size())
-	for i in opt.item_count:
-		assert_eq(opt.get_item_text(i), UiEffects.SCOPE_LABELS[i])
-	assert_eq(opt.selected, UiEffects.SCOPE_PANES, "panes is the default")
+	assert_eq(opt.get_child_count(), UiEffects.SCOPE_LABELS.size())
+	for i in opt.get_child_count():
+		assert_eq((opt.get_child(i) as Button).text, UiEffects.SCOPE_LABELS[i])
+	assert_eq(UiWidgets.radio_index(opt), UiEffects.SCOPE_PANES, "panes is the default")
 	var hint := _panel.find_child("ScopePanesHint", true, false) as Label
 	assert_not_null(hint, "the panes-excluded sentence has a place")
 	if hint == null:
 		return
 	assert_false(hint.visible, "panes-only needs no exclusion sentence")
-	opt.selected = UiEffects.SCOPE_SIDEBAR
-	opt.item_selected.emit(UiEffects.SCOPE_SIDEBAR)
+	UiWidgets.radio_step(opt, UiEffects.SCOPE_SIDEBAR - UiWidgets.radio_index(opt))
 	assert_eq(SettingsManager.cfg_effect_scope, UiEffects.SCOPE_SIDEBAR,
-		"the picker writes the setting")
+		"the radios write the setting")
 	assert_true(hint.visible, "sidebar-only says panes draw no effect")
 	var reset := _tab_reset_button("Appearance")
 	assert_not_null(reset, "the Appearance reset exists")

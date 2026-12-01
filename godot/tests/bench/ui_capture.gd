@@ -251,6 +251,17 @@ const STATES := {
 	# sticky section Reset.
 	"settings-rail": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "System"},
+	# The rail in its 48 px icon mode, seeded through the chrome setting: the
+	# glyph column, the accent selected glyph and the mode control's state
+	# (row *The Settings rail takes only its labels' width and folds to an icon
+	# column*).
+	"settings-rail-icons": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "System", "settings": {"cfg_settings_rail": 1}},
+	# The top of Appearance: the four atmosphere presets, the app link-map
+	# theme row and the appearance mode (row *Appearance opens with four
+	# one-click atmosphere presets*).
+	"settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Appearance"},
 	# The shared sample mid-Pop at 45 % (row *The Motion pickers name their
 	# animations but never show them*).
 	"settings-preview-motion": {"size": DEFAULT_SIZE, "panes": 1,
