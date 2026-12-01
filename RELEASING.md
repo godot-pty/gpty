@@ -67,7 +67,9 @@ per release.
 
 - A configured signing key (`git tag -v` must work) and the public key on
   GitHub. The tag ruleset has no bypass: every tag must be a signed annotated
-  tag, and a bad tag cannot be moved or deleted. Cut the next patch instead.
+  tag, and a bad tag cannot be moved or deleted. (The rolling `nightly` tag is
+  excluded from the ruleset so the Nightly workflow can move it; release tags
+  are not.) Cut the next patch instead.
 - The `gpty-bot` app installed on `godot-pty/gpty` and its key at the
   conventional `~/.config/gpty/gpty-bot.pem` (or `GPTY_BOT_PRIVATE_KEY`);
   `./scripts/bot-token --check` passes. `scripts/pr push`/`open` push the
@@ -687,8 +689,10 @@ when several subjects are attested at once. Confirm each upload with
   the tagged tree cannot be fixed by changing `main`; cut the next patch so the
   fixed workflow is in the tagged tree.
 - A bad tag is permanent. The tag ruleset blocks moving and deleting tags, and
-  there is no bypass. Do not disable the ruleset to rescue a release; cut the
-  next patch version and say what happened in its notes.
+  there is no bypass. The one gap is the rolling `nightly` tag, excluded from
+  the ruleset by name so the Nightly workflow can move it; never treat that as
+  precedent for a `v*` tag. Do not disable the ruleset to rescue a release; cut
+  the next patch version and say what happened in its notes.
 - If `publish` creates a partial or incorrect release, correct the assets or
   notes if GitHub allows it, but do not move the tag. Fix forward with a patch.
 
