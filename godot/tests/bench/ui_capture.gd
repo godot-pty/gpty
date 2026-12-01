@@ -618,12 +618,15 @@ const STATES := {
 	# backdrop Gradient, aurora, intensity Subtle = 1, motion Subtle = 1,
 	# graph theme planetary), so the frame is the preset's result and not a
 	# click mid-transition. The presets sit at the top of Appearance, so no
-	# `scroll_to` is needed.
+	# `scroll_to` is needed; `preview_effect` pins the preview's sample the
+	# way `settings-preview-effect` does - the card's open preview otherwise
+	# breathes at the aurora's 30 Hz and the state is not deterministic.
 	"v088-settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Appearance",
 		"settings": {"cfg_backdrop": 1, "cfg_effect": "aurora",
 			"cfg_effect_intensity": 1, "cfg_motion": 1,
-			"cfg_wiki_graph_theme": "planetary"}},
+			"cfg_wiki_graph_theme": "planetary"},
+		"preview_effect": true},
 	"v088-titlebar-workspace": {"size": DEFAULT_SIZE, "panes": 4,
 		"settings": {"cfg_window_mode": 1}},
 	"v088-pane-settings": {"size": DEFAULT_SIZE, "panes": 1,
