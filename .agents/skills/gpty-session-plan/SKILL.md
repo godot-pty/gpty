@@ -1,0 +1,117 @@
+---
+name: gpty-session-plan
+description: "Start a gpty feature session: create the branch off the latest main, pick the next roadmap row for a release, judge which adjacent open rows are worth pulling into the same session, write the disposable plan in TEMP/, and set the thread-logging and quality rules the session will follow. Use when told to proceed with the next task of a release, to plan a session, or to pick up the ROADMAP."
+---
+
+# gpty session plan
+
+The session lifecycle is four skills: this one opens it, `skill://gpty-roadmap-task`
+executes each row, `skill://gpty-feature-wrap-up` audits what the work rippled into,
+`skill://gpty-session-retro` grades how the session worked, and
+`skill://gpty-session-close` lands it and resets the checkout. The canonical opening
+prompt (any release): *"Proceed with the next task item from the `<release>` release
+from the ROADMAP list - pull in more, if there are items that are related or relevant
+such that it would benefit us from working on them in the same session in terms of
+context, pick them up to implement together. During implementation, if you come across
+anything that could benefit from being on the ROADMAP, make edits to that effect so we
+never lose track of any threads. Use agents where necessary, and consider the bigger
+picture (cohesion, modularity, reusability, documentation: reuse functionality or
+create reusable interfaces and abstractions). Ask clarifying questions whenever
+required, split the current task if context limits demand it, and log new tasks as
+applicable."*
+
+## 1. Branch first, always from a current main
+
+```
+git fetch origin
+git switch main
+git merge --ff-only origin/main
+git switch -c <type>/<slug>        # feat|fix|docs|chore + a kebab slug
+```
+
+If `--ff-only` refuses, stop and report: local `main` holds work the remote lacks and
+nothing may be discarded. Never commit on `main` (the ruleset rejects the push anyway);
+a mistaken main commit moves with `git switch -c <branch> && git branch -f main
+origin/main`.
+
+## 2. Pick the head row and the adjacent ones
+
+- `./scripts/roadmap next` is the head: the first ⬜ of the earliest unfinished release.
+  `./scripts/roadmap show <ID>` reads its record; `grep '⬜' docs/content/docs/roadmap/<chain>.md`
+  lists the release's open rows.
+- Pull an adjacent row into the session only when the shared context saves real work:
+  it touches the same files or the same subsystem, one gate proves both, it needs the
+  other's output (a capture state of a shipped feature), or its close-out text would
+  otherwise strand this session's docs. Rows that merely sit nearby in the queue stay
+  queued - priority order is the ledger's, not the session's convenience.
+- Say the chosen set back before planning: the head, each pulled row and the one-line
+  reason it shares context. This is also the split point: if the set spans more than
+  two subsystems or its plan would outgrow one session's context, keep the coherent
+  subset and log the rest as an explicit remainder in the plan.
+
+## 3. Re-verify before planning
+
+Rows go stale between writing and working. For every row in the set, reproduce its
+claim on the current build and re-locate each `file:line` (numbers drift); `git log
+--oneline origin/main.. -- <areas>` and the closed rows' `Landed:` paragraphs show
+what has moved since. Already fixed closes with evidence; half-fixed gets its detail
+rewritten to what remains; obsolete goes `🚫`, declined goes `❌` - never deleted.
+
+## 4. Write the plan to TEMP/
+
+`TEMP/<slug>_PLAN.md` (gitignored - **never the repo root**: an untracked root `.md`
+fails `reuse lint` and blocks every commit in the session, measured 2026-12-01).
+Shape (the v0.8.8 close-out plan is the reference):
+
+- **Context** - what shipped, what remains, why these rows together, and the end state
+  in one sentence ("every row ✅, one commit per row, release images from this build").
+- **Phase 0** - the branch commands.
+- **One phase per row** - edits named by file and function (signatures, not bodies -
+  the reader has the repository), the tests by name, the acceptance command with its
+  expected output, and pre-decided contingencies ("if the floor test names another
+  row, do X; do not lower the floor").
+- **Verification table** - phase, command, expected; run after that phase's last edit,
+  never mid-edit.
+- **Assumptions & contingencies** - the fallbacks chosen now so the session does not
+  re-litigate them at 3 a.m.
+
+Commit strategy: one commit per row, Conventional scope, `Roadmap: <ID>` trailer,
+`Signed-off-by:` last (DCO hook), `Cause: <class>` for fixes; the ledger closes via
+`./scripts/roadmap close <ID>` after each row's code commit. Docs and captures that
+belong to a row ride in that row's commit.
+
+## 5. Thread rule
+
+Anything found but not fixed becomes a row **the moment it is found**:
+`./scripts/roadmap add <AREA> --body-file FILE` with the evidence that makes it
+actionable, inserted in priority position (data-loss/correctness, reachable security,
+headline features, robustness, polish). Not a comment, not a folded-in aside - the
+ledger is what stops the thread from dying with the session's context.
+
+## 6. Quality and reuse lens (planning-time, not review-time)
+
+- Locate the owner first (`docs/content/docs/agents/repo-map.md`, or `find`/`lsp`
+  references): the plan extends the owning abstraction - `UiWidgets` for controls,
+  `SettingBands` for packing, `KeyboardFocus` for traversal, `UiPalette`/`UiTheme` for
+  looks, one crate per core concern - instead of building a second one beside it.
+- A new public surface (IPC method, CLI command, MCP tool, GDExtension export) goes
+  through `skill://gpty-public-surface` in the same phase, not a follow-up.
+- Each phase names the doc mirrors it will need (the wrap-up skill's table) so the
+  mirror edit lands in the same commit as the behavior.
+- Gate costs are planned: scoped gates per phase (`gut-check --select`,
+  `cargo test -p <crate>`, one audit command), the full suite only at the join.
+
+## 7. Delegation plan
+
+Independent subsystems split to concurrent agents; shared files stay with one owner
+(the integration owner applies cross-cutting edits). Agent tasks carry full slice
+requirements (files, APIs, edge cases, acceptance) - agents start blank and inherit
+no conversation. Sequenced dependencies run inline; a child that needs a sibling's
+answer asks it directly rather than guessing.
+
+## 8. Acceptance for this skill
+
+On a named branch off current `origin/main`, `TEMP/<slug>_PLAN.md` exists with a phase
+per row, verification commands with expected outputs, the thread rule restated, and
+todos seeded per row. Report the chosen set and the remainder, then execute - the plan
+is disposable working memory, not a deliverable; delete or archive it at close-out.
