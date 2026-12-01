@@ -38,6 +38,11 @@ extends SceneTree
 ##                      descriptions, live modes, recorded values, glyph
 ##                      buttons with no name) and exit;
 ##                      `scripts/ui-capture --audit-accessibility <state>`
+##   --audit-layout     stage the state, print every settings section's
+##                      available width, its bands, and each row's minimum,
+##                      label x and control x against the width it is offered,
+##                      then exit 1 when a row does not fit (0 when all do);
+##                      `scripts/ui-capture --audit-layout <state>`
 ##   --list             print the state names, one per line, and exit
 ##   --compare a b      compare two PNGs pixel for pixel and exit 0/1
 ##
@@ -714,8 +719,12 @@ func _initialize() -> void:
 			+ "writes through WorkspaceStore and the app binds its control socket.")
 		return
 	if not args.has("out") and not args.get("hold", false) \
-			and not args.get("audit_focus", false) and not args.get("audit_accessibility", false):
-		_fail("--out <dir> is required unless --hold, --audit-focus or --audit-accessibility is given")
+			and not args.get("audit_focus", false) \
+			and not args.get("audit_accessibility", false) \
+			and not args.get("audit_layout", false):
+		_fail(
+			"--out <dir> is required unless --hold, --audit-focus, "
+			+ "--audit-accessibility or --audit-layout is given")
 		return
 
 	await _run(state_name, STATES[state_name], args)
@@ -796,6 +805,14 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 		# this surface, printed instead of captured. Same staged state.
 		await _audit_accessibility(state_name)
 		quit(0)
+		return
+
+	if args.get("audit_layout", false):
+		# The layout half of the audit: every settings row's own minimum
+		# against the width it is offered. Its exit code is the verdict (the
+		# focus and accessibility audits print and always quit 0; a geometry
+		# regression has to fail a script). Same staged state.
+		quit(await _audit_layout())
 		return
 
 	if args.get("hold", false):
@@ -1959,6 +1976,77 @@ func _audit_accessibility(state_name: String) -> void:
 		% [controls.size(), live_regions, glyph_buttons, unnamed])
 
 
+## Every settings row's own minimum against the width it is offered: the
+## packer's `_available` for a SettingBands section, the parent's rect for a
+## card that is not one (Pane Settings). A row wider than its slot is the
+## measured overflow that GUI-219 closed, and this is the script a later
+## change fails instead of a screenshot review.
+func _audit_layout() -> int:
+	var over := 0
+	var sections := 0
+	var rows_seen := 0
+	var settings_panel = _workspace._settings_panel if _workspace != null else null
+	if settings_panel != null and settings_panel.visible:
+		print("layout: content_host=%d" % int(settings_panel._content_host.size.x))
+	for bands in _workspace.find_children("*", "SettingBands", true, false):
+		var content := bands as SettingBands
+		if not content.is_visible_in_tree():
+			continue
+		sections += 1
+		# The audit reads the packer's own width; every other number below is
+		# a public accessor or a node's own rect.
+		var available := content._available
+		if available <= 1.0:
+			available = content.size.x
+		print("layout: section=%s available=%d" % [content.name, int(available)])
+		for band in content.bands():
+			print("layout: band=%s children=%d" % [(band as Control).name,
+				(band as Control).get_child_count()])
+		for row in content.rows():
+			rows_seen += 1
+			over += _audit_row(row as Control, available)
+	# A card that is not a packer (Pane Settings) holds setting_field rows
+	# directly; measure each against the card that owns it.
+	for node in _workspace.find_children("*", "Control", true, false):
+		if not node.has_meta(UiWidgets.LABEL_NODE_META) or _inside_bands(node):
+			continue
+		var row := node as Control
+		var host := row.get_parent() as Control
+		if host == null:
+			continue
+		rows_seen += 1
+		over += _audit_row(row, host.size.x)
+	print("layout: sections=%d rows=%d over=%d" % [sections, rows_seen, over])
+	return 0 if over == 0 else 1
+
+
+func _inside_bands(node: Node) -> bool:
+	var parent := node.get_parent()
+	while parent != null:
+		if parent is SettingBands:
+			return true
+		parent = parent.get_parent()
+	return false
+
+
+## `0` when the row fits, `1` when it does not; prints one line either way, with
+## the label and control x so a column that drifts from its neighbours is a
+## number in the log rather than a judgement about the screenshot.
+func _audit_row(row: Control, limit: float) -> int:
+	if row == null:
+		return 0
+	var min_width := row.get_combined_minimum_size().x
+	var label := row.get_meta(UiWidgets.LABEL_NODE_META, null) as Control
+	var control := row.get_meta(UiWidgets.CONTROL_META, null) as Control
+	var fits := min_width <= limit + 0.5
+	print("layout: row=%s min=%d limit=%d label_x=%d control_x=%d %s" % [
+		str(row.get_meta(UiWidgets.LABEL_META)), int(min_width), int(limit),
+		int(label.get_global_rect().position.x) if label != null else -1,
+		int(control.get_global_rect().position.x) if control != null else -1,
+		"fit" if fits else "over"])
+	return 0 if fits else 1
+
+
 ## The private-use glyph a button renders: its own text, or a child Label's
 ## (the window controls paint the codepoint into a Label). "" for a text button.
 func _button_glyph(button: BaseButton) -> String:
@@ -2216,6 +2304,8 @@ func _parse_args(raw: PackedStringArray) -> Dictionary:
 				out["audit_focus"] = true
 			"--audit-accessibility":
 				out["audit_accessibility"] = true
+			"--audit-layout":
+				out["audit_layout"] = true
 			"--list":
 				out["list"] = true
 			"--compare":
