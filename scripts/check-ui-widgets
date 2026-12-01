@@ -34,6 +34,19 @@ constructed by its own name, which this scan cannot see: it stamps
 `UiWidgets.META` in its `_init` instead, and `test_ui_widgets.gd`'s scene-tree
 walk is what holds that to the standard.
 
+The scan also refuses a hand-built copy of a composite the factory owns: a
+caller that writes an `IconTextRow`-shaped `HBoxContainer` of glyph and text
+`Label`s onto a raw `Button` forks the treatment `UiWidgets.icon_text_button`
+exists to hold, and no constructor scan can see the shape itself. The named
+shape is the detectable edge: one of the three names
+(`IconTextRow`/`IconTextGlyph`/`IconTextLabel`) or one of the factory's
+`UiWidgets.ICON_TEXT_*` constants outside the factory counts as a copy unless
+the line carries `# widgets-ok: <why>`. A line that only *reads* a name — a
+`NodePath(...)`/`get_node`/`find_child` lookup or a comparison — is not a
+construction; in-tree callers use the factory's accessor helpers, and the
+read-only uses live in `godot/tests/`. The limit is honest: an anonymous
+two-`Label` row that borrows none of these names passes.
+
 Exit codes: 0 clean, 1 violations found, 2 bad invocation (no tree to scan).
 Reads only outside `--self-test`, which writes only inside its own temporary
 directory.
@@ -65,6 +78,17 @@ BY_LENGTH = sorted(CONTROLS, key=len, reverse=True)
 # A gated class needs a word boundary before it: `MyButton.new()` and
 # `pick_button.new()` are somebody else's identifier.
 FIND = re.compile(r"\b(%s)(?=\s*\.\s*new\s*\()" % "|".join(BY_LENGTH))
+# The composite names `UiWidgets.icon_text_button` owns. A caller that writes
+# one by hand forks the treatment the factory exists to hold, and no
+# constructor scan can see an `HBoxContainer` plus two `Label`s added to a
+# `Button`. Read-only uses (a lookup, a test's NodePath) live outside
+# `godot/scenes/`; the three names and the constants are the detectable edge.
+COMPOSITE = re.compile(
+    r'(?:\b(?:IconTextRow|IconTextGlyph|IconTextLabel)\b|'
+    r'\bUiWidgets\.ICON_TEXT_(?:ROW|GLYPH|LABEL)\b)')
+# A line that only reads one of the names is a lookup, not a hand-built copy.
+READ_ONLY = re.compile(
+    r'NodePath\(|\bget_node(?:_or_null)?\(|\bfind_child\(|[!=]=')
 ALLOW = "widgets-ok:"
 # The factory is the one place a gated constructor is legal.
 EXEMPT = Path("godot") / "scenes" / "ui" / "ui_widgets.gd"
@@ -84,9 +108,15 @@ def violations(path: Path) -> list[tuple[int, str, str]]:
         if ALLOW in "\n".join(lines[max(0, i - MARKER_WINDOW + 1) : i + 1]):
             continue
         # Match on the code half so a trailing comment never hides a call.
-        match = FIND.search(line.split("#", 1)[0])
+        code_half = line.split("#", 1)[0]
+        match = FIND.search(code_half)
         if match:
             found.append((i + 1, match.group(1), stripped))
+        # A named copy of the factory's composite, or the factory's own
+        # constants, outside the factory. A read (lookup or comparison) is not
+        # a construction; a line can carry both findings, and that is correct.
+        if COMPOSITE.search(code_half) and not READ_ONLY.search(code_half):
+            found.append((i + 1, "IconTextRow", stripped))
     return found
 
 
@@ -163,6 +193,20 @@ var b := pick_button.new()
 var c := UiWidgets.icon_button(Icons.CLOSE, "Close")
 var d := CheckBox.new()
 """
+# The named-copy rule: a hand-built composite is a finding, the marker excuses
+# it, and a read-only use of the factory's names is not.
+ROW_COPY = '''var b := UiWidgets.button("Add")
+var row := HBoxContainer.new()
+row.name = "IconTextRow"
+b.add_child(row)
+'''
+ROW_MARKED = '''var row := HBoxContainer.new()
+# widgets-ok: a reviewed exception
+row.name = "IconTextRow"
+'''
+CLEAN_ROW_USE = '''var g := UiWidgets.icon_text_glyph(btn)
+var path := NodePath(str(UiWidgets.ICON_TEXT_GLYPH))
+'''
 
 
 def self_test() -> int:
@@ -190,14 +234,21 @@ def self_test() -> int:
                        classes(write("wrap.gd", UNMARKED_WRAP)) == ["ScrollContainer"]))
         checks.append(("a lookalike identifier is not the gated class",
                        classes(write("edge.gd", EDGE)) == ["CheckBox"]))
+        checks.append(("a hand-built IconTextRow copy is named",
+                       classes(write("row.gd", ROW_COPY)) == ["IconTextRow"]))
+        checks.append(("the marker excuses a named copy",
+                       not classes(write("row_marked.gd", ROW_MARKED))))
+        checks.append(("a read-only use of the composite names passes",
+                       not classes(write("clean_row_use.gd", CLEAN_ROW_USE))))
 
         write("four.gd", FOUR)
         (scenes / "ui_widgets.gd").write_text(FOUR, encoding="utf-8")
         reports, files = scan(root)
-        # four.gd (4) + wrap.gd (1) + edge.gd's one real `CheckBox.new()` = 6
-        # findings, two lines each; the factory file's four are exempt.
+        # four.gd (4) + wrap.gd (1) + edge.gd's one real `CheckBox.new()`
+        # + row.gd's one named copy = 7 findings, two lines each; the factory
+        # file's four are exempt.
         checks.append(("the factory file is exempt and every file is counted",
-                       len(reports) == 12 and files == 6))
+                       len(reports) == 14 and files == 9))
         (scenes / "ui_widgets.gd").unlink()
 
         scenes_bad = scenes / "other.gd"

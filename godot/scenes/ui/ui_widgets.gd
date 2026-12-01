@@ -18,6 +18,9 @@ extends RefCounted
 ## built here stamps `META`, which is what the scene-tree walk in
 ## `test_ui_widgets.gd` checks: a subclass that cannot be seen by the
 ## constructor scan (today: `SchemePicker`) stamps itself in its `_init`.
+## The scan also refuses a hand-written `IconTextRow`/`IconTextGlyph`/
+## `IconTextLabel` name (or a `UiWidgets.ICON_TEXT_*` constant) outside this
+## file: the composite's named shape belongs to `icon_text_button` alone.
 ##
 ## `Label` and the plain containers (`VBoxContainer`, `HBoxContainer`,
 ## `GridContainer`, `MarginContainer`, `PanelContainer`, `HSeparator`,
