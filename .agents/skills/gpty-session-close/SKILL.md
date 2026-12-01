@@ -1,0 +1,93 @@
+---
+name: gpty-session-close
+description: "Close a gpty session cleanly: push the branch, open the PR with the row-commit table, watch the remote gate, hand it to approval and the merge queue, then reset the local checkout (switch to main, fast-forward, prune the feature branch) and verify GitHub deleted the remote head. Use when the work is wrapped and the session should end."
+---
+
+# gpty session close
+
+`skill://commit` owns the mechanics of commit, push and CI triage; this page is the
+session's last mile: the PR as the session's delivery contract, the remote gate, the
+handoff to approval, and the local reset so the next session starts on a current,
+clean `main`. Run it after `skill://gpty-feature-wrap-up` (and, when the session was
+long, `skill://gpty-session-retro` may already be running its findings into rows).
+
+## 1. Pre-push state
+
+- `git status --porcelain` empty: no scratch scripts, probes, seeded stores, plan docs
+  or screenshots left in the tree (`TEMP/` is gitignored - scratch belongs there or in
+  `/tmp`, never the repo root, where `reuse lint` fails the tree).
+- Every row's code commit carries its `Roadmap: <ID>` (and `Cause:` for fixes); the
+  ledger flips and `Landed:` records land as their own `docs(roadmap)` commit after
+  `./scripts/roadmap close <ID>` reads the trailers. `scripts/docs-check` and
+  `./scripts/roadmap audit` pass.
+- The plan doc is deleted (its content now lives in the commits, the ledger and this
+  reply).
+
+## 2. Push and open
+
+```
+scripts/pr push                 # splits a workflow-touching commit to the maintainer key
+scripts/pr open --title "<type>: <subject>" --body-file FILE
+```
+
+The PR body is the session's contract, written from the plan:
+
+- One table row per roadmap row: ID, commit, subject.
+- Findings taken up during the work (defects found and fixed, rows added elsewhere).
+- Verification with real numbers: the full-suite counts, the capture check's verdict,
+  the audits' `over=0`/`unaccounted=0`/`unnamed=0`, the docs gates - never "should
+  work".
+- What is *not* in the PR and why (rows left queued, a display refused a capture).
+
+Never open the PR with the maintainer credential (a creator cannot approve its own
+PR); `scripts/pr open` opens it as the bot.
+
+## 3. The remote gate
+
+```
+scripts/pr checks <PR> --wait      # prints only on change; names a wedged run
+```
+
+- Code PRs run the full matrix; docs-only PRs run the cheap set with the heavy jobs
+  reported skipped (`DOCS_PATTERNS` in `scripts/ci-classes.env`). Required:
+  `ci-gate`, `codeql-gate`, Secret scan; the four `Analyze (…)` jobs still report.
+- Red: read the failing step of the failing job (`gh run view --log-failed`), triage
+  with the owning skill (Windows/macOS → `skill://gpty-windows-ci-triage`), and rerun
+  only known transients - a runner-cancelled job with an empty log (`gh run rerun
+  <run> --failed`) - never to fish for green. A harness assertion that cannot say
+  whether its program ran is fixed first.
+- "Checks settled" right after push often means the run was not yet registered -
+  re-read with `gh pr checks <PR>` before believing a `0/3`.
+
+## 4. Approval and the queue
+
+Report the required-set verdict and stop; the maintainer approves and lands
+(`scripts/pr land <PR> --approve` enqueues auto-merge - the queue rebuilds on latest
+`main`). Do not click **Update branch**, do not `gh pr update-branch`, do not merge
+locally. An approved PR that is `BEHIND` is enqueued as-is.
+
+## 5. Local reset (after the merge lands)
+
+```
+git switch main
+git fetch origin
+git merge --ff-only origin/main    # b874eb5-style: main only ever fast-forwards
+scripts/pr prune --dry-run
+scripts/pr prune                   # deletes merged local branches, keeps release/*
+```
+
+- Remote heads: the repo has `delete_branch_on_merge` on, so the merge deletes the
+  PR's branch; verify with `git ls-remote --heads origin | grep <slug>` (empty)
+  before declaring the session ended - if it survived, report it, do not force from
+  the side.
+- `prune` refuses anything not merged into `origin/main`; if it keeps the feature
+  branch, the merge has not landed on `main` yet - re-check `gh pr view <PR> --json
+  mergedAt` rather than deleting with `-D`.
+- `release/*` branches are maintenance bases and never pruned.
+
+## 6. End state to report
+
+Final `main` SHA and subject; PR number, URL, conclusion; rows closed (and any left
+queued with the reason); retro artifacts (rows/declines filed); watchers and
+background jobs from the session stopped, and the confirmation that `git status` is
+clean on `main`. Then stop: the next row is the next session's `skill://gpty-session-plan`.
