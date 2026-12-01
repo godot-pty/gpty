@@ -484,9 +484,11 @@ static func apply_label_column(label: Label, width: float) -> void:
 	label.tooltip_text = label.text if label_text_width(label) > width + 0.5 else ""
 
 ## The one label column for a group of `setting_field` rows: the widest label,
-## clamped to `[LABEL_COLUMN, LABEL_COLUMN_MAX]`, applied to every row so the
-## control column starts at one x. Returns the width.
-static func fit_label_column(rows: Array) -> float:
+## clamped to `[LABEL_COLUMN, max_width]`, applied to every row so the control
+## column starts at one x. Returns the width. The packer passes `LABEL_COLUMN`
+## as the ceiling at compact widths, where the widest label's own column would
+## leave too little room for the control.
+static func fit_label_column(rows: Array, max_width := LABEL_COLUMN_MAX) -> float:
 	var widest := LABEL_COLUMN
 	for row in rows:
 		if row == null or not is_instance_valid(row):
@@ -494,7 +496,7 @@ static func fit_label_column(rows: Array) -> float:
 		var label := row.get_meta(LABEL_NODE_META, null) as Label
 		if label != null and is_instance_valid(label):
 			widest = maxf(widest, label_text_width(label))
-	var width := clampf(widest, LABEL_COLUMN, LABEL_COLUMN_MAX)
+	var width := clampf(widest, LABEL_COLUMN, max_width)
 	for row in rows:
 		if row == null or not is_instance_valid(row):
 			continue
