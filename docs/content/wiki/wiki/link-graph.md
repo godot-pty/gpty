@@ -38,7 +38,7 @@ A new wiki pane opens on the graph, and opening it re-reads the index. The list 
 - **Planar** / **Orbital** switches the presentation: the orbital map is the 3D physics view, the planar canvas is the flat fallback; one button, and its text names the other presentation
 - **Relayout** resets the deterministic arrangement and fits it in the view, so it is also how a lost camera comes home
 - Arrows toggles direction drawing; a mutual pair is drawn double-headed
-- the pane's **Link map theme** setting (Pane Settings) paints the map with the **Default** or **Planetary** theme; a non-default theme is named in the status line
+- the pane's **Link map theme** setting (Pane Settings) paints the map with **App default**, **Default** or **Planetary**; `App default` follows Settings → Appearance, a pane's own theme wins, and a non-default theme is named in the status line
 
 Clicking a note node opens it, behind the same Save / Discard / Cancel ask that leaving a note always makes — the graph can sit over a dirty buffer, and a click is what would replace it. Clicking a ghost runs the same resolution a mention does: a missing target offers create-from-link, while an ambiguous stem reports its candidates and does nothing, because either choice would be a guess.
 
@@ -48,7 +48,7 @@ Right-clicking an edge offers to set or clear a declared weight. That control is
 
 The graph's painting is a closed table of its own, separate from the chrome's palette: `GraphTheme` owns every colour and effect the two presentations draw, and a theme carries a complete dark and light set. **Default** derives from the app palette and reproduces the shipped look. **Planetary** is the first authored theme: notes become lit worlds with a deterministic hue each, the busiest notes carry tilted rings, a starfield and drifting dust sit behind them, and selection and related edges turn gold; in the light appearance it becomes a daylight-orbit palette instead. Glow, fog, the halo and the vignette are theme values too.
 
-The theme is per pane, like **Link map**: set **Link map theme** in Pane Settings and both presentations repaint immediately without moving a node. A theme never changes the graph's data, the layout's determinism, which edges exist, or what a click can reach.
+The theme is per pane, like **Link map**: set **Link map theme** in Pane Settings — or leave it on **App default** and set the global value in Settings → Appearance — and both presentations repaint immediately without moving a node. A theme never changes the graph's data, the layout's determinism, which edges exist, or what a click can reach.
 
 ## What it is not
 

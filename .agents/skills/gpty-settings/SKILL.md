@@ -16,17 +16,20 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
   (`_as_int`/`_as_bool`/`_as_float`/`_as_string`; a raw `d.get()` assigned to a typed var raises on a
   wrong-typed JSON value and aborts the loader, dropping every key after it). Clamp a bounded value
   in the same line with `clampi`/`clampf` - the store is a hand-editable file.
-- Add `"new_setting": cfg_NEW_SETTING` to the dictionary in `save_settings()`
+- Add `"new_setting": cfg_NEW_SETTING` to the dictionary in `save_settings()`. A chrome-only value
+  that no listener applies (`sidebar_mode`, `settings_rail`) writes through a setter calling
+  `_save_settings_file()` so no pane sees a `settings_changed` round-trip; the owner applies it.
 
 **Critical**: Always add the load + save lines as a pair. Missing `load_settings` means the value silently defaults on restart. Missing `save_settings` means it never persists.
 
 ## 2. Settings Panel (`godot/scenes/ui/settings_panel.gd`)
 
-- Add a control function (e.g., `_add_NEW_control(v: VBoxContainer) -> Control`); every control
+- Add a control function (e.g., `_add_NEW_control(v: SettingBands) -> Control`); every control
   comes from `UiWidgets` (`scripts/check-ui-widgets` fails a raw `OptionButton.new()` etc.), and the
-  row is `v.add_child(UiWidgets.setting_field("Label:", control))`, which returns the aligned
+  row is `v.field("Label:", control)`, which returns the band-packed, aligned
   label+control row and stamps the `setting_label`/`setting_control`/`setting_label_node` metas the
-  Settings search reads.
+  Settings search reads. Non-field children go through `v.block(node)`, which closes the current
+  band; a raw `add_child` in a `SettingBands` section is dropped on the next width reflow.
   - A list longer than four, or a numeric preset: the house shape is `_add_fps_control` —
     `UiWidgets.option(labels, selected_index)` with a `name`, a presets array, and a trailing
     `"(custom)"` entry when the stored value is not a preset (`find()` returns -1 and
@@ -35,11 +38,16 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
     which is **one** Tab stop: arrows move the selection with wrap in the option's `gui_input`,
     `radio_index` reads it, `set_radio_index` restores it silently (a reset or a chord moving the
     setting elsewhere), and `radio_step(group, delta)` is a user move. Never `.selected` or
-    `item_selected` on such a group.
+    `item_selected` on such a group. A five-option group whose unwrapped row would widen the card
+    takes `columns = 2`; HFlowContainer reports the sum of its options, so a plain flow row can
+    force the section into an adjacent column.
   - A switch: `UiWidgets.toggle(text, pressed)` — a `CheckButton`, not a `CheckBox`.
   - `master_toggle(children)` is the builder for a section whose "Off" belongs above the radios;
-    the master's sweep and the dimmed labels are its job, not the caller's (GUI-142).
-- In `_build_ui()`, call it from the owning tab to get the control reference
+    the master's sweep and the dimmed labels are its job, not the caller's (GUI-142). After a
+    dynamically rebuilt child set, call `reapply_master` so the new children inherit the off state.
+- In `_build_ui()`, call it from the owning section to get the control reference. If the control's
+  items or a tracked row are populated after `SettingBands` first measures, call
+  `_section_bands.request_relayout()` from the sync path (GUI-141).
 - Delayed settings: write `SettingsManager.cfg_NEW_SETTING = name_of_control.value` in the
   `_debounce_timer.timeout` callback and connect the control's changed signal to
   `_debounce_timer.start()`. Immediate settings (anything the user judges by looking at the window,

@@ -58,7 +58,7 @@ The graph (a new pane's default view) replaces the list with the vault's link st
 | Vault path | absolute directory to index and edit |
 | Note view | `Edit`, `Split` or `Preview` |
 | Link map | `Auto`, `Orbital` or `Planar` |
-| Link map theme | `Default` or `Planetary` |
+| Link map theme | `App default`, `Default` or `Planetary` |
 
 ## From the CLI and MCP
 
