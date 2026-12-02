@@ -6,29 +6,47 @@ shader_type canvas_item;
 // entry declares. `phase` is a uniform rather than a read of TIME: speed is
 // independent of the frame rate, and a capture can pin one deterministic frame.
 //
-// A cell grid scrolls up (`sp.y += phase * fall` moves the content toward the
-// top); each live cell hashes to a small spark that flickers on the phase and
-// wanders sideways on a shared sine. The warm tone is deliberate weather
-// colour - embers stay embers under every scheme, so this shader is the one
-// family member that does not read the accent.
+// Sparse live cells, each holding a jittered 1-2 px spark core with a soft
+// halo (a lattice-centred spark reads as a grid; the jitter and the decorrelated
+// hash are what make the field look scattered). Every spark wanders sideways
+// on its own frequency and phase, flickers, and dims toward the top of the
+// pane - embers cool as they rise, and the top fade also hides the seam where
+// the scrolled grid wraps. The warm tone is deliberate weather colour, not the
+// scheme accent: embers stay embers under every palette.
 
 uniform float strength : hint_range(0.0, 1.0) = 0.5;
 uniform float phase = 0.0;
 
-float hash(vec2 p) {
-	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+vec2 hash22(vec2 p) {
+	return vec2(hash12(p), hash12(p + vec2(31.7, 57.3)));
 }
 
 void fragment() {
 	vec3 base = COLOR.rgb;
-	vec2 sp = UV * vec2(18.0, 12.0);
-	sp.y += phase * 0.28;
-	sp.x += sin(phase * 0.9 + UV.y * 4.0) * 0.35;
+	vec2 sp = UV * vec2(34.0, 24.0);
+	sp.y += phase * 0.30; // content rises; the screen-space fades hide the seam
 	vec2 c = floor(sp);
-	vec2 f = fract(sp) - 0.5;
-	float h = hash(c + 1.7);
-	float r = 0.06 + 0.07 * hash(c + 4.9);
-	float flick = 0.65 + 0.35 * sin(phase * 4.0 + h * 6.283);
-	vec3 spark = mix(vec3(1.0, 0.45, 0.12), vec3(1.0, 0.85, 0.45), hash(c + 8.3));
-	COLOR = vec4(base + spark * step(0.62, h) * smoothstep(r, r * 0.25, length(f)) * flick * 0.5 * strength, COLOR.a);
+	vec2 f = sp - c;
+	vec2 h = hash22(c + 1.7);
+	// Wander sideways on a per-spark frequency and phase.
+	float meander = sin(phase * (0.5 + 1.3 * h.x) + h.y * 6.283 + sp.y * 0.25) * 0.22;
+	vec2 ctr = vec2(0.5 + (h.x - 0.5) * 0.8 + meander, 0.5 + (h.y - 0.5) * 0.8);
+	float r = 0.05 + 0.05 * h.y;
+	float d = length((f - ctr) * vec2(1.0, 1.25)); // slightly stretched sparks
+	float core = smoothstep(r, r * 0.2, d);
+	float halo = smoothstep(r * 3.2, r, d) * 0.35;
+	float flick = 0.55 + 0.45 * sin(phase * (2.5 + 4.5 * h.x) + h.y * 6.283);
+	float live = step(0.80, hash12(c + 5.9)); // ~20 % of cells carry a spark
+	// Cool as they rise, and fade through both wrap edges.
+	float height = smoothstep(0.03, 0.55, UV.y);
+	float seam = UV.y * (1.0 - smoothstep(0.85, 1.0, UV.y));
+	vec3 spark = mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.80, 0.38), hash12(c + 8.3));
+	float cov = live * (core + halo) * flick * mix(0.15, 1.0, height) * (0.3 + 0.7 * min(seam * 6.0, 1.0));
+	COLOR = vec4(base + spark * cov * 0.55 * strength, COLOR.a);
 }

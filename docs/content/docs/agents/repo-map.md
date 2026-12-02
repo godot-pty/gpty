@@ -170,9 +170,9 @@ gpty/
     │       ├── grain.gdshader  # Animated film grain, 30 Hz in a half-res buffer
     │       ├── vignette.gdshader # Static edge falloff with a lifted centre
     │       ├── aurora.gdshader # Animated accent ribbons, 30 Hz in a half-res buffer
-    │       ├── smoke.gdshader  # Animated accent-tinted value-noise wisps, 30 Hz
+    │       ├── smoke.gdshader  # Animated accent-tinted warped-noise plumes, 30 Hz
     │       ├── fog.gdshader    # Animated haze layers pooling at the bottom, 30 Hz
-    │       ├── snow.gdshader   # Animated falling cell-grid flakes, 30 Hz
+    │       ├── snow.gdshader   # Animated parallax jittered flakes, 30 Hz
     │       ├── rain.gdshader   # Animated per-column streaks, 30 Hz
     │       ├── ember.gdshader  # Animated rising warm sparks, 30 Hz
     │       ├── dither.gdshader # Static 4x4 ordered dither steps

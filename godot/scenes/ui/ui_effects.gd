@@ -73,8 +73,8 @@ const AMBIENT := {
 		"animated": true,
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
-		"budget_ms_4k": 0.05,
-		"hint": "Three octaves of gradient-noise wisps drifting upward in a half-resolution buffer at 30 Hz, tinted by the active accent.",
+		"budget_ms_4k": 0.2,
+		"hint": "Domain-warped gradient-noise plumes rising and curling in a half-resolution buffer at 30 Hz, tinted by the active accent.",
 	},
 	"fog": {
 		"label": "Rolling fog",
@@ -92,7 +92,7 @@ const AMBIENT := {
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
 		"budget_ms_4k": 0.05,
-		"hint": "Two depth layers of soft flakes falling with a sway in a half-resolution buffer at 30 Hz.",
+		"hint": "Three parallax layers of fine jittered flakes falling with a sway in a half-resolution buffer at 30 Hz.",
 	},
 	"rain": {
 		"label": "Rainfall",
@@ -110,7 +110,7 @@ const AMBIENT := {
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
 		"budget_ms_4k": 0.05,
-		"hint": "Warm sparks drifting up with a flicker in a half-resolution buffer at 30 Hz.",
+		"hint": "Warm scattered sparks meandering up and flickering in a half-resolution buffer at 30 Hz.",
 	},
 	"dither": {
 		"label": "Ordered dither",
