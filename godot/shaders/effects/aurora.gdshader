@@ -12,12 +12,13 @@ shader_type canvas_item;
 
 uniform float strength : hint_range(0.0, 1.0) = 0.5;
 uniform float phase = 0.0;
+uniform vec3 accent = vec3(0.10, 0.45, 0.55);
 
 void fragment() {
 	vec3 base = COLOR.rgb;
 	float a = sin(UV.x * 6.0 + phase * 2.0 + sin(UV.y * 3.0 + phase) * 0.8);
 	float b = sin(UV.x * 4.0 - phase * 1.3 + UV.y * 2.0);
 	float band = smoothstep(0.35, 1.0, (0.5 + 0.5 * a) * (0.5 + 0.5 * b));
-	vec3 tint = mix(vec3(0.10, 0.45, 0.55), vec3(0.25, 0.75, 0.55), UV.y);
+	vec3 tint = mix(accent, accent * 1.35, clamp(UV.y, 0.0, 1.0));
 	COLOR = vec4(base + tint * band * 0.12 * strength, COLOR.a);
 }

@@ -4944,32 +4944,30 @@ reports `unaccounted=0`; no `SCRIPT ERROR`. DOCS-59 consumes the captures.
 
 ## GUI-200
 
-**Every ambient shader takes the active accent, and smoke and blueprint join the table** - found
-2026-11-28 while planning v0.8.10: `aurora.gdshader` hardcodes teal/emerald, so a warm scheme or a
-light theme gets a foreign tint, and the ambient table has no light-mode ground. Add
-`UiEffects.accent_color() -> Color` (returns `UiPalette.active().color("ACCENT")`);
-`PaneEffects.configure`/`paint` set an `accent` uniform on the static and animated materials, so a
-palette switch reaches the next frame.
+**Every ambient shader takes the active accent, and smoke and blueprint join the table** - shipped
+2026-12-01. `UiEffects.accent_color()` returns `UiPalette.active().color("ACCENT")`; `PaneEffects`
+sets an `accent` uniform on the static and animated materials at configure **and** paint, so a
+palette switch reaches the next frame, and the static path also carries `cell_px` (the terminal's
+cell height) for the dot-grid shader. `aurora.gdshader` dropped its hardcoded teal/emerald pair for
+`mix(accent, accent * 1.35, clamp(UV.y, 0.0, 1.0))` at the same 0.12 amplitude, so a Gruvbox or Ayu
+scheme tints the ribbons with its own accent. New `shaders/effects/smoke.gdshader`: three octaves of
+quintic gradient (Perlin-style) noise drifting upward, accent-tinted, amplitude 0.10 at Full,
+animated at 30 Hz in the half-resolution buffer - the first cut used two value-noise octaves and its
+lattice plateaus stepped into visible rectangles in the pinned capture, which is why the media
+shaders wash with gradients instead (`2d51dcb2`); new `shaders/effects/blueprint.gdshader`: an
+accent-tinted dot grid on the cell pitch with hashed paper grain, static, drawn once per pane
+change; its dots **mix toward** the ink rather than add, which is what keeps them legible on a light
+ground. The table and the `PaneTypes` mirror now carry eleven ids (GUI-221's weather entries joined
+in the same batch); `effect_bench.gd` preloads both new paths. Tests:
+`test_the_accent_uniform_reaches_both_paths`, `test_the_table_carries_the_closed_vocabulary`
+(registry literal + size cross-check) and the `test_ui_effects` seam mirror; full GUT 140 scripts /
+1874 tests green. Captures `effect-smoke` and `effect-blueprint`, pinned by the driver's
+`_pin_effects`; `ui-capture-check` passes their determinism and locality halves. Bench (RTX 5070 Ti,
+4K Forward+, 120-frame medians): smoke `delta_us=6`, blueprint `delta_us=14` over the plain-rect
+baseline; budgets stay the 0.05 ms table floor until GUI-209's full run. Screenshot: *The
+accent-tinted atmosphere entries* ([captures](../screenshots/v0.8.md#screenshots)).
 
-The aurora shader gains `uniform vec3 accent` and replaces its `mix(vec3(0.10, 0.45, 0.55),
-vec3(0.25, 0.75, 0.55), UV.y)` tint with `mix(accent, accent * 1.35, clamp(UV.y, 0.0, 1.0))`,
-keeping the 0.12 amplitude and the `strength`/`phase` contract. New
-`godot/shaders/effects/smoke.gdshader`: canvas_item, `uniform float strength`, `uniform float
-phase`, `uniform vec3 accent`; two octaves of value noise drifting upward, deterministic from
-`phase`, amplitude 0.08 at Full. Table entry "Atmospheric mist", `animated: true`, `hz: 30`,
-`budget_ms_1080p`/`budget_ms_4k` 0.05. New `godot/shaders/effects/blueprint.gdshader`: a static fine
-dot grid with paper grain, `uniform float strength`, `uniform vec3 accent`, `uniform vec2 quad_px`,
-`uniform float cell_px`; entry "Blueprint grid", `animated: false`, `hz: 0`, budgets 0, hint names
-light mode.
-
-`AMBIENT_IDS` becomes `["crt", "grain", "vignette", "aurora", "smoke", "dither", "blueprint"]`;
-`PaneTypes.TERMINAL_SETTINGS["effect"]["values"]` is the identical literal (the `test_ui_effects`
-seam). `effect_bench.gd` adds both shaders to `SHADERS` and its usage string; GUI-209 records the
-measurements. Tests: `test_ui_effects` for ids/table/schema; `test_pane_effects` asserts the accent
-uniform reaches both paths; the capture run compiles both shaders. Acceptance: with a Gruvbox or Ayu
-palette the aurora tint is that scheme's accent, not teal; smoke stays under text legibility at
-Full; blueprint is legible in light mode and costs no frame when idle; captures `effect-smoke` and
-`effect-blueprint`.
+Commits: bb21971
 
 ## GUI-201
 
@@ -5176,7 +5174,8 @@ budgets to 0.05 ms (the table's positive floor) and static to 0.
 Pins and captures: every new animated surface has its seam (`PaneEffects.pin`, `pin_cue`,
 `PaneTransitions.pin`, `pin_arrival`, `pin_agent_aura`, `pin_audio_scope`, `pin_divider_drag`,
 `pin_cursor_blink`, `pin_width_tween`); `ui_capture.gd` adds only the v0.8.10 states
-`effect-gradient-static`, `effect-gradient-animated`, `effect-smoke`, `effect-blueprint`,
+`effect-gradient-static`, `effect-gradient-animated`, `effect-smoke`, `effect-fog`, `effect-snow`,
+`effect-rain`, `effect-ember`, `effect-blueprint`,
 `cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success`, `cue-corner-flare-warning`,
 `agent-aura-working`, `agent-aura-attention`, `reasoning-tools`, `reasoning-turn-live`,
 `inspector-thinking`, `media-audio`, `workspace-arrival`, `settings-rail-width`, `divider-drag`,
@@ -5608,3 +5607,54 @@ the pill low-contrast. GUI-184 solved the same problem for the agent badge with 
 `UiPalette.CONTRAST_PAIRS`; the brand needs the same treatment (a measured plate or a derived
 foreground from the bar colour), graded in both palettes, with a capture state that puts a light bar
 under the brand.
+
+## GUI-221
+
+**Fog, snow, rain and embers join the ambient effect table** - shipped 2026-12-01. Four animated
+half-resolution entries on the existing `PaneEffects` buffer path, each `canvas_item` with only
+`strength` + `phase` (never `TIME`, never `TEXTURE`/`SCREEN_PIXEL_SIZE`) and additive over the
+ground so it reads on black: `fog` (Rolling fog - three octaves of quintic gradient noise drifting
+sideways at opposite rates, pooling toward the bottom, haze amplitude 0.13 at Full; the first cut's
+two value-noise layers were invisible at the pinned frame and stepped at their lattice cells, so the
+wash moved to gradients like GUI-200's smoke, `2d51dcb2`), `snow` (Snowfall - two cell-grid flake
+layers falling at 0.35/0.6 grid-cells-per-phase-unit with per-cell hash presence, sway and radius,
+flake amplitude 0.45 - the cell quantization is the look here, and the capture shows soft depth
+layers), `rain` (Rainfall - sparse per-column streaks scrolling down at hashed 0.9-1.4 speeds with a
+bright head and fading tail, amplitude 0.22) and `ember` (Rising embers - sparks drifting up with a
+phase flicker; deliberately no `accent` - the warm tone is semantic, like the reactive SUCCESS cue,
+so embers stay embers under every scheme). `AMBIENT_IDS` is now `["crt", "grain", "vignette",
+"aurora", "smoke", "fog", "snow", "rain", "ember", "dither", "blueprint"]` and
+`PaneTypes.TERMINAL_SETTINGS["effect"]["values"]` is the identical literal (the seam test holds them
+together); `effect_bench.gd` preloads all four paths. Tests:
+`test_the_table_carries_the_closed_vocabulary` extends to eleven ids and
+`test_every_animated_entry_renders_into_the_half_res_buffer` asserts `uses_buffer()` iff animated
+and the half-size buffer for all six animated ids; full GUT 140 scripts / 1874 tests green. Captures
+`effect-fog`, `effect-snow`, `effect-rain`, `effect-ember` on the `effect-crt` grid shell, pinned by
+`_pin_effects`; `ui-capture-check` passes determinism and locality for the four. Bench (RTX 5070 Ti,
+4K Forward+, 120-frame medians): fog `delta_us=0`, snow `delta_us=1`, rain `delta_us=0`, ember
+`delta_us=11` over baseline; the 0.05 ms budgets stand for GUI-209's recorded medians. Screenshot:
+*The weather family on the ground* ([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 1ba341b, 2d51dcb
+
+## GUI-222
+
+**The capture chain's locality half breaks on wall-clock-dependent surfaces** - found 2026-12-01
+running `scripts/ui-capture-check` for the GUI-200/GUI-221 ambient-effect batch: the full 100-state
+run reported `[sidebar-folded settings file-dialog pane-spawn-size search-history
+wiki-graph-planetary palette-commands]` differing under `--perturb settings` although the driver
+perturbs only the named state (`ui_capture.gd` applies `_perturb` only when `perturb ==
+state_name`), and a 14-state rerun kept leaking `wiki-graph-planetary` and `palette-commands`.
+Diffing the kept artifacts: `palette-commands` differs by 60 px in a ~20 px single-column strip at
+(692, 312)-(692, 331) - the text caret's blink phase; `wiki-graph-planetary` differs by 395,812 px
+spanning the graph viewport - the 3D scene's idle/breath phase. Both states pass the two-run
+determinism half when the launches are seconds apart and drift when the perturb pass runs minutes
+later, so the captures are wall-clock-dependent, not perturb-dependent; the 100-state run also lost
+one `concept-editor` Settings click to the live desktop. The same class bit earlier releases as the
+"perturbed" flake list. Fix direction: pin the phases in the capture driver - caret blink to a
+declared phase before every shot (the `UiMotion`/`pin_*` seam exists for tweens, not the terminal
+caret), the VaultGraph3D idle clock to a fixed phase when a state names it - and make the driver
+wait for a settled frame instead of a wall-clock one; a full `ui-capture-check` then repeats green
+twice back-to-back. Acceptance: two consecutive full-chain runs pass with no leak list; the two
+states' artifacts diff to zero pixels. Class candidates at fix time: `gate-lies` (a harness whose
+determinism claim fails under its own window) or `race`.
