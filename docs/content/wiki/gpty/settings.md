@@ -14,11 +14,15 @@ Per-pane settings are a separate popup reached from a sidebar pane row or a pane
 
 | Setting | Default | Values |
 |---|---|---|
-| Max FPS | Unlimited (`0`) | 60, 120, 144, 165, 240, Native (`-1`, follows the window's current monitor), Unlimited |
 | Window Mode | System Frame | System Frame, Borderless, Fullscreen |
+| Max FPS | Unlimited (`0`) | 60, 120, 144, 165, 240, Native (`-1`, follows the window's current monitor), Unlimited |
+| Sidebar | Expanded | Expanded, Icons |
+| Settings pop-up | Expanded | Expanded, Icons |
 | Check for updates on startup | On | On / Off |
 
 `Native` asks the display server for the window's current screen's refresh rate and caps there; on a multi-monitor setup that is the screen the window is on, not the primary one. Moving the window to another display re-resolves the cap within about two seconds, and every terminal's follow-the-display refresh cadence moves with it, so `Native` follows the window without a restart. `Unlimited` removes the cap entirely. Window Mode is the same value as the sidebar's window-mode dropdown, and the control's tooltip says what each value draws: `System Frame` keeps the operating system's window frame and its controls and hides gPTY's own titlebar, `Borderless` is a window with no desktop frame that draws gPTY's titlebar, and `Fullscreen` fills the screen and keeps that titlebar.
+
+**Sidebar** and **Settings pop-up** set the two vertical columns the same way: `Expanded` is the full width (the sidebar's 180 px section column, the Settings card's label-measured section menu), `Icons` the 48 px glyph rail. Each picker stays in sync with the control that shares its setting - `Ctrl+Shift+B` and the sidebar's caret for the sidebar, the rail's own fold caret for the pop-up - and the System reset restores both to `Expanded`.
 
 The update check is a startup query only; it installs nothing on its own.
 
