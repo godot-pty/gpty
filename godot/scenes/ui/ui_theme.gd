@@ -103,6 +103,14 @@ static func build() -> Theme:
 		t.set_color("font_disabled_color", type, p.TEXT_DISABLED)
 		for state in _button_states():
 			t.set_stylebox(state, type, StyleBoxEmpty.new())
+		# `hover_pressed` is deliberately not in `_button_states()` (it would
+		# give every Button a filled hover-pressed surface), so the checked+
+		# hovered toggle must be emptied here: it otherwise resolves Godot's
+		# default Button box, whose content margins shift the left-aligned
+		# label under the pointer while the switch stays put.
+		for state in ["hover_pressed", "hover_pressed_mirrored"]:
+			t.set_stylebox(state, type, StyleBoxEmpty.new())
+		t.set_color("font_hover_pressed_color", type, p.ACCENT_HOVER)
 
 	# An OptionButton keeps Button's look but reserves room for its arrow; the
 	# stock box carries 8 px of right content margin for exactly that.

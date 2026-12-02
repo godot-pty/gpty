@@ -129,7 +129,6 @@ func test_terminal_reset_restores_only_terminal_settings():
 
 func test_system_reset_restores_system_settings():
 	SettingsManager.cfg_window_mode = 2
-	SettingsManager.cfg_window_opacity = 70
 	SettingsManager.cfg_max_fps = 60
 
 	var btn := _tab_reset_button("System")
@@ -137,8 +136,6 @@ func test_system_reset_restores_system_settings():
 	btn.pressed.emit()
 
 	assert_eq(SettingsManager.cfg_window_mode, 0, "window mode must reset to OS")
-	assert_eq(SettingsManager.cfg_window_opacity, SettingsManager.OPACITY_DEFAULT,
-		"window opacity must reset to opaque")
 	assert_eq(SettingsManager.cfg_max_fps, 0, "max fps must reset to unlimited")
 
 func test_reasoning_reset_restores_reasoning_settings():
@@ -452,6 +449,22 @@ func test_concept_dialog_is_90_percent_of_card_width():
 	assert_not_null(dlg, "concept dialog must exist after opening")
 	assert_almost_eq(float(dlg.min_size.x), _panel._card.size.x * 0.9, 0.01,
 		"concept dialog must be 90 percent of the settings card's own width")
+
+func test_the_concept_dialog_offers_save_and_cancel():
+	_panel.size = Vector2(1200, 800)
+	_panel._fit_settings_card()
+	await get_tree().process_frame
+	_panel._show_concept_dialog(-1)
+	var dlg := _find_accept_dialog(_panel)
+	assert_not_null(dlg, "the dialog opens")
+	if dlg == null:
+		return
+	var cancel: Button = dlg.get_cancel_button()
+	assert_not_null(cancel, "the form carries a Cancel button, not only OK")
+	dlg.canceled.emit()
+	await get_tree().process_frame
+	assert_null(_find_accept_dialog(_panel),
+		"Cancel frees the dialog; ESC/close must not leave a hidden one behind")
 
 # ── Titlebar toggle placement ──────────────────────────────────────────
 
@@ -1377,6 +1390,8 @@ func test_the_appearance_reset_restores_the_effect_defaults():
 	SettingsManager.cfg_effect = "grain"
 	SettingsManager.cfg_effect_intensity = UiEffects.FULL
 	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects_enabled = false
+	SettingsManager.cfg_window_opacity = 70
 	_panel._sync_effect_rows()
 
 	var reset := _tab_reset_button("Appearance")
@@ -1387,6 +1402,16 @@ func test_the_appearance_reset_restores_the_effect_defaults():
 	assert_eq(SettingsManager.cfg_effect_intensity, UiEffects.OFF)
 	assert_true(SettingsManager.cfg_reactive_effects.is_empty(),
 		"the reset clears the reactive mapping too")
+	assert_true(SettingsManager.cfg_reactive_effects_enabled,
+		"the reset turns the reactive switch back on")
+	assert_eq(SettingsManager.cfg_window_opacity, SettingsManager.OPACITY_DEFAULT,
+		"the row moved with the window chrome: the Appearance reset restores it")
+	var opacity_opt := _panel.find_child("WindowOpacityOpt", true, false) as OptionButton
+	assert_not_null(opacity_opt)
+	if opacity_opt != null:
+		assert_eq(opacity_opt.selected,
+			SettingsManager.OPACITY_PRESETS.find(SettingsManager.OPACITY_DEFAULT),
+			"the opacity picker reads the default back")
 	var effect_opt := _panel.find_child("EffectOpt", true, false) as Control
 	assert_eq(UiWidgets.radio_index(effect_opt),
 		UiEffects.AMBIENT_IDS.find(UiEffects.DEFAULT_AMBIENT),
@@ -1428,7 +1453,9 @@ func test_motion_master_off_saves_off_and_disables_children():
 		assert_eq(label.modulate.a, 1.0, "on restores the label")
 
 
-## GUI-142: the Effects master owns the ambient radios and the reactive table.
+## GUI-142, split for 0.8.8: the Effects master owns only the ambient rows. The
+## reactive half lives under its own switch, so one decision never silences
+## the other.
 func test_effects_master_off_saves_off_and_disables_children():
 	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
 	SettingsManager.cfg_effect_intensity = UiEffects.FULL
@@ -1449,18 +1476,50 @@ func test_effects_master_off_saves_off_and_disables_children():
 	for i in scope_group.get_child_count():
 		assert_true((scope_group.get_child(i) as Button).disabled,
 			"off disables the scope radios")
-	assert_true(add.disabled, "off disables the reactive Add picker")
+	assert_false(add.disabled, "ambient off leaves the reactive Add picker live")
+	assert_true(SettingsManager.cfg_reactive_effects_enabled,
+		"ambient off does not touch the reactive switch")
 	var row := _reactive_row("cat_command")
-	assert_not_null(row)
 	if row != null:
-		var cue := row.get_child(1) as OptionButton
-		assert_true(cue.disabled, "off disables the rebuilt reactive cue picker")
+		assert_false((row.get_child(1) as OptionButton).disabled,
+			"ambient off keeps the cue picker editable")
 	master.button_pressed = true
 	assert_eq(SettingsManager.cfg_effect_intensity, UiEffects.FULL,
 		"on restores the last intensity")
 	assert_false((effect_group.get_child(0) as Button).disabled,
 		"on enables the effect radios")
-	assert_false(add.disabled, "on enables the reactive Add picker")
+
+
+## The reactive half's own master: Off writes the store, sweeps its rows, and
+## stops the runtime cue; the rules and the ambient intensity survive.
+func test_the_reactive_master_off_gates_firing_and_its_rows():
+	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects_enabled = true
+	SettingsManager.cfg_effect_intensity = UiEffects.FULL
+	_panel._sync_reactive_rows()
+	var master := _panel.find_child("ReactiveMaster", true, false) as CheckButton
+	assert_not_null(master)
+	if master == null:
+		return
+	assert_true(master.button_pressed, "on starts pressed")
+	var add := _find_option("AddReactiveOpt")
+	master.button_pressed = false
+	assert_false(SettingsManager.cfg_reactive_effects_enabled, "off writes the store")
+	var stored: Dictionary = MockAutoloads.get_store(SettingsManager.SETTINGS_FILE)
+	assert_eq(stored.get("reactive_effects_enabled", true), false, "off persists")
+	assert_true(add.disabled, "off disables the Add picker")
+	var row := _reactive_row("cat_command")
+	if row != null:
+		assert_true((row.get_child(1) as OptionButton).disabled,
+			"off disables the cue picker")
+	assert_eq(UiEffects.reactive_for("cat_command"), "",
+		"off stops the cue from firing")
+	assert_eq(SettingsManager.cfg_effect_intensity, UiEffects.FULL,
+		"reactive off does not touch the ambient intensity")
+	master.button_pressed = true
+	assert_eq(UiEffects.reactive_for("cat_command"), "tint",
+		"on restores firing without touching the rules")
+	assert_false(add.disabled, "on enables the Add picker")
 
 
 func test_a_radio_selection_saves_and_applies():
@@ -1557,25 +1616,25 @@ func test_the_reactive_table_hides_add_at_the_cap():
 	assert_eq(_panel.find_child("ReactiveRules", true, false).get_child_count(),
 		UiEffects.MAX_RULES, "one row per stored rule")
 
-## The System section's sidebar row: the three positions, an immediate save, and
-## the System reset returning to Expanded. The header control and the chord
+## The System section's sidebar row: the two positions, an immediate save, and
+## the System reset returning to Expanded. The header caret and the chord
 ## write the same field.
-func test_the_sidebar_mode_row_offers_the_three_positions_and_resets():
+func test_the_sidebar_mode_row_offers_the_two_positions_and_resets():
 	var group := _panel.find_child("SidebarModeOpt", true, false) as Control
 	assert_not_null(group, "the System section must offer the sidebar mode")
 	if group == null:
 		return
 	assert_eq(group.get_child_count(), SettingsManager.SIDEBAR_MODE_LABELS.size(),
-		"the three positions are on screen, not behind a dropdown")
+		"the two positions are on screen, not behind a dropdown")
 	for i in group.get_child_count():
 		assert_eq((group.get_child(i) as Button).text, SettingsManager.SIDEBAR_MODE_LABELS[i])
 	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_EXPANDED)
 	UiWidgets.radio_step(group, SettingsManager.SIDEBAR_ICONS - UiWidgets.radio_index(group))
 	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_ICONS,
 		"the picker writes the setting")
-	SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_COLLAPSED
+	SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_ICONS
 	_panel._sync_sidebar_mode_row()
-	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_COLLAPSED,
+	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_ICONS,
 		"the row reads the stored mode back (the chord can move it)")
 	var reset := _tab_reset_button("System")
 	assert_not_null(reset)

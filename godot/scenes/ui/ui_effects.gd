@@ -16,7 +16,7 @@ const OFF := 0
 const SUBTLE := 1
 const FULL := 2
 const LABELS := ["Off", "Subtle", "Full"]
-const HINT := "Draws a GPU effect behind the terminal text, the sidebar ground, or both (Scope below). Off by default; text, selection and coloured cells stay opaque. A translucent window is the System tab's Window opacity, not an effect."
+const HINT := "Draws a GPU effect behind the terminal text, the sidebar ground, or both (Scope below). Off by default; text, selection and coloured cells stay opaque. A translucent window is the Appearance tab's Window opacity, not an effect."
 ## The shader's own amplitudes are its constants; the setting scales them.
 const STRENGTH := {SUBTLE: 0.5, FULL: 1.0}
 
@@ -181,10 +181,11 @@ static func sanitize_reactive(raw) -> Dictionary:
 			break
 	return out
 
-## The cue a concept event fires, or "" when no rule names it or the stored
-## effect is not in the table.
+## The cue a concept event fires, or "" when no rule names it, the stored
+## effect is not in the table, or the Reactive-effects master is Off. The
+## master's one runtime read: rules survive, firing stops.
 static func reactive_for(concept_name: String) -> String:
-	if concept_name == "":
+	if concept_name == "" or not SettingsManager.cfg_reactive_effects_enabled:
 		return ""
 	var effect := str(SettingsManager.cfg_reactive_effects.get(concept_name, ""))
 	return effect if REACTIVE.has(effect) else ""

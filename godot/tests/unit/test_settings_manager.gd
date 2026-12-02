@@ -346,8 +346,12 @@ func test_the_sidebar_mode_round_trips_and_clamps():
 		"the mode must survive a restart")
 	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"sidebar_mode": 99})
 	SettingsManager.load_settings()
-	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_COLLAPSED,
-		"a value above the picker clamps to collapsed")
+	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_ICONS,
+		"a value above the picker clamps to icons")
+	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"sidebar_mode": 2})
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_ICONS,
+		"a store from the three-position build opens the icon rail")
 	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"sidebar_mode": -5})
 	SettingsManager.load_settings()
 	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_EXPANDED,
