@@ -74,7 +74,7 @@ const AMBIENT := {
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
 		"budget_ms_4k": 0.05,
-		"hint": "Two octaves of value-noise wisps drifting upward in a half-resolution buffer at 30 Hz, tinted by the active accent.",
+		"hint": "Three octaves of gradient-noise wisps drifting upward in a half-resolution buffer at 30 Hz, tinted by the active accent.",
 	},
 	"fog": {
 		"label": "Rolling fog",
@@ -83,7 +83,7 @@ const AMBIENT := {
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
 		"budget_ms_4k": 0.05,
-		"hint": "Two slow haze layers drifting sideways and pooling at the bottom, in a half-resolution buffer at 30 Hz.",
+		"hint": "Three slow haze layers drifting sideways and pooling at the bottom, in a half-resolution buffer at 30 Hz.",
 	},
 	"snow": {
 		"label": "Snowfall",

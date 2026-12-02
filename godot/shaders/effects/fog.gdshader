@@ -6,9 +6,9 @@ shader_type canvas_item;
 // entry declares. `phase` is a uniform rather than a read of TIME: speed is
 // independent of the frame rate, and a capture can pin one deterministic frame.
 //
-// Two slow horizontal value-noise layers drift in opposite directions and pool
+// Three octaves of value noise drift sideways in opposite directions and pool
 // toward the bottom, where fog settles. The haze is added to the base colour,
-// so it lifts a black ground; the amplitude stays under 0.07 at Full so text
+// so it lifts a black ground; the amplitude stays under 0.12 at Full so text
 // and non-default cells remain legible above it.
 
 uniform float strength : hint_range(0.0, 1.0) = 0.5;
@@ -18,21 +18,32 @@ float hash(vec2 p) {
 	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
-float vnoise(vec2 p) {
+// Gradient (Perlin-style) noise: quintic interpolation and directional
+// gradients, so the haze washes continuously instead of stepping at the
+// lattice cells the way value noise does.
+float gnoise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-		mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+	vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	vec2 ga = vec2(cos(hash(i) * 6.2831853), sin(hash(i) * 6.2831853));
+	vec2 gb = vec2(cos(hash(i + vec2(1.0, 0.0)) * 6.2831853), sin(hash(i + vec2(1.0, 0.0)) * 6.2831853));
+	vec2 gc = vec2(cos(hash(i + vec2(0.0, 1.0)) * 6.2831853), sin(hash(i + vec2(0.0, 1.0)) * 6.2831853));
+	vec2 gd = vec2(cos(hash(i + vec2(1.0, 1.0)) * 6.2831853), sin(hash(i + vec2(1.0, 1.0)) * 6.2831853));
+	float na = dot(ga, f);
+	float nb = dot(gb, f - vec2(1.0, 0.0));
+	float nc = dot(gc, f - vec2(0.0, 1.0));
+	float nd = dot(gd, f - vec2(1.0, 1.0));
+	return mix(mix(na, nb, u.x), mix(nc, nd, u.x), u.y) * 0.7 + 0.5;
 }
 
 void fragment() {
 	vec3 base = COLOR.rgb;
-	float drift = phase * 0.08;
-	float a = vnoise(UV * vec2(3.0, 5.0) + vec2(drift, 0.0));
-	float b = vnoise(UV * vec2(2.0, 3.5) + vec2(-drift * 0.7, 2.7));
-	float band = smoothstep(0.35, 0.85, 0.5 * (a + b));
-	float pool = 0.35 + 0.65 * UV.y;
-	vec3 haze = vec3(0.62, 0.68, 0.76);
-	COLOR = vec4(base + haze * band * pool * 0.07 * strength, COLOR.a);
+	float drift = phase * 0.06;
+	float n = gnoise(UV * vec2(5.0, 2.5) + vec2(drift, 0.0)) * 0.5
+		+ gnoise(UV * vec2(11.0, 5.0) + vec2(-drift * 1.3, 2.7)) * 0.3
+		+ gnoise(UV * vec2(23.0, 9.0) + vec2(drift * 1.9, 5.3)) * 0.2;
+	float band = smoothstep(0.50, 0.88, n);
+	float pool = 0.40 + 0.60 * UV.y;
+	vec3 haze = vec3(0.70, 0.75, 0.82);
+	COLOR = vec4(base + haze * band * pool * 0.13 * strength, COLOR.a);
 }
