@@ -140,6 +140,17 @@ func test_turning_the_effect_off_frees_the_layer_and_the_buffer():
 	assert_false(_probe._effects.wants_backdrop(), "no ground is claimed")
 	assert_null(_probe._effects._buffer, "the buffer is freed")
 
+func test_the_accent_uniform_reaches_both_paths():
+	_seed_cache(2, 4)
+	_apply("crt", UiEffects.FULL)
+	assert_eq(_probe._effects._static_material.get_shader_parameter("accent"),
+		UiPalette.active().ACCENT, "the static material carries the live accent")
+	assert_not_null(_probe._effects._static_material.get_shader_parameter("cell_px"),
+		"the static path carries the dot pitch GUI-200's blueprint reads")
+	_apply("aurora", UiEffects.FULL)
+	assert_eq(_probe._effects._animated_material.get_shader_parameter("accent"),
+		UiPalette.active().ACCENT, "the animated material carries the live accent")
+
 ## Mount the probe so `is_visible_in_tree()` is true. Its size stays zero, so
 ## no shell is spawned for a cue test; the effect host anchors itself to it.
 func _mount_probe() -> void:

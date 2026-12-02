@@ -8,7 +8,7 @@ extends SceneTree
 #
 #   godot --path godot --disable-vsync -s res://tests/bench/effect_bench.gd
 #
-#   BENCH_EFFECT   crt|grain|vignette|aurora|dither|none
+#   BENCH_EFFECT   crt|grain|vignette|aurora|smoke|dither|blueprint|none
 #                                  (default crt; none prints the baseline only)
 #   BENCH_SIZE     WxH              (default 3840x2160 - at 1080p the harness's
 #                                    own frame floor can hide a cheap shader;
@@ -28,7 +28,9 @@ const SHADERS := {
 	"grain": preload("res://shaders/effects/grain.gdshader"),
 	"vignette": preload("res://shaders/effects/vignette.gdshader"),
 	"aurora": preload("res://shaders/effects/aurora.gdshader"),
+	"smoke": preload("res://shaders/effects/smoke.gdshader"),
 	"dither": preload("res://shaders/effects/dither.gdshader"),
+	"blueprint": preload("res://shaders/effects/blueprint.gdshader"),
 }
 ## A terminal ground, so the measurement is the shader the UI runs.
 const GROUND := Color("#202128")
@@ -44,7 +46,7 @@ func _run():
 	if effect == "":
 		effect = "crt"
 	if effect != "none" and not SHADERS.has(effect):
-		push_error("effect_bench: unknown BENCH_EFFECT=%s (crt|grain|vignette|aurora|dither|none)" % effect)
+		push_error("effect_bench: unknown BENCH_EFFECT=%s (crt|grain|vignette|aurora|smoke|dither|blueprint|none)" % effect)
 		quit(2)
 		return
 	var size := _size_from_env()

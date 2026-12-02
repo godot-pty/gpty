@@ -89,6 +89,8 @@ func configure(id: String, intensity: int) -> void:
 		_static_material = ShaderMaterial.new()
 		_static_material.shader = shader
 		_static_material.set_shader_parameter("strength", _strength())
+		_static_material.set_shader_parameter("accent", UiEffects.accent_color())
+		_static_material.set_shader_parameter("cell_px", maxf(6.0, _cell_height))
 	_sync_clock()
 
 func wants_backdrop() -> bool:
@@ -131,6 +133,7 @@ func paint(item: CanvasItem, pane_size: Vector2) -> void:
 		_sync_buffer_size(pane_size)
 		_animated_material.set_shader_parameter("strength", _strength())
 		_animated_material.set_shader_parameter("phase", _phase)
+		_animated_material.set_shader_parameter("accent", UiEffects.accent_color())
 		if _buffer != null:
 			item.draw_texture_rect(_buffer.get_texture(), Rect2(Vector2.ZERO, pane_size), false)
 		return
@@ -139,6 +142,10 @@ func paint(item: CanvasItem, pane_size: Vector2) -> void:
 	_static_material.set_shader_parameter("strength", _strength())
 	_static_material.set_shader_parameter("rows", _rows_for(pane_size))
 	_static_material.set_shader_parameter("quad_px", pane_size)
+	# Re-read at paint time so a palette switch or a font-size change reaches
+	# the next draw without a reconfigure (GUI-200).
+	_static_material.set_shader_parameter("accent", UiEffects.accent_color())
+	_static_material.set_shader_parameter("cell_px", maxf(6.0, _cell_height))
 	item.draw_rect(Rect2(Vector2.ZERO, pane_size), _ground)
 
 ## The cue layer: a tint wash and a border pulse above the grid. Both colours
@@ -224,6 +231,7 @@ func _build_buffer(shader: Shader, hz: int) -> void:
 	var material := ShaderMaterial.new()
 	material.shader = shader
 	material.set_shader_parameter("strength", _strength())
+	material.set_shader_parameter("accent", UiEffects.accent_color())
 	_animated_material = material
 	_buffer = SubViewport.new()
 	_buffer.name = "EffectBuffer"

@@ -28,7 +28,7 @@ const STRENGTH := {SUBTLE: 0.5, FULL: 1.0}
 ## the table's positive floor, not a claim the shader resolves below it. A
 ## static effect declares 0: its layer is redrawn only when the pane changes,
 ## never per frame.
-const AMBIENT_IDS := ["crt", "grain", "vignette", "aurora", "dither"]
+const AMBIENT_IDS := ["crt", "grain", "vignette", "aurora", "smoke", "dither", "blueprint"]
 const DEFAULT_AMBIENT := "crt"
 const AMBIENT := {
 	"crt": {
@@ -67,6 +67,15 @@ const AMBIENT := {
 		"budget_ms_4k": 0.05,
 		"hint": "Two slow ribbons of light in a half-resolution buffer at 30 Hz.",
 	},
+	"smoke": {
+		"label": "Atmospheric mist",
+		"shader": preload("res://shaders/effects/smoke.gdshader"),
+		"animated": true,
+		"hz": 30,
+		"budget_ms_1080p": 0.05,
+		"budget_ms_4k": 0.05,
+		"hint": "Two octaves of value-noise wisps drifting upward in a half-resolution buffer at 30 Hz, tinted by the active accent.",
+	},
 	"dither": {
 		"label": "Ordered dither",
 		"shader": preload("res://shaders/effects/dither.gdshader"),
@@ -75,6 +84,15 @@ const AMBIENT := {
 		"budget_ms_1080p": 0.0,
 		"budget_ms_4k": 0.0,
 		"hint": "A 4x4 ordered dither that breaks the ground into fine steps; drawn once per pane change.",
+	},
+	"blueprint": {
+		"label": "Blueprint grid",
+		"shader": preload("res://shaders/effects/blueprint.gdshader"),
+		"animated": false,
+		"hz": 0,
+		"budget_ms_1080p": 0.0,
+		"budget_ms_4k": 0.0,
+		"hint": "A fine accent-tinted dot grid with paper grain, on the terminal's cell pitch; drawn once per pane change and legible in light mode.",
 	},
 }
 
@@ -197,6 +215,13 @@ static func tone_color(id: String) -> Color:
 	if entry == null:
 		return UiPalette.active().TEXT
 	return UiPalette.active().color(str(entry["tone"]))
+
+## The active scheme's accent, read at call time so a palette switch reaches
+## the next frame (never a class-body palette read). Ambient shaders that carry
+## a tint (`aurora`, `smoke`, `blueprint`) take it as their `accent` uniform;
+## achromatic shaders ignore the stored parameter.
+static func accent_color() -> Color:
+	return UiPalette.active().color("ACCENT")
 
 static func _has_control_char(text: String) -> bool:
 	for i in text.length():
