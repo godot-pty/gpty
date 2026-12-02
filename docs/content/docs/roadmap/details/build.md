@@ -3409,3 +3409,15 @@ file) or a `tooling-smoke` fixture that parses the workflow; either way the fixt
 workflow with a job missing from `needs`, proving the refusal.
 
 Commits: d51951d
+
+## BUILD-170
+
+**The docs bundles are rebuilt by habit, not by the gate** - found 2026-12-01: every docs-changing
+session must remember to run `build-docs` and `build-wiki` before the docs commit, because CI's docs
+job only *checks* bundle freshness (`--check`): prose updated with a stale bundle reads `doc-drift`
+and lands as a red remote job or a late follow-up commit. Make the rebuild mechanical - the
+pre-commit hook (or a `scripts/docs-stamp` step on the fast gate's docs path) regenerates
+`godot/docs.json` and `godot/knowledge.json` whenever `docs/content/**` or the root instruction
+files are staged, and folds them into the same commit. Acceptance: a docs edit whose bundles were
+not hand-rebuilt still commits green locally because the hook rebuilt them, and `build-docs --check`
+/ `build-wiki --check` stay the remote assertion.
