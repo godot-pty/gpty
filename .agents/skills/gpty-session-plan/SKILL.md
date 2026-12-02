@@ -69,7 +69,12 @@ Shape (the v0.8.8 close-out plan is the reference):
 - **One phase per row** - edits named by file and function (signatures, not bodies -
   the reader has the repository), the tests by name, the acceptance command with its
   expected output, and pre-decided contingencies ("if the floor test names another
-  row, do X; do not lower the floor").
+  row, do X; do not lower the floor"). A line that plans to *keep* existing code
+  as-is is a rendering claim too: where flags interact (a size flag plus
+  `clip_text`, an expand plus an alignment), the plan names a capture or a pinning
+  test for the combination rather than trusting the read (measured 2026-12-01: the
+  centered action's keep-the-clip-as-is line left a zero-width label, and the
+  verification capture - not the suite - caught it).
 - **Verification table** - phase, command, expected; run after that phase's last edit,
   never mid-edit.
 - **Assumptions & contingencies** - the fallbacks chosen now so the session does not

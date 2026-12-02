@@ -900,3 +900,15 @@ skill; add only what the guide does not already own. Verify with `python3 script
 `./scripts/build-docs`.
 
 Commits: e669671
+
+## DOCS-69
+
+**The Settings wiki's System table omits the Sidebar row** - found 2026-12-01 in the 0.8.8 polish
+batch: `docs/content/wiki/gpty/settings.md`'s System table lists Max FPS, Window Mode and Check for
+updates, but never the `Sidebar:` row that sits beside them - the two-position picker behind the
+sidebar caret and `Ctrl+Shift+B`. The tab's prose describes every other control, and the omission
+survived the GUI-130/GUI-144 work because no doc change forced a re-read of the table. Fix: add the
+row (default Expanded; values Expanded, Icons) and one sentence naming the shared caret/chord
+behaviour. Evidence: the table at `## System` vs the built order in `SettingsPanel._build_ui`
+(`_add_window_mode_control`, `_add_fps_control`, `_add_sidebar_mode_control`,
+`_add_check_updates_control`).
