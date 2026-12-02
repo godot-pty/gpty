@@ -121,6 +121,11 @@ var cfg_wiki_graph_theme := "default"
 ## Concept name -> reactive cue id (`UiEffects.REACTIVE`), empty by default.
 ## `UiEffects.sanitize_reactive` owns the cap and the closed effect values.
 var cfg_reactive_effects := {}
+## Whether reactive cues fire at all. The Appearance tab's Reactive-effects
+## master; ambient intensity is a separate decision, so one switch does not
+## silence the other. True by default: a 0.8.7 store has no such key and cues
+## always fired.
+var cfg_reactive_effects_enabled := true
 
 ## The foldable sidebar sections, in the order the sidebar stacks them. These ids
 ## are the `sidebar_folded` vocabulary: a stored value that is not in this list is
@@ -383,6 +388,7 @@ func load_settings():
 	cfg_effect_scope = clampi(_as_int(d, "effect_scope", UiEffects.SCOPE_PANES),
 		UiEffects.SCOPE_PANES, UiEffects.SCOPE_SIDEBAR)
 	cfg_reactive_effects = UiEffects.sanitize_reactive(_as_dict(d, "reactive_effects", {}))
+	cfg_reactive_effects_enabled = _as_bool(d, "reactive_effects_enabled", true)
 	cfg_backdrop = clampi(_as_int(d, "backdrop", BACKDROP_FLAT),
 		BACKDROP_FLAT, BACKDROP_GRADIENT)
 	cfg_wiki_graph_theme = GraphTheme.normalize(
@@ -419,6 +425,7 @@ func _save_settings_file():
 	d["effect_intensity"] = cfg_effect_intensity
 	d["effect_scope"] = cfg_effect_scope
 	d["reactive_effects"] = cfg_reactive_effects.duplicate()
+	d["reactive_effects_enabled"] = cfg_reactive_effects_enabled
 	d["backdrop"] = cfg_backdrop
 	d["wiki_graph_theme"] = cfg_wiki_graph_theme
 	_write_file(SETTINGS_FILE, d)

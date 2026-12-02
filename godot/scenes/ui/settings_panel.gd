@@ -136,6 +136,9 @@ var _motion_params := {}
 ## settings key is stored for it.
 var _motion_last_level := UiMotion.SUBTLE
 var _effects_master: CheckButton = null
+## The reactive half's own switch: ambient intensity and reactive firing are
+## independent, so each master sweeps only its own rows.
+var _reactive_master: CheckButton = null
 var _effect_opt: Container = null
 var _effect_intensity_opt: Container = null
 var _effect_scope_opt: Container = null
@@ -562,24 +565,21 @@ func _build_ui():
 	_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	main.add_child(_preview)
 
-	# Section 1: System
+	# Section 1: System. The window mode owns its row (it carries three labels);
+	# Max FPS and the Sidebar pick pair on the band below.
 	var t_sys := _create_section("system") as SettingBands
-	var fps_opt = _add_fps_control(t_sys)
 	var win_mode_opt = _add_window_mode_control(t_sys)
+	var fps_opt = _add_fps_control(t_sys)
 	var sidebar_mode_opt = _add_sidebar_mode_control(t_sys)
-	var opacity_opt = _add_window_opacity_control(t_sys)
 	var check_updates_cb = _add_check_updates_control(t_sys)
 	_add_section_reset("system", func():
-		SettingsManager.cfg_max_fps = 0
 		SettingsManager.cfg_window_mode = 0
+		SettingsManager.cfg_max_fps = 0
 		SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_EXPANDED
-		SettingsManager.cfg_window_opacity = SettingsManager.OPACITY_DEFAULT
 		SettingsManager.cfg_check_updates = true
-		fps_opt.selected = 6  # "Unlimited" (0)
 		UiWidgets.set_radio_index(win_mode_opt, 0)
+		fps_opt.selected = 6  # "Unlimited" (0)
 		UiWidgets.set_radio_index(sidebar_mode_opt, SettingsManager.SIDEBAR_EXPANDED)
-		opacity_opt.selected = SettingsManager.OPACITY_PRESETS.find(
-			SettingsManager.OPACITY_DEFAULT)
 		check_updates_cb.button_pressed = true
 		SettingsManager.save_settings()
 	)
@@ -610,7 +610,7 @@ func _build_ui():
 		SettingsManager.cfg_default_cols = 80
 		SettingsManager.cfg_shell_command = SettingsManager.default_shell_command()
 		SettingsManager.cfg_shell_env = ""
-		UiWidgets.set_radio_index(shape_opt, 0)
+		shape_opt.selected = 0
 		blink_cb.button_pressed = true
 		blink_spin.value = 0.5
 		cursor_px[0].value = 2
@@ -644,6 +644,9 @@ func _build_ui():
 			SettingsManager.save_settings())
 	scheme_light.tooltip_text = "Used when the appearance resolves to light; empty follows the dark scheme."
 	_add_backdrop_control(t_app)
+	# The window's own translucency sits with the chrome it changes, beside the
+	# backdrop rather than in the System tab.
+	var opacity_opt = _add_window_opacity_control(t_app)
 	t_app.block(HSeparator.new())
 	# The pane titlebar on/off sits with the chrome it controls — next to the
 	# "Title bar" colour and the border — instead of hiding in the System section,
@@ -681,6 +684,9 @@ func _build_ui():
 		motion_reset.call()
 		SettingsManager.cfg_backdrop = SettingsManager.BACKDROP_FLAT
 		_sync_backdrop_row()
+		SettingsManager.cfg_window_opacity = SettingsManager.OPACITY_DEFAULT
+		opacity_opt.selected = SettingsManager.OPACITY_PRESETS.find(
+			SettingsManager.OPACITY_DEFAULT)
 		SettingsManager.cfg_wiki_graph_theme = "default"
 		_sync_wiki_theme_row()
 		SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
@@ -727,7 +733,7 @@ func _build_ui():
 	_debounce_timer.one_shot = true
 	_debounce_timer.wait_time = 0.15
 	_debounce_timer.timeout.connect(func():
-		SettingsManager.cfg_cursor_shape = UiWidgets.radio_index(shape_opt)
+		SettingsManager.cfg_cursor_shape = shape_opt.selected
 		SettingsManager.cfg_cursor_blink = blink_cb.button_pressed
 		SettingsManager.cfg_font_size = int(fs_spin.value)
 		SettingsManager.cfg_terminal_padding = int(pad_spin.value)
@@ -867,15 +873,16 @@ func _add_settings_header(v: VBoxContainer):
 func _lbl(t: String) -> Label:
 	var l = Label.new(); l.text = t; return l
 
-## The cursor shape: three values the user can see the difference between, so
-## they are on screen at once rather than behind a dropdown (GUI-140).
-func _add_cursor_control(v: SettingBands) -> Control:
-	var group := UiWidgets.radio_group(PackedStringArray([
-			"Block (█)", "Underline (_)", "Beam (|)"]),
-			SettingsManager.cfg_cursor_shape, _on_row_pick)
-	group.name = "ShapeOpt"
-	v.field("Cursor:", group)
-	return group
+## The cursor shape: three options shown as buttons read oddly in the band, so
+## this one is a dropdown again — the visible value names the shape it picks.
+func _add_cursor_control(v: SettingBands) -> OptionButton:
+	var opt := UiWidgets.option(["Block (█)", "Underline (_)", "Beam (|)"],
+		SettingsManager.cfg_cursor_shape)
+	opt.name = "ShapeOpt"
+	opt.accessibility_name = "Cursor shape"
+	opt.item_selected.connect(_on_row_pick)
+	v.field("Cursor:", opt)
+	return opt
 
 func _add_blink_control(v: SettingBands) -> CheckButton:
 	var cb := UiWidgets.toggle("Cursor blink", SettingsManager.cfg_cursor_blink)
@@ -1071,6 +1078,15 @@ func _add_atmosphere_presets(v: SettingBands) -> void:
 		row.add_child(btn)
 	var field := v.field("Atmosphere:", row, true)
 	field.name = "AtmosphereField"
+	# The row's name never said what a preset is; this says it once, in the
+	# hint's own voice, so the four buttons need no per-button prose.
+	var hint := Label.new()
+	hint.name = "AtmosphereHint"
+	hint.text = ("One press sets the window's whole look: backdrop, terminal effect, " +
+		"motion and graph theme move together. The controls below stay yours to fine-tune.")
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.theme_type_variation = UiTheme.MUTED_LABEL
+	v.block(hint)
 
 ## Write a preset's five settings in one save, then point every visible control
 ## at the new store. The preview replays the effect so the press is visible even
@@ -1157,7 +1173,6 @@ func _add_motion_section(v: SettingBands) -> Callable:
 	master.text = "Enabled"
 	master.accessibility_name = "Motion"
 	master.tooltip_text = "Off draws every pane change in one frame; on restores the last level"
-	master.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	master.toggled.connect(_on_motion_master_toggled)
 	v.block(master)
 	_motion_master = master
@@ -1256,7 +1271,8 @@ func _sync_backdrop_row() -> void:
 ## `UiEffects` table and its intensity. Both pickers are immediate settings -
 ## the user judges them by looking at the window - so a selection saves and
 ## applies to every terminal in every workspace through the normal broadcast.
-## The reactive mapping rows join this same section and are disabled with it.
+## The reactive mapping rows live below the separator under their own master:
+## turning ambient off must not hide the user's cue rules.
 func _add_effects_section(v: SettingBands) -> Callable:
 	var title := Label.new()
 	title.name = "EffectsTitle"
@@ -1272,9 +1288,8 @@ func _add_effects_section(v: SettingBands) -> Callable:
 	var master := UiWidgets.master_toggle([], UiEffects.level() != UiEffects.OFF)
 	master.name = "EffectMaster"
 	master.text = "Enabled"
-	master.accessibility_name = "Effects"
+	master.accessibility_name = "Terminal effects"
 	master.tooltip_text = "Off draws no ambient effect; on restores the last intensity"
-	master.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	master.toggled.connect(_on_effects_master_toggled)
 	v.block(master)
 	_effects_master = master
@@ -1343,32 +1358,46 @@ func _add_effects_section(v: SettingBands) -> Callable:
 	reactive_title.text = "Reactive effects"
 	reactive_title.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
 	v.block(reactive_title)
-	kids.append(reactive_title)
+	# The reactive half's own switch. The title stays visible while Off — it
+	# names the control the sweep belongs to.
+	var reactive_master := UiWidgets.master_toggle([],
+		SettingsManager.cfg_reactive_effects_enabled)
+	reactive_master.name = "ReactiveMaster"
+	reactive_master.text = "Enabled"
+	reactive_master.accessibility_name = "Reactive effects"
+	reactive_master.tooltip_text = "Off stops concept cues from firing; your rules are kept"
+	reactive_master.toggled.connect(_on_reactive_master_toggled)
+	v.block(reactive_master)
+	_reactive_master = reactive_master
+	var rkids: Array = []
 	var reactive_hint := Label.new()
 	reactive_hint.text = UiEffects.REACTIVE_HINT
 	reactive_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	reactive_hint.theme_type_variation = UiTheme.MUTED_LABEL
 	v.block(reactive_hint)
-	kids.append(reactive_hint)
+	rkids.append(reactive_hint)
 	_reactive_rules_host = VBoxContainer.new()
 	_reactive_rules_host.name = "ReactiveRules"
 	v.block(_reactive_rules_host)
-	kids.append(_reactive_rules_host)
+	rkids.append(_reactive_rules_host)
 	_add_reactive_opt = UiWidgets.option()
 	_add_reactive_opt.name = "AddReactiveOpt"
 	_add_reactive_opt.item_selected.connect(_on_add_reactive_selected)
 	v.block(_add_reactive_opt)
-	kids.append(_add_reactive_opt)
+	rkids.append(_add_reactive_opt)
 	if not ConceptManager.concepts_changed.is_connected(_sync_reactive_rows):
 		ConceptManager.concepts_changed.connect(_sync_reactive_rows)
 
 	master.set_meta(UiWidgets.MASTER_CHILDREN, kids)
 	UiWidgets.reapply_master(master)
+	reactive_master.set_meta(UiWidgets.MASTER_CHILDREN, rkids)
+	UiWidgets.reapply_master(reactive_master)
 	_effect_last_intensity = maxi(UiEffects.level(), UiEffects.SUBTLE)
 	_sync_effect_rows()
 	_sync_reactive_rows()
 	return func():
 		_effect_last_intensity = UiEffects.SUBTLE
+		SettingsManager.cfg_reactive_effects_enabled = true
 		_sync_effect_rows()
 		_sync_reactive_rows()
 
@@ -1381,9 +1410,17 @@ func _on_effects_master_toggled(on: bool) -> void:
 		SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.save_settings()
 	_sync_effect_rows()
-	_sync_reactive_rows()
 	_preview.refresh()
 	_preview.play_effect()
+
+## The reactive half's switch: an immediate setting - the user judges it by
+## watching a match - so the press saves, and `UiEffects.reactive_for` gates
+## every cue on the same key the button writes.
+func _on_reactive_master_toggled(on: bool) -> void:
+	SettingsManager.cfg_reactive_effects_enabled = on
+	SettingsManager.save_settings()
+	_sync_reactive_rows()
+	_preview.refresh()
 
 func _on_effect_selected(idx: int) -> void:
 	if idx < 0 or idx >= UiEffects.AMBIENT_IDS.size():
@@ -1452,10 +1489,12 @@ func _sync_reactive_rows() -> void:
 	for concept in rules:
 		_build_reactive_row(str(concept), str(rules[concept]))
 	_sync_add_reactive(rules)
-	# The table regrows its rows; a master that is Off must disable the new
-	# pickers too, not only the rows that existed at build time.
-	if _effects_master != null:
-		UiWidgets.reapply_master(_effects_master)
+	# The table regrows its rows; the reactive master must press and disable
+	# from the stored switch every sync, so an external write (a reset, a test)
+	# cannot leave the button stale.
+	if _reactive_master != null:
+		_reactive_master.set_pressed_no_signal(SettingsManager.cfg_reactive_effects_enabled)
+		UiWidgets.reapply_master(_reactive_master)
 
 func _build_reactive_row(concept: String, effect: String) -> void:
 	var row := HBoxContainer.new()
@@ -1769,7 +1808,8 @@ func _add_window_mode_control(v: SettingBands) -> Control:
 	# same setting, and three bare words never said what a mode draws.
 	group.accessibility_name = SettingsManager.WINDOW_MODE_TITLE
 	group.tooltip_text = SettingsManager.WINDOW_MODE_HINT
-	v.field("Window Mode:", group)
+	# Wide: the mode owns its row, and Max FPS lands on the band below.
+	v.field("Window Mode:", group, true)
 	return group
 
 ## A radio group's "the setting moved, write it soon" callback.
@@ -2146,7 +2186,11 @@ func _make_concept_row(c: Dictionary, enabled: bool, provenance: String, row: in
 	return h
 
 func _show_concept_dialog(idx: int):
-	var dlg := AppDialog.alert(self, "Edit Concept" if idx >= 0 else "Add Concept")
+	# The command dialog's shape: Save and Cancel. An alert carries only OK, so
+	# a user who opened the form by mistake had no way out, and with no
+	# `canceled` handler the hidden dialog was never freed.
+	var dlg := AppDialog.confirm(self, "Edit Concept" if idx >= 0 else "Add Concept",
+		"Save", "Cancel")
 	# 90% of the card's own width — the default dialog is cramped for regex
 	# triggers and target labels. Read from the card, not a constant: a small
 	# window shrinks the card and the dialog follows it.
@@ -2219,6 +2263,7 @@ func _show_concept_dialog(idx: int):
 			conditions_te.text.split("\n"))
 		dlg.queue_free()
 	)
+	dlg.canceled.connect(func(): dlg.queue_free())
 	AppDialog.popup(dlg)
 
 ## Persist a concept. Concepts capture-and-route or notify; they never carry a
