@@ -73,7 +73,8 @@ func test_the_button_shadow_is_the_shared_elevation():
 
 func test_checkboxes_keep_their_glyph_not_a_button_background():
 	for type in ["CheckBox", "CheckButton"]:
-		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		for state in ["normal", "hover", "pressed", "disabled", "focus",
+				"hover_pressed", "hover_pressed_mirrored"]:
 			var box := _theme.get_stylebox(state, type)
 			assert_true(box is StyleBoxEmpty, "%s/%s stays empty" % [type, state])
 
