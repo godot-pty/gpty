@@ -3184,6 +3184,11 @@ expands the column, and the grid rect is unchanged while the flyout is open; tes
 `test_sidebar_modes.gd`; captures `sidebar-expanded`, `sidebar-icons`, `sidebar-icons-panes`,
 `sidebar-icons-560x340`, `sidebar-collapsed`.
 
+Superseded 2026-12-01, in the same unreleased cycle: the three-position ladder proved unintuitive in
+practice and the collapsed handle was removed before v0.8.8 was tagged - the sidebar keeps two
+positions (the column, the 48 px rail), `Ctrl+Shift+B` toggles them, and the removed `sidebar-collapsed`
+capture state goes with it. See the GUI-144 note and the v0.8.8 changelog.
+
 Commits: 60cbace, bd46205
 
 ## GUI-131
@@ -3607,6 +3612,13 @@ Every control shares one name/tooltip: "Sidebar: <mode>. Press for <next> (Ctrl+
 `test_ui_widgets.gd`'s pair case (stamp, child order, empty glyph slot, all four states),
 `test_sidebar_modes.gd`'s handle-step, pair-pointing, Settings-entry and floor cases plus the
 rewritten handle expectation. Commit `2625170`.
+
+Superseded 2026-12-01, in the same unreleased cycle: the pair and the ladder went before the tag.
+The header and the rail each carry one plain caret (`Icons.COLLAPSE`/`Icons.EXPAND`, no accent)
+pointing at the other position, collapsed is gone, `step_mode`/`next_mode`/`UiWidgets.arrow_pair`/
+`set_arrow_pair` are deleted, `Ctrl+Shift+B` is the two-state toggle, and a `sidebar_mode` store
+left by this shape clamps to Icons. Tests: `test_sidebar_modes.gd`'s caret/width/cycle cases and
+`test_ui_widgets.gd`'s centered-action cases; v0.8.8 changelog.
 
 Commits: 2625170
 
