@@ -2952,13 +2952,12 @@ func _close_sidebar_flyout(return_focus := true) -> void:
 		_flyout_section = ""
 
 ## The sidebar's ambient layer: the selected effect when the scope includes the
-## sidebar and the column is not collapsed, otherwise freed. A repeat call is
+## sidebar, otherwise freed. A repeat call is
 ## cheap (`PaneEffects.configure` keys on id:intensity; the ground is a write).
 func _sync_sidebar_effect() -> void:
 	if _sidebar_effects == null:
 		return
-	var wanted := UiEffects.sidebar_in_scope() and _sidebar != null \
-		and _sidebar.mode() != SettingsManager.SIDEBAR_COLLAPSED
+	var wanted := UiEffects.sidebar_in_scope() and _sidebar != null
 	_sidebar_effects.visible = wanted
 	_sidebar_effects.configure(UiEffects.ambient_id() if wanted else "", UiEffects.level())
 	_sidebar_effects.set_ground(SettingsManager.cfg_sidebar_bg)

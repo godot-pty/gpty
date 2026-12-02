@@ -1557,25 +1557,25 @@ func test_the_reactive_table_hides_add_at_the_cap():
 	assert_eq(_panel.find_child("ReactiveRules", true, false).get_child_count(),
 		UiEffects.MAX_RULES, "one row per stored rule")
 
-## The System section's sidebar row: the three positions, an immediate save, and
-## the System reset returning to Expanded. The header control and the chord
+## The System section's sidebar row: the two positions, an immediate save, and
+## the System reset returning to Expanded. The header caret and the chord
 ## write the same field.
-func test_the_sidebar_mode_row_offers_the_three_positions_and_resets():
+func test_the_sidebar_mode_row_offers_the_two_positions_and_resets():
 	var group := _panel.find_child("SidebarModeOpt", true, false) as Control
 	assert_not_null(group, "the System section must offer the sidebar mode")
 	if group == null:
 		return
 	assert_eq(group.get_child_count(), SettingsManager.SIDEBAR_MODE_LABELS.size(),
-		"the three positions are on screen, not behind a dropdown")
+		"the two positions are on screen, not behind a dropdown")
 	for i in group.get_child_count():
 		assert_eq((group.get_child(i) as Button).text, SettingsManager.SIDEBAR_MODE_LABELS[i])
 	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_EXPANDED)
 	UiWidgets.radio_step(group, SettingsManager.SIDEBAR_ICONS - UiWidgets.radio_index(group))
 	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_ICONS,
 		"the picker writes the setting")
-	SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_COLLAPSED
+	SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_ICONS
 	_panel._sync_sidebar_mode_row()
-	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_COLLAPSED,
+	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_ICONS,
 		"the row reads the stored mode back (the chord can move it)")
 	var reset := _tab_reset_button("System")
 	assert_not_null(reset)

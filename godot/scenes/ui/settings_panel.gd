@@ -1777,9 +1777,9 @@ func _on_row_pick(_index: int) -> void:
 	if _debounce_timer != null:
 		_debounce_timer.start()
 
-## The sidebar's three positions, in the System section beside the window mode
-## it belongs with. The header's three-state control and Ctrl+Shift+B reach the
-## same setting; this row is how a user finds it, and the System reset restores
+## The sidebar's two positions, in the System section beside the window mode
+## it belongs with. The header's caret and Ctrl+Shift+B reach the same
+## setting; this row is how a user finds it, and the System reset restores
 ## Expanded.
 func _add_sidebar_mode_control(v: SettingBands) -> Control:
 	var group := UiWidgets.radio_group(PackedStringArray(SettingsManager.SIDEBAR_MODE_LABELS),
@@ -1788,7 +1788,7 @@ func _add_sidebar_mode_control(v: SettingBands) -> Control:
 		_on_sidebar_mode_selected)
 	group.name = "SidebarModeOpt"
 	group.accessibility_name = "Sidebar mode"
-	group.tooltip_text = "The sidebar's width: the full column, an icon rail with section flyouts, or the collapsed 24 px handle"
+	group.tooltip_text = "The sidebar's width: the full column or an icon rail with section flyouts"
 	v.field("Sidebar:", group)
 	return group
 

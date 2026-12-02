@@ -1,6 +1,6 @@
 extends GutTest
-# The sidebar's three positions (expanded / icons / collapsed), the icons rail
-# and the one section flyout. A real workspace gives the mode switch the grid
+# The sidebar's two positions (expanded / icons), the icons rail and the one
+# section flyout. A real workspace gives the mode switch the grid
 # layout it must not disturb and the live sections the flyout reparents.
 
 const WorkspaceScript = preload("res://scenes/terminal/workspace.gd")
@@ -42,7 +42,7 @@ func _inside(rect: Rect2, host: Rect2, what: String) -> void:
 
 # ── Positions ──────────────────────────────────────────────────────────
 
-func test_the_three_modes_set_the_widths():
+func test_the_two_modes_set_the_widths():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
 	await wait_frames(1)
 	assert_almost_eq(_sidebar().offset_right, float(Sidebar.WIDTH), 0.5)
@@ -54,12 +54,6 @@ func test_the_three_modes_set_the_widths():
 	assert_almost_eq(_sidebar().offset_right, float(Sidebar.ICONS_WIDTH), 0.5)
 	assert_almost_eq(_ws._sidebar_bg.size.x, float(Sidebar.ICONS_WIDTH), 0.5)
 	assert_almost_eq(_ws._grid.offset_left, float(Sidebar.ICONS_WIDTH), 0.5)
-
-	_sidebar().set_mode(SettingsManager.SIDEBAR_COLLAPSED)
-	await wait_frames(1)
-	assert_almost_eq(_sidebar().offset_right, float(Sidebar.COLLAPSED_WIDTH), 0.5)
-	assert_almost_eq(_ws._sidebar_bg.size.x, float(Sidebar.COLLAPSED_WIDTH), 0.5)
-	assert_almost_eq(_ws._grid.offset_left, float(Sidebar.COLLAPSED_WIDTH), 0.5)
 
 func test_a_mode_change_fades_the_shell():
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
@@ -75,21 +69,19 @@ func test_a_mode_change_fades_the_shell():
 	assert_eq(_ws._sidebar_bg.modulate.a, 1.0, "Off draws the shell final")
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 
-func test_ctrl_shift_b_cycles_the_modes_and_persists():
+func test_ctrl_shift_b_toggles_the_modes_and_persists():
 	assert_eq(ShortcutManager.chord("app:toggle_sidebar"), "Ctrl+Shift+B")
 	_ws._cycle_sidebar_mode()
 	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_ICONS)
 	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_ICONS)
 	_ws._cycle_sidebar_mode()
-	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_COLLAPSED)
-	_ws._cycle_sidebar_mode()
 	assert_eq(SettingsManager.cfg_sidebar_mode, SettingsManager.SIDEBAR_EXPANDED)
 	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_EXPANDED)
 	var stored: Dictionary = MockAutoloads.get_store(SettingsManager.SETTINGS_FILE)
 	assert_eq(int(stored.get("sidebar_mode", -1)), SettingsManager.SIDEBAR_EXPANDED,
-		"the cycle writes the store")
+		"the toggle writes the store")
 
-func test_the_header_control_and_the_collapsed_handle_move_between_modes():
+func test_the_header_control_and_the_rail_move_between_modes():
 	var header := _sidebar().find_child("SidebarHeaderModeBtn", true, false) as Button
 	assert_not_null(header, "the expanded header carries the mode control")
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
@@ -98,7 +90,6 @@ func test_the_header_control_and_the_collapsed_handle_move_between_modes():
 		assert_true(header.is_visible_in_tree(), "the header control is the expanded mode's")
 	assert_true(_sidebar()._content_margin.visible)
 	assert_false(_sidebar()._icon_rail.visible)
-	assert_false(_sidebar()._collapsed_btn.visible)
 
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(1)
@@ -106,27 +97,15 @@ func test_the_header_control_and_the_collapsed_handle_move_between_modes():
 		assert_false(header.is_visible_in_tree(), "the content margin takes the header with it")
 	assert_false(_sidebar()._content_margin.visible)
 	assert_true(_sidebar()._icon_rail.visible)
-	assert_false(_sidebar()._collapsed_btn.visible)
-
-	_sidebar().set_mode(SettingsManager.SIDEBAR_COLLAPSED)
-	await wait_frames(1)
-	assert_false(_sidebar()._content_margin.visible)
-	assert_false(_sidebar()._icon_rail.visible)
-	assert_true(_sidebar()._collapsed_btn.visible)
-	_sidebar()._collapsed_btn.pressed.emit()
-	await wait_frames(1)
-	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_ICONS,
-		"the collapsed handle goes to icons first")
 	var rail := _sidebar().find_child("SidebarRailModeBtn", true, false) as Button
-	assert_not_null(rail, "the rail carries the mode pair in icons")
+	assert_not_null(rail, "the rail carries the mode control in icons")
 	if rail != null:
-		assert_eq(_sidebar()._step_dir, 1, "the handle entered icons pointing right")
 		rail.pressed.emit()
 		await wait_frames(1)
-		assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_COLLAPSED,
-			"the icons pair returns where it came from, never the third position by accident")
+		assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_EXPANDED,
+			"the rail caret returns to the column")
 
-func test_the_mode_pair_points_at_the_next_step():
+func test_the_mode_caret_points_at_the_other_position():
 	var header := _sidebar().find_child("SidebarHeaderModeBtn", true, false) as Button
 	var rail := _sidebar().find_child("SidebarRailModeBtn", true, false) as Button
 	assert_not_null(header)
@@ -135,66 +114,53 @@ func test_the_mode_pair_points_at_the_next_step():
 		return
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
 	await wait_frames(1)
-	# expanded: both carets left, both accent - the only next step is icons.
-	_assert_carets(header, Icons.COLLAPSE, UiTheme.ACCENT_LABEL, UiTheme.ACCENT_LABEL)
-	_sidebar().step_mode()
+	# Expanded: one caret pointing left, the same ink as every other sidebar
+	# glyph (no accent variation).
+	_assert_caret(header, Icons.COLLAPSE)
+	_sidebar().cycle_mode()
 	await wait_frames(1)
-	# icons entered from expanded: left, first accent, second muted.
-	_assert_carets(rail, Icons.COLLAPSE, UiTheme.ACCENT_LABEL, &"")
-	_sidebar().step_mode()
+	# Icons: the rail caret points right, back to the column.
+	_assert_caret(rail, Icons.EXPAND)
+	_sidebar().cycle_mode()
 	await wait_frames(1)
 	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_EXPANDED,
-		"the icons pair returns where it came from")
-	_sidebar().cycle_mode()
-	_sidebar().cycle_mode()
-	await wait_frames(1)
-	# collapsed: both carets right, both accent - the only next step is icons.
-	_assert_carets(_sidebar()._collapsed_btn, Icons.EXPAND,
-		UiTheme.ACCENT_LABEL, UiTheme.ACCENT_LABEL)
-	_sidebar().step_mode()
-	await wait_frames(1)
-	# icons entered from collapsed: right, first muted, second accent.
-	_assert_carets(rail, Icons.EXPAND, &"", UiTheme.ACCENT_LABEL)
+		"the caret is a two-position toggle, never a third state")
 
-func _assert_carets(btn: Button, glyph: String,
-		first: StringName, second: StringName) -> void:
-	var row := btn.get_node_or_null("ArrowPairRow") as HBoxContainer
-	assert_not_null(row, "%s is an arrow pair" % btn.name)
-	if row == null:
-		return
-	var first_caret := row.get_child(0) as Label
-	var second_caret := row.get_child(1) as Label
-	assert_eq(first_caret.text, glyph, "%s: first caret glyph" % btn.name)
-	assert_eq(second_caret.text, glyph, "%s: second caret glyph" % btn.name)
-	assert_eq(first_caret.theme_type_variation, first, "%s: first caret accent" % btn.name)
-	assert_eq(second_caret.theme_type_variation, second, "%s: second caret accent" % btn.name)
+func _assert_caret(btn: Button, glyph: String) -> void:
+	assert_eq(Icons.glyph(btn), glyph, "%s: the single caret glyph" % btn.name)
+	var label := btn.get_node_or_null("Glyph") as Label
+	assert_not_null(label, "%s is an icon button with its glyph Label" % btn.name)
+	if label != null:
+		assert_eq(label.theme_type_variation, &"",
+			"%s: the caret takes the plain icon ink, not the accent" % btn.name)
+	assert_eq(btn.tooltip_text, btn.accessibility_name,
+		"%s: the accessible name and the tooltip say the same thing" % btn.name)
 
-func test_setting_the_icons_mode_from_settings_points_back_to_expanded():
+func test_a_settings_pick_and_the_chord_agree_on_the_toggle():
 	SettingsManager.set_sidebar_mode(SettingsManager.SIDEBAR_ICONS)
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
-	assert_eq(_sidebar().next_mode(), SettingsManager.SIDEBAR_EXPANDED,
-		"a Settings pick names no entry side: the pair points back")
+	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_ICONS)
+	_sidebar().cycle_mode()
+	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_EXPANDED,
+		"a Settings-picked rail still toggles back to the column")
 
-func test_the_collapsed_handle_meets_the_icon_floor():
-	_sidebar().set_mode(SettingsManager.SIDEBAR_COLLAPSED)
-	await wait_frames(1)
-	var btn: Button = _sidebar()._collapsed_btn
-	assert_gte(btn.custom_minimum_size.x, float(UiTokens.BUTTON_MIN_WIDTH),
-		"the pair handle meets the icon width floor")
-	assert_gte(btn.custom_minimum_size.y, float(UiTokens.BUTTON_MIN_WIDTH),
-		"the pair handle meets the icon height floor")
-	assert_eq(Sidebar.COLLAPSED_WIDTH, 24,
-		"the collapsed column is the handle plus 1 px of margin each side")
+func test_the_mode_caret_meets_the_icon_floor():
+	var header := _sidebar().find_child("SidebarHeaderModeBtn", true, false) as Button
+	assert_not_null(header)
+	if header == null:
+		return
+	assert_gte(header.custom_minimum_size.x, float(UiTokens.BUTTON_MIN_WIDTH),
+		"the caret meets the icon width floor")
 
-func test_the_expanded_and_collapsed_modes_keep_the_existing_layout():
+func test_the_two_modes_keep_the_existing_layout():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
 	await wait_frames(1)
 	assert_true(_sidebar()._content_scroll.is_visible_in_tree())
 	assert_true(_sidebar().find_child("WorkspaceSection", true, false).is_visible_in_tree())
-	_sidebar().set_mode(SettingsManager.SIDEBAR_COLLAPSED)
+	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(1)
 	assert_false(_sidebar()._content_scroll.is_visible_in_tree())
-	assert_true(_sidebar()._collapsed_btn.visible)
+	assert_true(_sidebar()._icon_rail.visible)
 
 func test_the_mode_survives_a_second_build():
 	SettingsManager.set_sidebar_mode(SettingsManager.SIDEBAR_ICONS)
@@ -390,17 +356,14 @@ func test_off_frees_both_layers():
 		assert_true(body._effects == null or not body._effects.wants_backdrop(),
 			"Off frees the pane layer too")
 
-func test_the_sidebar_host_hides_in_collapsed_and_icons_keeps_it():
+func test_the_sidebar_host_survives_both_modes():
 	await _apply_effect(UiEffects.SCOPE_BOTH)
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(1)
 	assert_true(_ws._sidebar_effects.visible, "the icons rail carries the effect")
-	_sidebar().set_mode(SettingsManager.SIDEBAR_COLLAPSED)
-	await wait_frames(1)
-	assert_false(_ws._sidebar_effects.visible, "the 24 px handle draws no effect")
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
 	await wait_frames(1)
-	assert_true(_ws._sidebar_effects.visible)
+	assert_true(_ws._sidebar_effects.visible, "the column carries it too")
 
 func test_the_sidebar_ground_follows_the_chrome_colour():
 	var ground := Color(0.12, 0.2, 0.3)
