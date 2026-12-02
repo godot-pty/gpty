@@ -24,7 +24,7 @@ Start the GUI. On a fresh profile you get **Workspace 1** with one terminal pane
 
 The window has three regions:
 
-- The **sidebar** on the left: window mode, workspaces, profiles, and pane rows. `Ctrl+Shift+B` hides it.
+- The **sidebar** on the left: window mode, workspaces, profiles, and pane rows. `Ctrl+Shift+B` folds it to an icon rail.
 - The **grid** in the middle: every pane is a tile here. Drag a divider to resize.
 - The **titlebar** above each pane: the pane name, and its minimize, position, type, settings, and close controls.
 

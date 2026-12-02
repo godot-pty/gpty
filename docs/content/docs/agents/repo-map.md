@@ -202,7 +202,7 @@ gpty/
         │   ├── tile_drag.gd        # Divider-drag state machine (extracted)
         │   └── divider_handles.gd  # Divider grab bands: one handle per divider segment
         ├── ui/
-        │   ├── sidebar.gd           # Three modes: the column, a 48 px icon rail, a 24 px handle; one flyout
+        │   ├── sidebar.gd           # Two positions: the column, a 48 px icon rail; one flyout
         │   ├── setting_bands.gd     # Settings field bands: measured label column, two short fields per row
         │   ├── sidebar_flyout.gd    # The section flyout beside the rail (lazy rows, one card)
         │   ├── settings_panel.gd    # The rail/content/preview Settings card (sticky Resets, Back/Forward)

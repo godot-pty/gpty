@@ -33,7 +33,7 @@ These are handled by the focused terminal before the workspace sees them. `Ctrl+
 | `Ctrl+Shift+O` | New inspector pane |
 | `Ctrl+Shift+W` | Close the focused pane |
 | `Ctrl+Shift+R` | Close all panes in the workspace |
-| `Ctrl+Shift+B` | Cycle the sidebar (expanded, icons, collapsed) |
+| `Ctrl+Shift+B` | Toggle the sidebar (expanded, icons) |
 | `Ctrl+Shift+P` | Open the command palette |
 | `Ctrl+Shift+E` | Move the keyboard into the focused pane's title-bar buttons |
 | `Ctrl+Shift+A` | Move the keyboard into the window's own title bar (minimize / maximize / close) |
