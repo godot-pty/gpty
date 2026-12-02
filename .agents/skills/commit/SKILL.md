@@ -80,6 +80,14 @@ Every helper call prints its summary, and in a long session that summary is the
 largest avoidable output: pass `silent=True` to `draft`, `only`, `take` and
 `drop` (JS `{ silent: true }`), keep one compact `d.commit(...)` record per
 commit, and call `d.show(path)` only for a file that must be split by hunk.
+**A cell that fails ran none of its lines.** A parse error or an exception in the
+same cell as your `drop`/`take` means the selection never happened, and a commit
+rejected by a hook leaves the draft exactly as selected - so a later bare
+`d.commit(...)` in another cell ships whatever the draft currently holds, not
+what you meant. Keep the selection edits and the `d.commit(...)` they feed in one
+cell, and re-verify the selection after any failed commit (measured 2026-12-01:
+two hook rejections and one parse error landed sixteen paths under a one-file
+message and cost a `git reset` to split).
 
 ### 6. Report
 
