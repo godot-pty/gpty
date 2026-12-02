@@ -23,6 +23,6 @@ The source of truth for all `gPTY` features; past, present, and planned.
 - [v0.11 - Game Pane](docs/content/docs/roadmap/v0.11.md) - planned, 16 open
 - [v0.12 - Knowledge Base Follow-ups](docs/content/docs/roadmap/v0.12.md) - planned, 27 open
 - [v0.13 - Platform & Media Depth](docs/content/docs/roadmap/v0.13.md) - planned, 9 open
-- [v0.14 - Agent Backends](docs/content/docs/roadmap/v0.14.md) - planned, 24 open
+- [v0.14 - Agent Backends](docs/content/docs/roadmap/v0.14.md) - planned, 30 open
 - [v1.0 - Public Launch](docs/content/docs/roadmap/v1.0.md) - planned, deferred, 5 open
 - [Future](docs/content/docs/roadmap/future.md) - unscheduled, 10 open

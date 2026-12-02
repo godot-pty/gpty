@@ -500,3 +500,13 @@ panes, the state badge named, the `omp plugin link` step visible - with the same
 (`scripts/record-demo` is the reference implementation, including the sandbox, the seeded layout and
 the caption encoder) and link it from that README; gPTY's own seven clips stay generic. Validate the
 plugin's README link with its own checks; no core change.
+
+## PLUGIN-19
+
+**First-party `godot-pty/gpty-agy` plugin repo** - mirror `godot-pty/gpty-omp` (`PLUGIN-11`) in a
+dedicated `godot-pty/gpty-agy` plugin repository with `gpty-plugin.toml` (`grid_unit = 12`,
+`min_gpty_version = "0.8.4"`): a single-pane `AGY` launcher profile (`launch = "agy"`), an `AGY
+Workspace` 3-tile arrangement (`agy-ws-terminal`, `agy-ws-inspector`, `agy-ws-reasoning` so it
+coexists cleanly with `agent-*` and `omp-ws-*` ids), and optional AGY workflow concepts. Validate
+with `gpty plugin validate .`, pin CI validation to a `godot-pty/gpty` commit SHA (`PLUGIN-10`), and
+register the plugin in `godot-pty/gpty-plugins` and `docs/assets/registry.json`.

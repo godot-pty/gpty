@@ -916,7 +916,7 @@ def cmd_selftest(args):
             return proc.stdout.strip()
         run('add', '-A')
         run('-c', 'user.name=Roadmap fixture', '-c', 'user.email=fixture@example.invalid',
-            'commit', '-q', '-m', message)
+            '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message)
         return run('rev-parse', '--short', 'HEAD')
 
     other = ('---\ntitle: "Roadmap details - OTHER"\nweight: 900\n'

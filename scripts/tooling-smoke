@@ -523,7 +523,7 @@ fixture_commit() {
     local repo=$1 message=$2
     git -C "$repo" add -A
     git -C "$repo" -c user.name='Tooling fixture' -c user.email='fixture@example.invalid' \
-        commit -q -m "$message"
+        -c commit.gpgsign=false commit -q -m "$message"
 }
 
 check_ci_selection_fixture() {

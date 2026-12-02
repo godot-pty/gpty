@@ -860,10 +860,12 @@ platform/media surfaces as `v0.13.0_<n>.png`. Acceptance: `python3 scripts/docs-
 
 **The v0.14.0 changelog records the agent backends work** - release-time: write
 `docs/content/docs/changelog/v0.14.0.md`, link it from `CHANGELOG.md`, and cover the mid-protocol
-failure stderr, the host-tools bridge, OpenAI-compatible HTTP, and provider-specific adapters.
-Capture the Inspector/Reasoning backend surface as `v0.14.0_<n>.png`. Acceptance: `python3
-scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog index and the release
-page agree on the version.
+failure stderr, multi-provider `gpty-ai` and AGY Inspector adapter, the generalized event socket and
+Reasoning layer, the multi-configuration provider picker and hybrid Agent Workspace flow, the guided
+Agent Setup wizard, the `godot-pty/gpty-agy` plugin, the host-tools bridge, and OpenAI-compatible
+HTTP. Capture the Inspector/Reasoning backend and setup surfaces as `v0.14.0_<n>.png`. Acceptance:
+`python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog index and the
+release page agree on the version.
 
 ## DOCS-66
 
@@ -920,3 +922,15 @@ batch's new System row (v0.8.8 changelog, "The Settings rail and the sidebar are
 now").
 
 Commits: a6cad44
+
+## DOCS-70
+
+**Update agent, Inspector, Reasoning, and event-socket docs for multi-provider harnesses** - revise
+`docs/content/docs/agents/inspector-reasoning-omp.md`, `docs/content/wiki/panes/inspector.md`,
+`docs/content/wiki/panes/reasoning.md`, `docs/content/wiki/gpty/omp-events.md`,
+`docs/content/wiki/gpty/profile.md`, and `docs/content/wiki/gpty/settings.md` to document multiple
+`gpty-ai` providers (OMP, AGY, etc.), provider-specific Inspector tool-restriction adjustments,
+generalized event-socket/Reasoning behavior, the standalone Agent Setup wizard, and the hybrid Agent
+Workspace provider flow, then rebuild `godot/knowledge.json` and `godot/docs.json`. Acceptance:
+`python3 scripts/docs-check`, `./scripts/build-wiki --check`, and `./scripts/build-docs --check`
+pass.
