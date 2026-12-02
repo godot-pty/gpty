@@ -151,6 +151,19 @@ func test_the_accent_uniform_reaches_both_paths():
 	assert_eq(_probe._effects._animated_material.get_shader_parameter("accent"),
 		UiPalette.active().ACCENT, "the animated material carries the live accent")
 
+func test_every_animated_entry_renders_into_the_half_res_buffer():
+	_seed_cache(2, 4)
+	for id in UiEffects.AMBIENT_IDS:
+		var entry: Dictionary = UiEffects.AMBIENT[id]
+		_apply(id, UiEffects.FULL)
+		assert_eq(_probe._effects.uses_buffer(), bool(entry["animated"]),
+			"%s takes the buffer path iff it is animated" % id)
+		if bool(entry["animated"]):
+			_probe._effects._sync_buffer_size(Vector2(400.0, 300.0))
+			assert_eq(_probe._effects._buffer.size, Vector2i(200, 150),
+				"%s renders at half resolution" % id)
+		_apply(id, UiEffects.OFF)
+
 ## Mount the probe so `is_visible_in_tree()` is true. Its size stays zero, so
 ## no shell is spawned for a cue test; the effect host anchors itself to it.
 func _mount_probe() -> void:

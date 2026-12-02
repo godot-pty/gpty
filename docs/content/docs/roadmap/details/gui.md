@@ -5176,7 +5176,8 @@ budgets to 0.05 ms (the table's positive floor) and static to 0.
 Pins and captures: every new animated surface has its seam (`PaneEffects.pin`, `pin_cue`,
 `PaneTransitions.pin`, `pin_arrival`, `pin_agent_aura`, `pin_audio_scope`, `pin_divider_drag`,
 `pin_cursor_blink`, `pin_width_tween`); `ui_capture.gd` adds only the v0.8.10 states
-`effect-gradient-static`, `effect-gradient-animated`, `effect-smoke`, `effect-blueprint`,
+`effect-gradient-static`, `effect-gradient-animated`, `effect-smoke`, `effect-fog`, `effect-snow`,
+`effect-rain`, `effect-ember`, `effect-blueprint`,
 `cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success`, `cue-corner-flare-warning`,
 `agent-aura-working`, `agent-aura-attention`, `reasoning-tools`, `reasoning-turn-live`,
 `inspector-thinking`, `media-audio`, `workspace-arrival`, `settings-rail-width`, `divider-drag`,

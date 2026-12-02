@@ -336,6 +336,32 @@ const STATES := {
 			"shell_args": ["-c",
 				"printf '\\033[1;31mFAIL\\033[0m smoke behind text\\n\\033[7m INVERSE \\033[0m \\033[4;32mUNDERLINE\\033[0m\\n'; seq -f 'line %g' 1 12; sleep 600"]}},
 	], "settings": {"cfg_effect": "smoke", "cfg_effect_intensity": 2}},
+	# GUI-221's four weather entries: the same grid shell again, one state per
+	# id, pinned by the driver's `_pin_effects`.
+	"effect-fog": {"size": Vector2i(1280, 760), "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60, "settings": {
+			"type": "terminal", "attachment_id": "capture-effect-fog",
+			"shell_args": ["-c",
+				"printf '\\033[1;31mFAIL\\033[0m fog behind text\\n\\033[7m INVERSE \\033[0m \\033[4;32mUNDERLINE\\033[0m\\n'; seq -f 'line %g' 1 12; sleep 600"]}},
+	], "settings": {"cfg_effect": "fog", "cfg_effect_intensity": 2}},
+	"effect-snow": {"size": Vector2i(1280, 760), "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60, "settings": {
+			"type": "terminal", "attachment_id": "capture-effect-snow",
+			"shell_args": ["-c",
+				"printf '\\033[1;31mFAIL\\033[0m snow behind text\\n\\033[7m INVERSE \\033[0m \\033[4;32mUNDERLINE\\033[0m\\n'; seq -f 'line %g' 1 12; sleep 600"]}},
+	], "settings": {"cfg_effect": "snow", "cfg_effect_intensity": 2}},
+	"effect-rain": {"size": Vector2i(1280, 760), "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60, "settings": {
+			"type": "terminal", "attachment_id": "capture-effect-rain",
+			"shell_args": ["-c",
+				"printf '\\033[1;31mFAIL\\033[0m rain behind text\\n\\033[7m INVERSE \\033[0m \\033[4;32mUNDERLINE\\033[0m\\n'; seq -f 'line %g' 1 12; sleep 600"]}},
+	], "settings": {"cfg_effect": "rain", "cfg_effect_intensity": 2}},
+	"effect-ember": {"size": Vector2i(1280, 760), "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60, "settings": {
+			"type": "terminal", "attachment_id": "capture-effect-ember",
+			"shell_args": ["-c",
+				"printf '\\033[1;31mFAIL\\033[0m embers behind text\\n\\033[7m INVERSE \\033[0m \\033[4;32mUNDERLINE\\033[0m\\n'; seq -f 'line %g' 1 12; sleep 600"]}},
+	], "settings": {"cfg_effect": "ember", "cfg_effect_intensity": 2}},
 	"effect-blueprint": {"size": Vector2i(1280, 760), "tiles": [
 		{"col": 0, "row": 0, "cspan": 60, "rspan": 60, "settings": {
 			"type": "terminal", "attachment_id": "capture-effect-blueprint",

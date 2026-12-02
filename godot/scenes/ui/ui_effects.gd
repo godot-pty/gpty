@@ -28,7 +28,7 @@ const STRENGTH := {SUBTLE: 0.5, FULL: 1.0}
 ## the table's positive floor, not a claim the shader resolves below it. A
 ## static effect declares 0: its layer is redrawn only when the pane changes,
 ## never per frame.
-const AMBIENT_IDS := ["crt", "grain", "vignette", "aurora", "smoke", "dither", "blueprint"]
+const AMBIENT_IDS := ["crt", "grain", "vignette", "aurora", "smoke", "fog", "snow", "rain", "ember", "dither", "blueprint"]
 const DEFAULT_AMBIENT := "crt"
 const AMBIENT := {
 	"crt": {
@@ -75,6 +75,42 @@ const AMBIENT := {
 		"budget_ms_1080p": 0.05,
 		"budget_ms_4k": 0.05,
 		"hint": "Two octaves of value-noise wisps drifting upward in a half-resolution buffer at 30 Hz, tinted by the active accent.",
+	},
+	"fog": {
+		"label": "Rolling fog",
+		"shader": preload("res://shaders/effects/fog.gdshader"),
+		"animated": true,
+		"hz": 30,
+		"budget_ms_1080p": 0.05,
+		"budget_ms_4k": 0.05,
+		"hint": "Two slow haze layers drifting sideways and pooling at the bottom, in a half-resolution buffer at 30 Hz.",
+	},
+	"snow": {
+		"label": "Snowfall",
+		"shader": preload("res://shaders/effects/snow.gdshader"),
+		"animated": true,
+		"hz": 30,
+		"budget_ms_1080p": 0.05,
+		"budget_ms_4k": 0.05,
+		"hint": "Two depth layers of soft flakes falling with a sway in a half-resolution buffer at 30 Hz.",
+	},
+	"rain": {
+		"label": "Rainfall",
+		"shader": preload("res://shaders/effects/rain.gdshader"),
+		"animated": true,
+		"hz": 30,
+		"budget_ms_1080p": 0.05,
+		"budget_ms_4k": 0.05,
+		"hint": "Thin streaks falling in sparse columns at varying speeds, in a half-resolution buffer at 30 Hz.",
+	},
+	"ember": {
+		"label": "Rising embers",
+		"shader": preload("res://shaders/effects/ember.gdshader"),
+		"animated": true,
+		"hz": 30,
+		"budget_ms_1080p": 0.05,
+		"budget_ms_4k": 0.05,
+		"hint": "Warm sparks drifting up with a flicker in a half-resolution buffer at 30 Hz.",
 	},
 	"dither": {
 		"label": "Ordered dither",

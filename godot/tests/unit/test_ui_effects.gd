@@ -68,7 +68,8 @@ func test_every_ambient_entry_declares_a_shader_a_budget_and_a_rate():
 
 func test_the_table_carries_the_closed_vocabulary():
 	assert_eq(UiEffects.AMBIENT_IDS,
-		["crt", "grain", "vignette", "aurora", "smoke", "dither", "blueprint"],
+		["crt", "grain", "vignette", "aurora", "smoke", "fog", "snow", "rain", "ember",
+			"dither", "blueprint"],
 		"the picker order is the registry order")
 	assert_eq(UiEffects.AMBIENT_IDS.size(), UiEffects.AMBIENT.size(),
 		"every listed id has one entry and no unlisted entry exists")
