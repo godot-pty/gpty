@@ -5608,3 +5608,32 @@ the pill low-contrast. GUI-184 solved the same problem for the agent badge with 
 `UiPalette.CONTRAST_PAIRS`; the brand needs the same treatment (a measured plate or a derived
 foreground from the bar colour), graded in both palettes, with a capture state that puts a light bar
 under the brand.
+
+## GUI-221
+
+**Fog, snow, rain and embers join the ambient effect table** - found 2026-12-01 while scoping the
+ambient table's next batch: the picker carries five ids and GUI-200 adds `smoke`, but the atmosphere
+story stops there. Add four animated half-resolution weather entries on the existing `PaneEffects`
+buffer path (`phase` uniform, 30 Hz, never `TIME`): `fog` (Rolling fog - two slow horizontal
+value-noise layers pooling at the bottom, additive haze amplitude 0.07), `snow` (Snowfall - two
+cell-grid flake layers falling with per-cell hash presence, sway and size, amplitude 0.45 on the
+flake colour), `rain` (Rainfall - sparse per-column streaks scrolling down at per-column speeds,
+cool drop colour, amplitude 0.22) and `ember` (Rising embers - warm sparks moving up with a
+phase-driven flicker; deliberately no `accent`, the tone is semantic warm like the reactive SUCCESS
+cue, so embers stay embers under every scheme). Each is `godot/shaders/effects/<id>.gdshader`,
+`canvas_item`, uniforms `strength` + `phase` only, additive over `COLOR.rgb` so it reads on a black
+ground; header comment names the buffer and the deterministic phase like `aurora.gdshader`.
+
+`AMBIENT_IDS` becomes `["crt", "grain", "vignette", "aurora", "smoke", "fog", "snow", "rain",
+"ember", "dither", "blueprint"]` (the four ids after GUI-200's `smoke`), with `animated: true`, `hz:
+30` and `budget_ms_1080p`/`budget_ms_4k` 0.05 per entry;
+`PaneTypes.TERMINAL_SETTINGS["effect"]["values"]` is the identical literal (the `test_ui_effects`
+seam). `effect_bench.gd` gains all four `SHADERS` paths and its usage lists name them; GUI-209
+records the 4K medians. Tests: `test_the_table_carries_the_closed_vocabulary` extends to eleven ids,
+and `test_pane_effects` asserts every animated table entry builds the half-resolution buffer
+(`uses_buffer()` iff animated, buffer at half the pane). Captures `effect-fog`, `effect-snow`,
+`effect-rain`, `effect-ember` on the `effect-crt` grid shell, pinned by the driver's `_pin_effects`.
+
+Acceptance: the picker lists eleven labels in registry order; Snowfall at Full shows falling flakes
+behind text while red, inverse and underlined rows stay opaque; each new capture repeats
+pixel-identically; a 4K bench delta at or under the harness floor or the shader drops an octave.
