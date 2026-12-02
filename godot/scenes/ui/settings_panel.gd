@@ -46,7 +46,7 @@ const PREVIEW_MIN_CARD_WIDTH := 800.0
 ## Below this card width every setting field is wide: at the 560 px floor the
 ## half column cannot hold a label and its control, so the packer stops pairing.
 const COMPACT_CARD_WIDTH := 720.0
-## The four one-click atmosphere presets at the top of Appearance. Each writes
+## The three one-click atmosphere presets at the top of Appearance. Each writes
 ## five settings and saves once; there is no active-preset state, because the
 ## controls below are the record of what was written. The backdrop values are
 ## integers because a const cannot read the SettingsManager autoload; the test
@@ -72,13 +72,6 @@ const ATMOSPHERE_PRESETS := [
 		"backdrop": 1, "effect": "crt",
 		"intensity": UiEffects.SUBTLE, "motion": UiMotion.SUBTLE,
 		"graph_theme": "default",
-	},
-	{
-		"id": "aurora", "label": "Aurora",
-		"tooltip": "Gradient under the accent-tinted aurora ribbons. Writes these settings now; the controls below show the result.",
-		"backdrop": 1, "effect": "aurora",
-		"intensity": UiEffects.SUBTLE, "motion": UiMotion.SUBTLE,
-		"graph_theme": "planetary",
 	},
 ]
 ## The card itself, so a resize and every dialog can read its real width - below
@@ -1064,7 +1057,7 @@ func _add_dims_control(v: SettingBands) -> Array:
 	v.field("Default size:", field)
 	return [rspin, cspin]
 
-## The four one-click atmosphere presets: the release's whole visual layer in
+## The three one-click atmosphere presets: the release's whole visual layer in
 ## one press. They are actions, not a radio group - there is no active-preset
 ## state and no Custom entry; the controls below show exactly what was written.
 func _add_atmosphere_presets(v: SettingBands) -> void:
@@ -1106,8 +1099,9 @@ func _apply_atmosphere(preset: Dictionary) -> void:
 	_sync_wiki_theme_row()
 	_preview.play_effect()
 
-## The app default for a wiki pane's link map, beside the presets because the
-## Aurora preset chooses it. A pane's own picker still wins.
+## The app default for a wiki pane's link map, beside the other whole-window
+## looks. A pane's own picker still wins; Planetary is reachable here and in
+## the pane settings since the preset row dropped it.
 func _add_wiki_theme_control(v: SettingBands) -> void:
 	var labels := PackedStringArray()
 	for id in GraphTheme.IDS:
@@ -1302,7 +1296,7 @@ func _add_effects_section(v: SettingBands) -> Callable:
 		effect_labels.append(UiEffects.ambient_label(id))
 	var ambient := UiEffects.sanitize_ambient(str(SettingsManager.cfg_effect))
 	var effect_opt := UiWidgets.radio_group(effect_labels,
-		maxi(UiEffects.AMBIENT_IDS.find(ambient), 0), _on_effect_selected, 2)
+		maxi(UiEffects.AMBIENT_IDS.find(ambient), 0), _on_effect_selected, 3)
 	effect_opt.name = "EffectOpt"
 	effect_opt.tooltip_text = "The GPU effect behind terminal text; the intensity below draws none while it is Off"
 	effect_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1329,11 +1323,11 @@ func _add_effects_section(v: SettingBands) -> Callable:
 	# The scope decides which ground carries the effect. It is a closed
 	# vocabulary and the pane broadcast is gated by it (`pane_ambient_id`),
 	# so the panes-only/excluded sentence here is the one a user needs.
-	# Three labels do not fit one line in the Appearance column at the 560 px
-	# floor; two columns keep the scope readable without widening the card.
+	# Three labels at three columns: the measured sum still keeps the 560 px
+	# floor from widening the card (the GUI-142 flow-box trap).
 	var scope_opt := UiWidgets.radio_group(
 		PackedStringArray(UiEffects.SCOPE_LABELS),
-		UiEffects.scope(), _on_effect_scope_selected, 2)
+		UiEffects.scope(), _on_effect_scope_selected, 3)
 	scope_opt.name = "ScopeOpt"
 	scope_opt.tooltip_text = "The ground that carries the ambient effect; reactive cues always fire on panes"
 	kids.append(v.field("Scope:", scope_opt))

@@ -1761,7 +1761,7 @@ func test_the_atmosphere_row_is_one_line_at_the_design_card():
 		if first_y < 0.0:
 			first_y = btn.get_global_rect().position.y
 		assert_almost_eq(btn.get_global_rect().position.y, first_y, 0.5,
-			"all four presets share one line at the design card")
+			"all three presets share one line at the design card")
 
 
 func test_the_link_map_theme_row_writes_the_app_default():
