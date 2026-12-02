@@ -46,7 +46,7 @@ const PREVIEW_MIN_CARD_WIDTH := 800.0
 ## Below this card width every setting field is wide: at the 560 px floor the
 ## half column cannot hold a label and its control, so the packer stops pairing.
 const COMPACT_CARD_WIDTH := 720.0
-## The four one-click atmosphere presets at the top of Appearance. Each writes
+## The three one-click atmosphere presets at the top of Appearance. Each writes
 ## five settings and saves once; there is no active-preset state, because the
 ## controls below are the record of what was written. The backdrop values are
 ## integers because a const cannot read the SettingsManager autoload; the test
@@ -72,13 +72,6 @@ const ATMOSPHERE_PRESETS := [
 		"backdrop": 1, "effect": "crt",
 		"intensity": UiEffects.SUBTLE, "motion": UiMotion.SUBTLE,
 		"graph_theme": "default",
-	},
-	{
-		"id": "aurora", "label": "Aurora",
-		"tooltip": "Gradient under the accent-tinted aurora ribbons. Writes these settings now; the controls below show the result.",
-		"backdrop": 1, "effect": "aurora",
-		"intensity": UiEffects.SUBTLE, "motion": UiMotion.SUBTLE,
-		"graph_theme": "planetary",
 	},
 ]
 ## The card itself, so a resize and every dialog can read its real width - below
@@ -141,6 +134,10 @@ var _effects_master: CheckButton = null
 var _reactive_master: CheckButton = null
 var _effect_opt: Container = null
 var _effect_intensity_opt: Container = null
+## The two grids that spread three-across above the compact threshold and
+## re-base to two at the floor: `_apply_band_compact` owns the switch.
+var _effect_grid: GridContainer = null
+var _scope_grid: GridContainer = null
 var _effect_scope_opt: Container = null
 var _effect_last_intensity := UiEffects.SUBTLE
 var _scope_panes_hint: Label = null
@@ -184,9 +181,9 @@ func _card_target_width() -> float:
 
 ## The rail is one measured text column or the 48 px icon column. The text
 ## width is the widest glyph+label plus the button's content margins, clamped
-## 96-116; a title that would exceed the clamp ellipsizes (the factory's text
-## label clips). The content column takes the difference and the band packer
-## reflows from its own resize signal.
+## 96-116; every row centers its group in the column (the sidebar's shape), so
+## folding only hides the words. The content column takes the difference and
+## the band packer reflows from its own resize signal.
 func _apply_rail_mode() -> void:
 	if _rail_scroll == null or _rail_mode_btn == null:
 		return
@@ -199,11 +196,6 @@ func _apply_rail_mode() -> void:
 		var text_label := UiWidgets.icon_text_label(btn)
 		if text_label != null:
 			text_label.visible = not icons
-		var row := btn.get_node_or_null(
-			NodePath(str(UiWidgets.ICON_TEXT_ROW))) as HBoxContainer
-		if row != null:
-			row.alignment = (BoxContainer.ALIGNMENT_CENTER
-				if icons else BoxContainer.ALIGNMENT_BEGIN)
 		btn.accessibility_name = str(SECTION_TITLES[id])
 		btn.tooltip_text = str(SECTION_TITLES[id])
 	var state_name := ("Settings rail: icons. Press to show labels." if icons
@@ -253,6 +245,7 @@ func _toggle_rail_mode() -> void:
 		else SettingsManager.SETTINGS_RAIL_TEXT)
 	SettingsManager.set_settings_rail(next)
 	_apply_rail_mode()
+	_sync_settings_rail_row()
 
 ## The band packer pairs two short fields only while the half column is real.
 ## Below the compact threshold the panel asks every section for one wide field
@@ -263,6 +256,15 @@ func _apply_band_compact() -> void:
 		var content := _sections[id]["content"] as Control
 		if content is SettingBands:
 			(content as SettingBands).set_compact(compact)
+	# The three-across grids re-base at the floor: a three-column grid's
+	# minimum is three options wide, and the 544 px card's Appearance column
+	# cannot hold them (measured 2026-12-02: 425 against 395 for the effect
+	# grid, 542 against 536 for the scope). Above the threshold the row
+	# spreads as asked; below it the same controls wrap two-across.
+	if _effect_grid != null:
+		_effect_grid.columns = 2 if compact else 3
+	if _scope_grid != null:
+		_scope_grid.columns = 2 if compact else 3
 
 ## The width a section's band area really has: the card less its margins and
 ## the rail, the preview when it is shown, and the section scroll's own margin
@@ -340,6 +342,7 @@ func _notification(what: int):
 		_sync_backdrop_row()
 		_sync_wiki_theme_row()
 		_sync_sidebar_mode_row()
+		_sync_settings_rail_row()
 		_render_section(_current_section)
 	elif what == NOTIFICATION_RESIZED:
 		# The window (and with it the layout space) changed, so the scale it can
@@ -530,7 +533,7 @@ func _build_ui():
 
 	_rail = VBoxContainer.new()
 	_rail.name = "RailList"
-	_rail.add_theme_constant_override("separation", UiTokens.SPACE_XS)
+	_rail.add_theme_constant_override("separation", UiWidgets.RAIL_SEPARATION)
 	_rail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rail_sc.add_child(_rail)
 
@@ -565,12 +568,14 @@ func _build_ui():
 	_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	main.add_child(_preview)
 
-	# Section 1: System. The window mode owns its row (it carries three labels);
-	# Max FPS and the Sidebar pick pair on the band below.
+	# Section 1: System. Every field owns its row: the window mode carries three
+	# labels, and the two width pickers - the sidebar column and the Settings
+	# pop-up's section menu - each name the column it sizes.
 	var t_sys := _create_section("system") as SettingBands
 	var win_mode_opt = _add_window_mode_control(t_sys)
 	var fps_opt = _add_fps_control(t_sys)
 	var sidebar_mode_opt = _add_sidebar_mode_control(t_sys)
+	var settings_rail_opt = _add_settings_rail_mode_control(t_sys)
 	var check_updates_cb = _add_check_updates_control(t_sys)
 	_add_section_reset("system", func():
 		SettingsManager.cfg_window_mode = 0
@@ -580,6 +585,9 @@ func _build_ui():
 		UiWidgets.set_radio_index(win_mode_opt, 0)
 		fps_opt.selected = 6  # "Unlimited" (0)
 		UiWidgets.set_radio_index(sidebar_mode_opt, SettingsManager.SIDEBAR_EXPANDED)
+		SettingsManager.set_settings_rail(SettingsManager.SETTINGS_RAIL_TEXT)
+		UiWidgets.set_radio_index(settings_rail_opt, SettingsManager.SETTINGS_RAIL_TEXT)
+		_apply_rail_mode()
 		check_updates_cb.button_pressed = true
 		SettingsManager.save_settings()
 	)
@@ -1062,7 +1070,7 @@ func _add_dims_control(v: SettingBands) -> Array:
 	v.field("Default size:", field)
 	return [rspin, cspin]
 
-## The four one-click atmosphere presets: the release's whole visual layer in
+## The three one-click atmosphere presets: the release's whole visual layer in
 ## one press. They are actions, not a radio group - there is no active-preset
 ## state and no Custom entry; the controls below show exactly what was written.
 func _add_atmosphere_presets(v: SettingBands) -> void:
@@ -1104,8 +1112,9 @@ func _apply_atmosphere(preset: Dictionary) -> void:
 	_sync_wiki_theme_row()
 	_preview.play_effect()
 
-## The app default for a wiki pane's link map, beside the presets because the
-## Aurora preset chooses it. A pane's own picker still wins.
+## The app default for a wiki pane's link map, beside the other whole-window
+## looks. A pane's own picker still wins; Planetary is reachable here and in
+## the pane settings since the preset row dropped it.
 func _add_wiki_theme_control(v: SettingBands) -> void:
 	var labels := PackedStringArray()
 	for id in GraphTheme.IDS:
@@ -1300,8 +1309,9 @@ func _add_effects_section(v: SettingBands) -> Callable:
 		effect_labels.append(UiEffects.ambient_label(id))
 	var ambient := UiEffects.sanitize_ambient(str(SettingsManager.cfg_effect))
 	var effect_opt := UiWidgets.radio_group(effect_labels,
-		maxi(UiEffects.AMBIENT_IDS.find(ambient), 0), _on_effect_selected, 2)
+		maxi(UiEffects.AMBIENT_IDS.find(ambient), 0), _on_effect_selected, 3)
 	effect_opt.name = "EffectOpt"
+	_effect_grid = effect_opt as GridContainer
 	effect_opt.tooltip_text = "The GPU effect behind terminal text; the intensity below draws none while it is Off"
 	effect_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var effect_row := HBoxContainer.new()
@@ -1327,12 +1337,15 @@ func _add_effects_section(v: SettingBands) -> Callable:
 	# The scope decides which ground carries the effect. It is a closed
 	# vocabulary and the pane broadcast is gated by it (`pane_ambient_id`),
 	# so the panes-only/excluded sentence here is the one a user needs.
-	# Three labels do not fit one line in the Appearance column at the 560 px
-	# floor; two columns keep the scope readable without widening the card.
+	# Three labels at three columns; `_apply_band_compact` re-bases both grids
+	# to two-across below the compact threshold, where three options' sum does
+	# not fit the Appearance column at the 544 px card (test_small_window's
+	# walk is that gate).
 	var scope_opt := UiWidgets.radio_group(
 		PackedStringArray(UiEffects.SCOPE_LABELS),
-		UiEffects.scope(), _on_effect_scope_selected, 2)
+		UiEffects.scope(), _on_effect_scope_selected, 3)
 	scope_opt.name = "ScopeOpt"
+	_scope_grid = scope_opt as GridContainer
 	scope_opt.tooltip_text = "The ground that carries the ambient effect; reactive cues always fire on panes"
 	kids.append(v.field("Scope:", scope_opt))
 	_effect_scope_opt = scope_opt
@@ -1829,7 +1842,7 @@ func _add_sidebar_mode_control(v: SettingBands) -> Control:
 	group.name = "SidebarModeOpt"
 	group.accessibility_name = "Sidebar mode"
 	group.tooltip_text = "The sidebar's width: the full column or an icon rail with section flyouts"
-	v.field("Sidebar:", group)
+	v.field("Sidebar:", group, true)
 	return group
 
 ## The position is one decision, not a drag: it saves on the pick and reads the
@@ -1850,6 +1863,39 @@ func _sync_sidebar_mode_row() -> void:
 	SettingsManager.cfg_sidebar_mode = clampi(SettingsManager.cfg_sidebar_mode, 0,
 		SettingsManager.SIDEBAR_MODE_LABELS.size() - 1)
 	UiWidgets.set_radio_index(group, SettingsManager.cfg_sidebar_mode)
+
+## The Settings window's own section menu, one row under the sidebar's: the same
+## two positions, so the row reuses `SIDEBAR_MODE_LABELS` - "how wide is this
+## column" spelled one way for both columns on purpose. The caret at the rail's
+## head and this row write the same chrome setting; the panel owns it, so the
+## pick applies without a broadcast.
+func _add_settings_rail_mode_control(v: SettingBands) -> Control:
+	var group := UiWidgets.radio_group(PackedStringArray(SettingsManager.SIDEBAR_MODE_LABELS),
+		clampi(SettingsManager.cfg_settings_rail, 0,
+			SettingsManager.SIDEBAR_MODE_LABELS.size() - 1),
+		_on_settings_rail_mode_selected)
+	group.name = "SettingsRailModeOpt"
+	group.accessibility_name = "Settings pop-up"
+	group.tooltip_text = "The Settings window's section menu: the full label column or the 48 px icon rail"
+	v.field("Settings pop-up:", group, true)
+	return group
+
+## The pick writes the chrome setting and folds the rail live: the menu the row
+## controls is the one beside the card, so the user judges it by looking.
+func _on_settings_rail_mode_selected(idx: int) -> void:
+	SettingsManager.set_settings_rail(clampi(idx, 0,
+		SettingsManager.SIDEBAR_MODE_LABELS.size() - 1))
+	_apply_rail_mode()
+	_sync_settings_rail_row()
+
+## Read the stored position into the System row. Called on every show and from
+## the rail's own caret, so the two controls cannot disagree.
+func _sync_settings_rail_row() -> void:
+	var group := find_child("SettingsRailModeOpt", true, false) as Control
+	if group == null:
+		return
+	UiWidgets.set_radio_index(group, clampi(SettingsManager.cfg_settings_rail, 0,
+		SettingsManager.SIDEBAR_MODE_LABELS.size() - 1))
 
 ## The window's own opacity. The row is always present: where the display server
 ## cannot make the window transparent the picker is disabled and the row says

@@ -1112,7 +1112,7 @@ func _add_icon_rail():
 
 	var list := VBoxContainer.new()
 	list.name = "IconRailList"
-	list.add_theme_constant_override("separation", UiTokens.SPACE_XS)
+	list.add_theme_constant_override("separation", UiWidgets.RAIL_SEPARATION)
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.add_child(list)
 	_rail_list = list

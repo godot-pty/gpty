@@ -912,3 +912,11 @@ row (default Expanded; values Expanded, Icons) and one sentence naming the share
 behaviour. Evidence: the table at `## System` vs the built order in `SettingsPanel._build_ui`
 (`_add_window_mode_control`, `_add_fps_control`, `_add_sidebar_mode_control`,
 `_add_check_updates_control`).
+
+Landed 2026-12-02: the table now lists Window Mode, Max FPS, Sidebar and Settings pop-up in
+build order, and the sentence after it says what `Expanded` and `Icons` mean for each column
+and which caret or chord writes the same setting live. The pop-up picker itself is this
+batch's new System row (v0.8.8 changelog, "The Settings rail and the sidebar are one widget
+now").
+
+Commits: a6cad44

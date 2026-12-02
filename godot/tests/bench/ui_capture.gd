@@ -612,10 +612,11 @@ const STATES := {
 	# the plate is the graded backdrop, so the tint does not depend on the bar.
 	# v0.8.8's release images: the state names are stable for the release
 	# page, so a later v0.8.9 recapture does not rewrite these rows' evidence.
-	# Aurora's five writes applied directly (`ATMOSPHERE_PRESETS` entry 4:
-	# backdrop Gradient, aurora, intensity Subtle = 1, motion Subtle = 1,
-	# graph theme planetary), so the frame is the preset's result and not a
-	# click mid-transition. The presets sit at the top of Appearance, so no
+	# The look the Aurora preset once wrote, applied directly: backdrop
+	# Gradient, aurora at Subtle, motion Subtle, graph theme planetary. The
+	# preset left the row in the 0.8.8 polish; the combination stays reachable
+	# through the pickers below and this frame stays deterministic (no click
+	# mid-transition). The presets sit at the top of Appearance, so no
 	# `scroll_to` is needed; `preview_effect` pins the preview's sample the
 	# way `settings-preview-effect` does - the card's open preview otherwise
 	# breathes at the aurora's 30 Hz and the state is not deterministic.

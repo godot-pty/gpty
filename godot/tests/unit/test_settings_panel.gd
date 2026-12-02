@@ -1644,6 +1644,54 @@ func test_the_sidebar_mode_row_offers_the_two_positions_and_resets():
 		"the System reset returns the sidebar to Expanded")
 	assert_eq(UiWidgets.radio_index(group), SettingsManager.SIDEBAR_EXPANDED)
 
+## The System tab's second width picker: the same two positions, the row folds
+## the rail live, the rail's caret writes back into the row, and the System
+## reset restores the text column.
+func test_the_settings_rail_row_folds_the_rail_and_the_caret_syncs_it():
+	var group := _panel.find_child("SettingsRailModeOpt", true, false) as Control
+	assert_not_null(group, "the System section must offer the pop-up width")
+	if group == null:
+		return
+	assert_eq(group.get_child_count(), SettingsManager.SIDEBAR_MODE_LABELS.size(),
+		"the pop-up row spells the sidebar's two positions")
+	UiWidgets.radio_step(group, 1)
+	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_ICONS,
+		"the pick writes the chrome setting")
+	assert_almost_eq(_panel._rail_scroll.custom_minimum_size.x,
+		SettingsPanel.RAIL_ICONS_WIDTH, 0.5, "the rail folds live")
+	_panel._toggle_rail_mode()
+	assert_eq(UiWidgets.radio_index(group), SettingsManager.SETTINGS_RAIL_TEXT,
+		"the caret writes back into the row")
+	var reset := _tab_reset_button("System")
+	assert_not_null(reset)
+	if reset != null:
+		reset.pressed.emit()
+	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_TEXT,
+		"the System reset restores the text rail")
+	assert_eq(UiWidgets.radio_index(group), SettingsManager.SETTINGS_RAIL_TEXT)
+
+## Every System field owns a band at the design card: the window mode, Max FPS,
+## the sidebar width and the pop-up width never share a row.
+func test_the_system_fields_own_their_rows():
+	_pin_window(Vector2i(1920, 1080))
+	SettingsManager.cfg_ui_scale = 100
+	SettingsManager.apply_ui_scale()
+	_panel.theme = UiTheme.build()
+	_panel.open()
+	await wait_frames(2)
+	_panel.show_section("System")
+	await wait_frames(3)
+	var content := _panel.section_content("System") as SettingBands
+	assert_not_null(content, "System is a SettingBands section")
+	if content == null:
+		return
+	var bands: Array = content.bands()
+	assert_eq(bands.size(), 4, "the four fields sit in four bands")
+	for band in bands:
+		var band_ctl := band as Control
+		assert_eq(band_ctl.get_child_count(), 1,
+			"no two System fields share a band at the design card")
+
 ## The v0.8.7 backdrop row: an immediate setting, like the Effects pickers -
 ## the selection writes the store and the broadcast repaints every pane.
 func test_the_backdrop_picker_writes_the_setting():
@@ -1713,7 +1761,7 @@ func test_the_atmosphere_row_is_one_line_at_the_design_card():
 		if first_y < 0.0:
 			first_y = btn.get_global_rect().position.y
 		assert_almost_eq(btn.get_global_rect().position.y, first_y, 0.5,
-			"all four presets share one line at the design card")
+			"all three presets share one line at the design card")
 
 
 func test_the_link_map_theme_row_writes_the_app_default():
