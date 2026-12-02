@@ -134,6 +134,10 @@ var _effects_master: CheckButton = null
 var _reactive_master: CheckButton = null
 var _effect_opt: Container = null
 var _effect_intensity_opt: Container = null
+## The two grids that spread three-across above the compact threshold and
+## re-base to two at the floor: `_apply_band_compact` owns the switch.
+var _effect_grid: GridContainer = null
+var _scope_grid: GridContainer = null
 var _effect_scope_opt: Container = null
 var _effect_last_intensity := UiEffects.SUBTLE
 var _scope_panes_hint: Label = null
@@ -252,6 +256,15 @@ func _apply_band_compact() -> void:
 		var content := _sections[id]["content"] as Control
 		if content is SettingBands:
 			(content as SettingBands).set_compact(compact)
+	# The three-across grids re-base at the floor: a three-column grid's
+	# minimum is three options wide, and the 544 px card's Appearance column
+	# cannot hold them (measured 2026-12-02: 425 against 395 for the effect
+	# grid, 542 against 536 for the scope). Above the threshold the row
+	# spreads as asked; below it the same controls wrap two-across.
+	if _effect_grid != null:
+		_effect_grid.columns = 2 if compact else 3
+	if _scope_grid != null:
+		_scope_grid.columns = 2 if compact else 3
 
 ## The width a section's band area really has: the card less its margins and
 ## the rail, the preview when it is shown, and the section scroll's own margin
@@ -1298,6 +1311,7 @@ func _add_effects_section(v: SettingBands) -> Callable:
 	var effect_opt := UiWidgets.radio_group(effect_labels,
 		maxi(UiEffects.AMBIENT_IDS.find(ambient), 0), _on_effect_selected, 3)
 	effect_opt.name = "EffectOpt"
+	_effect_grid = effect_opt as GridContainer
 	effect_opt.tooltip_text = "The GPU effect behind terminal text; the intensity below draws none while it is Off"
 	effect_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var effect_row := HBoxContainer.new()
@@ -1323,12 +1337,15 @@ func _add_effects_section(v: SettingBands) -> Callable:
 	# The scope decides which ground carries the effect. It is a closed
 	# vocabulary and the pane broadcast is gated by it (`pane_ambient_id`),
 	# so the panes-only/excluded sentence here is the one a user needs.
-	# Three labels at three columns: the measured sum still keeps the 560 px
-	# floor from widening the card (the GUI-142 flow-box trap).
+	# Three labels at three columns; `_apply_band_compact` re-bases both grids
+	# to two-across below the compact threshold, where three options' sum does
+	# not fit the Appearance column at the 544 px card (test_small_window's
+	# walk is that gate).
 	var scope_opt := UiWidgets.radio_group(
 		PackedStringArray(UiEffects.SCOPE_LABELS),
 		UiEffects.scope(), _on_effect_scope_selected, 3)
 	scope_opt.name = "ScopeOpt"
+	_scope_grid = scope_opt as GridContainer
 	scope_opt.tooltip_text = "The ground that carries the ambient effect; reactive cues always fire on panes"
 	kids.append(v.field("Scope:", scope_opt))
 	_effect_scope_opt = scope_opt
