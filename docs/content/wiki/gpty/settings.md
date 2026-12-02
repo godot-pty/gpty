@@ -51,9 +51,9 @@ The shell field is the program a new terminal runs. On Linux and macOS it defaul
 
 | Setting | Default | Notes |
 |---|---|---|
-| Atmosphere presets | - | Minimal / Gradient & Depth / Phosphor CRT / Aurora - one click writes the backdrop, effect, intensity, motion and link-map theme defaults; there is no selected preset |
+| Atmosphere presets | - | Minimal / Gradient & Depth / Phosphor CRT - one click writes the backdrop, effect, intensity, motion and link-map theme defaults; there is no selected preset |
 | Link map theme | Default | Default / Planetary - the app default a new Wiki pane follows; a pane's own choice wins |
-| Settings rail | Labels | Labels / Icons - the rail's fold control chooses; the icon column is 48 px |
+| Settings rail | Expanded | Expanded / Icons - the System tab's `Settings pop-up:` row or the rail's fold control chooses; the icon column is 48 px |
 | Appearance | Dark | Dark / Light / Follow system - Follow system uses the desktop's own dark-mode preference |
 | Font | `DejaVuSansMono.ttf` | Any `.ttf` |
 | Font size | 14 px | 8–32 px — the terminal's text, independent of the UI scale |
