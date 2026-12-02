@@ -167,7 +167,16 @@ gpty/
     │   ├── window_opacity.gdshader # Whole-window alpha veil (Workspace.apply_window_alpha)
     │   └── effects/            # The closed terminal-effect table's shaders (UiEffects)
     │       ├── crt.gdshader    # Static scanlines, a phosphor mask and a vignette
-    │       └── grain.gdshader  # Animated film grain, 30 Hz in a half-res buffer
+    │       ├── grain.gdshader  # Animated film grain, 30 Hz in a half-res buffer
+    │       ├── vignette.gdshader # Static edge falloff with a lifted centre
+    │       ├── aurora.gdshader # Animated accent ribbons, 30 Hz in a half-res buffer
+    │       ├── smoke.gdshader  # Animated accent-tinted value-noise wisps, 30 Hz
+    │       ├── fog.gdshader    # Animated haze layers pooling at the bottom, 30 Hz
+    │       ├── snow.gdshader   # Animated falling cell-grid flakes, 30 Hz
+    │       ├── rain.gdshader   # Animated per-column streaks, 30 Hz
+    │       ├── ember.gdshader  # Animated rising warm sparks, 30 Hz
+    │       ├── dither.gdshader # Static 4x4 ordered dither steps
+    │       └── blueprint.gdshader # Static accent dot grid on the cell pitch
     └── scenes/
         ├── main.tscn
         ├── autoloads/          # Singleton managers
