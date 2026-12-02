@@ -442,3 +442,33 @@ children's transcripts land as `<AgentName>.jsonl` in the session's sibling dire
 `set_subagent_subscription{level}` streams child progress only in hosting mode (see the row above).
 Scheduled for v0.14.1: a count-only chip ("3 agents") derived from the session directory's `*.jsonl`
 mtime window, never a progress view; a per-child state machine is orchestration.
+
+## AGENT-30
+
+**Multi-provider `gpty-ai` backends and AGY Inspector adapter** - extend `crates/gpty-ai`
+(`types.rs`, `registry.rs`) to support multiple AI providers alongside `Mock`, `Omp`, and `Cli` -
+starting with Antigravity (`agy`) - with no designated default backend so any pane in any workspace
+can run any provider, including multiple providers in the same workspace. Support multiple saved
+provider configurations (named entries carrying backend kind, command/args, model, and provider
+options) rather than one global backend choice. Because `agy` has `--disable-slash-commands`,
+`--sandbox`, and `--settings` rather than an `omp --no-tools` flag, adapt the Inspector fence per
+provider (e.g., `agy -p --input-format stream-json --output-format stream-json` or `agy acp` paired
+with provider-appropriate tool restriction such as an inline `--settings` / `PreToolUse` deny guard
+and explicit capability/tool-fence disclosure in `InspectorPane`) instead of excluding AGY from
+Inspector. Documented CLI surfaces and hooks only; never reuse OAuth tokens or scrape TUI output.
+Tests: `gpty-ai` unit tests for multi-provider config parsing, AGY adapter command
+construction/framing, and credential stripping (`STRIPPED_INHERITED_ENV_KEYS`).
+
+## AGENT-31
+
+**Generalize the event socket and Reasoning layer beyond OMP** - widen
+`crates/gpty-gdext/src/omp_events.rs` (`ALLOWED_EVENTS`, `WIRE_TO_GENERIC`) and
+`godot/scenes/panes/reasoning_pane.gd` (`_idle_status()`, session-status wording) so the
+observability pipeline is provider-neutral instead of OMP-hardcoded. Downstream
+`gpty_core::events::GENERIC_EVENT_NAMES` is already adapter-neutral; accept provider-neutral or
+provider-namespaced wire events (e.g. `agy.*`, `agent.*`) alongside `omp.*` and
+`gpty.state.declared`, and have `ReasoningPane` adapt its idle/setup copy and session capability
+status to the active/configured provider (such as `hooks.json` lifecycle + `gpty state` vs.
+streaming `thinking.delta`). Keep the strict field allowlist, bounded caps, and per-PTY capability
+gate intact. Tests: Rust allowlist/translation unit tests for non-OMP wire events and GUT
+`ReasoningPane` tests for generalized status and event routing.

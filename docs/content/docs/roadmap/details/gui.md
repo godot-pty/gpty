@@ -5688,3 +5688,32 @@ constants chosen so the grid showed through. Screenshot: *The weather family on 
 ([captures](../screenshots/v0.8.md#screenshots)).
 
 Commits: b8c6bf0
+
+## GUI-224
+
+**Multi-configuration provider picker and hybrid Agent Workspace flow** - keep `Terminal`,
+`Inspector`, and `Reasoning` as separate panes (no composite super-pane) while supporting multiple
+saved provider configurations selectable on any pane in any workspace, with no designated default
+provider. Update `backend_choice.gd`, `inspector_pane.gd`, and `pane_settings_panel.gd` so choosing
+or switching among configured providers per pane/workspace avoids repetitive configuration, and keep
+user-owned aim (`PaneInspectorStore`: `system_prompt`, `auto_run`, `accept_concept_captures`)
+separate from provider templates. Implement the hybrid **Agent Workspace** flow in `workspace.gd` /
+`profile_manager.gd`: when creating/activating a new generic Agent Workspace, route into the Agent
+Setup guide if no provider configurations exist yet, or present the already-configured provider
+options to pick from (plus an option to set up another provider) while keeping non-interactive `gpty
+profile load` and `Workspace Trust` deterministic. Tests: GUT integration tests for
+multi-configuration selection, multi-provider panes in one workspace, and the empty-vs-configured
+Agent Workspace flow.
+
+## GUI-225
+
+**Guided Agent Setup wizard from empty workspaces, Settings, and sidebar** - build a standalone,
+guided Agent Setup wizard decoupled from **Agent Workspace**, reachable from empty workspaces
+(`shortcut_guide.gd`), **Settings**, and the **Sidebar**. Detect installed harnesses on `PATH`
+(`omp`, `agy`, etc.), guide the user through creating named provider configurations, and offer
+explicit, user-consented per-harness setup steps (e.g., linking `@gpty/omp-events` for OMP;
+configuring `gpty state` `hooks.json` and `gpty --skill` for AGY) without auto-modifying external
+configs silently or designating a single default provider. Pair with `gpty setup` CLI
+discoverability where helpful. Tests: GUT tests for wizard entry points (empty workspace, Settings,
+sidebar), persistence of multiple provider configurations, and cancellation leaving existing configs
+untouched.
