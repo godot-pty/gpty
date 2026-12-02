@@ -239,6 +239,8 @@ func test_a_toggle_is_a_check_button():
 	assert_true(cb is CheckButton, "the settings switch vocabulary is CheckButton (GUI-140)")
 	assert_true(cb.button_pressed)
 	assert_eq(cb.text, "Cursor blink")
+	assert_eq(cb.size_flags_horizontal, Control.SIZE_SHRINK_BEGIN,
+		"the switch follows the text instead of riding the row's far edge")
 
 
 func test_a_field_and_its_surface_floors():
@@ -302,43 +304,26 @@ func test_an_icon_text_button_owns_the_glyph_and_text_row():
 		"the composite is not the icon-only shape `Icons.glyph` owns")
 	assert_same(UiWidgets.icon_text_glyph(btn), glyph)
 	assert_same(UiWidgets.icon_text_label(btn), text)
+	assert_eq(text.size_flags_horizontal & Control.SIZE_EXPAND, 0,
+		"the centered shape keeps the label natural, so the row centers glyph " +
+		"and text as one group (v0.8.7's sidebar action)")
+	assert_false(text.clip_text,
+		"a clipped Label has no text width to centre - it would vanish")
+	assert_eq(text.get_theme_font_size("font_size"), UiTokens.FS_HEADING,
+		"the default shape reads at the heading size")
 
 
-func test_an_arrow_pair_owns_two_carets_and_leaves_the_glyph_slot_empty():
-	var btn := UiWidgets.arrow_pair("Sidebar mode")
+func test_a_rail_button_fills_and_reads_at_body_size():
+	var btn := UiWidgets.rail_button("Appearance", ButtonGroup.new(), "\uE138")
 	_host.add_child(btn)
-	assert_true(btn.has_meta(UiWidgets.META))
-	assert_eq(btn.accessibility_name, "Sidebar mode")
-	assert_gte(btn.custom_minimum_size.x, UiTokens.BUTTON_MIN_WIDTH,
-		"the measured pair never falls under the icon floor")
-	var row := btn.get_node_or_null("ArrowPairRow") as HBoxContainer
-	assert_not_null(row, "the factory owns the child row")
-	if row == null:
+	var text := UiWidgets.icon_text_label(btn)
+	assert_not_null(text, "the rail row is the icon+text shape")
+	if text == null:
 		return
-	assert_eq(row.get_child_count(), 2, "the row holds the pair in order")
-	var first := row.get_child(0) as Label
-	var second := row.get_child(1) as Label
-	assert_eq(first.name, String(UiWidgets.ARROW_PAIR_FIRST))
-	assert_eq(second.name, String(UiWidgets.ARROW_PAIR_SECOND))
-	assert_eq(Icons.glyph(btn), "",
-		"a pair is not the icon-only shape `Icons.glyph` owns")
-	UiWidgets.set_arrow_pair(btn, -1, true, false)
-	assert_eq(first.text, Icons.COLLAPSE)
-	assert_eq(second.text, Icons.COLLAPSE)
-	assert_eq(first.theme_type_variation, UiTheme.ACCENT_LABEL)
-	assert_eq(second.theme_type_variation, &"", "the muted caret takes the plain ink")
-	UiWidgets.set_arrow_pair(btn, 1, false, true)
-	assert_eq(first.text, Icons.EXPAND)
-	assert_eq(second.text, Icons.EXPAND)
-	assert_eq(first.theme_type_variation, &"")
-	assert_eq(second.theme_type_variation, UiTheme.ACCENT_LABEL)
-	UiWidgets.set_arrow_pair(btn, -1, true, true)
-	assert_eq(first.theme_type_variation, UiTheme.ACCENT_LABEL)
-	assert_eq(second.theme_type_variation, UiTheme.ACCENT_LABEL)
-	UiWidgets.set_arrow_pair(btn, 1, false, false)
-	assert_eq(first.text, Icons.EXPAND)
-	assert_eq(first.theme_type_variation, &"")
-	assert_eq(second.theme_type_variation, &"")
+	assert_true(text.size_flags_horizontal & Control.SIZE_EXPAND > 0,
+		"the left-aligned rail row fills, so a long title ellipsizes in place")
+	assert_eq(text.get_theme_font_size("font_size"), UiTokens.FS_BODY,
+		"the section menu reads one scale step below a sidebar action")
 
 
 func test_fitting_a_label_column_aligns_the_control_column():

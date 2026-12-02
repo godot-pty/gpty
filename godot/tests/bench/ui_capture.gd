@@ -110,9 +110,9 @@ const STATES := {
 	# The toggles are pressed through their own accessible names, the way a
 	# reader reaches them.
 	"sidebar-folded": {"size": DEFAULT_SIZE, "panes": 4, "fold": ["workspaces", "profiles"]},
-	# The three sidebar positions and the icons-mode flyout (row *The sidebar has
-	# two positions, not three*). `sidebar-expanded` is the default reference;
-	# `sidebar-icons` and `sidebar-icons-panes` hold the two flyout subjects.
+	# The two sidebar positions and the icons-mode flyout. `sidebar-expanded` is
+	# the default reference; `sidebar-icons` and `sidebar-icons-panes` hold the
+	# two flyout subjects.
 	"sidebar-expanded": {"size": DEFAULT_SIZE, "panes": 4},
 	"sidebar-icons": {"size": DEFAULT_SIZE, "panes": 4,
 		"settings": {"cfg_sidebar_mode": 1},
@@ -123,8 +123,6 @@ const STATES := {
 	"sidebar-icons-560x340": {"size": Vector2i(560, 340), "panes": 1,
 		"settings": {"cfg_sidebar_mode": 1},
 		"open": "sidebar-flyout", "flyout": "panes"},
-	"sidebar-collapsed": {"size": DEFAULT_SIZE, "panes": 4,
-		"settings": {"cfg_sidebar_mode": 2}},
 	# The icons rail carrying the ambient effect (row *The ambient effects stop
 	# at the pane edge*): sidebar-only, so the rail is the subject and the panes
 	# stay plain. `sidebar_effect` pins the host's phase.

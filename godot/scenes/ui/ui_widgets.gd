@@ -50,12 +50,6 @@ const MASTER_CHILDREN := &"master_children"
 const ICON_TEXT_ROW := &"IconTextRow"
 const ICON_TEXT_GLYPH := &"IconTextGlyph"
 const ICON_TEXT_LABEL := &"IconTextLabel"
-## `arrow_pair`'s two carets. Deliberately not `Icons.GLYPH_NAME` and not the
-## icon+text names: `Icons.glyph` owns the icon-only shape and must not read a
-## pair as one glyph.
-const ARROW_PAIR_ROW := &"ArrowPairRow"
-const ARROW_PAIR_FIRST := &"ArrowPairFirst"
-const ARROW_PAIR_SECOND := &"ArrowPairSecond"
 ## `radio_group` stamps the unwrapped width of its options here. A flow group
 ## wraps at narrow widths, so its own minimum width is only the widest option;
 ## the band packer reads this to decide whether the whole group is a short field.
@@ -119,9 +113,11 @@ static func style_icon_button(btn: Button, icon: String, accessible_name: String
 ## `text` is the accessible name and is never `Button.text` (a codepoint in
 ## `text` reaches a screen reader as a raw codepoint). The row's children are
 ## named separately from `Icons.GLYPH_NAME`, so `Icons.glyph`/`set_glyph` keep
-## reading only the icon-only shape.
+## reading only the icon-only shape. `font_size` sizes both labels: the rail
+## reads one step below a sidebar action.
 static func icon_text_button(text: String, glyph: String, variation := &"",
-		alignment: HorizontalAlignment = HORIZONTAL_ALIGNMENT_CENTER) -> Button:
+		alignment: HorizontalAlignment = HORIZONTAL_ALIGNMENT_CENTER,
+		font_size := UiTokens.FS_HEADING) -> Button:
 	var btn := button("", "", variation)
 	btn.accessibility_name = text
 	btn.custom_minimum_size.y = maxf(btn.custom_minimum_size.y, 28.0)
@@ -137,20 +133,29 @@ static func icon_text_button(text: String, glyph: String, variation := &"",
 	glyph_label.name = ICON_TEXT_GLYPH
 	glyph_label.text = glyph
 	glyph_label.add_theme_font_override("font", Icons.font_resource)
-	glyph_label.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
+	glyph_label.add_theme_font_size_override("font_size", font_size)
 	glyph_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	glyph_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(glyph_label)
 	var text_label := Label.new()
 	text_label.name = ICON_TEXT_LABEL
 	text_label.text = text
-	text_label.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
+	text_label.add_theme_font_size_override("font_size", font_size)
 	text_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	text_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	text_label.clip_text = true
-	text_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	text_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	text_label.horizontal_alignment = alignment
+	# The centered shape keeps the label's natural width, so the row's own
+	# `ALIGNMENT_CENTER` centers glyph and text as one group: a clipped Label
+	# drops its text from its minimum size, and an expanding label made the
+	# group the row's whole width and pinned the glyph to the left edge (the
+	# v0.8.8 regression against v0.8.7's sidebar action). The left-aligned rail
+	# row fills and clips, so a long title ellipsizes in place.
+	if alignment == HORIZONTAL_ALIGNMENT_CENTER:
+		text_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	else:
+		text_label.clip_text = true
+		text_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		text_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		text_label.horizontal_alignment = alignment
 	row.add_child(text_label)
 	return btn
 
@@ -168,60 +173,12 @@ static func icon_text_label(btn: Button) -> Label:
 	return btn.get_node_or_null(
 		NodePath(str(ICON_TEXT_ROW) + "/" + str(ICON_TEXT_LABEL))) as Label
 
-## Two Phosphor carets in one button: the sidebar's three-position ladder. Both
-## carets point the way the next press moves, so the control says what it does.
-## `set_arrow_pair` owns the four states (expanded, icons entered from either
-## side, collapsed).
-static func arrow_pair(accessible_name: String) -> Button:
-	var btn := button("", "", UiTheme.ICON_BUTTON)
-	btn.accessibility_name = accessible_name
-	var row := HBoxContainer.new()
-	row.name = ARROW_PAIR_ROW
-	row.add_theme_constant_override("separation", 0)
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	btn.add_child(row)
-	var first := Label.new()
-	first.name = ARROW_PAIR_FIRST
-	var second := Label.new()
-	second.name = ARROW_PAIR_SECOND
-	for label in [first, second]:
-		label.add_theme_font_override("font", Icons.font_resource)
-		label.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(label)
-	# A Button's minimum ignores its children, so the pair is measured once
-	# here; a caller sets only the height it needs.
-	btn.custom_minimum_size.x = maxf(UiTokens.BUTTON_MIN_WIDTH,
-		first.get_combined_minimum_size().x + second.get_combined_minimum_size().x)
-	return btn
-
-## Point a pair. `direction` is -1 (left) or +1 (right); `first_accent` and
-## `second_accent` choose which caret carries `UiTheme.ACCENT_LABEL`, the other
-## taking the plain Label foreground.
-static func set_arrow_pair(btn: Button, direction: int,
-		first_accent: bool, second_accent: bool) -> void:
-	if btn == null or not is_instance_valid(btn):
-		return
-	var glyph := Icons.COLLAPSE if direction < 0 else Icons.EXPAND
-	var first := btn.get_node_or_null(
-		NodePath(str(ARROW_PAIR_ROW) + "/" + str(ARROW_PAIR_FIRST))) as Label
-	var second := btn.get_node_or_null(
-		NodePath(str(ARROW_PAIR_ROW) + "/" + str(ARROW_PAIR_SECOND))) as Label
-	for pair in [[first, first_accent], [second, second_accent]]:
-		var label := pair[0] as Label
-		if label == null:
-			continue
-		label.text = glyph
-		label.theme_type_variation = UiTheme.ACCENT_LABEL if bool(pair[1]) else &""
-
 ## One section row in the Settings rail: a toggle in the caller's `ButtonGroup`,
 ## ellipsized so a long title cannot widen the rail, and named by its own text.
 ## `glyph` builds the icon+text shape `icon_text_button` owns, so the rail can
-## fold to its icon column without a second row construction.
+## fold to its icon column without a second row construction. The row reads at
+## `FS_BODY`, one scale step below a sidebar action, so the section menu does
+## not crowd the rail.
 static func rail_button(text: String, group: ButtonGroup, glyph := "") -> Button:
 	var btn: Button
 	if glyph == "":
@@ -229,7 +186,8 @@ static func rail_button(text: String, group: ButtonGroup, glyph := "") -> Button
 		btn.clip_text = true
 		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	else:
-		btn = icon_text_button(text, glyph, &"", HORIZONTAL_ALIGNMENT_LEFT)
+		btn = icon_text_button(text, glyph, &"", HORIZONTAL_ALIGNMENT_LEFT,
+				UiTokens.FS_BODY)
 	btn.toggle_mode = true
 	btn.button_group = group
 	btn.custom_minimum_size.y = 30
@@ -248,6 +206,10 @@ static func toggle(text := "", pressed := false) -> CheckButton:
 	cb.set_meta(META, true)
 	cb.text = text
 	cb.button_pressed = pressed
+	# A CheckButton left-aligns its text and draws its switch at the right edge
+	# of its own rect, so a stretched toggle pins the switch to the row's end.
+	# Shrink-wrapping keeps the switch immediately after the text.
+	cb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	return cb
 
 ## A dropdown. Only for a list longer than four or a numeric preset: a 2-4 choice

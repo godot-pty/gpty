@@ -13,12 +13,14 @@ func before_each():
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_effect_scope = UiEffects.SCOPE_PANES
 	SettingsManager.cfg_reactive_effects = {}
+	SettingsManager.cfg_reactive_effects_enabled = true
 
 func after_each():
 	SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_effect_scope = UiEffects.SCOPE_PANES
 	SettingsManager.cfg_reactive_effects = {}
+	SettingsManager.cfg_reactive_effects_enabled = true
 	MockAutoloads.teardown()
 
 func test_the_ambient_ids_are_the_pane_schema_values():
@@ -130,3 +132,10 @@ func test_reactive_for_reads_the_stored_mapping():
 	SettingsManager.cfg_reactive_effects = {"cat_command": "blur"}
 	assert_eq(UiEffects.reactive_for("cat_command"), "",
 		"a stored id outside the table never reaches a cue")
+	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects_enabled = false
+	assert_eq(UiEffects.reactive_for("cat_command"), "",
+		"the reactive master Off gates every cue; the rule itself survives")
+	SettingsManager.cfg_reactive_effects_enabled = true
+	assert_eq(UiEffects.reactive_for("cat_command"), "tint",
+		"on again fires without re-entering the rule")
