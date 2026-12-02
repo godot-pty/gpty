@@ -918,3 +918,5 @@ build order, and the sentence after it says what `Expanded` and `Icons` mean for
 and which caret or chord writes the same setting live. The pop-up picker itself is this
 batch's new System row (v0.8.8 changelog, "The Settings rail and the sidebar are one widget
 now").
+
+Commits: a6cad44
