@@ -5658,3 +5658,33 @@ wait for a settled frame instead of a wall-clock one; a full `ui-capture-check` 
 twice back-to-back. Acceptance: two consecutive full-chain runs pass with no leak list; the two
 states' artifacts diff to zero pixels. Class candidates at fix time: `gate-lies` (a harness whose
 determinism claim fails under its own window) or `race`.
+
+## GUI-223
+
+**The weather family reads as a lattice and the mist never curls** - shipped 2026-12-02 after live
+use of GUI-221/GUI-200 reported rain bars ~19 px wide, ~26 px lattice-centred snow blobs,
+cell-centred ember dots and a sliding grey mist. The four shaders were rewritten around what
+open-source implementations do and the first cut did not: feature centres are jittered inside their
+cells, hashes are decorrelated (`fract(vec3*0.1031)` avalanche replaces the sin-dot `12.9898` pair),
+sizes are small fractions of finer cells, and every field fades through its wrap edges so nothing
+pops at the grid seam. `snow` is now three parallax layers (42x27, 27x17, 16x10 cells) of hashed
+presence/radius/twinkle flakes at 0.06-0.15-cell radii with per-cell sway phase; `rain` skews the
+x-axis by 0.08-0.11 for slant, hashes length (0.025-0.12), width, speed, alpha and phase origin per
+column across two layers (150 far / 90 near) and lights a bright head core; `ember` scatters
+jittered 2-4 px sparks with a soft halo, per-spark meander frequency and flicker, a
+cool-as-they-rise height dim and both-edge fades; `smoke` samples `fbm2(p + 2.8 * fbm2-field)` - one
+domain-warp level with rotated octaves (`mat2(0.8,0.6,-0.6,0.8) * p * 2.02`). The two-level iq warp
+was tried first and measured 781 us at 4K full resolution in `effect_bench`; one level looks the
+same at ambient amplitude and costs 156 us - the 4K delta is what the smoke budgets now declare
+(0.05 ms at 1080p where the harness floor binds, 0.2 ms at 4K), the other three sit at snow 20 us,
+rain 0, ember 5 over baseline. Verification was not a single pinned frame: a throwaway four-phase
+montage harness (0/2.7/5.3/8.0 - one second of clock) rendered each field and was inspected for
+lattice alignment, seam pops and per-drop variance; the pinned `effect-smoke`, `snow`, `-rain`,
+`-ember` captures (ui-capture-check PASS on all four: determinism, locality, arrival gate) accompany
+the re-recorded release images and the captions that describe the shipped shapes. No table shape, id
+or label changed; only hints and the smoke budget. Full GUT 140 scripts / 1874 tests green. Cause:
+`wrong-constant` - cell centres, size fractions and the streak-width fraction were geometry
+constants chosen so the grid showed through. Screenshot: *The weather family on the ground*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: b8c6bf0
