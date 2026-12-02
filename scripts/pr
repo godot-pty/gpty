@@ -128,14 +128,19 @@ land_refusal() {
 # the last pusher without changing a file, which is the only way back from a
 # hand push under `require_last_push_approval` (BUILD-161).
 reclaim_commit() {
-    local parent=$1 name email
+    local parent=$1 name email sign=()
     name=$(git config user.name 2>/dev/null || true)
     email=$(git config user.email 2>/dev/null || true)
     if [ -z "$name" ] || [ -z "$email" ]; then
         printf 'pr: reclaim needs git user.name and user.email (the commit carries a DCO sign-off)\n' >&2
         return 1
     fi
-    git commit-tree "$(git rev-parse "$parent^{tree}")" -p "$parent" \
+    # Plumbing `commit-tree` ignores `commit.gpgsign` unless `-S` is passed,
+    # and main's signed-commits ruleset rejects an unsigned reclaim commit.
+    if [ "$(git config --bool commit.gpgsign 2>/dev/null || echo false)" = true ]; then
+        sign=(-S)
+    fi
+    git commit-tree "${sign[@]}" "$(git rev-parse "$parent^{tree}")" -p "$parent" \
         -m "chore(ci): re-push as the bot" \
         -m "Signed-off-by: $name <$email>"
 }
@@ -1029,6 +1034,24 @@ STUB
     hint=$( ( clean_git_env; cd "$dir" && reclaim_hint main ) 2>&1 )
     printf '%s\n' "$hint" | grep -q 'push --reclaim' \
         || die 'selftest: the land hint does not name --reclaim'
+    local real_git_for_stub sign_stub="$tmp/reclaim-sign-stub"
+    real_git_for_stub=$(command -v git)
+    mkdir -p "$sign_stub"
+    cat >"$sign_stub/git" <<STUB
+#!/usr/bin/env bash
+if [ "\$1" = commit-tree ]; then
+    printf '%s\n' "\$*" >"$tmp/reclaim-commit-tree-args"
+    printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n'
+    exit 0
+fi
+exec "$real_git_for_stub" "\$@"
+STUB
+    chmod +x "$sign_stub/git"
+    fixture_git config commit.gpgsign true
+    ( clean_git_env; PATH="$sign_stub:$PATH"; cd "$dir" && reclaim_commit HEAD >/dev/null )
+    fixture_git config commit.gpgsign false
+    grep -qE '(^| )-S( |$)' "$tmp/reclaim-commit-tree-args" \
+        || die 'selftest: reclaim_commit did not pass -S when commit.gpgsign=true'
 
     [ "$(status_line OPEN REVIEW_REQUIRED BLOCKED QUEUED)" = \
         'state=OPEN review=REVIEW_REQUIRED merge=BLOCKED queue=QUEUED' ] \
