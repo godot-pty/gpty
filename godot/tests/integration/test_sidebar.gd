@@ -99,8 +99,10 @@ func test_sidebar_text_buttons_center_their_content():
 			continue
 		assert_eq(row.alignment, BoxContainer.ALIGNMENT_CENTER,
 			"%s centres its glyph and text as one group" % label)
-		assert_eq(row.offset_left, 0.0,
-			"%s must not shift the centred group toward the edge" % label)
+		assert_eq(row.offset_left, UiTokens.SPACE_MD,
+			"%s sits its centred group off the button's edge" % label)
+		assert_eq(row.offset_right, -UiTokens.SPACE_MD,
+			"%s insets the group symmetrically" % label)
 		assert_eq(btn.custom_minimum_size.y, 28.0,
 			"%s keeps the action row's measured height" % label)
 

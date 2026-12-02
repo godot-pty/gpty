@@ -55,12 +55,16 @@ const ICON_TEXT_LABEL := &"IconTextLabel"
 ## the band packer reads this to decide whether the whole group is a short field.
 const RADIO_NATURAL_WIDTH := &"radio_natural_width"
 
-## The label column every setting row starts at, and the dim a disabled row's
+## The one label column every setting row starts at, and the dim a disabled row's
 ## labels take. The column is a floor, not a ceiling: a label wider than this
 ## keeps its natural width, and GUI-141 clamps the column per section.
 const LABEL_COLUMN := 96.0
 const LABEL_COLUMN_MAX := 180.0
 const DISABLED_LABEL_ALPHA := 0.55
+## The one gap both vertical rails give their buttons: the Settings section menu
+## and the sidebar's icon rail space their rows alike, and the sidebar's expanded
+## column already used this step (the 0.8.8 rail parity).
+const RAIL_SEPARATION := UiTokens.SPACE_SM
 
 # --- Buttons -----------------------------------------------------------------
 
@@ -126,6 +130,11 @@ static func icon_text_button(text: String, glyph: String, variation := &"",
 	row.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# Sit the group off the button's border: the stylebox pads only 4 px, and a
+	# glyph drawn flush to it reads as touching the edge - visible in the
+	# 96-116 px Settings rail, where the sidebar's wider column never showed it.
+	row.offset_left = UiTokens.SPACE_MD
+	row.offset_right = -UiTokens.SPACE_MD
 	row.alignment = (BoxContainer.ALIGNMENT_CENTER
 		if alignment == HORIZONTAL_ALIGNMENT_CENTER else BoxContainer.ALIGNMENT_BEGIN)
 	btn.add_child(row)
@@ -166,6 +175,13 @@ static func icon_text_glyph(btn: Button) -> Label:
 	return btn.get_node_or_null(
 		NodePath(str(ICON_TEXT_ROW) + "/" + str(ICON_TEXT_GLYPH))) as Label
 
+## The row child of an `icon_text_button`, or null for another button shape:
+## the group's alignment and inset are what the rail-parity claims read.
+static func icon_text_row(btn: Button) -> HBoxContainer:
+	if btn == null or not is_instance_valid(btn):
+		return null
+	return btn.get_node_or_null(NodePath(str(ICON_TEXT_ROW))) as HBoxContainer
+
 ## The text child of an `icon_text_button`, or null for another button shape.
 static func icon_text_label(btn: Button) -> Label:
 	if btn == null or not is_instance_valid(btn):
@@ -174,11 +190,12 @@ static func icon_text_label(btn: Button) -> Label:
 		NodePath(str(ICON_TEXT_ROW) + "/" + str(ICON_TEXT_LABEL))) as Label
 
 ## One section row in the Settings rail: a toggle in the caller's `ButtonGroup`,
-## ellipsized so a long title cannot widen the rail, and named by its own text.
-## `glyph` builds the icon+text shape `icon_text_button` owns, so the rail can
-## fold to its icon column without a second row construction. The row reads at
-## `FS_BODY`, one scale step below a sidebar action, so the section menu does
-## not crowd the rail.
+## named by its own text, and built in the one centered icon+text shape the
+## sidebar's action rows use - glyph and words sit centered as a group inside the
+## button, so the rail and the sidebar read 1:1 (the 0.8.8 parity; the row folds
+## to its glyph without a second construction). The row reads at `FS_BODY`, one
+## scale step below a sidebar action, so the section menu does not crowd the
+## rail.
 static func rail_button(text: String, group: ButtonGroup, glyph := "") -> Button:
 	var btn: Button
 	if glyph == "":
@@ -186,7 +203,7 @@ static func rail_button(text: String, group: ButtonGroup, glyph := "") -> Button
 		btn.clip_text = true
 		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	else:
-		btn = icon_text_button(text, glyph, &"", HORIZONTAL_ALIGNMENT_LEFT,
+		btn = icon_text_button(text, glyph, &"", HORIZONTAL_ALIGNMENT_CENTER,
 				UiTokens.FS_BODY)
 	btn.toggle_mode = true
 	btn.button_group = group

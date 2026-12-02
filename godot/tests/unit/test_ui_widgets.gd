@@ -309,21 +309,33 @@ func test_an_icon_text_button_owns_the_glyph_and_text_row():
 		"and text as one group (v0.8.7's sidebar action)")
 	assert_false(text.clip_text,
 		"a clipped Label has no text width to centre - it would vanish")
+	assert_eq(row.offset_left, UiTokens.SPACE_MD,
+		"the group sits off the button's border, not flush to it")
+	assert_eq(row.offset_right, -UiTokens.SPACE_MD,
+		"the inset is symmetric")
 	assert_eq(text.get_theme_font_size("font_size"), UiTokens.FS_HEADING,
 		"the default shape reads at the heading size")
 
 
-func test_a_rail_button_fills_and_reads_at_body_size():
+## The 0.8.8 parity: a rail row IS the sidebar action shape - centered group,
+## same inset, no expand and no clip - one scale step down in type.
+func test_a_rail_button_takes_the_sidebar_shape():
 	var btn := UiWidgets.rail_button("Appearance", ButtonGroup.new(), "\uE138")
 	_host.add_child(btn)
 	var text := UiWidgets.icon_text_label(btn)
 	assert_not_null(text, "the rail row is the icon+text shape")
 	if text == null:
 		return
-	assert_true(text.size_flags_horizontal & Control.SIZE_EXPAND > 0,
-		"the left-aligned rail row fills, so a long title ellipsizes in place")
+	assert_eq(text.size_flags_horizontal & Control.SIZE_EXPAND, 0,
+		"the rail row centers its group in the column instead of filling it")
+	assert_false(text.clip_text, "a centered rail label keeps its text width")
 	assert_eq(text.get_theme_font_size("font_size"), UiTokens.FS_BODY,
 		"the section menu reads one scale step below a sidebar action")
+	var row := UiWidgets.icon_text_row(btn)
+	assert_not_null(row)
+	if row != null:
+		assert_eq(row.alignment, BoxContainer.ALIGNMENT_CENTER,
+			"the rail column centers its rows in both fold modes")
 
 
 func test_fitting_a_label_column_aligns_the_control_column():

@@ -184,9 +184,9 @@ func _card_target_width() -> float:
 
 ## The rail is one measured text column or the 48 px icon column. The text
 ## width is the widest glyph+label plus the button's content margins, clamped
-## 96-116; a title that would exceed the clamp ellipsizes (the factory's text
-## label clips). The content column takes the difference and the band packer
-## reflows from its own resize signal.
+## 96-116; every row centers its group in the column (the sidebar's shape), so
+## folding only hides the words. The content column takes the difference and
+## the band packer reflows from its own resize signal.
 func _apply_rail_mode() -> void:
 	if _rail_scroll == null or _rail_mode_btn == null:
 		return
@@ -199,11 +199,6 @@ func _apply_rail_mode() -> void:
 		var text_label := UiWidgets.icon_text_label(btn)
 		if text_label != null:
 			text_label.visible = not icons
-		var row := btn.get_node_or_null(
-			NodePath(str(UiWidgets.ICON_TEXT_ROW))) as HBoxContainer
-		if row != null:
-			row.alignment = (BoxContainer.ALIGNMENT_CENTER
-				if icons else BoxContainer.ALIGNMENT_BEGIN)
 		btn.accessibility_name = str(SECTION_TITLES[id])
 		btn.tooltip_text = str(SECTION_TITLES[id])
 	var state_name := ("Settings rail: icons. Press to show labels." if icons
@@ -253,6 +248,7 @@ func _toggle_rail_mode() -> void:
 		else SettingsManager.SETTINGS_RAIL_TEXT)
 	SettingsManager.set_settings_rail(next)
 	_apply_rail_mode()
+	_sync_settings_rail_row()
 
 ## The band packer pairs two short fields only while the half column is real.
 ## Below the compact threshold the panel asks every section for one wide field
@@ -340,6 +336,7 @@ func _notification(what: int):
 		_sync_backdrop_row()
 		_sync_wiki_theme_row()
 		_sync_sidebar_mode_row()
+		_sync_settings_rail_row()
 		_render_section(_current_section)
 	elif what == NOTIFICATION_RESIZED:
 		# The window (and with it the layout space) changed, so the scale it can
@@ -530,7 +527,7 @@ func _build_ui():
 
 	_rail = VBoxContainer.new()
 	_rail.name = "RailList"
-	_rail.add_theme_constant_override("separation", UiTokens.SPACE_XS)
+	_rail.add_theme_constant_override("separation", UiWidgets.RAIL_SEPARATION)
 	_rail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rail_sc.add_child(_rail)
 
@@ -565,12 +562,14 @@ func _build_ui():
 	_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	main.add_child(_preview)
 
-	# Section 1: System. The window mode owns its row (it carries three labels);
-	# Max FPS and the Sidebar pick pair on the band below.
+	# Section 1: System. Every field owns its row: the window mode carries three
+	# labels, and the two width pickers - the sidebar column and the Settings
+	# pop-up's section menu - each name the column it sizes.
 	var t_sys := _create_section("system") as SettingBands
 	var win_mode_opt = _add_window_mode_control(t_sys)
 	var fps_opt = _add_fps_control(t_sys)
 	var sidebar_mode_opt = _add_sidebar_mode_control(t_sys)
+	var settings_rail_opt = _add_settings_rail_mode_control(t_sys)
 	var check_updates_cb = _add_check_updates_control(t_sys)
 	_add_section_reset("system", func():
 		SettingsManager.cfg_window_mode = 0
@@ -580,6 +579,9 @@ func _build_ui():
 		UiWidgets.set_radio_index(win_mode_opt, 0)
 		fps_opt.selected = 6  # "Unlimited" (0)
 		UiWidgets.set_radio_index(sidebar_mode_opt, SettingsManager.SIDEBAR_EXPANDED)
+		SettingsManager.set_settings_rail(SettingsManager.SETTINGS_RAIL_TEXT)
+		UiWidgets.set_radio_index(settings_rail_opt, SettingsManager.SETTINGS_RAIL_TEXT)
+		_apply_rail_mode()
 		check_updates_cb.button_pressed = true
 		SettingsManager.save_settings()
 	)
@@ -1829,7 +1831,7 @@ func _add_sidebar_mode_control(v: SettingBands) -> Control:
 	group.name = "SidebarModeOpt"
 	group.accessibility_name = "Sidebar mode"
 	group.tooltip_text = "The sidebar's width: the full column or an icon rail with section flyouts"
-	v.field("Sidebar:", group)
+	v.field("Sidebar:", group, true)
 	return group
 
 ## The position is one decision, not a drag: it saves on the pick and reads the
@@ -1850,6 +1852,39 @@ func _sync_sidebar_mode_row() -> void:
 	SettingsManager.cfg_sidebar_mode = clampi(SettingsManager.cfg_sidebar_mode, 0,
 		SettingsManager.SIDEBAR_MODE_LABELS.size() - 1)
 	UiWidgets.set_radio_index(group, SettingsManager.cfg_sidebar_mode)
+
+## The Settings window's own section menu, one row under the sidebar's: the same
+## two positions, so the row reuses `SIDEBAR_MODE_LABELS` - "how wide is this
+## column" spelled one way for both columns on purpose. The caret at the rail's
+## head and this row write the same chrome setting; the panel owns it, so the
+## pick applies without a broadcast.
+func _add_settings_rail_mode_control(v: SettingBands) -> Control:
+	var group := UiWidgets.radio_group(PackedStringArray(SettingsManager.SIDEBAR_MODE_LABELS),
+		clampi(SettingsManager.cfg_settings_rail, 0,
+			SettingsManager.SIDEBAR_MODE_LABELS.size() - 1),
+		_on_settings_rail_mode_selected)
+	group.name = "SettingsRailModeOpt"
+	group.accessibility_name = "Settings pop-up"
+	group.tooltip_text = "The Settings window's section menu: the full label column or the 48 px icon rail"
+	v.field("Settings pop-up:", group, true)
+	return group
+
+## The pick writes the chrome setting and folds the rail live: the menu the row
+## controls is the one beside the card, so the user judges it by looking.
+func _on_settings_rail_mode_selected(idx: int) -> void:
+	SettingsManager.set_settings_rail(clampi(idx, 0,
+		SettingsManager.SIDEBAR_MODE_LABELS.size() - 1))
+	_apply_rail_mode()
+	_sync_settings_rail_row()
+
+## Read the stored position into the System row. Called on every show and from
+## the rail's own caret, so the two controls cannot disagree.
+func _sync_settings_rail_row() -> void:
+	var group := find_child("SettingsRailModeOpt", true, false) as Control
+	if group == null:
+		return
+	UiWidgets.set_radio_index(group, clampi(SettingsManager.cfg_settings_rail, 0,
+		SettingsManager.SIDEBAR_MODE_LABELS.size() - 1))
 
 ## The window's own opacity. The row is always present: where the display server
 ## cannot make the window transparent the picker is disabled and the row says
