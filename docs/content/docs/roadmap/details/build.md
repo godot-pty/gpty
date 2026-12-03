@@ -3429,3 +3429,44 @@ pre-commit hook (or a `scripts/docs-stamp` step on the fast gate's docs path) re
 files are staged, and folds them into the same commit. Acceptance: a docs edit whose bundles were
 not hand-rebuilt still commits green locally because the hook rebuilt them, and `build-docs --check`
 / `build-wiki --check` stay the remote assertion.
+
+## BUILD-171
+
+**A close-out capture set goes stale under later UI commits and no release gate notices** - found
+releasing v0.8.8: the seventeen-state release set landed 2026-12-01 (764a2f8, PR #105), but 3e2477b
+(2026-12-02) dropped the Aurora preset button the captures show, bf9c2e2 changed the rail shape and
+the System table the rail captures render, and every image's status bar still read v0.8.7 because
+the captures predate the bump. `scripts/release-preflight`'s release-assets check proves the files
+exist, not that they match the shipped tree; the review-pause vision pass caught it and all
+seventeen states plus the window grab were re-recorded on the 0.8.8 build. Fix direction: make
+freshness mechanical - either re-run `scripts/ui-capture` over the release-named states during
+preflight and fail when the committed `docs/static/images/vX.Y.Z_*.png` differ (`ui-capture
+--compare` already exists), or cheaper: fail when any release-set image predates the newest commit
+touching `godot/scenes/ui/`, `godot/shaders/effects/` or `godot/tests/bench/ui_capture.gd` since the
+tag's chain opened. Test: a preflight fixture with a UI commit newer than the images must report the
+stale set by name.
+
+## BUILD-172
+
+**The release run, its environment approvals and its attestation audit are hand-driven** - releasing
+v0.8.8 needed four throwaway /tmp watcher scripts (the first inline one died on heredoc quoting) and
+three tool traps paid for by hand: `gh run approve <run> <job>` exits 0 *without approving* - the
+jobs stay `waiting` - and the approval must be POSTed to `/actions/runs/<run>/pending_deployments`
+with integer `environment_ids` (`-f` sends strings and 422s, so `--input` JSON); `curl` against
+crates.io 403s without a User-Agent; `gh attestation verify --format json` puts the subjects at
+`.[].verificationResult.statement.subject[]` and the binding workflow ref at
+`.[].verificationResult.signature.certificate.githubWorkflowRef`, not under
+`.attestation.statement`, so two jq drafts failed before the digest comparison worked. Fix
+direction: one owned script (a `scripts/release-watch` or a `scripts/pr release` mode) that waits
+for the tag's run, lists pending deployments, approves them after the operator confirms the artifact
+review, re-reads them to prove the approval landed, then runs the asset audit (sums, licenses,
+per-asset subject-digest match, SBOM predicate, crates.io with a UA). Test: tooling-smoke fixtures
+over recorded API payloads for the approve/readback path.
+
+## BUILD-173
+
+**`scripts/pr open` ends with the `gh event listen` preview boilerplate instead of the PR URL** - opening
+the v0.8.8 release PR, the tail of the output was event-subscription help text, and confirming
+creation needed a separate `gh pr list` call (#121); #122 showed the URL one line above the same
+boilerplate. Fix: print the PR URL as the script's last line; keep the event-listen hint only behind
+`--verbose`. Test: the existing pr tooling-smoke fixture asserts the URL is the final output line.
