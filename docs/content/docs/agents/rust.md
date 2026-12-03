@@ -1,5 +1,5 @@
 ---
-title: "Rust conventions"
+title: "Rust Conventions"
 weight: 20
 ---
 

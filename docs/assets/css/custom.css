@@ -53,7 +53,7 @@
   overflow: hidden;
 }
 
-.gpty-dot-grid {
+/*.gpty-dot-grid {
   position: absolute;
   inset: -120px -40px -240px -40px;
   background-image: radial-gradient(circle, var(--gpty-dot-color) 1.25px, transparent 1.25px);
@@ -62,7 +62,7 @@
   mask-image: radial-gradient(ellipse 90% 72% at 50% 24%, #000 30%, transparent 100%);
   transform: translate3d(0, calc(var(--gpty-scroll, 0) * -0.09px), 0);
   will-change: transform;
-}
+}*/
 
 .gpty-glow-orb {
   position: absolute;
@@ -112,9 +112,8 @@
 }
 
 .gpty-hero__title {
-  max-width: 18ch;
   margin: 0 auto;
-  font-size: clamp(2.25rem, 4.8vw, 3.6rem);
+  font-size: clamp(2.5rem, 4.8vw, 2.5rem);
   font-weight: 800;
   line-height: 1.06;
   letter-spacing: -0.035em;
@@ -122,7 +121,7 @@
 }
 
 .gpty-hero__lead {
-  max-width: 44rem;
+  max-width: 64rem;
   margin: 1.15rem auto 1.75rem auto;
   font-size: clamp(1.02rem, 1.5vw, 1.18rem);
   line-height: 1.6;
@@ -218,7 +217,6 @@
 }
 
 .gpty-hero__stage {
-  max-width: 66rem;
   margin: 0 auto;
   padding: 0.5rem;
   border-radius: 16px;
@@ -250,7 +248,7 @@
 
 .gpty-section-head {
   width: 100%;
-  max-width: 48rem;
+  max-width: 64rem;
   margin: 4.5rem auto 2rem auto;
   text-align: center;
 }
@@ -267,7 +265,7 @@
 
 .gpty-section-head h2 {
   margin: 0 0 0.6rem 0;
-  font-size: clamp(1.65rem, 3vw, 2.25rem);
+  font-size: clamp(1rem, 3vw, 1.5rem);
   font-weight: 750;
   letter-spacing: -0.025em;
   color: var(--gpty-text);
@@ -500,6 +498,10 @@
   font-size: 0.85rem;
   line-height: 1.5;
   color: var(--gpty-muted);
+}
+
+.hextra-feature-card{
+  text-align: center;
 }
 
 @media (max-width: 900px) {

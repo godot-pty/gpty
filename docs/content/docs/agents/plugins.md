@@ -1,5 +1,5 @@
 ---
-title: "Plugin manifest"
+title: "Plugin Manifest"
 weight: 60
 ---
 

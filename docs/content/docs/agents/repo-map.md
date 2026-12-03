@@ -1,5 +1,5 @@
 ---
-title: "Repository map"
+title: "Repository Map"
 weight: 90
 ---
 
