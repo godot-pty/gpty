@@ -53,7 +53,11 @@ records the checkpoints an agent must not skip, not a second runbook.
   `--state` states, never from a GUT run. The script asks the running app for
   its IPC `version` and refuses (exit 7) a build that is not
   `scripts/release-prepare --print-version`; rebuild with `./scripts/build`
-  rather than bypassing it. If capture is impossible, report it and ask the
+  rather than bypassing it. A close-out capture set is not release truth when
+  it predates the bump: UI commits landed after the close-out (preset drops,
+  rail parity) leave the images showing removed widgets and the old status-bar
+  version, so re-record the whole `vX.Y.Z_<n>` set on the bumped build before
+  the review pass (BUILD-171). If capture is impossible, report it and ask the
   user for the image.
 - **Preflight:** after the pages, screenshots and cost work, run
   `./scripts/release-preflight`; it must end `N/N pass` before the review
@@ -85,10 +89,17 @@ records the checkpoints an agent must not skip, not a second runbook.
   and the artifact transport dereferenced them, so only the asset's own bytes
   are proof. Three jobs use the `release` environment now: `publish`,
   `publish-crates` and the chained `mcp-registry`; review the staged artifact
-  before the first approval.
+  before the first approval. `gh run approve` can exit 0 while the jobs stay
+  `waiting`: approve by POSTing `/actions/runs/<run>/pending_deployments` with
+  `--input` JSON (integer `environment_ids`; `-f` sends strings and 422s) and
+  read the endpoint back before moving on (BUILD-172).
 - **Verification:** verify checksums, both license files in every archive, the
   attestation's subject digest by the asset's own SHA-256 (that command can
-  print nothing and exit 0), the macOS 10.13/11.0 dylib floor with
+  print nothing and exit 0; with `--format json` the subjects are under
+  `.[].verificationResult.statement.subject[]` and the binding ref under
+  `.verificationResult.signature.certificate`, not `.attestation.statement`),
+  probe crates.io with `-A <ua>` (a bare curl 403s and reads as MISSING), the
+  macOS 10.13/11.0 dylib floor with
   `scripts/check-macos-minos`, and the macOS alias shape from the previous
   checkpoint. The tag now publishes the four crates through crates.io trusted
   publishing and chains the MCP registry; verify the four versions on crates.io
