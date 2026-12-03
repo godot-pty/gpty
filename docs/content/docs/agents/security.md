@@ -1,5 +1,5 @@
 ---
-title: "Security rules"
+title: "Security Rules"
 weight: 70
 ---
 

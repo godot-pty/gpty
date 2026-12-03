@@ -1,5 +1,5 @@
 ---
-title: "GDScript conventions"
+title: "GDScript Conventions"
 weight: 30
 ---
 

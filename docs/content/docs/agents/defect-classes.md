@@ -1,5 +1,5 @@
 ---
-title: "Defect classes"
+title: "Defect Classes"
 weight: 15
 ---
 

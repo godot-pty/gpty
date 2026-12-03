@@ -1,5 +1,5 @@
 ---
-title: "Quick reference"
+title: "Quick Reference"
 weight: 10
 ---
 

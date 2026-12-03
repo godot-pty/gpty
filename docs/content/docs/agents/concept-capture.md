@@ -1,5 +1,5 @@
 ---
-title: "Concept capture"
+title: "Concept Capture"
 weight: 40
 ---
 

@@ -1,5 +1,4 @@
 ---
-title: Changelog
 weight: 5
 noHeading: true
 ---

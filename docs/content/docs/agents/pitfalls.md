@@ -1,5 +1,5 @@
 ---
-title: "Pitfalls and tool notes"
+title: "Pitfalls & Tool Notes"
 weight: 80
 ---
 

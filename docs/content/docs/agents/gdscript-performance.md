@@ -1,5 +1,5 @@
 ---
-title: "GDScript performance"
+title: "GDScript Performance"
 weight: 31
 ---
 
