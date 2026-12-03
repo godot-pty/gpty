@@ -2,4 +2,4 @@
 title: Documentation
 ---
 
-Browse the sidebar for guidees & detailed coverage by topic.
+Browse the sidebar for guides & detailed coverage by topic.

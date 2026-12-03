@@ -6,7 +6,7 @@ toc: false
 
 {{< hero badge="v0.8.8 · Linux · macOS · Windows" badge_link="https://github.com/godot-pty/gpty/releases/latest" title="A Desktop Workspace" subtitle="Terminals, RegEx-Driven Concept Routing, Agent (OMP) Workspaces, Markdown KB/Vault, and a JSON-RPC / CLI / MCP control surface" primary_text="Download the Latest Release" primary_link="https://github.com/godot-pty/gpty/releases/latest" secondary_text="Explore the Documentation" secondary_link="/docs/" cmd="cargo install gpty && gpty mcp" video="demo-showcase" >}}
 
-{{< section-head kicker=" " title="One workspace, externally/internally scriptable" subtitle="gPTY pairs Rust-based PTYs & an SQLite core with a Godot interface" >}}
+{{< section-head kicker=" " title="One workspace, externally & internally scriptable" subtitle="gPTY pairs Rust-based PTYs & an SQLite core with a Godot interface" >}}
 
 {{< hextra/feature-grid cols="4" >}}
   {{< hextra/feature-card title="PTY Tiling" subtitle="<br>Alacritty grid + `portable-pty` shells, scrollback search, and SQLite persistence across restarts." icon="terminal" link="/docs/overview/" >}}
@@ -23,8 +23,8 @@ A tiling workspace of standalone terminals, file trees, code viewers, wikis, med
 - Built-in **Agent Workspace** and **Knowledge Base** profiles.
 {{< /showcase-row >}}
 
-{{< showcase-row badge="GUI" title="Themes & Preseets" video="demo-appearance" align="right" cta_text="See v0.8.x Roadmap" cta_link="/docs/roadmap/v0.8/" >}}
-Built-in as well as BYO thhemees & fonts.
+{{< showcase-row badge="GUI" title="Themes & Presets" video="demo-appearance" align="right" cta_text="See v0.8.x Roadmap" cta_link="/docs/roadmap/v0.8/" >}}
+Built-in as well as BYO themes & fonts.
 
 - Navigation-rail Settings with live preview samples and one-click presets.
 - Accent-reactive ambient shaders (`Blueprint`, `Aurora`, `Embers`, `CRT`, weather) behind opaque text.
