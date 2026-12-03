@@ -1,0 +1,35 @@
+<div class="gpty-panel not-prose" data-gpty-tabs="api">
+<div class="gpty-api-header">
+<div class="gpty-tabs" role="tablist" aria-label="Control surface protocols" style="margin-bottom:0">
+<button type="button" class="gpty-tab-btn" role="tab" aria-selected="true" data-tab="cli">gpty CLI</button>
+<button type="button" class="gpty-tab-btn" role="tab" aria-selected="false" data-tab="rpc">JSON-RPC Socket</button>
+<button type="button" class="gpty-tab-btn" role="tab" aria-selected="false" data-tab="mcp">MCP Server</button>
+</div>
+<a class="gpty-showcase-row__cta" style="margin-top:0" href="{{ "docs/overview/cli/" | relURL }}">CLI &amp; MCP reference →</a>
+</div>
+<div class="gpty-tab-panel" data-panel="cli">
+<pre class="gpty-api-code"><code># Spawn a terminal pane, run a build, wait for the sentinel, and inspect state
+PANE=$(gpty new-pane --pane-type terminal --tags build --title ci --json | jq -r .label)
+gpty inject "$PANE" --text "cargo test --workspace"
+gpty pane-wait "$PANE" --pattern "test result: ok" --timeout-ms 30000
+gpty pane-read "$PANE" --lines 40</code></pre>
+</div>
+<div class="gpty-tab-panel" data-panel="rpc" hidden>
+<pre class="gpty-api-code"><code>// Send length-delimited / NDJSON JSON-RPC 2.0 calls over $XDG_RUNTIME_DIR/gpty.sock
+{"jsonrpc":"2.0","id":1,"method":"newPane","params":{"type":"terminal","tags":["build"]}}
+{"jsonrpc":"2.0","id":2,"method":"inject","params":{"pane":"T1","text":"cargo test\n"}}
+{"jsonrpc":"2.0","id":3,"method":"waitForOutput","params":{"pane":"T1","pattern":"ok","timeout_ms":30000}}
+{"jsonrpc":"2.0","id":4,"method":"paneStatus","params":{}}</code></pre>
+</div>
+<div class="gpty-tab-panel" data-panel="mcp" hidden>
+<pre class="gpty-api-code"><code>// Repo-root mcp.json — 27 auto-generated tools in the official MCP registry
+{
+  "mcpServers": {
+    "gpty": {
+      "command": "gpty",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+</div>
+</div>

@@ -1,0 +1,59 @@
+{{- $badge := .Get "badge" | default "v0.8.x · Linux · macOS · Windows" -}}
+{{- $badgeLink := .Get "badge_link" | default "https://github.com/godot-pty/gpty/releases/latest" -}}
+{{- $title := .Get "title" | default "A tiling PTY workspace built for humans and AI agents" -}}
+{{- $subtitle := .Get "subtitle" -}}
+{{- $primaryText := .Get "primary_text" | default "Download" -}}
+{{- $primaryLink := .Get "primary_link" | default "https://github.com/godot-pty/gpty/releases/latest" -}}
+{{- $secondaryText := .Get "secondary_text" | default "Read the Docs" -}}
+{{- $secondaryLink := .Get "secondary_link" | default "/docs/" -}}
+{{- $cmd := .Get "cmd" | default "cargo install gpty && gpty mcp" -}}
+{{- $video := .Get "video" | default "demo-showcase" -}}
+{{- $posterRel := printf "images/%s-poster.webp" $video -}}
+{{- $hasPoster := fileExists (printf "static/%s" $posterRel) -}}
+
+<section class="gpty-hero not-prose">
+<div class="gpty-hero__eyebrow">
+<a href="{{ $badgeLink }}" target="_blank" rel="noreferrer" class="hx:inline-flex hx:items-center hx:rounded-full hx:gap-2 hx:px-3.5 hx:py-1 hx:text-xs hx:font-medium hx:text-gray-700 hx:dark:text-gray-300 hx:bg-gray-100 hx:dark:bg-neutral-800/80 hx:border hx:border-gray-200 hx:dark:border-neutral-700 hx:hover:border-primary-400 hx:transition-colors">
+<span>{{ $badge }}</span>
+<span>→</span>
+</a>
+</div>
+<h1 class="gpty-hero__title">{{ $title }}</h1>
+{{- with $subtitle }}
+<p class="gpty-hero__lead">{{ . }}</p>
+{{- end }}
+<div class="gpty-hero__actions">
+<a class="gpty-btn gpty-btn--primary" href="{{ cond (hasPrefix $primaryLink "/") ($primaryLink | relURL) $primaryLink }}"{{ if hasPrefix $primaryLink "http" }} target="_blank" rel="noreferrer"{{ end }}>{{ $primaryText }}</a>
+<a class="gpty-btn gpty-btn--secondary" href="{{ cond (hasPrefix $secondaryLink "/") ($secondaryLink | relURL) $secondaryLink }}"{{ if hasPrefix $secondaryLink "http" }} target="_blank" rel="noreferrer"{{ end }}>{{ $secondaryText }}</a>
+</div>
+<div class="gpty-quickstart">
+<span class="gpty-quickstart__prompt">$</span>
+<code>{{ $cmd }}</code>
+<button type="button" class="gpty-copy-btn" data-copy-text="{{ $cmd }}">Copy</button>
+</div>
+<div class="gpty-hero__stage">
+<div class="gpty-media-frame">
+<video autoplay loop muted playsinline controls preload="metadata"{{ if $hasPoster }} poster="{{ $posterRel | relURL }}"{{ end }} style="width:100%">
+<source src="{{ printf "images/%s.webm" $video | relURL }}" type="video/webm">
+<source src="{{ printf "images/%s.mp4" $video | relURL }}" type="video/mp4">
+</video>
+</div>
+</div>
+</section>
+<script>
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.gpty-copy-btn');
+  if (!btn) return;
+  const text = btn.getAttribute('data-copy-text') || '';
+  if (!text || !navigator.clipboard) return;
+  navigator.clipboard.writeText(text).then(() => {
+    const prev = btn.textContent;
+    btn.textContent = 'Copied';
+    btn.setAttribute('data-copied', 'true');
+    setTimeout(() => {
+      btn.textContent = prev;
+      btn.removeAttribute('data-copied');
+    }, 1500);
+  }).catch(() => {});
+});
+</script>

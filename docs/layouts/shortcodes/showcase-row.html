@@ -1,0 +1,38 @@
+{{- $badge := .Get "badge" -}}
+{{- $title := .Get "title" -}}
+{{- $video := .Get "video" -}}
+{{- $image := .Get "image" -}}
+{{- $alt := .Get "alt" | default $title -}}
+{{- $align := .Get "align" | default "left" -}}
+{{- $ctaText := .Get "cta_text" -}}
+{{- $ctaLink := .Get "cta_link" -}}
+{{- $reverse := eq $align "right" -}}
+
+<section class="gpty-showcase-row{{ if $reverse }} gpty-showcase-row--reverse{{ end }}">
+<div class="gpty-showcase-row__media">
+{{- if $video -}}
+{{- $posterRel := printf "images/%s-poster.webp" $video -}}
+{{- $hasPoster := fileExists (printf "static/%s" $posterRel) -}}
+<div class="gpty-media-frame">
+<video autoplay loop muted playsinline controls preload="metadata"{{ if $hasPoster }} poster="{{ $posterRel | relURL }}"{{ end }} style="width:100%">
+<source src="{{ printf "images/%s.webm" $video | relURL }}" type="video/webm">
+<source src="{{ printf "images/%s.mp4" $video | relURL }}" type="video/mp4">
+</video>
+</div>
+{{- else if $image -}}
+<div class="gpty-media-frame">
+<img src="{{ strings.TrimPrefix "/" $image | relURL }}" alt="{{ $alt }}" loading="lazy" />
+</div>
+{{- end -}}
+</div>
+<div class="gpty-showcase-row__copy not-prose">
+{{- with $badge }}<span class="gpty-showcase-row__badge">{{ . }}</span>{{ end -}}
+<h3>{{ $title }}</h3>
+<div class="gpty-showcase-row__body">
+{{ .Inner | markdownify }}
+</div>
+{{- if and $ctaText $ctaLink -}}
+<a class="gpty-showcase-row__cta" href="{{ cond (hasPrefix $ctaLink "/") ($ctaLink | relURL) $ctaLink }}">{{ $ctaText }} →</a>
+{{- end -}}
+</div>
+</section>

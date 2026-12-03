@@ -45,7 +45,12 @@ staticDir:
 params:
   navbar:
     displayTitle: true
-    displayLogo: false
+    displayLogo: true
+    logo:
+      path: favicon.svg
+      dark: favicon.svg
+      width: 22
+      height: 22
   footer:
     displayCopyright: true
     displayPoweredBy: true

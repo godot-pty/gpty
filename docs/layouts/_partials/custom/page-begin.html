@@ -1,0 +1,24 @@
+{{- if .IsHome -}}
+<div class="gpty-parallax-stage" aria-hidden="true">
+  <div class="gpty-dot-grid"></div>
+  <div class="gpty-glow-orb gpty-glow-orb--primary"></div>
+  <div class="gpty-glow-orb gpty-glow-orb--secondary"></div>
+</div>
+<script>
+(() => {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  let ticking = false;
+  const update = () => {
+    document.documentElement.style.setProperty('--gpty-scroll', String(window.scrollY || 0));
+    ticking = false;
+  };
+  window.addEventListener('scroll', () => {
+    if (!ticking) {
+      ticking = true;
+      window.requestAnimationFrame(update);
+    }
+  }, { passive: true });
+  update();
+})();
+</script>
+{{- end -}}

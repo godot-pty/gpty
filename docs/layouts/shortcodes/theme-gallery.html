@@ -1,0 +1,73 @@
+<div class="gpty-panel not-prose" data-gpty-tabs="gallery">
+<div class="gpty-tabs" role="tablist" aria-label="Interface showcase">
+<button type="button" class="gpty-tab-btn" role="tab" aria-selected="true" data-tab="borderless">Borderless Chrome</button>
+<button type="button" class="gpty-tab-btn" role="tab" aria-selected="false" data-tab="atmosphere">Settings &amp; Atmosphere</button>
+<button type="button" class="gpty-tab-btn" role="tab" aria-selected="false" data-tab="blueprint">Blueprint Shader</button>
+<button type="button" class="gpty-tab-btn" role="tab" aria-selected="false" data-tab="embers">Embers Shader</button>
+<button type="button" class="gpty-tab-btn" role="tab" aria-selected="false" data-tab="planetary">Planetary 3D Graph</button>
+</div>
+<div class="gpty-tab-panel" data-panel="borderless">
+<div class="gpty-media-frame">
+<img src="{{ "images/v0.8.8_2_titlebar.png" | relURL }}" alt="gPTY borderless titlebar with workspace pill over a four-pane terminal grid" loading="lazy" />
+</div>
+<div class="gpty-gallery__caption">
+<span><strong>Borderless Titlebar &amp; Workspace Pill:</strong> branded 30 px bar, four independent PTY tiles, and unified UiWidgets chrome.</span>
+<a href="{{ "docs/changelog/v0.8.8/" | relURL }}">v0.8.8 changelog →</a>
+</div>
+</div>
+<div class="gpty-tab-panel" data-panel="atmosphere" hidden>
+<div class="gpty-media-frame">
+<img src="{{ "images/v0.8.8_1_v088-settings-atmosphere.png" | relURL }}" alt="Navigation-rail Settings panel on Appearance with live preview sample" loading="lazy" />
+</div>
+<div class="gpty-gallery__caption">
+<span><strong>Navigation-Rail Settings &amp; Live Sample:</strong> one-click Atmosphere presets beside a live preview rendered through the shipped effect pipeline.</span>
+<a href="{{ "docs/changelog/v0.8.7/" | relURL }}">v0.8.7 changelog →</a>
+</div>
+</div>
+<div class="gpty-tab-panel" data-panel="blueprint" hidden>
+<div class="gpty-media-frame">
+<img src="{{ "images/v0.8.10_2_effect-blueprint.png" | relURL }}" alt="Blueprint ambient dot-grid shader rendered behind opaque terminal glyphs" loading="lazy" />
+</div>
+<div class="gpty-gallery__caption">
+<span><strong>Blueprint Ambient Shader:</strong> accent-tinted cell-pitch dot grid rendered behind crisp, opaque terminal text.</span>
+<a href="{{ "docs/roadmap/v0.8/" | relURL }}">v0.8 visual roadmap →</a>
+</div>
+</div>
+<div class="gpty-tab-panel" data-panel="embers" hidden>
+<div class="gpty-media-frame">
+<img src="{{ "images/v0.8.10_6_effect-ember.png" | relURL }}" alt="Rising ember particles shader behind opaque terminal output" loading="lazy" />
+</div>
+<div class="gpty-gallery__caption">
+<span><strong>Weather &amp; Atmospheric Shaders:</strong> 30 Hz half-resolution ambient passes (Aurora, Smoke, Fog, Snow, Rain, Embers) with strict frame budgets.</span>
+<a href="{{ "docs/roadmap/v0.8/" | relURL }}">v0.8 visual roadmap →</a>
+</div>
+</div>
+<div class="gpty-tab-panel" data-panel="planetary" hidden>
+<div class="gpty-media-frame">
+<img src="{{ "images/issue-v0.8.7-graph-planetary.png" | relURL }}" alt="Planetary 3D orbital wiki link graph with starfield and ringed hub nodes" loading="lazy" />
+</div>
+<div class="gpty-gallery__caption">
+<span><strong>Planetary 3D Link Map:</strong> depth-travellable 3D orbital vault graph with hub rings, gold active edges, and keyboard crosshair navigation.</span>
+<a href="{{ "docs/overview/" | relURL }}">Explore Wiki vault →</a>
+</div>
+</div>
+</div>
+<script>
+(() => {
+  if (window.__gptyTabsBound) return;
+  window.__gptyTabsBound = true;
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.gpty-tab-btn');
+    if (!btn) return;
+    const container = btn.closest('[data-gpty-tabs]');
+    if (!container) return;
+    const target = btn.getAttribute('data-tab');
+    container.querySelectorAll('.gpty-tab-btn').forEach((b) => {
+      b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
+    });
+    container.querySelectorAll('.gpty-tab-panel').forEach((p) => {
+      p.hidden = p.getAttribute('data-panel') !== target;
+    });
+  });
+})();
+</script>

@@ -958,3 +958,19 @@ markdown files), `./scripts/roadmap audit`, `./scripts/tooling-smoke`, and `./sc
 --summary` + `--only tests,audit,deny`.
 
 Commits: d10573c
+
+## DOCS-72
+
+**Website overhaul: hextra-home landing layout, parallax backdrop, alternating showcase, and brand polish** - Overhauled
+`docs/content/_index.md` (`layout: hextra-home`) on Hugo + Hextra v0.13.0 with a Blueprint-inspired
+scroll-parallax backdrop, `UiPalette`-aligned dark/light tokens, hero stage (`demo-showcase`),
+4-card bento overview, alternating 2-column workflow demo rows (`demo-panes`, `demo-appearance`,
+`demo-wiki`, `demo-agents`, `demo-concepts`, `demo-cli-view`, `demo-profiles`, `demo-media`),
+interactive Theme & Shader gallery, CLI/JSON-RPC/MCP API switcher, Platform & Supply-Chain trust
+strip, and navbar brand logo (`favicon.svg`).
+
+- Added `docs/assets/css/custom.css` and `docs/layouts/_partials/custom/page-begin.html` (`--gpty-scroll` parallax tracking strictly on `.IsHome`, with `@media (prefers-reduced-motion: reduce)` guard).
+- Added landing shortcodes (`hero.html`, `section-head.html`, `showcase-row.html`, `theme-gallery.html`, `api-doors.html`, `trust-strip.html`), upgraded `video.html` to `.gpty-media-frame`, and enabled `navbar.displayLogo` in `docs/hugo.yaml`.
+- Verified `cd docs && ./setup.sh && hugo --gc --minify` (238 pages built in 602 ms; 33/33 landing asset URLs resolved in `docs/public/index.html`, compiled CSS confirmed, zero unintended `<pre><code>` blocks), `./scripts/build-docs --check`, `python3 scripts/docs-check`, `./scripts/roadmap audit`, and `./scripts/ci-check --fast --summary` (all green).
+
+Commits: 5af9ca9
