@@ -47,7 +47,8 @@ on - implemented, queued, or declined in writing. Nothing may be left "noted".
 5. **Process lessons that belong to these lifecycle skills themselves.** If the plan
    shape, the wrap-up table, or this list would have read differently and saved the
    session work, edit the skill now - public skills at `.agents/skills/`, personal
-   notes gitignored - and commit it as `docs(skills)` on its own branch or PR.
+   notes gitignored - and commit it as `docs(project)` (there is no `skills` scope) on
+   its own branch or PR.
 
 ## Rules
 
