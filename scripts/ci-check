@@ -959,6 +959,13 @@ prepare_godot_runtime() {
         fail "capture harness loads (a class reference in godot/tests/bench/ui_capture.gd loads before autoloads; see testing.md)"
         check_failed
     fi
+    echo "  Loading demo director..."
+    if GODOT="$GODOT" ./scripts/record-demo --check >/dev/null 2>&1; then
+        pass "demo director loads"
+    else
+        fail "demo director loads (a class reference in godot/tests/bench/demo_director.gd loads before autoloads; see testing.md)"
+        check_failed
+    fi
 }
 
 step_gdext() {

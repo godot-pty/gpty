@@ -42,6 +42,9 @@ gpty/
 │   ├── git-askpass-token       # GIT_ASKPASS helper used by scripts/pr
 │   ├── build-wiki              # Pack docs/content/wiki into godot/knowledge.json
 │   ├── build-docs              # Pack the README's Markdown closure into godot/docs.json
+│   ├── record-demo             # Sandboxed demo recorder: drives demo_director.gd + demo-compose
+│   ├── demo-compose            # Studio compositor + MP4/WebM/GIF/poster encoder (Pillow + ffmpeg)
+│   ├── ui-capture              # Deterministic viewport capture + focus/a11y/layout audits
 │   ├── roadmap                 # Roadmap ledger: next, show, next-id, close, rearea, stats, release-check
 │   ├── install-hooks           # Symlink githooks into .git/hooks/
 │   ├── install-cli             # Install a release bundle behind a stable PATH link

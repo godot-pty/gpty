@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""Studio compositor and multi-format encoder for gPTY demo recordings and stills.
+
+Reads raw PPM frames and `timeline.json` emitted by `godot/tests/bench/demo_director.gd`,
+composites the app window onto a padded studio canvas with rounded corners, soft
+elevation shadow, rim highlight, progress bar, fade-animated captions, and keycap
+HUD pills, and encodes `.mp4`, `.webm`, `.gif`, and `-poster.webp`.
+
+Usage:
+  scripts/demo-compose <raw-dir> <out-base> [--gif-width N] [--gif-fps N] [--no-frame]
+  scripts/demo-compose --frame-image <in.png> <out.png> [--caption TEXT] [--keycap CHORD]
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+Image = None
+ImageDraw = None
+ImageFilter = None
+ImageFont = None
+
+
+def _require_pil() -> bool:
+    global Image, ImageDraw, ImageFilter, ImageFont
+    if Image is not None:
+        return True
+    try:
+        from PIL import Image as _Image
+        from PIL import ImageDraw as _ImageDraw
+        from PIL import ImageFilter as _ImageFilter
+        from PIL import ImageFont as _ImageFont
+    except ImportError:
+        print("demo-compose: missing python3-pillow (PIL)", file=sys.stderr)
+        return False
+    Image = _Image
+    ImageDraw = _ImageDraw
+    ImageFilter = _ImageFilter
+    ImageFont = _ImageFont
+    return True
+
+# Matching UiPalette.DARK / UiTokens
+BG_CORNER = (16, 18, 26)
+BG_GLOW = (29, 36, 54)
+RIM_COLOR = (90, 108, 142, 115)
+SHADOW_COLOR = (0, 0, 0, 150)
+FOOTER_TEXT = (230, 232, 236)
+FOOTER_MUTED = (154, 160, 170)
+ACCENT = (127, 180, 255)
+KEYCAP_BG = (46, 46, 56, 240)
+KEYCAP_BORDER = (72, 78, 94, 255)
+
+PAD_X = 28
+PAD_TOP = 24
+PAD_BOTTOM = 68
+CORNER_RADIUS = 10
+FADE_S = 0.15
+
+
+def find_font(bold: bool = True) -> str | None:
+    pattern = "sans:bold" if bold else "sans:regular"
+    try:
+        out = subprocess.check_output(
+            ["fc-match", "-f", "%{file}", pattern],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        if out and os.path.isfile(out):
+            return out
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for candidate in (
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    path = find_font(bold=bold)
+    if path:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def build_studio_backdrop(canvas_w: int, canvas_h: int) -> Image.Image:
+    """Create a subtle radial-glow studio backdrop matching gPTY's dark palette."""
+    # Render small gradient and upscale smoothly with BICUBIC for speed & smoothness.
+    sw, sh = max(canvas_w // 4, 64), max(canvas_h // 4, 64)
+    small = Image.new("RGB", (sw, sh))
+    px = small.load()
+    cx, cy = sw * 0.5, sh * 0.42
+    max_d = math.hypot(cx, cy)
+    for y in range(sh):
+        for x in range(sw):
+            d = min(math.hypot(x - cx, y - cy) / max_d, 1.0)
+            t = 1.0 - (d ** 1.6)
+            r = int(BG_CORNER[0] + (BG_GLOW[0] - BG_CORNER[0]) * t)
+            g = int(BG_CORNER[1] + (BG_GLOW[1] - BG_CORNER[1]) * t)
+            b = int(BG_CORNER[2] + (BG_GLOW[2] - BG_CORNER[2]) * t)
+            px[x, y] = (r, g, b)
+    return small.resize((canvas_w, canvas_h), Image.Resampling.BICUBIC).convert("RGBA")
+
+
+def build_rounded_mask(w: int, h: int, radius: int) -> Image.Image:
+    """4x supersampled rounded-rect alpha mask."""
+    scale = 4
+    big = Image.new("L", (w * scale, h * scale), 0)
+    draw = ImageDraw.Draw(big)
+    draw.rounded_rectangle(
+        (0, 0, w * scale - 1, h * scale - 1),
+        radius=radius * scale,
+        fill=255,
+    )
+    return big.resize((w, h), Image.Resampling.LANCZOS)
+
+
+def build_stage(win_w: int, win_h: int) -> tuple[Image.Image, Image.Image, int, int]:
+    """Pre-compute the static studio backdrop + shadow + window mask."""
+    canvas_w = (win_w + PAD_X * 2 + 1) & ~1
+    canvas_h = (win_h + PAD_TOP + PAD_BOTTOM + 1) & ~1
+    bg = build_studio_backdrop(canvas_w, canvas_h)
+
+    shadow_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shadow_layer)
+    wx, wy = (canvas_w - win_w) // 2, PAD_TOP
+    sdraw.rounded_rectangle(
+        (wx, wy + 8, wx + win_w - 1, wy + win_h + 7),
+        radius=CORNER_RADIUS,
+        fill=SHADOW_COLOR,
+    )
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=16))
+    bg.alpha_composite(shadow_layer)
+
+    mask = build_rounded_mask(win_w, win_h, CORNER_RADIUS)
+    return bg, mask, wx, wy
+
+
+def draw_rim(canvas: Image.Image, wx: int, wy: int, win_w: int, win_h: int) -> None:
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    draw.rounded_rectangle(
+        (wx, wy, wx + win_w - 1, wy + win_h - 1),
+        radius=CORNER_RADIUS,
+        outline=RIM_COLOR,
+        width=1,
+    )
+    canvas.alpha_composite(overlay)
+
+
+def render_footer_strip(
+    canvas_w: int,
+    caption: str,
+    chord: str,
+    label: str,
+    cap_font: ImageFont.ImageFont,
+    key_font: ImageFont.ImageFont,
+    label_font: ImageFont.ImageFont,
+) -> Image.Image:
+    """Render caption + optional keycap pill strip for the studio bottom bar."""
+    strip = Image.new("RGBA", (canvas_w, PAD_BOTTOM), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(strip)
+
+    right_edge = canvas_w - PAD_X
+    if chord:
+        keys = [k.strip() for k in chord.split("+") if k.strip()]
+        pill_rects: list[tuple[str, int, int]] = []
+        total_kw = 0
+        for idx, k in enumerate(keys):
+            bbox = draw.textbbox((0, 0), k, font=key_font)
+            tw = bbox[2] - bbox[0]
+            pw = max(tw + 18, 28)
+            pill_rects.append((k, pw, tw))
+            total_kw += pw
+            if idx < len(keys) - 1:
+                total_kw += 12
+        label_w = 0
+        if label:
+            lb = draw.textbbox((0, 0), label, font=label_font)
+            label_w = (lb[2] - lb[0]) + 12
+        kx = right_edge - total_kw - label_w
+        cy = PAD_BOTTOM // 2 - 2
+        if label:
+            lb = draw.textbbox((0, 0), label, font=label_font)
+            lh = lb[3] - lb[1]
+            draw.text(
+                (kx, cy - lh // 2 - lb[1]),
+                label,
+                font=label_font,
+                fill=(*FOOTER_MUTED, 255),
+            )
+            kx += label_w
+        for idx, (k, pw, tw) in enumerate(pill_rects):
+            ph = 28
+            py = cy - ph // 2
+            draw.rounded_rectangle(
+                (kx, py, kx + pw, py + ph),
+                radius=6,
+                fill=KEYCAP_BG,
+                outline=KEYCAP_BORDER,
+                width=1,
+            )
+            kb = draw.textbbox((0, 0), k, font=key_font)
+            kh = kb[3] - kb[1]
+            draw.text(
+                (kx + (pw - tw) // 2 - kb[0], py + (ph - kh) // 2 - kb[1]),
+                k,
+                font=key_font,
+                fill=(*ACCENT, 255),
+            )
+            kx += pw
+            if idx < len(pill_rects) - 1:
+                plus_b = draw.textbbox((0, 0), "+", font=label_font)
+                draw.text(
+                    (kx + 3, cy - (plus_b[3] - plus_b[1]) // 2 - plus_b[1]),
+                    "+",
+                    font=label_font,
+                    fill=(*FOOTER_MUTED, 220),
+                )
+                kx += 12
+        right_edge = right_edge - total_kw - label_w - 20
+
+    if caption:
+        cb = draw.textbbox((0, 0), caption, font=cap_font)
+        cw = cb[2] - cb[0]
+        ch = cb[3] - cb[1]
+        cy = PAD_BOTTOM // 2 - 2
+        tx = PAD_X if chord else max(PAD_X, (canvas_w - cw) // 2)
+        if tx + cw > right_edge and chord:
+            tx = PAD_X
+        draw.text(
+            (tx - cb[0], cy - ch // 2 - cb[1]),
+            caption,
+            font=cap_font,
+            fill=(*FOOTER_TEXT, 255),
+        )
+    return strip
+
+
+def active_item_at(items: list[dict], t: float) -> tuple[dict | None, float]:
+    """Return the active timeline item at `t` plus its fade alpha in [0, 1]."""
+    for item in items:
+        t0 = float(item.get("t0", 0.0))
+        t1 = float(item.get("t1", 0.0))
+        if t0 <= t <= t1:
+            fade_in = min(1.0, (t - t0) / FADE_S) if FADE_S > 0 else 1.0
+            fade_out = min(1.0, (t1 - t) / FADE_S) if FADE_S > 0 else 1.0
+            return item, max(0.0, min(fade_in, fade_out))
+    return None, 0.0
+
+
+def find_frame_index(times: list[float], t: float) -> int:
+    idx = bisect.bisect_right(times, t) - 1
+    return max(0, min(idx, len(times) - 1))
+
+
+def compose_video(args: argparse.Namespace) -> int:
+    raw_dir = Path(args.raw_dir)
+    out_base = Path(args.out_base)
+    out_base.parent.mkdir(parents=True, exist_ok=True)
+
+    timeline_path = raw_dir / "timeline.json"
+    if not timeline_path.is_file():
+        print(f"demo-compose: missing {timeline_path}", file=sys.stderr)
+        return 2
+    timeline = json.loads(timeline_path.read_text(encoding="utf-8"))
+    frames = timeline.get("frames", [])
+    if not frames:
+        print("demo-compose: timeline has no frames", file=sys.stderr)
+        return 2
+
+    win_w = int(timeline["width"])
+    win_h = int(timeline["height"])
+    fps = int(timeline.get("fps", 20))
+    duration = max(float(timeline.get("duration", 1.0)), 1.0 / fps)
+    poster_t = float(timeline.get("poster_t", duration * 0.5))
+    captions = timeline.get("captions", [])
+    keycaps = timeline.get("keycaps", [])
+    frame_times = [float(f["t"]) for f in frames]
+    frame_paths = [raw_dir / "frames" / f["file"] for f in frames]
+
+    cap_font = load_font(20, bold=True)
+    key_font = load_font(15, bold=True)
+    label_font = load_font(14, bold=False)
+
+    if args.no_frame:
+        canvas_w = win_w & ~1
+        canvas_h = win_h & ~1
+        stage_bg = None
+        mask = None
+        wx, wy = 0, 0
+    else:
+        stage_bg, mask, wx, wy = build_stage(win_w, win_h)
+        draw_rim(stage_bg, wx, wy, win_w, win_h)
+        canvas_w, canvas_h = stage_bg.size
+
+    strip_cache: dict[tuple[str, str, str], Image.Image] = {}
+    raw_cache: dict[int, Image.Image] = {}
+
+    def get_raw(idx: int) -> Image.Image:
+        img = raw_cache.get(idx)
+        if img is None:
+            if len(raw_cache) > 4:
+                raw_cache.clear()
+            img = Image.open(frame_paths[idx]).convert("RGBA")
+            raw_cache[idx] = img
+        return img
+
+    def get_strip(cap_text: str, chord: str, label: str) -> Image.Image:
+        key = (cap_text, chord, label)
+        s = strip_cache.get(key)
+        if s is None:
+            s = render_footer_strip(canvas_w, cap_text, chord, label, cap_font, key_font, label_font)
+            strip_cache[key] = s
+        return s
+
+    mp4_path = out_base.with_suffix(".mp4")
+    webm_path = out_base.with_suffix(".webm")
+    gif_path = out_base.with_suffix(".gif")
+    poster_path = Path(f"{out_base}-poster.webp")
+
+    ffmpeg_cmd = [
+        "ffmpeg", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", f"{canvas_w}x{canvas_h}", "-r", str(fps),
+        "-i", "-",
+        "-c:v", "libx264", "-crf", "19", "-preset", "slow",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        str(mp4_path),
+    ]
+    proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
+    assert proc.stdin is not None
+
+    total_ticks = max(1, int(round(duration * fps)))
+    poster_tick = max(0, min(total_ticks - 1, int(round(poster_t * fps))))
+
+    for tick in range(total_ticks):
+        t = tick / float(fps)
+        fidx = find_frame_index(frame_times, t)
+        win_img = get_raw(fidx)
+
+        if args.no_frame:
+            frame_rgba = win_img.crop((0, 0, canvas_w, canvas_h))
+        else:
+            frame_rgba = stage_bg.copy()
+            frame_rgba.paste(win_img, (wx, wy), mask)
+
+            cap_item, cap_alpha = active_item_at(captions, t)
+            key_item, key_alpha = active_item_at(keycaps, t)
+            cap_text = str(cap_item["text"]) if cap_item else ""
+            chord = str(key_item["chord"]) if key_item else ""
+            klabel = str(key_item.get("label", "")) if key_item else ""
+
+            if cap_text or chord:
+                alpha = min(cap_alpha if cap_text else 1.0, key_alpha if chord else 1.0)
+                if not cap_text:
+                    alpha = key_alpha
+                elif not chord:
+                    alpha = cap_alpha
+                strip = get_strip(cap_text, chord, klabel)
+                if alpha < 0.999:
+                    r, g, b, a = strip.split()
+                    a = a.point(lambda p, f=alpha: int(p * f))
+                    strip = Image.merge("RGBA", (r, g, b, a))
+                frame_rgba.alpha_composite(strip, (0, canvas_h - PAD_BOTTOM))
+
+            # Subtle 2 px progress line at bottom of studio canvas
+            prog_w = max(2, int(round(canvas_w * ((tick + 1) / float(total_ticks)))))
+            pdraw = ImageDraw.Draw(frame_rgba)
+            pdraw.rectangle((0, canvas_h - 2, prog_w - 1, canvas_h - 1), fill=(*ACCENT, 145))
+
+        if tick == poster_tick:
+            frame_rgba.convert("RGB").save(poster_path, format="WEBP", quality=92, method=6)
+
+        proc.stdin.write(frame_rgba.convert("RGB").tobytes())
+
+    proc.stdin.close()
+    rc = proc.wait()
+    if rc != 0:
+        print(f"demo-compose: mp4 encode failed (exit {rc})", file=sys.stderr)
+        return rc
+
+    # Transcode WebM (VP9) and crisp GIF from the lossless-ish master MP4
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y", "-i", str(mp4_path),
+            "-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-row-mt", "1", "-an",
+            str(webm_path),
+        ],
+        check=True,
+    )
+    gif_vf = (
+        f"fps={args.gif_fps},scale={args.gif_width}:-1:flags=lanczos,"
+        "split[a][b];"
+        "[a]palettegen=stats_mode=diff[p];"
+        "[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle"
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y", "-i", str(mp4_path),
+            "-vf", gif_vf, str(gif_path),
+        ],
+        check=True,
+    )
+    return 0
+
+
+def frame_single_image(args: argparse.Namespace) -> int:
+    in_path = Path(args.frame_image)
+    out_path = Path(args.out_image)
+    if not in_path.is_file():
+        print(f"demo-compose: missing input image {in_path}", file=sys.stderr)
+        return 2
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    win_img = Image.open(in_path).convert("RGBA")
+    win_w, win_h = win_img.size
+    stage_bg, mask, wx, wy = build_stage(win_w, win_h)
+    draw_rim(stage_bg, wx, wy, win_w, win_h)
+    stage_bg.paste(win_img, (wx, wy), mask)
+
+    if args.caption or args.keycap:
+        cap_font = load_font(20, bold=True)
+        key_font = load_font(15, bold=True)
+        label_font = load_font(14, bold=False)
+        strip = render_footer_strip(
+            stage_bg.width,
+            args.caption or "",
+            args.keycap or "",
+            "",
+            cap_font,
+            key_font,
+            label_font,
+        )
+        stage_bg.alpha_composite(strip, (0, stage_bg.height - PAD_BOTTOM))
+
+    if out_path.suffix.lower() in (".jpg", ".jpeg", ".webp"):
+        stage_bg.convert("RGB").save(out_path, quality=92)
+    else:
+        stage_bg.save(out_path)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Compose raw gPTY director frames into studio-framed MP4/WebM/GIF/poster assets.",
+    )
+    parser.add_argument("raw_dir", nargs="?", help="Directory containing timeline.json and frames/")
+    parser.add_argument("out_base", nargs="?", help="Output path prefix (writes .mp4, .webm, .gif, -poster.webp)")
+    parser.add_argument("--gif-width", type=int, default=1000, help="Output GIF width in pixels (default 1000)")
+    parser.add_argument("--gif-fps", type=int, default=12, help="Output GIF frame rate (default 12)")
+    parser.add_argument("--no-frame", action="store_true", help="Skip studio padding/shadow/captions")
+    parser.add_argument("--frame-image", metavar="PNG", help="Frame a single PNG screenshot onto the studio backdrop")
+    parser.add_argument("out_image", nargs="?", help="Output PNG/WebP path when using --frame-image")
+    parser.add_argument("--caption", default="", help="Optional footer caption for --frame-image")
+    parser.add_argument("--keycap", default="", help="Optional keycap chord for --frame-image")
+
+    args = parser.parse_args()
+    for tool in ("ffmpeg",):
+        if not shutil.which(tool):
+            print(f"demo-compose: missing required tool: {tool}", file=sys.stderr)
+            return 3
+    if not _require_pil():
+        return 3
+
+    if args.frame_image:
+        out_img = args.out_image or args.raw_dir
+        if not out_img:
+            parser.error("--frame-image requires an output image path")
+        args.out_image = out_img
+        return frame_single_image(args)
+
+    if not args.raw_dir or not args.out_base:
+        parser.error("raw_dir and out_base are required unless --frame-image is set")
+    return compose_video(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -212,6 +212,12 @@ godot --path godot --disable-vsync -s res://tests/bench/draw_bench.gd
 ./scripts/ui-capture palette /tmp/ui-captures
 ./scripts/ui-capture-check
 
+# Demo recordings (need a display; works on Wayland and X11): list scenarios,
+# verify the director compiles cleanly, or refresh all studio-framed clips
+./scripts/record-demo --list
+./scripts/record-demo --check
+./scripts/record-demo all
+
 # Markdown preview cost: Rust render + parse + the label's shape pass
 godot --headless --path godot -s res://tests/bench/markdown_bench.gd
 ```

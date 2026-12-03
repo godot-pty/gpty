@@ -12,7 +12,7 @@
 
 [gPTY](https://gpty.dev/) is a desktop workspace, built using Rust & Godot, providing a tiling grid for panes. A pane can be a terminal, a code viewer, a file tree, a wiki view, or even a media player). For terminals, there's a concept capture engine built-in that let's you route specified terminal output into different panes. gPTY offers a JSON-RPC/MCP control surface so AI agents and automation tools can spawn panes, inject text, and observe output on terminals without scraping a TUI. Every pane can be driven from a shell, a script, or an agent over one public API.
 
-![A script runs the tests, a concept routes the diff into the viewer, a cli_view runs git status, and pane-view opens the bundled knowledge base's link graph](docs/static/images/demo-showcase.gif)
+![A tiling workspace in Borderless mode: real PTY tests, a concept routing git diff into the viewer, Settings Atmosphere presets and Light/Dark parity, the Planetary 3D link graph, and the icon-rail sidebar](docs/static/images/demo-showcase.gif)
 
 This is a side project that's in active development and a vast majority of this codebase, both Rust & Godot, was generated using various LLMs (under my review); and as such, the underlying code may contain unidiomatic patterns and/or bugs. It *does not* follow the core UNIX philosophy very well, as in, it does aim to do several things; though it does also aim to do them all well.
 
@@ -40,6 +40,13 @@ The chosen stack brings with it costs, much more than standard terminal emulator
 - **Media** - play local audio and video in a pane through a pinned, minimal FFmpeg backend (v0.7).
 - **`cli_view`** - stream any command's output into a pane, so a plugin can add UI without a Godot SDK.
 - **Interface** - one design system across every pane, overlay and dialog: a dark theme and a light theme that follows the desktop, a UI scale, keyboard rings on the pane chrome, the Wiki pane and the vault graph, a command palette with saved commands, and accessible names for screen readers (v0.8).
+
+<details>
+<summary>Watch: Atmosphere presets, accent-reactive shaders, and Light/Dark theme parity</summary>
+
+![Getting Started living keycap, Settings Atmosphere presets, Blueprint and Embers shaders, and full Light/Dark theme parity](docs/static/images/demo-appearance.gif)
+
+</details>
 
 <details>
 <summary>Watch: the two profiles the app ships open from the sidebar</summary>
