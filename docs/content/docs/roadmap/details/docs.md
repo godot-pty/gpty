@@ -937,13 +937,24 @@ pass.
 
 ## DOCS-71
 
-**Dedicated Godot demo director, studio compositor, and refreshed demo suite** - `scripts/record-demo`
-previously relied on `x11grab`, `python-xlib`, instant `gpty inject` line dumps, and raw `ffmpeg
-drawtext` boxes over a flat `1280x760` X11 window, leaving the README and `gpty.dev` clips frozen at
-`v0.7.2`–`v0.8.5` with none of the `v0.8.6`–`v0.8.10` UI craft visible. Add
-`godot/tests/bench/demo_director.gd` (Godot-native frame/timeline capture working on both Wayland
-and X11 with human-paced typing, keycap events, Settings/Atmosphere/theme choreography, and
-Planetary 3D graph orbiting), `scripts/demo-compose` (studio backdrop, rounded corners, drop shadow,
-keycap pills, non-colliding captions, and H.264/VP9/GIF/poster encoding), update
-`scripts/record-demo`, `docs/layouts/shortcodes/video.html`, agent docs, and skills, and refresh all
-`demo-*.{gif,mp4,webm}` assets.
+**Dedicated Godot demo director, studio compositor, and refreshed demo suite** - replaced the
+X11-only `x11grab`/`drawtext` pipeline in `scripts/record-demo` with
+`godot/tests/bench/demo_director.gd` (Godot-native viewport capture from `root.get_texture()`,
+working natively on both Wayland and X11/XWayland, driving human-paced PTY typing, non-blocking
+`gpty` CLI calls, keyboard chords, Settings/Atmosphere/shader toggles, Light/Dark parity, sidebar
+icon-rail flyouts, and smooth Planetary 3D graph orbits into raw RGB PPM frames + `timeline.json`)
+and `scripts/demo-compose` (Pillow + `ffmpeg` studio stage: padded backdrop, rounded corners, drop
+shadow, rim highlight, progress bar, non-colliding footer captions, keycap HUD pills, and
+`.mp4`/`.webm`/`.gif`/`-poster.webp` encoding, plus `--frame-image` for stills). Added the
+`appearance` scenario, updated `docs/layouts/shortcodes/video.html` to attach `-poster.webp`,
+updated `docs/content/docs/agents/{testing,repo-map,pitfalls}.md`, `CONTRIBUTING.md`, `README.md`,
+`docs/content/_index.md`, and skills (`gpty-ui-review`, `gpty-feature-wrap-up`, `gpty-blog-story`),
+gated `record-demo --check` in `scripts/ci-check` and `record-demo`/`demo-compose` in
+`scripts/tooling-smoke`, and refreshed all nine demo clips (36 files under
+`docs/static/images/demo-*`). Visual inspection of the Light-mode Settings frame uncovered `GUI-226`
+(hovered pressed `Button` text invisible in Light mode), logged to `v0.8.9`. Verified with
+`./scripts/record-demo --check`, `./scripts/record-demo all`, `python3 scripts/docs-check` (244
+markdown files), `./scripts/roadmap audit`, `./scripts/tooling-smoke`, and `./scripts/ci-check
+--summary` + `--only tests,audit,deny`.
+
+Commits: d10573c
