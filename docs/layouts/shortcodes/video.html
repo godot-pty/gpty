@@ -1,7 +1,9 @@
-{{/* A short looping demo clip: {{< video "demo-showcase" >}} plays docs/static/images/demo-showcase.{webm,mp4}.
-     Every clip goes through this shortcode: it resolves the URL and offers both codecs. */}}
+{{/* A short looping demo clip: {{< video "demo-showcase" >}} plays docs/static/images/demo-showcase.{webm,mp4}
+     with an optional demo-<name>-poster.webp poster image when present under docs/static/images/. */}}
 {{ $name := .Get 0 }}
-<video autoplay loop muted playsinline controls preload="metadata" style="width:100%;border-radius:8px">
+{{ $posterRel := printf "images/%s-poster.webp" $name }}
+{{ $hasPoster := fileExists (printf "static/%s" $posterRel) }}
+<video autoplay loop muted playsinline controls preload="metadata"{{ if $hasPoster }} poster="{{ $posterRel | relURL }}"{{ end }} style="width:100%;border-radius:10px">
   <source src="{{ printf "images/%s.webm" $name | relURL }}" type="video/webm">
   <source src="{{ printf "images/%s.mp4" $name | relURL }}" type="video/mp4">
 </video>

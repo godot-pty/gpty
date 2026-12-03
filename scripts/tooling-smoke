@@ -125,7 +125,8 @@ for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/co
     scripts/measure-cost scripts/backfill-cost-history \
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
-    scripts/dev-linker scripts/export-check scripts/screenshot-gpty; do
+    scripts/dev-linker scripts/export-check scripts/screenshot-gpty \
+    scripts/record-demo; do
     check "bash -n $f" bash -n "$f"
 done
 
@@ -142,7 +143,7 @@ check_fails "dev-linker reports no linker" \
 # A compile for the Python tools (no imports executed).
 for f in scripts/render-cost-chart scripts/fix-forensics scripts/check-github-settings \
     scripts/install-godot scripts/release-prepare scripts/release-preflight \
-    scripts/roadmap_lib.py scripts/bundle-sbom; do
+    scripts/roadmap_lib.py scripts/bundle-sbom scripts/demo-compose; do
     check "compile $f" python3 -c \
         'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
         "$f" "$tmp/$(basename "$f").pyc"
@@ -504,7 +505,8 @@ help_scripts=(
     scripts/install-godot scripts/release-prepare scripts/dev-linker scripts/export-check
     scripts/build-wiki scripts/build-docs scripts/docs-check scripts/ui-capture
     scripts/ui-capture-check scripts/ci-check scripts/ci-changes scripts/tooling-smoke
-    scripts/classify-changes scripts/codeql-gate scripts/ci-gate
+    scripts/classify-changes scripts/codeql-gate scripts/ci-gate \
+    scripts/record-demo scripts/demo-compose
 )
 for f in "${help_scripts[@]}"; do
     check "help $f" "$f" --help

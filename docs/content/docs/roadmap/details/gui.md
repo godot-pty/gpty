@@ -5717,3 +5717,15 @@ configs silently or designating a single default provider. Pair with `gpty setup
 discoverability where helpful. Tests: GUT tests for wizard entry points (empty workspace, Settings,
 sidebar), persistence of multiple provider configurations, and cancellation leaving existing configs
 untouched.
+
+## GUI-226
+
+**Hovered pressed buttons in Light mode paint white text on a white surface** - `godot/scenes/ui/ui_theme.gd:87-94`
+sets `font_color`, `font_hover_color`, `font_pressed_color`, `font_focus_color`, and
+`font_disabled_color` for `"Button"`, but omits `font_hover_pressed_color` (unlike
+`CheckBox`/`CheckButton` at line 113). When a toggle-mode `Button` (such as `AppearanceOpt`'s
+`Light` radio button) is both pressed and hovered in Light mode (`#ffffff` surface), Godot falls
+back to its default white `font_hover_pressed_color`, making the label invisible. Fix: set
+`t.set_color("font_hover_pressed_color", "Button", p.ACCENT_HOVER)` (and cover `hover_pressed` in
+`_button_box` or `ACCENT_BUTTON` if needed) and add a `test_ui_theme.gd` assertion covering
+`font_hover_pressed_color` in both palettes.

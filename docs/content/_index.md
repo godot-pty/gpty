@@ -24,6 +24,12 @@ A tiling grid of real PTY panes - terminals, file trees, code viewers, wikis, me
 a command can stream. Split, close, and restore them where you left off, with scrollback that
 survives a restart.
 
+### Atmosphere, themes and shaders
+
+{{< video "demo-appearance" >}}
+
+One design system across every pane, dialog, and overlay: a clickable Getting Started keycap guide, a navigation-rail Settings panel with live previews and one-click Atmosphere presets, accent-reactive ambient shaders behind opaque terminal text, and full Dark/Light parity.
+
 ### The wiki vault
 
 {{< video "demo-wiki" >}}

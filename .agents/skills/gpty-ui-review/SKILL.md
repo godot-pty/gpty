@@ -21,7 +21,7 @@ A router plus the operational recipe. The method is normative in `docs/content/d
 
 - **Evidence is the app's own viewport**, never a desktop grab: the driver (`godot/tests/bench/ui_capture.gd`) saves `root.get_texture()` after `await RenderingServer.frame_post_draw`. A real display driver is required (`--headless` has no redraw pass: `frame_post_draw` never fires and a script awaiting it hangs); `--disable-vsync` keeps a vsync-locked present from blocking on a window the compositor never shows.
 - **`--save <file>` writes the evidence path directly**: `scripts/ui-capture <state> --save docs/static/images/issue-<build>-<slug>.png` captures to a scratch dir and moves the PNG there (with an out-dir it copies and keeps both), so a row's image needs no second `cp`.
-- This path is the portable one — it does not need XWayland. `scripts/screenshot-gpty` (a desktop grab) and `scripts/record-demo` are X11/XWayland-only and fail on a pure Wayland session.
+- This path is the portable one — it does not need XWayland. `scripts/screenshot-gpty` (a desktop grab) is X11/XWayland-only and fails on a pure Wayland session; `scripts/record-demo` uses `godot/tests/bench/demo_director.gd` (`root.get_texture()`) and works natively on both Wayland and X11.
 - Desktop grabs are only for release/blog images, where the OS window itself is the point.
 - Small windows (800×500, 560×340) resize the root viewport, so the image is the layout at that size, **not** OS window behaviour. Say so when the finding is about window managers.
 - **Judge claims by crop, not by whole frame.** A reviewer's image budget usually fits one whole-frame read per step; the provider silently drops the rest. Read one whole frame for the layout overview, then `magick shot.png -crop WxH+X+Y +repage -resize 300% /tmp/claim.png` per claim and read the crops (1920x1080 shots: multiply displayed coordinates by 1.22 to map back). A claim you cannot locate in its crop is unverified, not passed (measured 2026-12-01 polish batch).
@@ -67,12 +67,12 @@ Check every one on each pass; each maps to at least one row (a closed one says s
 
 ## Demo re-records
 
-`scripts/record-demo <showcase|panes|agents|concepts|wiki|media|cli-view>` - the header is the usage source (sandbox, seeded workspace, CLI-driven, no synthetic input). One scenario is one workflow: `showcase` is the README's always-visible clip, the rest sit behind `<details>` there and under one homepage section each. Judgment the header does not carry:
+`scripts/record-demo <scenario|all>` (`--list` prints all scenarios; `--check` verifies the director compiles cleanly without autoloads) — runs `godot/tests/bench/demo_director.gd` inside `scripts/ui-sandbox` and composites the raw frames through `scripts/demo-compose` (studio backdrop, rounded corners, elevation shadow, non-colliding footer captions, keycap HUD pills, and MP4/WebM/GIF + `-poster.webp` output; `--frame-image` also frames single PNG stills). Works natively on both Wayland and X11. One scenario is one workflow: `showcase` is the README's always-visible clip, `appearance` highlights Atmosphere presets/shaders/Light-Dark parity, and the rest sit behind `<details>` there and under one homepage section each. Judgment the header does not carry:
 
-- Verify the **encoded** output (GIF frames, not the raw capture): legibility at `GIF_WIDTH`, caption pacing, no frame where a pane is mid-repaint.
-- A cue that prints an error, or a pane that renders blank, is a finding - not something to crop or caption around: fix the cue, and queue what the product did as a roadmap row. Three cues in the 2026-11-06 set surfaced exactly that way (an unregistered vault root, a `cli_view` child in the wrong directory, a `-c` pane with an empty body).
-- Re-record whenever a UI change lands in a recorded workspace - the README and the homepage embed the clips.
-- Add a workflow by adding a `LAYOUTS` entry, a cue arm and a `case` name, never a second recorder. A pane whose settings the CLI cannot pass (no `--settings` on `new-pane`) is seeded in the layout instead of spawned by a cue, or the cue spawns a terminal that runs the command.
+- Verify the **encoded** output (GIF/MP4 frames and `-poster.webp`, not only the raw capture): legibility at `GIF_WIDTH`, caption and keycap pacing, no frame where a pane is mid-repaint or a button is stuck in an unintended hover state.
+- A cue that prints an error, or a pane that renders blank, is a finding - not something to crop or caption around: fix the cue, and queue what the product did as a roadmap row.
+- Re-record (`./scripts/record-demo all` or the affected scenario) whenever a UI change lands in a recorded workspace - the README and the homepage embed the clips.
+- Add a workflow by adding a `SCENARIOS` entry and `_sc_<name>()` coroutine in `godot/tests/bench/demo_director.gd` plus its case name in `scripts/record-demo`, never a second recorder.
 
 ## Maintenance
 

@@ -934,3 +934,16 @@ generalized event-socket/Reasoning behavior, the standalone Agent Setup wizard, 
 Workspace provider flow, then rebuild `godot/knowledge.json` and `godot/docs.json`. Acceptance:
 `python3 scripts/docs-check`, `./scripts/build-wiki --check`, and `./scripts/build-docs --check`
 pass.
+
+## DOCS-71
+
+**Dedicated Godot demo director, studio compositor, and refreshed demo suite** - `scripts/record-demo`
+previously relied on `x11grab`, `python-xlib`, instant `gpty inject` line dumps, and raw `ffmpeg
+drawtext` boxes over a flat `1280x760` X11 window, leaving the README and `gpty.dev` clips frozen at
+`v0.7.2`–`v0.8.5` with none of the `v0.8.6`–`v0.8.10` UI craft visible. Add
+`godot/tests/bench/demo_director.gd` (Godot-native frame/timeline capture working on both Wayland
+and X11 with human-paced typing, keycap events, Settings/Atmosphere/theme choreography, and
+Planetary 3D graph orbiting), `scripts/demo-compose` (studio backdrop, rounded corners, drop shadow,
+keycap pills, non-colliding captions, and H.264/VP9/GIF/poster encoding), update
+`scripts/record-demo`, `docs/layouts/shortcodes/video.html`, agent docs, and skills, and refresh all
+`demo-*.{gif,mp4,webm}` assets.
