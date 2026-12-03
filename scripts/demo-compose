@@ -11,6 +11,8 @@ Usage:
   scripts/demo-compose --frame-image <in.png> <out.png> [--caption TEXT] [--keycap CHORD]
 """
 
+from __future__ import annotations
+
 import argparse
 import bisect
 import json
@@ -21,7 +23,29 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+Image = None
+ImageDraw = None
+ImageFilter = None
+ImageFont = None
+
+
+def _require_pil() -> bool:
+    global Image, ImageDraw, ImageFilter, ImageFont
+    if Image is not None:
+        return True
+    try:
+        from PIL import Image as _Image
+        from PIL import ImageDraw as _ImageDraw
+        from PIL import ImageFilter as _ImageFilter
+        from PIL import ImageFont as _ImageFont
+    except ImportError:
+        print("demo-compose: missing python3-pillow (PIL)", file=sys.stderr)
+        return False
+    Image = _Image
+    ImageDraw = _ImageDraw
+    ImageFilter = _ImageFilter
+    ImageFont = _ImageFont
+    return True
 
 # Matching UiPalette.DARK / UiTokens
 BG_CORNER = (16, 18, 26)
@@ -449,6 +473,8 @@ def main() -> int:
         if not shutil.which(tool):
             print(f"demo-compose: missing required tool: {tool}", file=sys.stderr)
             return 3
+    if not _require_pil():
+        return 3
 
     if args.frame_image:
         out_img = args.out_image or args.raw_dir
