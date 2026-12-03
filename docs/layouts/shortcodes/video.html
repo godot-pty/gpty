@@ -3,7 +3,9 @@
 {{ $name := .Get 0 }}
 {{ $posterRel := printf "images/%s-poster.webp" $name }}
 {{ $hasPoster := fileExists (printf "static/%s" $posterRel) }}
-<video autoplay loop muted playsinline controls preload="metadata"{{ if $hasPoster }} poster="{{ $posterRel | relURL }}"{{ end }} style="width:100%;border-radius:10px">
+<div class="gpty-media-frame">
+<video autoplay loop muted playsinline controls preload="metadata"{{ if $hasPoster }} poster="{{ $posterRel | relURL }}"{{ end }} style="width:100%">
   <source src="{{ printf "images/%s.webm" $name | relURL }}" type="video/webm">
   <source src="{{ printf "images/%s.mp4" $name | relURL }}" type="video/mp4">
 </video>
+</div>

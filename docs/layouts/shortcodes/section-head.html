@@ -1,0 +1,8 @@
+{{- $kicker := .Get "kicker" -}}
+{{- $title := .Get "title" -}}
+{{- $subtitle := .Get "subtitle" -}}
+<div class="gpty-section-head not-prose">
+{{- with $kicker }}<span class="gpty-section-head__kicker">{{ . }}</span>{{ end -}}
+<h2>{{ $title }}</h2>
+{{- with $subtitle }}<p>{{ . }}</p>{{ end -}}
+</div>

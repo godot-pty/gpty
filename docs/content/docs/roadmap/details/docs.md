@@ -958,3 +958,14 @@ markdown files), `./scripts/roadmap audit`, `./scripts/tooling-smoke`, and `./sc
 --summary` + `--only tests,audit,deny`.
 
 Commits: d10573c
+
+## DOCS-72
+
+**Website overhaul: hextra-home landing layout, parallax backdrop, alternating showcase, and brand polish** - `docs/content/_index.md`
+rendered inside Hextra's default single-document prose column with eight stacked `<video>` blocks,
+stock Hextra colors, and `displayLogo: false`. Switch the homepage to `layout: hextra-home`, add
+`docs/assets/css/custom.css` (gPTY dark/light `UiPalette` tokens, Blueprint-inspired parallax
+dot-grid and ambient glow layers with `prefers-reduced-motion` guard, elevated media frames), add a
+homepage parallax backdrop partial and custom landing shortcodes (`showcase-row`, `theme-gallery`,
+`api-doors`, `trust-strip`), enable the navbar brand mark in `docs/hugo.yaml`, and verify the built
+site visually and through `docs-check` / `hugo`.
