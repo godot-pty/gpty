@@ -1777,6 +1777,14 @@ the provenance statement's subject digest equals the archive's SHA-256
 (`sha256sum gpty-v0.8.7-linux-x86_64.tar.gz` = `7826f48f...e2da`), and the SBOM attestation verifies
 with `--predicate-type https://spdx.dev/Document`.
 
+The set repeats on v0.8.8 (2026-12-03): the same six assets on the release page, `sha256sum -c`
+clean, the provenance statement's subject digest equal to the downloaded SHA-256 of every one of
+the five checksummed assets (linux archive `9f99fee8...a51e`) with each certificate bound to
+`refs/tags/v0.8.8` at `45027dc`, and the SBOM predicate verifying on the archive. The macOS asset
+carries one real dylib per FFmpeg library with the `<major>` and unversioned aliases as symlinks,
+every slice at or under the 10.13/11.0 floor, and the four crates publish through trusted
+publishing with the registry serving the 0.8.8 descriptor.
+
 Commits: 3094302
 
 ## BUILD-83
