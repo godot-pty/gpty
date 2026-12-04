@@ -3491,3 +3491,5 @@ still asks for none; every future merged pull request lands a `CodeQL` check run
 neutral) on its head; alert #22 closes on a later scorecard run once the covered 30-commit window
 rolls over the six already-merged docs-only PRs (a fork pull request stays non-compliant by
 construction - its token cannot upload SARIF, and nothing else can answer for the head after merge).
+
+Commits: b117b6e
