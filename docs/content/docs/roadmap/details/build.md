@@ -3493,3 +3493,18 @@ rolls over the six already-merged docs-only PRs (a fork pull request stays non-c
 construction - its token cannot upload SARIF, and nothing else can answer for the head after merge).
 
 Commits: b117b6e
+
+## BUILD-175
+
+**`scripts/pr push` can record the maintainer as the last pusher while printing "bot push"** - found
+2026-12-04 on PR #125: after `push --reclaim` printed `pr: reclaimed: bot push 5296f32`, the ruleset
+still blocked the maintainer's approval with "New changes require approval from someone other than
+1nv1n because they were the last pusher". `push_bot` relied on `GIT_ASKPASS` to supply the bot
+token, but git consults `credential.helper` first, and the machine's global
+`credential.https://github.com.helper=!/usr/bin/gh auth git-credential` answers fill with the
+maintainer's token before the askpass runs - the push authenticates as the maintainer and BUILD-161
+'s whole reclaim path silently fails. Fix direction: run the push as `git -c credential.helper= push
+...` so the helper list is empty, the URL's bare username forces `GIT_ASKPASS`, and only the bot
+token can answer. Test: `scripts/pr selftest` exercises the reclaim push through the same
+`push_bot`; the acceptance signal is GitHub crediting the app as the branch pusher after a reclaim
+(approval by the maintainer stops being refused).

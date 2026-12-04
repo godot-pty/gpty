@@ -154,11 +154,17 @@ reclaim_hint() {
 }
 
 # Push `sha` to refs/heads/<branch> with the bot's token file `bt`.
+# `-c credential.helper=` empties the helper list for this push: a configured
+# host helper (e.g. `gh auth git-credential`) answers fill with the
+# maintainer's token before GIT_ASKPASS is ever consulted, and the push then
+# records the maintainer - not the app - as the last pusher, defeating the
+# `require_last_push_approval` reclaim (BUILD-175). With no helper, the URL's
+# bare username forces the askpass, which returns only the bot token.
 push_bot() {
     local sha=$1 branch=$2 bt=$3
     GIT_ASKPASS="$PWD/scripts/git-askpass-token" GIT_TERMINAL_PROMPT=0 \
         GPTY_GIT_TOKEN_FILE= GPTY_BOT_TOKEN_FILE="$bt" \
-        git push "https://x-access-token@github.com/$repo.git" "$sha:refs/heads/$branch"
+        git -c credential.helper= push "https://x-access-token@github.com/$repo.git" "$sha:refs/heads/$branch"
 }
 
 queue_state() {
