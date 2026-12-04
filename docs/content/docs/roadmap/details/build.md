@@ -3470,3 +3470,43 @@ the v0.8.8 release PR, the tail of the output was event-subscription help text, 
 creation needed a separate `gh pr list` call (#121); #122 showed the URL one line above the same
 boilerplate. Fix: print the PR URL as the script's last line; keep the event-listen hint only behind
 `--verbose`. Test: the existing pr tooling-smoke fixture asserts the URL is the final output line.
+
+## BUILD-174
+
+**Scorecard's SAST check sits at 8: a docs-only pull request uploads no SARIF on its head** - found
+2026-12-03 from Security code-scanning alert #22 (`SASTID`, "14 commits out of 30 are checked with a
+SAST tool"). Scorecard (ossf/scorecard `checks/raw/sast.go`) ignores direct pushes, then for each of
+the last 30 default-branch commits associated with a merged pull request counts it checked only when
+a `github-code-scanning` or `github-advanced-security` check run concluded `success`/`neutral` on
+the pull request's **head** SHA. Reconstructed on the live window: #122, #121, #118 and #117 comply
+(their `Analyze (…)` jobs uploaded); #124, #123, #120, #119, #115 and #114 do not - BUILD-162's
+classifier skips all four analyses on a docs-only diff, and four `skipped` job runs are not a
+code-scanning run, so those heads stay invisible. A push-to-`main` trigger cannot fix this: the
+check measures head SHAs, and a merge-commit landing is never a head. Fix direction:
+`scripts/ci-changes --codeql` forces `actions=true` when the optional `EVENT` env names
+`pull_request` - the buildless actions scan is ~50 s and every tree has `.github/workflows`, so the
+upload is real - and `codeql.yml` passes `EVENT`. Acceptance: a fixture proves a docs-only
+`--codeql` diff with `EVENT=pull_request` asks for exactly the actions analysis while one without it
+still asks for none; every future merged pull request lands a `CodeQL` check run (success or
+neutral) on its head; alert #22 closes on a later scorecard run once the covered 30-commit window
+rolls over the six already-merged docs-only PRs (a fork pull request stays non-compliant by
+construction - its token cannot upload SARIF, and nothing else can answer for the head after merge).
+
+Commits: b117b6e
+
+## BUILD-175
+
+**`scripts/pr push` can record the maintainer as the last pusher while printing "bot push"** - found
+2026-12-04 on PR #125: after `push --reclaim` printed `pr: reclaimed: bot push 5296f32`, the ruleset
+still blocked the maintainer's approval with "New changes require approval from someone other than
+1nv1n because they were the last pusher". `push_bot` relied on `GIT_ASKPASS` to supply the bot
+token, but git consults `credential.helper` first, and the machine's global
+`credential.https://github.com.helper=!/usr/bin/gh auth git-credential` answers fill with the
+maintainer's token before the askpass runs - the push authenticates as the maintainer and BUILD-161
+'s whole reclaim path silently fails. Fix direction: run the push as `git -c credential.helper= push
+...` so the helper list is empty, the URL's bare username forces `GIT_ASKPASS`, and only the bot
+token can answer. Test: `scripts/pr selftest` exercises the reclaim push through the same
+`push_bot`; the acceptance signal is GitHub crediting the app as the branch pusher after a reclaim
+(approval by the maintainer stops being refused).
+
+Commits: a4b8656
