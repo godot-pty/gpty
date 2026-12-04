@@ -21,3 +21,4 @@ tests or edge cases are not written yet.
 | ⬜ | [BUILD-122](details/build.md#build-122) | **Agent-config linters are not a CI gate (agnix evaluated)** |
 | ⬜ | [AGENT-28](details/agent.md#agent-28) | **Hosting an `omp` session inside a gPTY pane is not the plan (ACP and RPC evaluated)** |
 | ⬜ | [PROJECT-12](details/project.md#project-12) | **Opt-in launch telemetry is the only install signal GitHub cannot provide** |
+| ⬜ | [PROJECT-13](details/project.md#project-13) | **OpenSSF Best Practices silver waits on a second maintainer** |

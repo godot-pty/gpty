@@ -144,3 +144,27 @@ else does: unique installs, DAU/WAU, version and OS split, update adoption, and
 download-to-first-launch conversion. Not scheduled because it creates an endpoint we must own and a
 consent/privacy design; evidence to start: a decision that needs the number (a grant or application,
 a launch retrospective, or a release whose download delta is cited).
+
+## PROJECT-13
+
+**OpenSSF Best Practices silver waits on a second maintainer** - measured 2026-12-05 from project
+16201's JSON and its silver/gold pages: passing is 100%, but silver and gold sit at 9% only because
+47 of silver's 50 criteria are never answered (40 MUST, 6 SHOULD, 1 SUGGESTED). About 34 of those
+can be filed Met the same day from evidence already in the tree (GOVERNANCE.md, CODE_OF_CONDUCT.md,
+ROADMAP.md, the SECURITY.md crediting and private-advisory process, dependabot, the committed
+Cargo.lock and SHA-pinned actions, per-PR fmt/clippy -Dwarnings, cargo test + GUT, the SSH
+ED25519-signed v0.8.8 tag, the build-provenance attestation). Silver nonetheless gates on criteria
+gPTY cannot honestly meet without people or new work: access_continuity (MUST, no N/A) needs a
+second named person holding GitHub org ownership, DNS and signing escrow; test_statement_coverage80
+(MUST) needs >=80% statement coverage measured by a FLOSS tool over 45,552 lines of Rust (104 files,
+670 test fns; cargo-llvm-cov is not wired and the real number is unmeasured); assurance_case needs a
+published threat-model page; test_policy_mandated needs a policy sentence that AGENTS.md's "New
+tests ONLY on request" rule currently contradicts; and the crypto_* block needs verified answers
+about the app's outbound TLS. Gold is further out: two_person_review (main requires 0 approvals
+today), contributors_unassociated, build_reproducible, hardened_site (gpty.dev is GitHub Pages and
+sends no HSTS/CSP, verified 2026-12-05), and per-file copyright/license statements, which would
+reverse the REUSE.toml path-mapping convention. Not scheduled because the hard gate is recruitment,
+not code. Evidence to start: a second maintainer willing to hold org/DNS/signing access; then in
+order - a committed .bestpractices.json filing the ~34 ready answers, one docs batch (threat model,
+continuity section, test policy, signing process), cargo-llvm-cov in CI with the measured number
+reported before any target, the coverage work, then the final silver save.
