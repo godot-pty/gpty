@@ -3470,3 +3470,24 @@ the v0.8.8 release PR, the tail of the output was event-subscription help text, 
 creation needed a separate `gh pr list` call (#121); #122 showed the URL one line above the same
 boilerplate. Fix: print the PR URL as the script's last line; keep the event-listen hint only behind
 `--verbose`. Test: the existing pr tooling-smoke fixture asserts the URL is the final output line.
+
+## BUILD-174
+
+**Scorecard's SAST check sits at 8: a docs-only pull request uploads no SARIF on its head** - found
+2026-12-03 from Security code-scanning alert #22 (`SASTID`, "14 commits out of 30 are checked with a
+SAST tool"). Scorecard (ossf/scorecard `checks/raw/sast.go`) ignores direct pushes, then for each of
+the last 30 default-branch commits associated with a merged pull request counts it checked only when
+a `github-code-scanning` or `github-advanced-security` check run concluded `success`/`neutral` on
+the pull request's **head** SHA. Reconstructed on the live window: #122, #121, #118 and #117 comply
+(their `Analyze (…)` jobs uploaded); #124, #123, #120, #119, #115 and #114 do not - BUILD-162's
+classifier skips all four analyses on a docs-only diff, and four `skipped` job runs are not a
+code-scanning run, so those heads stay invisible. A push-to-`main` trigger cannot fix this: the
+check measures head SHAs, and a merge-commit landing is never a head. Fix direction:
+`scripts/ci-changes --codeql` forces `actions=true` when the optional `EVENT` env names
+`pull_request` - the buildless actions scan is ~50 s and every tree has `.github/workflows`, so the
+upload is real - and `codeql.yml` passes `EVENT`. Acceptance: a fixture proves a docs-only
+`--codeql` diff with `EVENT=pull_request` asks for exactly the actions analysis while one without it
+still asks for none; every future merged pull request lands a `CodeQL` check run (success or
+neutral) on its head; alert #22 closes on a later scorecard run once the covered 30-commit window
+rolls over the six already-merged docs-only PRs (a fork pull request stays non-compliant by
+construction - its token cannot upload SARIF, and nothing else can answer for the head after merge).

@@ -28,11 +28,17 @@
 # `codeql-gate` (BUILD-163), and the two never stand in for each other. Both
 # ci.yml and codeql.yml pass GROUP_REF; a multi-PR group's ref does not match
 # the single-PR shape and keeps the full run.
+#
+# `EVENT` (the workflow's `github.event_name`) adds one pull-request-only rule
+# to `--codeql`: the actions bit is forced true even when the diff classifies
+# no scannable code. Scorecard's SAST check counts a merged pull request only
+# when a code-scanning run passed on its head commit, and four skipped
+# analyses leave that head invisible (BUILD-174).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 usage() {
-    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 codeql=false
@@ -131,7 +137,15 @@ fi
 printf 'ci-changes: %s changed file(s) in %s..%s\n' \
     "$(wc -l <"$changed")" "$base" "$head" >&2
 if $codeql; then
-    ./scripts/classify-changes --codeql <"$changed"
+    bits="$(./scripts/classify-changes --codeql <"$changed")"
+    # A pull request run always uploads: Scorecard measures the head commit,
+    # and the buildless actions scan is the cheap real analysis every tree
+    # can carry (BUILD-174). A fork pull request exits above; the queue-reuse
+    # fast path is merge-group-only, so an all-false here is a docs-only diff.
+    if [ "${EVENT:-}" = pull_request ]; then
+        bits=${bits/actions=false/actions=true}
+    fi
+    printf '%s\n' "$bits"
 else
     ./scripts/classify-changes <"$changed"
 fi

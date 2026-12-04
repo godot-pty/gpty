@@ -6,10 +6,14 @@ on:
   # group, and on a schedule - never on a push. There is still no path filter:
   # a filtered workflow never reports its required context. The `changes` job
   # classifies instead, one bit per language, and `codeql-gate` is the context
-  # the ruleset requires, so a docs-only diff skips all four analyses and
-  # still reports (BUILD-162). A dormant tree still picks up a new query pack
-  # every week. `workflow_dispatch` exists so the file can be exercised after
-  # an edit.
+  # the ruleset requires, so a docs-only diff skips the heavy analyses and
+  # still reports (BUILD-162). A docs-only pull request nevertheless runs the
+  # buildless `actions` analysis (BUILD-174): Scorecard's SAST check counts a
+  # merged pull request only when a code-scanning run passed on its head
+  # commit - four skips leave the head invisible and cap the SAST score (alert
+  # #22) - and a push run cannot answer for a head SHA. A dormant tree still
+  # picks up a new query pack every week. `workflow_dispatch` exists so the
+  # file can be exercised after an edit.
   pull_request:
     branches: [main, "release/v*"]
   merge_group:
@@ -30,7 +34,9 @@ jobs:
   # ── Changed-path classifier ───────────────────────────────────────────
   # The bits come from `scripts/ci-classes.env`, the same file `ci.yml` reads.
   # A schedule or a dispatch has no base commit, and `scripts/ci-changes` then
-  # asks for all four; a fork pull request asks for none.
+  # asks for all four; a fork pull request asks for none; any other pull
+  # request is forced the actions bit, so its head carries a code-scanning run
+  # for Scorecard (BUILD-174).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -58,6 +64,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD: ${{ github.event.merge_group.head_sha || github.sha }}
+          EVENT: ${{ github.event_name }}
           FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           # The queue ref for the tree-reuse decision; a pull request's
           # ref_name does not match the queue shape, so this is inert there.

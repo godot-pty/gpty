@@ -674,6 +674,20 @@ check_ci_changes_fixture() {
         printf 'a docs-only diff asked for analyses:\n%s\n' "$out"
         return 1
     fi
+    # BUILD-174: a pull request run forces the actions bit so the head commit
+    # carries a code-scanning run; a merge-group or schedule run keeps the skip.
+    out="$(env BASE="$base" HEAD="$docs" EVENT=pull_request \
+        bash "$repo/scripts/ci-changes" --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=true\njs=false\npython=false\nrust=false')" ]; then
+        printf 'a docs-only pull request did not force the actions analysis:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(env BASE="$base" HEAD="$docs" EVENT=merge_group \
+        bash "$repo/scripts/ci-changes" --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=false')" ]; then
+        printf 'a docs-only merge group forced the actions analysis:\n%s\n' "$out"
+        return 1
+    fi
     mkdir -p "$repo/crates/gpty-core/src"
     printf 'fn main() {}\n' >"$repo/crates/gpty-core/src/lib.rs"
     fixture_commit "$repo" code
@@ -691,6 +705,14 @@ check_ci_changes_fixture() {
         bash "$repo/scripts/ci-changes" --codeql)" || return 1
     if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=true')" ]; then
         printf 'a Rust-only diff did not ask for exactly the Rust analysis:\n%s\n' "$out"
+        return 1
+    fi
+    # The forced bit replaces only `actions=false`: a pull request that needs
+    # the Rust analysis keeps it and adds the cheap actions scan (BUILD-174).
+    out="$(env BASE="$base" HEAD="$(git -C "$repo" rev-parse HEAD)" EVENT=pull_request \
+        bash "$repo/scripts/ci-changes" --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=true\njs=false\npython=false\nrust=true')" ]; then
+        printf 'a Rust-only pull request did not keep its bits plus the forced actions scan:\n%s\n' "$out"
         return 1
     fi
     printf "\nDOCS_PATTERNS+=('scripts/ci-classes.env' 'crates/*')\n" \
