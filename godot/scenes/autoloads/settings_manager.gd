@@ -135,6 +135,11 @@ var _startup_vsync_disabled := false
 ## Read once in `_on_init()` before the override writer can rewrite the file,
 ## so the pending label can tell a real engine fallback from "restart needed".
 var _startup_renderer_requested := ""
+## The stored renderer at start-up: the value the engine ran *without* a file
+## or a flag. A running method that differs from it with no file is a launch
+## flag's doing (`RendererInfo.launch_override`), because the engine hides
+## its own flags from `OS.get_cmdline_args()`.
+var _startup_renderer_cfg := RENDERER_DEFAULT
 var cfg_font_path := "res://fonts/DejaVuSansMono.ttf"
 var cfg_font_size := 14
 ## Inset between a terminal pane's tile edge and its grid, per side, logical
@@ -301,6 +306,7 @@ func _on_init():
 	# Read the file's request before the writer can rewrite it, so the pending
 	# label can distinguish "the engine fell back" from "a restart is needed".
 	_startup_renderer_requested = _read_override_renderer()
+	_startup_renderer_cfg = cfg_renderer
 	_write_renderer_override()
 	apply_ui_scale()
 	var window := get_window()

@@ -2120,11 +2120,14 @@ func _sync_performance_rows() -> void:
 
 	_perf_renderer_opt.selected = maxi(SettingsManager.RENDERER_IDS.find(
 		SettingsManager.cfg_renderer), 0)
-	var launch := RendererInfo.launch_override_now()
+	var launch := RendererInfo.launch_override(SettingsManager._startup_renderer_requested,
+		SettingsManager._startup_renderer_cfg,
+		RenderingServer.get_current_rendering_method())
 	var running := "Running: " + RendererInfo.about_text()
 	if not launch.is_empty():
-		running += " - this launch is overridden by %s %s" % [
-			str(launch.get("flag", "")), str(launch.get("value", ""))]
+		running += " - a renderer flag overrode this launch to %s" % str(
+			SettingsManager.RENDERER_LABELS.get(str(launch.get("value", "")),
+				str(launch.get("value", ""))))
 	_perf_renderer_running.text = running
 	if RendererInfo.is_software(RenderingServer.get_video_adapter_name()):
 		_perf_renderer_running.tooltip_text = "No GPU context was created, so every frame is CPU-bound. The Compatibility renderer is the lighter path on this machine."

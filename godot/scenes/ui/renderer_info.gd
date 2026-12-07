@@ -98,32 +98,26 @@ static func warning(adapter_name: String) -> String:
 static func supports_glow(rendering_method: String) -> bool:
 	return rendering_method == "forward_plus"
 
-## The launch-time renderer flag, if the command line carries one: the first
-## `--rendering-method` / `--rendering-driver` in either `--flag value` or
-## `--flag=value` form. Returns `{}` when none, else `{kind, flag, value}`
-## (`kind` is "method" or "driver"). A launch flag wins over Settings for this
-## process, so the Performance labels have to name it.
-static func launch_override(args: PackedStringArray) -> Dictionary:
-	for i in args.size():
-		for flag in ["--rendering-method", "--rendering-driver"]:
-			var a := str(args[i])
-			if a == flag:
-				if i + 1 < args.size():
-					return {"kind": "method" if flag.ends_with("method") else "driver",
-						"flag": flag, "value": str(args[i + 1])}
-			elif a.begins_with(flag + "="):
-				return {"kind": "method" if flag.ends_with("method") else "driver",
-					"flag": flag, "value": a.substr(flag.length() + 1)}
-	return {}
-
-static func launch_override_now() -> Dictionary:
-	return launch_override(OS.get_cmdline_args())
+## The launch-time renderer override, decided by its effect: the engine
+## consumes `--rendering-method`/`--rendering-driver` (both the space and the
+## `=` spelling) from `OS.get_cmdline_args()` before any script runs, and
+## silently ignores the `=` form (measured 4.7.2: `--rendering-method=mobile`
+## starts Forward+ and stays in the list; `--rendering-method mobile` starts
+## Mobile and leaves it). So a start-up whose running method differs from the
+## stored one with no override file is a flag, whatever its spelling: the flag
+## is named by what it forced. Returns `{}` when nothing was overridden, else
+## `{kind, flag, value}`.
+static func launch_override(startup_requested: String, startup_cfg: String,
+		running_method: String) -> Dictionary:
+	if startup_requested != "" or running_method == startup_cfg:
+		return {}
+	return {"kind": "method", "flag": "a renderer flag", "value": running_method}
 
 ## The pending line under the Renderer picker, in four states: matching methods
 ## say nothing; a configured-and-requested-at-startup difference means the
 ## engine fell back despite the file ("Requested X; this machine runs Y");
-## any other difference is a plain restart; a launch flag always adds its
-## suffix because the Settings value is not what this window runs.
+## any other difference is a plain restart; an overridden launch always adds
+## its clause because the Settings value is not what this window runs.
 static func pending_text(configured: String, current: String,
 		startup_requested: String, override: Dictionary) -> String:
 	var line := ""
@@ -135,8 +129,9 @@ static func pending_text(configured: String, current: String,
 		else:
 			line = "Restart to apply"
 	if not override.is_empty():
-		var clause := "this launch is overridden by %s %s" % [
-			str(override.get("flag", "")), str(override.get("value", ""))]
+		var clause := "a renderer flag overrode this launch to %s" % str(
+			SettingsManager.RENDERER_LABELS.get(
+				str(override.get("value", "")), str(override.get("value", ""))))
 		if line == "":
 			line = clause.left(1).to_upper() + clause.substr(1)
 		else:

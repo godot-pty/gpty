@@ -165,20 +165,18 @@ func test_perf_store_round_trips_through_the_json():
 
 # ── pending_text and launch override ───────────────────────────────────
 
-func test_launch_override_reads_both_flag_forms():
-	var d := RendererInfo.launch_override(PackedStringArray(
-		["--rendering-method", "mobile"]))
+func test_launch_override_is_decided_by_its_effect():
+	# The engine consumes `--rendering-method`/`--rendering-driver` from
+	# `OS.get_cmdline_args()` before any script runs (measured 4.7.2), so the
+	# override is the start-up divergence, not an argv read.
+	assert_true(RendererInfo.launch_override("mobile", "forward_plus", "forward_plus").is_empty(),
+		"a file-backed start-up is the file's grammar, not a flag's")
+	assert_true(RendererInfo.launch_override("", "forward_plus", "forward_plus").is_empty(),
+		"a running method matching the store names nothing")
+	var d := RendererInfo.launch_override("", "forward_plus", "gl_compatibility")
+	assert_eq(d.get("value", ""), "gl_compatibility",
+		"store says Forward+, the window runs Compatibility, no file: a flag")
 	assert_eq(d.get("kind", ""), "method")
-	assert_eq(d.get("value", ""), "mobile")
-	var e := RendererInfo.launch_override(PackedStringArray(
-		["--foo", "--rendering-driver=vulkan"]))
-	assert_eq(e.get("kind", ""), "driver")
-	assert_eq(e.get("value", ""), "vulkan")
-	assert_true(RendererInfo.launch_override(PackedStringArray(["--verbose"])).is_empty(),
-		"no flag means no override")
-	var first := RendererInfo.launch_override(PackedStringArray(
-		["--rendering-method", "mobile", "--rendering-method", "gl_compatibility"]))
-	assert_eq(first.get("value", ""), "mobile", "the first flag wins, as the engine takes it")
 
 func test_pending_text_states():
 	assert_eq(RendererInfo.pending_text("forward_plus", "forward_plus", "forward_plus", {}),
@@ -188,12 +186,12 @@ func test_pending_text_states():
 	assert_eq(RendererInfo.pending_text("gl_compatibility", "forward_plus", "gl_compatibility", {}),
 		"Requested Compatibility; this machine runs Forward+",
 		"the engine falling back despite the file is reported, not blamed on the user")
-	var o := RendererInfo.launch_override(PackedStringArray(["--rendering-method", "mobile"]))
+	var o := RendererInfo.launch_override("", "forward_plus", "mobile")
 	assert_eq(RendererInfo.pending_text("forward_plus", "forward_plus", "forward_plus", o),
-		"This launch is overridden by --rendering-method mobile")
-	assert_true(RendererInfo.pending_text("mobile", "forward_plus", "forward_plus", o)
-		.ends_with(" - this launch is overridden by --rendering-method mobile"),
-		"a launch flag always names itself")
+		"A renderer flag overrode this launch to Mobile")
+	assert_eq(RendererInfo.pending_text("mobile", "forward_plus", "forward_plus", o),
+		"Restart to apply - a renderer flag overrode this launch to Mobile",
+		"a launch override always names itself")
 
 # ── Hints ──────────────────────────────────────────────────────────────
 

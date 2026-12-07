@@ -4431,11 +4431,17 @@ Store: `cfg_renderer` (validated, `RENDERER_DEFAULT` pinned by test to `project.
 `user://override.cfg` is written through `_write_text` (atomic temp+rename 0600) with
 remove-on-default - the default renderer pins nothing - and `project.godot` gained
 `application/config/project_settings_override`. `_startup_renderer_requested` is read in
-`_on_init()` before the writer. `RendererInfo.launch_override/launch_override_now/pending_text`
-decide the pending line's four states. One deviation from the plan: the `--disable-vsync` flag is
-consumed from `OS.get_cmdline_args()` by the engine before any script sees it, so
-`SettingsManager._startup_vsync_disabled` records the boot-time window V-Sync state in `_on_init`
-(headless never blocked) and that - not argv - disables the row and skips the apply.
+`_on_init()` before the writer. `RendererInfo.launch_override/pending_text`
+decide the pending line's four states. Two deviations from the plan, both
+measured on 4.7.2 after the first cut: the engine consumes `--disable-vsync`
+and both renderer flags from `OS.get_cmdline_args()` before any script can
+read them (and silently ignores the `--key=value` spelling), so neither the
+launch-flag state nor the bench flag is an argv read - `VsyncOpt` detects the
+bench flag from the boot-time `window_get_vsync_mode() == VSYNC_DISABLED`
+recorded in `_on_init()` (headless never blocked), and `launch_override`
+names a launch override from the start-up divergence between the stored and
+running method with no `user://override.cfg` ("a renderer flag overrode this
+launch to X").
 
 Live apply: `Workspace._apply_performance_settings()` (low-processor flags, V-Sync with the
 Compatibility Adaptive→On rule preserving the stored value and an `_applied_vsync` seam under
@@ -4446,7 +4452,7 @@ and cfg_graph_glow`, and subscribes to `settings_changed` so an open graph updat
 rebuild.
 
 Tests: `test_settings_performance.gd` (22: preset round-trips, non-columns outside the table,
-renderer validation, `RENDERER_DEFAULT`==project, `pending_text` states, `launch_override` forms,
+renderer validation, `RENDERER_DEFAULT`==project, `pending_text` states, `launch_override` effect states,
 override write/remove via the mock's `text:` seam, startup-file read, vsync-hint rules, sleep-rate
 text, active costs, badge vocabulary, reset, section membership, running/pending wiring,
 master/child, history hint); `test_status_bar.gd` +3 (hide/show, note rides, clock kept);
