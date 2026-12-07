@@ -57,7 +57,7 @@ Wire names are the adapter's; the trust boundary translates them into an adapter
 
 The socket also carries gPTY's own workspace events: pane spawn, pane kill, and concept matches. Plugin manifests subscribe to those by the names `pane.spawned`, `pane.killed`, and `concept.matched`; a notify-only concept produces a concept match with no content attached.
 
-Only those workspace events reach a subscription. The `omp.*` and `gpty.state.declared` submissions above are consumed by the GUI's own drain (Reasoning pane, agent-state badge) and are never queued for `eventsPoll`; streaming them to an outside consumer is the v0.14 row **Nothing streams workspace, pane and agent state to a consumer**.
+Only those workspace events reach a subscription. The `omp.*` and `gpty.state.declared` submissions above are consumed by the GUI's own drain (Reasoning pane, agent-state badge) and are never queued for `eventsPoll`; streaming them to an outside consumer is the v0.10 row **Nothing streams workspace, pane and agent state to a consumer**.
 
 ## What is forwarded, and what is not
 

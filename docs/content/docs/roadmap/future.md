@@ -19,6 +19,5 @@ tests or edge cases are not written yet.
 | ⬜ | [SEC-62](details/sec.md#sec-62) | **On macOS a program in a pane can read `GPTY_SECRET` from the GUI's or a client's environment** |
 | ⬜ | [BUILD-121](details/build.md#build-121) | **Desktop-control agents are not part of the capture pipeline** |
 | ⬜ | [BUILD-122](details/build.md#build-122) | **Agent-config linters are not a CI gate (agnix evaluated)** |
-| ⬜ | [AGENT-28](details/agent.md#agent-28) | **Hosting an `omp` session inside a gPTY pane is not the plan (ACP and RPC evaluated)** |
 | ⬜ | [PROJECT-12](details/project.md#project-12) | **Opt-in launch telemetry is the only install signal GitHub cannot provide** |
 | ⬜ | [PROJECT-13](details/project.md#project-13) | **OpenSSF Best Practices silver waits on a second maintainer** |

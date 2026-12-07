@@ -29,7 +29,7 @@ static var user_dir := USER_DIR
 
 ## Parsed schemes by path. A scheme file is immutable once imported (an import
 ## always writes a new file), so a hit is safe; `reset` is the escape hatch for
-## a hand edit, and the v0.9.5 roadmap row owns a better reload.
+## a hand edit, and the v0.8.11 roadmap row owns a better reload.
 static var _cache: Dictionary = {}
 
 ## Every scheme in the library, sorted by label. `shipped` says which directory

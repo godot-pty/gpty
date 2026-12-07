@@ -339,7 +339,7 @@ before `_handle_mouse` reaches the mouse-reporting branch: in a TUI that owns th
 stays pane chrome rather than becoming a click report. It never takes focus or sends input -
 `FOCUS_NONE` with a declared reason ("PageDown, the wheel or typing return to live output"), which
 the focus audit counts as answered (`unaccounted=0`), and `Ctrl+End` parity can ride the
-configurable-keybindings item in v0.9.5. Tests: `test_scrollback_return.gd` - the chevron follows
+configurable-keybindings item in v0.8.11. Tests: `test_scrollback_return.gd` - the chevron follows
 the offset through the frame sync (shown above 0, hidden at the bottom), a click resets the offset
 to 0 with the selection text unchanged, and a `ScrollProbe` pane reporting DECSET 1000 keeps
 `MOUSE_FILTER_STOP`/`FOCUS_NONE`, sends nothing (`sent == []`) and keeps its selection. Screenshot
@@ -508,7 +508,7 @@ bool fields with a small attribute bitfield packed into the existing flat arrays
 `Dictionary`, per the AGENTS.md rendering note), thread it through the renderer-facing packer and
 `terminal_pane.gd`'s run batching (a run breaks on an attribute change, as it already does for
 underline), and draw strike as a rect, dim as the blended foreground, and undercurl as a
-pixel-aligned zig-zag. **Must land before v0.10.0's grid wire protocol freezes the packed layout.**
+pixel-aligned zig-zag. **Must land before v0.11.0's grid wire protocol freezes the packed layout.**
 Tests: a pixel diff against the current render for plain text and the three working attributes (the
 v0.5.3 batching technique), plus one assertion per new attribute.
 
@@ -614,7 +614,7 @@ a badge on the pane's sidebar row and, when the pane is not in view, on its work
 `DisplayServer.window_request_attention()` when the window is unfocused; an optional system sound; a
 Settings choice `Bell: off / visual / visual + attention`, and a rate limit, because `cat` of a
 binary rings thousands of times. No full-screen flash (reduced-motion friendly). Display only, and
-nothing returns to the engine. The unseen-event marker introduced here is the one v0.9.5's activity
+nothing returns to the engine. The unseen-event marker introduced here is the one v0.8.11's activity
 item reuses, so build it as a shared sidebar badge rather than a bell-only one.
 
 ## TERM-38
@@ -679,7 +679,7 @@ scrollback is plaintext on disk (SECURITY.md) and the app has no way to remove i
 app is one sweep, 2 seconds after launch, of rows whose pane id is not open (`prune_missing_panes`),
 so a closed pane's output stays on disk until the next launch. The `lines` table holds only the pane
 id, the line number and the text, with no timestamps. Fix, in order. (1) *Clear scrollback and
-history* for the active terminal, as a palette command (and what the v0.9.5 context menu's
+history* for the active terminal, as a palette command (and what the v0.8.11 context menu's
 `Clear scrollback` calls): it clears the pane's on-screen scrollback and deletes its stored rows.
 Each pane's writer thread queues lines for up to about 200 ms, so the clear goes through that writer
 or flushes it first, otherwise lines written just before the clear come back. (2) *Settings →
@@ -691,7 +691,7 @@ pane (titlebar X, `Ctrl+Shift+W`, the palette, the sidebar) deletes its rows at 
 leaving them for the next launch. Quit, a reset or layout load that restores panes under the same
 `attachment_id`, and a type swap do not delete, and the launch sweep still reclaims whatever is
 left. IPC `killPane` leaves its rows to that sweep too, so a program in a pane cannot erase history.
-The v0.9.5 workspace-restore item changes the whole-workspace close, whose rows are then kept for a
+The v0.8.11 workspace-restore item changes the whole-workspace close, whose rows are then kept for a
 bounded time. Not included: deleting by age for a live pane, which would need a timestamp on every
 stored line, and the per-pane line cap already bounds the size. None of it is reachable over IPC,
 the CLI or MCP. Tests: clear removes the pane's rows and nothing else, and a line queued before the
@@ -805,7 +805,7 @@ Trust text rules.
 highest-leverage item in the release: output is one undifferentiated stream today. Fix: a bounded
 tap for OSC 133 (`A` prompt start, `B` command start, `C` output start, `D;<exit>` end) records
 marks against grid rows, persisted with scrollback in `HistoryStore` so they work after a restart
-and, with v0.10.0, after a reattach; opt-in snippets for bash, zsh and fish in the docs, and
+and, with v0.11.0, after a reattach; opt-in snippets for bash, zsh and fish in the docs, and
 `gpty shell-integration <shell>` that prints the snippet and never installs it. Features: jump to
 the previous or next prompt, select or copy the last command's output, an exit-status marker in the
 gutter with the command's duration, and a user-initiated "Send last output to Inspector" using the
@@ -850,8 +850,10 @@ defined-but-unused in portable-pty 0.9.0, which does not expose the creation fla
 means gpty owning `CreatePseudoConsole` (raw externs, build-gated the way `pin_library` is) plus a
 full Windows fidelity and regression pass over the pane lifecycle the v0.5.4 items just hardened
 (spawn, resize, exit detection, process-group kill, mouse reporting). The flag also makes creation
-fail on pre-22H2 builds, so it needs a fallback path. Not started: no evidence yet that the fidelity
-gain justifies the spawn-path risk on the platforms the project still supports.
+fail on pre-22H2 builds, so it needs a fallback path. Pulled from v0.13 into v0.10.2 on 2026-12-04:
+the program-status rows it gates are the named payoff the spawn-path risk was waiting for - no
+other path lets an OSC 7501 declaration reach a pane on Windows, and the fallback for pre-22H2
+creation failures ships with the row.
 
 ## TERM-52
 
@@ -937,7 +939,7 @@ previews in `yazi`, `chafa`, `timg`) and programming-font ligatures. Evidence-ga
 is in any release, and the October 2026 assessment found no user demand for either, only that they
 are absent. Graphics decode untrusted image data, so the media stance applies (memory-safe decoders
 only, size caps, no sandboxing claim), and the grid's packed-array wire format has no image channel,
-so it is a protocol addition for after v0.10.0. Ligatures need shaping across cell runs, which
+so it is a protocol addition for after v0.11.0. Ligatures need shaping across cell runs, which
 conflicts with the per-cell run batching and the procedurally drawn box characters from v0.9.1.
 Revisit with a concrete tool or user asking for either.
 
@@ -977,7 +979,7 @@ only in the SQLite store (bounded by `History lines`, up to 100,000) and only th
 reads them; a restore feeds the newest `history_lines` rows back into the same 10k grid and drops
 the rest. Fix direction: a paged, read-only history surface that queries `HistoryStore` by line
 number - not a larger grid cap, which is the per-pane memory bound the cap exists to keep. Scheduled
-for v0.9.5.
+for v0.8.11.
 
 ## TERM-60
 
@@ -1003,13 +1005,13 @@ the paste filter in `docs/content/docs/agents/security.md:11` exists to prevent.
 the result either: the app cannot tell whether the child removed the highlighted span or a different
 one, and there is no undo. A right-click `Delete word` item is the right form of the risky version -
 explicit, with no accidental-chord risk - but it is the same synthetic edit and inherits all four
-holes, so the context-menu row in v0.9.5 deliberately carries no Cut or Delete; Copy and Paste there
+holes, so the context-menu row in v0.8.11 deliberately carries no Cut or Delete; Copy and Paste there
 are unaffected because neither edits the child's buffer. Clicking in the command to place the cursor
 is the same class with a lower risk - a move is non-destructive - but it still needs the command
 boundary and it must send Up/Down, whose meaning in a multi-line buffer is the child's binding, not
 a protocol, so a click can land the edit in a recalled history entry; it is not queued because the
-shells' edit-command binding (see the v0.9.5 Keybindings row) already edits the exact buffer.
-Scheduled for v0.9.5 after TERM-48: an explicit context-menu `Delete word` (not a bare chord) only
+shells' edit-command binding (see the v0.8.11 Keybindings row) already edits the exact buffer.
+Scheduled for v0.8.11 after TERM-48: an explicit context-menu `Delete word` (not a bare chord) only
 when the selection lies wholly inside an OSC 133 command span; the primitive is Backspace once per
 selected *character*, not a shell kill word. A probe across bash, zsh and fish in emacs mode must
 show the delete removes exactly the highlight. A program can echo the marks itself, so the action

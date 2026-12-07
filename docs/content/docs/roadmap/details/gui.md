@@ -2234,7 +2234,7 @@ should start in the second repo has no say. Fix: a user-owned per-pane directory
 absolute-only and ≤4096, id-pattern key, empty means inherit, written only by Pane Settings),
 resolved in GDScript as pane override, then workspace directory, then gpty's own directory. It must
 NOT be a tile field: the v0.7.1 cwd trust row's acceptance is that a profile or plugin tile still
-cannot carry a cwd, and the v0.9.5 project-workspaces row states the directory is user-originated,
+cannot carry a cwd, and the v0.8.11 project-workspaces row states the directory is user-originated,
 never a profile or plugin field. The key cannot be `attachment_id` alone: ids are unique across all
 workspaces (`workspace.gd:576-585`) and a builtin such as `agent-terminal` reappears in every
 workspace that activates the profile, so an override pinned to repo X in one workspace would
@@ -2703,7 +2703,7 @@ migrates on load. A pane keeps its own scheme in `PaneSchemeStore` (`pane_scheme
 `ipc: false`). Colour now reaches the cells for real: `Palette` carries the default pair,
 `set_default_colors` writes it, `CellInfo::from_cell` resolves `NamedColor::Foreground`/`Background`
 through it, and `_apply_palette` runs unconditionally after `start_shell`, which also closes the
-v0.9.5 foreground row; a scheme's cursor and selection are drawn at gPTY's overlay alphas. The
+v0.8.11 foreground row; a scheme's cursor and selection are drawn at gPTY's overlay alphas. The
 chrome palette stays separate - `UiPalette` tokens are untouched. Tests: `parse_scheme`'s Rust suite
 (`native_json_*`, `iterm2_*`, `alacritty_*`, `base16_uses_the_shell_mapping`,
 `legacy_csv_fills_missing_slots_from_the_system_palette`, the byte cap and name caps, the native
@@ -3904,7 +3904,7 @@ no timing heuristic without them); the agent states already declared through `gp
 request (taskbar flash or dock bounce) in the first cut. True desktop notifications need a
 per-platform shim, since Godot has no native notification API - decide at pickup whether to build
 it. A notification never carries terminal output, only the pane label and status, so nothing
-sensitive lands on a lock screen. OSC 7501 records (v0.14.2) are the same input one level lower:
+sensitive lands on a lock screen. OSC 7501 records (v0.10.2) are the same input one level lower:
 they carry `blocked`/`done`/`error` plus a one-line `msg`, so the marker and the alert text come
 from the program rather than a screen guess.
 
@@ -4074,7 +4074,7 @@ before the rail.
 **Project workspaces: a workspace bound to a directory and a profile** - gPTY's own take on opening
 a project, and the feature that gives the daemon a daily-use story. `gpty open <dir>` (and `gpty .`)
 creates or focuses a workspace named for the folder, spawns its profile's panes with that directory
-as cwd, and persists the binding in `WorkspaceStore`; with the v0.10.0 daemon the workspace also
+as cwd, and persists the binding in `WorkspaceStore`; with the v0.11.0 daemon the workspace also
 survives GUI close and reattaches. The cwd is user-originated (the command line or the file picker),
 never a profile or plugin field. It goes to the running GUI through the single-instance IPC path as
 a new `workspaceOpen` method; like `pluginInstall` it is routed but not an MCP tool by default,
@@ -4109,7 +4109,7 @@ at the first of these: it falls off the list, 7 days pass since it was closed, o
 timestamps, and is checked at launch and at each close. Reopening deletes nothing, since the panes
 reuse their ids. The launch sweep counts the list's pane ids as open, otherwise it would delete them
 at the next launch, and a pane's environment entry follows the same rule. This is the one exception
-to the immediate deletion on close in the v0.9.5 scrollback item. (2) *Restore to profile*: a
+to the immediate deletion on close in the v0.8.11 scrollback item. (2) *Restore to profile*: a
 workspace activated from a profile records the profile's name in `WorkspaceStore`, the same binding
 the project-workspaces item above adds, and `Restore to <profile>` re-activates it through the
 existing ask-then-activate walk, so every busy pane is named in one dialog before anything closes; a
@@ -4146,7 +4146,7 @@ can be forged. The worst case is a misleading entry, which is why the full path 
 nothing is sent until the user chooses it, and nothing is executed. Paths with a non-local host (an
 ssh session), a control byte or a relative form are never recorded, and a directory that no longer
 exists when the palette opens is not shown. The store is not readable over IPC, the CLI, MCP, a
-profile or a plugin, and a workspace marked sensitive (the v0.9.5 item above) records nothing into
+profile or a plugin, and a workspace marked sensitive (the v0.8.11 item above) records nothing into
 it, since a root shell's directories are what that flag exists to keep out. When the active pane is
 not a terminal the entries are disabled with a reason, as for saved commands. Tests: the cap and the
 move-to-top order, each rejected form above, the quoting table (a space, a single quote, a double
@@ -4163,7 +4163,7 @@ exclusion.
 could show it. The driver is the engine's choice: no project setting names one, `gpty-gui.sh`
 forwards arguments, and `daemon::spawn_gui` (`crates/gpty-cli/src/commands/daemon.rs:355`) passes
 none. Preferring Wayland is a decision, not a default: it moves `scripts/screenshot-gpty`,
-`scripts/record-demo` and `scripts/accessibility-probe` off XWayland, and the v0.9.5 IME row's
+`scripts/record-demo` and `scripts/accessibility-probe` off XWayland, and the v0.8.11 IME row's
 Wayland probe should land first. Fix: pick the driver at launch when `WAYLAND_DISPLAY` is set (or
 expose the switch), after those three tools run on Wayland.
 
@@ -4279,8 +4279,8 @@ names.
 
 **A pane waiting on the user is invisible once it is not the active pane** - the only agent-state
 indicator is the tile's titlebar badge, so a blocked or failed pane in a hidden workspace, or one
-whose titlebar is turned off, is found only by scanning every tile; `v0.14.1`'s Inbox row assumes a
-queue that does not exist yet and `v0.9.5`'s notification row assumes a marker. Fix: the sidebar
+whose titlebar is turned off, is found only by scanning every tile; `v0.10.1`'s Inbox row assumes a
+queue that does not exist yet and `v0.8.11`'s notification row assumes a marker. Fix: the sidebar
 pane row gains a compact `StateDot` at child index 1 (the label button stays 0, actions move to
 2/3/4 and the confirm to 5, with the index-sensitive `_apply_row_pending`/`_update_pane_row`
 updated); workspace rows gain a `StatusChip` at index 1 (warning glyph plus blocked count, visible
@@ -4302,7 +4302,7 @@ already lives in the grid (`TerminalPane._get_selected_text`), and the add form 
 saving a command you just ran means retyping it from memory - the same friction the saved-commands
 row was filed for. Fix: when the active terminal holds a selection, the form's Command field starts
 from it, one line through `SavedCommandStore.clean_command` and capped at the same 1024 characters;
-with no selection the field stays empty, so the common case is unchanged. Scheduled for v0.9.5: the
+with no selection the field stays empty, so the common case is unchanged. Scheduled for v0.8.11: the
 v0.8.1 row's contract is the store and the palette section, so this row owns the selection seam and
 its test.
 
@@ -4339,11 +4339,11 @@ Commits: 81ed005
 
 **Optional event sounds, synthesized and off by default** - evidence: an agent-driven workspace is
 often unattended, so completion, failure and needs-attention are the events worth hearing when the
-window is not focused; gPTY already emits them (`agent.*`, `state.declared`) and the v0.9.5
+window is not focused; gPTY already emits them (`agent.*`, `state.declared`) and the v0.8.11
 notifications row owns the visual half, while the app owns no chrome audio today (the media pane's
 sound is pane content). The study book's sound chapter supplies the recipe with no assets: one short
 envelope per event (a falling square for failure, an arpeggio for completion), synthesized into an
-`AudioStreamGenerator` or a cached PCM buffer - never a per-keystroke blip. Scheduled for v0.9.5:
+`AudioStreamGenerator` or a cached PCM buffer - never a per-keystroke blip. Scheduled for v0.8.11:
 `Settings → Notifications → Sounds`, default off, with completion and completion-plus-errors
 as the two opt-in sets and an optional "only while the window is unfocused"; bounded duration, a cap
 on concurrent voices, no files, no network, a silent or headless device is a no-op, and no sound
@@ -4784,7 +4784,7 @@ through the load path, and each section reset assigns literals
 optional `default_text` provider whose value the tooltip appends as `Default: <value>`; and each
 section's reset exposes `has_non_default() -> bool` built from the same keys its reset writes, so
 Reset disables at defaults and accents after a write. GUI-166's search index is the place to hang
-the key list so one table serves search and reset. Scheduled for v0.9.5 after GUI-166.
+the key list so one table serves search and reset. Scheduled for v0.8.11 after GUI-166.
 
 ## GUI-196
 

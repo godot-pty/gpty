@@ -232,7 +232,7 @@ Commits: 8dc74eb
 `GptyTerminal.emit_event` actually fans out - pane spawn, pane kill and concept matches, a
 notify-only match included - and says `state.declared` and the `omp.*` submissions are consumed by
 the GUI's drain (Reasoning pane, agent-state badge) and never queued for a subscriber, leaving the
-fan-out extension to the v0.14 row **Nothing streams workspace, pane and agent state to a
+fan-out extension to the v0.10 row **Nothing streams workspace, pane and agent state to a
 consumer**. `docs/content/wiki/gpty/omp-events.md`'s Vocabulary section carries the same
 clarification where the event names are listed, so a reader of either page gets one answer. Gates:
 `./scripts/build-wiki --check` (bundle rebuilt, 52 notes) and `python3 scripts/docs-check`.
@@ -476,8 +476,8 @@ seam, the review ledger and its gate, and the per-state capture annotation sidec
 
 ## DOCS-31
 
-**The v0.9.5 changelog records the ergonomics work** - release-time: write
-`docs/content/docs/changelog/v0.9.5.md`, link it from `CHANGELOG.md`, and cover input, sensitive
+**The v0.8.11 changelog records the ergonomics work** - release-time: write
+`docs/content/docs/changelog/v0.8.11.md`, link it from `CHANGELOG.md`, and cover input, sensitive
 workspaces, clipboard and links, shell integration, notifications, pane rearrangement and
 keybindings, project workspaces and recent directories. Pane rearrangement includes the minimized
 pane's reclaimed grid space, sidebar marker and status count; the Float/Dock actions, title-bar drag
@@ -569,20 +569,20 @@ and air-gapped packaging.
 
 ## DOCS-38
 
-**The v0.10.0 changelog records the daemon extraction** - release-time: write
-`docs/content/docs/changelog/v0.10.0.md`, link it from `CHANGELOG.md`, and cover the extraction, the
+**The v0.11.0 changelog records the daemon extraction** - release-time: write
+`docs/content/docs/changelog/v0.11.0.md`, link it from `CHANGELOG.md`, and cover the extraction, the
 grid wire protocol and attach/reattach.
 
 ## DOCS-39
 
-**The v0.10.1 changelog records the permission and validation work** - release-time: write
-`docs/content/docs/changelog/v0.10.1.md`, link it from `CHANGELOG.md`, and cover the caller
+**The v0.11.1 changelog records the permission and validation work** - release-time: write
+`docs/content/docs/changelog/v0.11.1.md`, link it from `CHANGELOG.md`, and cover the caller
 permission and the Rust-side validation.
 
 ## DOCS-40
 
-**The v0.11.0 changelog records the game host and Snake** - release-time: write
-`docs/content/docs/changelog/v0.11.0.md`, link it from `CHANGELOG.md`, and cover the pane type, the
+**The v0.14.0 changelog records the game host and Snake** - release-time: write
+`docs/content/docs/changelog/v0.14.0.md`, link it from `CHANGELOG.md`, and cover the pane type, the
 host contract, Snake, focus and pause, and high scores.
 
 ## DOCS-41
@@ -593,8 +593,8 @@ memory and no frame stalls recorded here, with GUT coverage for all of the above
 
 ## DOCS-42
 
-**The v0.11.1 changelog records the games and release gate** - release-time: write
-`docs/content/docs/changelog/v0.11.1.md`, link it from `CHANGELOG.md`, and cover Minesweeper,
+**The v0.14.1 changelog records the games and release gate** - release-time: write
+`docs/content/docs/changelog/v0.14.1.md`, link it from `CHANGELOG.md`, and cover Minesweeper,
 falling blocks, the picker and settings, the attention pause, the control surface, the trust
 boundary and the soak.
 
@@ -851,38 +851,39 @@ index and the release page agree on the version.
 
 **The v0.13.0 changelog records the platform and media depth** - release-time: write
 `docs/content/docs/changelog/v0.13.0.md`, link it from `CHANGELOG.md`, and cover the narrowed
-Windows media build, hardware decode, `libdav1d`, FFI fuzzing, the X11 focus fix, ConPTY
-passthrough, Windows foreground-job detection and translucent/blurred backgrounds. Capture the
+Windows media build, hardware decode, `libdav1d`, FFI fuzzing, the X11 focus fix, Windows
+foreground-job detection and translucent/blurred backgrounds. Capture the
 platform/media surfaces as `v0.13.0_<n>.png`. Acceptance: `python3 scripts/docs-check` and
 `./scripts/build-docs --check` pass; the changelog index and the release page agree on the version.
 
 ## DOCS-65
 
-**The v0.14.0 changelog records the agent backends work** - release-time: write
-`docs/content/docs/changelog/v0.14.0.md`, link it from `CHANGELOG.md`, and cover the mid-protocol
+**The v0.10.0 changelog records the agent backends work** - release-time: write
+`docs/content/docs/changelog/v0.10.0.md`, link it from `CHANGELOG.md`, and cover the mid-protocol
 failure stderr, multi-provider `gpty-ai` and AGY Inspector adapter, the generalized event socket and
 Reasoning layer, the multi-configuration provider picker and hybrid Agent Workspace flow, the guided
 Agent Setup wizard, the `godot-pty/gpty-agy` plugin, the host-tools bridge, and OpenAI-compatible
-HTTP. Capture the Inspector/Reasoning backend and setup surfaces as `v0.14.0_<n>.png`. Acceptance:
+HTTP. Capture the Inspector/Reasoning backend and setup surfaces as `v0.10.0_<n>.png`. Acceptance:
 `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog index and the
 release page agree on the version.
 
 ## DOCS-66
 
-**The v0.14.1 changelog records the agent-observability work** - release-time: write
-`docs/content/docs/changelog/v0.14.1.md`, link it from `CHANGELOG.md`, and cover blocked/waiting
+**The v0.10.1 changelog records the agent-observability work** - release-time: write
+`docs/content/docs/changelog/v0.10.1.md`, link it from `CHANGELOG.md`, and cover blocked/waiting
 state, no-integration harnesses, state streaming, the attention queue, turn cost/context,
 retry/fallback, the session title, the session list, transcript view, subscription limits, pane
-identity and the subagent count chip. Use the v0.14.1 captures. Acceptance: `python3
+identity and the subagent count chip. Use the v0.10.1 captures. Acceptance: `python3
 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog index and the release
 page agree on the version.
 
 ## DOCS-67
 
-**The v0.14.2 changelog records the program-status work** - release-time: write
-`docs/content/docs/changelog/v0.14.2.md`, link it from `CHANGELOG.md`, and cover OSC 7501 parsing
+**The v0.10.2 changelog records the program-status work** - release-time: write
+`docs/content/docs/changelog/v0.10.2.md`, link it from `CHANGELOG.md`, and cover OSC 7501 parsing
 and bounds, the capability answer, primary device attributes, `paneStatus` program details, the
-blocked title bar and inactive attention. Use DOCS-51's agent-state page and the v0.14.2 captures.
+blocked title bar and inactive attention, and the Windows ConPTY passthrough mode (TERM-51) the
+channel rides there. Use DOCS-51's agent-state page and the v0.10.2 captures.
 Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
 index and the release page agree on the version.
 

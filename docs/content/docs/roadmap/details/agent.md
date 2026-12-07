@@ -242,7 +242,7 @@ GUT precedence test (Tier 1 `NeedsAttention` outranks a Tier 2 `idle` and clears
 ## AGENT-18
 
 **A harness with no gPTY integration shows no agent state at all** - Tier 1 is the authenticated
-`ompEvent` socket, and Tier 2 needs the program itself to emit `gpty_state` or OSC 7501 (v0.14.2),
+`ompEvent` socket, and Tier 2 needs the program itself to emit `gpty_state` or OSC 7501 (v0.10.2),
 so every other agent gPTY lists as a guest (claude code, codex, opencode, gemini-cli) reaches only
 Tier 3: a fixed generic regex/idle/exit heuristic (`crates/gpty-core/src/agent_state.rs:1-20`) that
 knows none of their prompts, so a pane parked on "do you want to proceed" reads as idle or working
@@ -254,7 +254,7 @@ a false positive costs a badge flash. It stays display-only under the Tier 2 gua
 nothing else, no concepts, actions, layouts or IPC - because screen text and titles are spoofable.
 Tests: recorded screen fixtures per manifest, a spoof fixture proving a pasted screen changes only
 the badge, and precedence tests against Tiers 1 and 2. A harness that adopts the generic OSC 7501
-channel (v0.14.2) bypasses this lane entirely; the manifests are only for the ones that emit
+channel (v0.10.2) bypasses this lane entirely; the manifests are only for the ones that emit
 neither.
 
 ## AGENT-19
@@ -268,7 +268,10 @@ streaming typed state changes (pane created, closed, renamed, agent state, badge
 counters) with a monotonic sequence id and a `since` cursor over a bounded replay window,
 capability-scoped like the event socket and additive by construction: no existing method changes,
 MCP untouched, an older client keeps polling. A consumer that falls behind the window is
-disconnected with a typed error instead of silently skipping events. Tests: two clients observe one
+disconnected with a typed error instead of silently skipping events. Ordering note: this row ships a
+capability-scoped socket surface one release before v0.11.1's permission item (SEC-60) decides the
+control-surface grant model - the tiers defined here are the vocabulary SEC-60 extends, not a
+parallel one. Tests: two clients observe one
 sequence, a reconnect with `since` replays without gaps inside the window, a denied capability is
 refused, and a slow consumer is disconnected rather than losing events.
 
@@ -285,7 +288,7 @@ badge rule - a distinct shape and a word per state, never colour alone. Answerin
 approval from the Inbox is orchestration and stays out of core per the architecture boundary; if it
 ever lands, agent-supplied text is data - fenced, never an instruction - and only the human can
 answer. Tests: pure-model ordering, dedupe and clear-on-activation, overlay focus return, and an
-assertion that activation never dispatches an action. A 7501 record's `title`/`msg` (v0.14.2) is the
+assertion that activation never dispatches an action. A 7501 record's `title`/`msg` (v0.10.2) is the
 line the queue shows for an agent pane.
 
 ## AGENT-21
@@ -414,17 +417,18 @@ gPTY-side setting gates it.
 
 ## AGENT-28
 
-**Hosting an `omp` session inside a gPTY pane is not the plan (ACP and RPC evaluated)** - `omp acp`
+**Hosting an `omp` session inside a gPTY pane is not the plan (ACP and RPC evaluated)** - won't fix,
+decided 2026-12-04: gPTY will not build a UI around OMP. `omp acp`
 (Agent Client Protocol over stdio, one command, no flags) and `omp --mode rpc\|rpc-ui` (versioned
 NDJSON, `omp://rpc.md`, protocol v1 with `rpc_chunk` reassembly for v2) would both let gPTY draw a
 *replacement* OMP TUI: structured assistant text, thinking, tool cards with `tool_result.content`, a
 real approval dialog, todo/plan state, and
 `get_entries`/`get_tree`/`get_messages_page`/`export_html`/`get_session_stats`/`session_info_update`
-for history. The Inspector already speaks a subset of that wire. Rejected for v1 because it moves L4
+for history. The Inspector already speaks a subset of that wire. Rejected because it moves L4
 into core: hosting the user's session means gPTY owns auth prompts, tool approvals, the message
 queue, compaction and session lifecycle - the orchestration AGENTS.md's ADE boundary leaves to the
 ecosystem - and the pane would drift with every OMP release. Observation through the event socket
-(v0.14.1) plus the Inspector's private tool-free session covers what a display-only layer owes the
+(v0.10.1) plus the Inspector's private tool-free session covers what a display-only layer owes the
 user. Reopening evidence: a user-visible capability that cannot be expressed as observation - the
 plausible one is a structured diff-review surface for `edit`/`ast_edit` results, which needs
 `tool_result.content` rendering rather than session hosting, and would be built as a read-only
@@ -440,7 +444,7 @@ the parent's request count in this repo's own sessions. Three read paths exist a
 children's transcripts land as `<AgentName>.jsonl` in the session's sibling directory,
 `omp ps --json` lists daemon-supervised background jobs (not subagents), and RPC's
 `set_subagent_subscription{level}` streams child progress only in hosting mode (see the row above).
-Scheduled for v0.14.1: a count-only chip ("3 agents") derived from the session directory's `*.jsonl`
+Scheduled for v0.10.1: a count-only chip ("3 agents") derived from the session directory's `*.jsonl`
 mtime window, never a progress view; a per-child state machine is orchestration.
 
 ## AGENT-30
