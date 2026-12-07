@@ -214,10 +214,21 @@ func _ready() -> void:
 func _on_perf_settings_changed() -> void:
 	if _viewport != null:
 		_viewport.msaa_3d = MSAA_MODES[clampi(SettingsManager.cfg_graph_msaa, 0, 3)]
+		_viewport.scaling_3d_mode = _upscale_mode(
+			RenderingServer.get_current_rendering_method())
 		_viewport.scaling_3d_scale = clampf(
 			float(SettingsManager.cfg_graph_scale) / 100.0, 0.5, 1.0)
-	_apply_style()
-	_request_render()
+		_apply_style()
+		_request_render()
+
+## The upscale the render-scale row's stored choice resolves to on `method`
+## (GUI-192): FSR sharpens the thin rings and link edges a Bilinear upscale
+## blurs first, but it is a Forward+ feature - the other renderers keep the
+## mode Bilinear they all support, and the Settings row says so.
+func _upscale_mode(method: String) -> int:
+	if SettingsManager.cfg_graph_upscale == "fsr" and RendererInfo.supports_fsr(method):
+		return Viewport.SCALING_3D_MODE_FSR
+	return Viewport.SCALING_3D_MODE_BILINEAR
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -367,10 +378,11 @@ func _ensure_scene() -> void:
 	_viewport.physics_object_picking = false
 	_viewport.transparent_bg = true
 	# The Performance section's graph quality (GUI-189): MSAA levels and a
-	# downscaled 3D buffer upscaled with Bilinear. Only the 3D buffer scales -
-	# the text overlay is a sibling Control and keeps full resolution.
+	# downscaled 3D buffer upscaled with Bilinear (or FSR on Forward+,
+	# GUI-192). Only the 3D buffer scales - the text overlay is a sibling
+	# Control and keeps full resolution.
 	_viewport.msaa_3d = MSAA_MODES[clampi(SettingsManager.cfg_graph_msaa, 0, 3)]
-	_viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	_viewport.scaling_3d_mode = _upscale_mode(RenderingServer.get_current_rendering_method())
 	_viewport.scaling_3d_scale = clampf(float(SettingsManager.cfg_graph_scale) / 100.0, 0.5, 1.0)
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_container.add_child(_viewport)

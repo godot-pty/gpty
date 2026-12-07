@@ -98,6 +98,12 @@ static func warning(adapter_name: String) -> String:
 static func supports_glow(rendering_method: String) -> bool:
 	return rendering_method == "forward_plus"
 
+## FSR upscaling is a Forward+ feature too (GUI-192): `Viewport` logs a
+## warning when the other renderers are handed the mode, so the choice is
+## gated here rather than written through to the SubViewport.
+static func supports_fsr(rendering_method: String) -> bool:
+	return rendering_method == "forward_plus"
+
 ## The launch-time renderer override, decided by its effect: the engine
 ## consumes `--rendering-method`/`--rendering-driver` (both the space and the
 ## `=` spelling) from `OS.get_cmdline_args()` before any script runs, and

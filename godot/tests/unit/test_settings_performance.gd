@@ -33,6 +33,7 @@ func after_each():
 	SettingsManager.cfg_renderer = SettingsManager.RENDERER_DEFAULT
 	SettingsManager.cfg_graph_msaa = 1
 	SettingsManager.cfg_graph_scale = 100
+	SettingsManager.cfg_graph_upscale = "bilinear"
 	SettingsManager.cfg_graph_glow = true
 	SettingsManager.cfg_graph_fog = true
 	SettingsManager.cfg_low_processor = false
@@ -89,6 +90,21 @@ func test_apply_perf_preset_writes_only_the_six_rows():
 	assert_eq(SettingsManager.cfg_max_fps, 120, "the preset must not move the frame cap")
 	assert_eq(SettingsManager.active_perf_preset(), "memory_saver")
 
+func test_graph_upscale_round_trips_and_stays_outside_the_preset():
+	SettingsManager.cfg_graph_upscale = "fsr"
+	SettingsManager.save_settings()
+	var d: Dictionary = MockAutoloads.get_store(SettingsManager.SETTINGS_FILE)
+	assert_eq(d["graph_upscale"], "fsr", "the writer persists the stored upscale")
+	SettingsManager.cfg_graph_upscale = "bilinear"
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_graph_upscale, "fsr",
+		"the loader re-reads it; a paired load/save line is what keeps the rest")
+	for id in SettingsManager.PERF_PRESETS:
+		SettingsManager.apply_perf_preset(id)
+		assert_eq(SettingsManager.cfg_graph_upscale, "fsr",
+			"%s is a quality preset, not an upscale override (GUI-192)" % id)
+	SettingsManager.cfg_graph_upscale = "bilinear"
+
 func test_the_panel_shows_the_derived_preset():
 	SettingsManager.apply_perf_preset("quality")
 	_panel._sync_performance_rows()
@@ -117,6 +133,7 @@ func test_unknown_store_values_fall_back():
 		"renderer": "directx12",
 		"graph_msaa": 9,
 		"graph_scale": 80,
+		"graph_upscale": "dlss",
 		"vsync": 7,
 		"low_processor_sleep_usec": 500,
 	})
@@ -124,6 +141,8 @@ func test_unknown_store_values_fall_back():
 	assert_eq(SettingsManager.cfg_renderer, SettingsManager.RENDERER_DEFAULT)
 	assert_eq(SettingsManager.cfg_graph_msaa, 3, "the msaa index clamps to 8x")
 	assert_eq(SettingsManager.cfg_graph_scale, 100, "an unofferable scale falls back")
+	assert_eq(SettingsManager.cfg_graph_upscale, "bilinear",
+		"an upscale the picker cannot show falls back too (GUI-192)")
 	assert_eq(SettingsManager.cfg_vsync, DisplayServer.VSYNC_ADAPTIVE, "the mode clamps to 0-2")
 	assert_eq(SettingsManager.cfg_low_processor_sleep_usec, 1000, "the sleep clamps up to 1 ms")
 
@@ -254,6 +273,7 @@ func test_the_badge_map_is_the_closed_vocabulary():
 		"RendererOpt": "GPU · VRAM · Restart",
 		"GraphMsaaOpt": "GPU",
 		"GraphScaleOpt": "GPU",
+		"GraphUpscaleOpt": "GPU",
 		"GlowCb": "GPU",
 		"FogCb": "GPU",
 		"FpsOpt": "Power",
@@ -290,6 +310,7 @@ func test_performance_reset_restores_every_default_the_section_owns():
 	SettingsManager.cfg_renderer = "gl_compatibility"
 	SettingsManager.cfg_graph_msaa = 3
 	SettingsManager.cfg_graph_scale = 50
+	SettingsManager.cfg_graph_upscale = "fsr"
 	SettingsManager.cfg_graph_glow = false
 	SettingsManager.cfg_graph_fog = false
 	SettingsManager.cfg_low_processor = true
@@ -305,6 +326,8 @@ func test_performance_reset_restores_every_default_the_section_owns():
 	assert_eq(SettingsManager.cfg_renderer, SettingsManager.RENDERER_DEFAULT)
 	assert_eq(SettingsManager.cfg_graph_msaa, 1)
 	assert_eq(SettingsManager.cfg_graph_scale, 100)
+	assert_eq(SettingsManager.cfg_graph_upscale, "bilinear",
+		"the reset restores Bilinear; the row itself is outside the preset table")
 	assert_eq(SettingsManager.cfg_graph_glow, true)
 	assert_eq(SettingsManager.cfg_graph_fog, true)
 	assert_eq(SettingsManager.cfg_low_processor, false)
@@ -323,6 +346,22 @@ func test_performance_reset_restores_every_default_the_section_owns():
 	assert_eq(fps.selected, 6, "Unlimited")
 	var show_fps: CheckButton = _panel.find_child("ShowFpsCb", true, false)
 	assert_true(show_fps.button_pressed)
+
+func test_the_upscale_row_gates_on_the_renderer_and_writes_its_ids():
+	var opt: OptionButton = _panel.find_child("GraphUpscaleOpt", true, false)
+	assert_not_null(opt, "GUI-192 adds the upscale row beside the scale row")
+	var method := RenderingServer.get_current_rendering_method()
+	assert_eq(opt.disabled, not RendererInfo.supports_fsr(method),
+		"FSR is offered exactly where the renderer accepts the mode")
+	assert_eq(opt.item_count, SettingsManager.GRAPH_UPSCALE_IDS.size(),
+		"the picker shows the id list, not a second vocabulary")
+	opt.item_selected.emit(1)
+	assert_eq(SettingsManager.cfg_graph_upscale, "fsr",
+		"the picker writes its own id list")
+	_panel._sync_performance_rows()
+	assert_eq(opt.selected, 1, "and shows what the store holds")
+	SettingsManager.cfg_graph_upscale = "bilinear"
+	_panel._sync_performance_rows()
 
 func test_the_renderer_row_labels_the_restart_and_the_running_state():
 	var running: Label = _panel.find_child("RendererRunningLabel", true, false)

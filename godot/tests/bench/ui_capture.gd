@@ -534,6 +534,41 @@ const STATES := {
 		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
 		"graph_mode": "3d", "orbit": true, "settings": {"cfg_motion": 0},
 	},
+	# The GUI-192 render-scale gate: the same orbital map at the Performance
+	# section's 75 % and 50 % graph-scale presets. Compared with
+	# `wiki-graph-orbital` (the 100 % reference) at identical coordinates, these
+	# crops decide whether Bilinear visibly softens the thin rings and link
+	# edges enough to justify an FSR upscale row.
+	"v089-graph-scale-75": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 75},
+	},
+	"v089-graph-scale-50": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 50},
+	},
+	# The same gate on the Planetary theme: lit spheres with planet rings are
+	# the thin geometry the row names. The crops compare against
+	# `wiki-graph-planetary` at 100 %.
+	"v089-graph-planetary-75": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "graph_theme": "planetary", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 75},
+	},
+	"v089-graph-planetary-50": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "graph_theme": "planetary", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 50},
+	},
+	# The shipped GUI-192 choice: the Planetary map at 75 % with the FSR
+	# upscale, the sibling of `v089-graph-planetary-75` for the row's capture.
+	"v089-graph-upscale": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "graph_theme": "planetary", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 75, "cfg_graph_upscale": "fsr"},
+	},
 	# The perspective dolly: an orbit plus two depth steps so the near layers are
 	# visibly larger than the far ones. Motion off repeats the dust.
 	"wiki-graph-depth": {

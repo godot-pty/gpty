@@ -130,6 +130,7 @@ var _perf_renderer_running: Label = null
 var _perf_renderer_pending: Label = null
 var _perf_msaa_opt: OptionButton = null
 var _perf_scale_opt: OptionButton = null
+var _perf_upscale_opt: OptionButton = null
 var _perf_glow_cb: CheckButton = null
 var _perf_fog_cb: CheckButton = null
 var _perf_fps_opt: OptionButton = null
@@ -1958,6 +1959,15 @@ func _add_performance_section(v: SettingBands) -> void:
 		_sync_performance_rows()
 	)
 	v.field("Graph render scale:", _perf_scale_opt, false, "GPU")
+	_perf_upscale_opt = UiWidgets.option(["Bilinear", "FSR"], 0)
+	_perf_upscale_opt.name = "GraphUpscaleOpt"
+	_perf_upscale_opt.tooltip_text = "How the downscaled 3D buffer is enlarged. FSR keeps thin rings and link edges sharper than Bilinear at 75 % and 50 %; it is a Forward+ feature."
+	_perf_upscale_opt.item_selected.connect(func(idx: int):
+		SettingsManager.cfg_graph_upscale = str(SettingsManager.GRAPH_UPSCALE_IDS[idx])
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("Graph upscale:", _perf_upscale_opt, false, "GPU")
 	_perf_glow_cb = UiWidgets.toggle("", SettingsManager.cfg_graph_glow)
 	_perf_glow_cb.name = "GlowCb"
 	_perf_glow_cb.toggled.connect(func(on: bool):
@@ -2049,6 +2059,7 @@ func _add_performance_section(v: SettingBands) -> void:
 		SettingsManager.cfg_renderer = SettingsManager.RENDERER_DEFAULT
 		SettingsManager.cfg_graph_msaa = 1
 		SettingsManager.cfg_graph_scale = 100
+		SettingsManager.cfg_graph_upscale = "bilinear"
 		SettingsManager.cfg_graph_glow = true
 		SettingsManager.cfg_graph_fog = true
 		SettingsManager.cfg_low_processor = false
@@ -2142,6 +2153,14 @@ func _sync_performance_rows() -> void:
 	_perf_msaa_opt.selected = SettingsManager.cfg_graph_msaa
 	_perf_scale_opt.selected = maxi(SettingsManager.GRAPH_SCALE_CHOICES.find(
 		SettingsManager.cfg_graph_scale), 0)
+	_perf_upscale_opt.selected = maxi(SettingsManager.GRAPH_UPSCALE_IDS.find(
+		SettingsManager.cfg_graph_upscale), 0)
+	var method := RenderingServer.get_current_rendering_method()
+	var fsr_ok := RendererInfo.supports_fsr(method)
+	_perf_upscale_opt.disabled = not fsr_ok
+	_perf_upscale_opt.tooltip_text = "" if fsr_ok \
+		else "FSR needs the Forward+ renderer; this window runs %s." % str(
+			SettingsManager.RENDERER_LABELS.get(method, method))
 	_perf_glow_cb.button_pressed = SettingsManager.cfg_graph_glow
 	var glow_ok := RendererInfo.supports_glow(RenderingServer.get_current_rendering_method())
 	_perf_glow_cb.disabled = not glow_ok

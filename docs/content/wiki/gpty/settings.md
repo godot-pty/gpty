@@ -35,6 +35,7 @@ The Performance tab is the window's cost menu: one preset, the renderer choice, 
 | Renderer (restart) | Forward+ | Forward+, Mobile, Compatibility - writes `user://override.cfg`, applied at the next start; `--rendering-method`/`--rendering-driver` stay the per-launch override |
 | Graph anti-aliasing | 2x | Off, 2x, 4x, 8x (live on an open vault graph) |
 | Graph render scale | 100 % | 100 / 75 / 50 % - the 3D buffer only; text overlay stays full resolution |
+| Graph upscale | Bilinear | Bilinear, FSR - the sharper upscale for thin rings and link edges; a Forward+ feature, disabled with the reason on the other renderers, and no preset writes it |
 | Glow | On | On / Off (a Forward+ feature; disabled with the reason on the other renderers) |
 | Fog | On | On / Off |
 | Max FPS | Unlimited (`0`) | 60, 120, 144, 165, 240, Native (`-1`, follows the window's current monitor), Unlimited |

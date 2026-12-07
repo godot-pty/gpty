@@ -5628,3 +5628,27 @@ outside the deliberate ellipsis vocabulary - rail rows, pane titles, `apply_labe
 Run it as part of the settings capture states. Acceptance: the audit names the badge sliver when
 replayed against the pre-`0f21856` code, stays clean on the shipped tree, and
 `scripts/ui-capture-check`'s state list is unchanged.
+
+## GUI-230
+
+**A window close with an open orbital graph prints a per-note `get_global_transform` error** - measured
+2026-12-07 on e6dd344: every `scripts/ui-capture wiki-graph-orbital` run ends with a backtrace block
+`ERROR: Condition "!is_inside_tree()" is true. Returning: Transform3D()` at `get_global_transform
+(scene/3d/node_3d.cpp:649)`, once per note. `workspace.gd`'s `_exit_tree` runs
+`SettingsManager.save_settings()`, whose `settings_changed` reaches every live
+`VaultGraph3D._on_perf_settings_changed` -> `_apply_style` -> `_update_node_transforms` ->
+`_set_note_transform` reading `body.global_position` while the graph's 3D tree is already being
+taken down. (The ALSA `init_output_device` line beside it is sandbox noise, not this defect.) Pixels
+are unaffected - the captures repeat pixel-identically - but the spam pollutes every shutdown log
+and buries real teardown errors.
+
+Fix direction: the view disconnects `SettingsManager.settings_changed` in its own `_exit_tree` (or
+`_on_perf_settings_changed` guards on `is_inside_tree()`), matching the signal-hygiene rule in
+`gdscript.md`; a teardown test closes a workspace holding a settled 3D graph and asserts no
+`get_global_transform` error lines in the run's stderr.
+
+The same teardown race segfaulted once in five `v089-graph-planetary-50` runs (2026-12-07, e6dd344,
+`scripts/ui-capture` line 242: `Segmentation fault`, PNG never written; two re-runs completed with
+the error spam). So the defect is not only log noise: the `!is_inside_tree()` reads on half-freed
+bodies are the same sequence that, timed differently, crashes the closing process. Re-rank priority
+accordingly: a flaky shutdown crash with a known trigger sequence.

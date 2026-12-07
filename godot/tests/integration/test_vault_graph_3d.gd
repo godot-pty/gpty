@@ -430,6 +430,30 @@ func test_viewport_quality_follows_the_performance_store():
 	SettingsManager.cfg_graph_glow = o_glow
 	SettingsManager.cfg_graph_fog = o_fog
 
+func test_upscale_mode_gates_on_the_renderer():
+	# GUI-192: the stored choice resolves to FSR only where the engine
+	# accepts it; the other renderers keep the mode they all support, and a
+	# live settings change moves the open view's mode with the store.
+	var view := _make_view()
+	var o_upscale := SettingsManager.cfg_graph_upscale
+	SettingsManager.cfg_graph_upscale = "fsr"
+	assert_eq(view._upscale_mode("forward_plus"), Viewport.SCALING_3D_MODE_FSR,
+		"FSR is the upscale Forward+ runs")
+	assert_eq(view._upscale_mode("gl_compatibility"), Viewport.SCALING_3D_MODE_BILINEAR,
+		"Compatibility ignores the choice instead of warning on a mode it lacks")
+	assert_eq(view._upscale_mode("mobile"), Viewport.SCALING_3D_MODE_BILINEAR,
+		"so does Mobile")
+	SettingsManager.cfg_graph_upscale = "bilinear"
+	assert_eq(view._upscale_mode("forward_plus"), Viewport.SCALING_3D_MODE_BILINEAR,
+		"the stored choice still decides even on a renderer that could do better")
+	SettingsManager.cfg_graph_upscale = "fsr"
+	SettingsManager.settings_changed.emit()
+	assert_eq(view._viewport.scaling_3d_mode,
+		view._upscale_mode(RenderingServer.get_current_rendering_method()),
+		"a live change reaches the open graph's 3D buffer without a rebuild")
+	SettingsManager.cfg_graph_upscale = o_upscale
+	SettingsManager.settings_changed.emit()
+
 func test_focus_out_pauses_the_graph_and_a_hidden_one_stays_paused():
 	# GUI-191: the unsettled orbital loop must not keep the (capped) frame
 	# rate behind another window; a focus-in for a graph in a hidden
