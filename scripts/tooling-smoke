@@ -644,6 +644,35 @@ EOF
         echo "CI_CHECK_VERBOSE=1 did not restore the stream"
         return 1
     }
+    # An unsigned new commit in the push range is refused before the gate runs
+    # (main's ruleset blocks unsigned merges; measured 2026-12-07: one
+    # sign-off-carrying but unsigned amend blocked the merge silently).
+    local srepo="$tmp/prepush-signs" base_sha new_sha out hook="$PWD/githooks/pre-push"
+    rm -rf "$srepo"
+    mkdir -p "$srepo"
+    git -C "$srepo" init -q
+    printf 'a\n' >"$srepo/f"
+    fixture_commit "$srepo" base
+    base_sha="$(git -C "$srepo" rev-parse HEAD)"
+    printf 'b\n' >>"$srepo/f"
+    fixture_commit "$srepo" 'feat: unsigned new work'
+    new_sha="$(git -C "$srepo" rev-parse HEAD)"
+    git -C "$srepo" update-ref refs/remotes/origin/main "$base_sha"
+    if out=$(printf 'refs/heads/x %s refs/heads/x %s\n' "$new_sha" "$base_sha" \
+        | (cd "$srepo" && CI_CHECK_BIN="$stub" "$hook" 2>&1)); then
+        echo "the hook passed an unsigned commit in the push range"
+        return 1
+    fi
+    printf '%s' "$out" | grep -q 'no usable signature' || {
+        echo "the unsigned-commit refusal did not explain itself: $out"
+        return 1
+    }
+    # ...and an empty range (no new commits) is not a refusal.
+    printf 'refs/heads/x %s refs/heads/x %s\n' "$new_sha" "$new_sha" \
+        | (cd "$srepo" && CI_CHECK_BIN="$stub" "$hook") >/dev/null || {
+        echo "the hook refused a push with an empty range"
+        return 1
+    }
 }
 
 # A merge-queue group classifies its own diff: the same base/head fallbacks as

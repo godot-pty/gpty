@@ -22,6 +22,7 @@ RANGE_FROM=""
 RANGE_USABLE=true
 REFS=0
 LOCAL_SHA=""
+UNSIGNED=""
 while read -r _local_ref local_sha remote_ref remote_sha; do
     case "$remote_ref" in
         refs/heads/*) ;;
@@ -36,6 +37,23 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
     fi
     REFS=$((REFS + 1))
     LOCAL_SHA="$local_sha"
+    # main's branch protection refuses unsigned commits at merge time, and the
+    # merge queue says nothing until then (measured 2026-12-07: one amend made
+    # with -c commit.gpgsign=false cost a blocked merge and a re-sign of the
+    # branch tail). Check exactly the commits this push adds; a fresh clone or
+    # runner that cannot verify the keys is not a refusal - only a missing
+    # (N) or forged (X) signature is.
+    SIGN_FROM=""
+    [[ -z "$remote_sha" || "$remote_sha" =~ ^0+$ ]] || SIGN_FROM="$remote_sha"
+    [[ -n "$SIGN_FROM" ]] || SIGN_FROM="$(git rev-parse --verify -q origin/main 2>/dev/null || true)"
+    if [[ -n "$SIGN_FROM" ]]; then
+        while read -r commit_sha gpg_state; do
+            case "$gpg_state" in
+                N|X) UNSIGNED+="$commit_sha $gpg_state"$'\n' ;;
+                E) echo "pre-push: $commit_sha signed but unverifiable here (no signer config); GitHub still checks it" >&2 ;;
+            esac
+        done < <(git log --format='%h %G?' "$local_sha" --not "$SIGN_FROM" 2>/dev/null || true)
+    fi
     if [[ -z "$remote_sha" || "$remote_sha" =~ ^0+$ ]]; then
         RANGE_USABLE=false
         continue
@@ -49,6 +67,18 @@ done
 
 if [[ $REFS -eq 0 ]]; then
     exit 0
+fi
+
+if [[ -n "$UNSIGNED" ]]; then
+    {
+        echo "pre-push: these pushed commits carry no usable signature:"
+        printf '%s' "$UNSIGNED" | sed 's/^/  /'
+        echo "Re-sign the tail (this rewrites the SHAs after <base>):"
+        echo "  git rebase <base> --exec 'git commit --amend --no-edit -n -S'"
+        echo "or, for picked commits: git cherry-pick -S <sha>"
+        echo "Never commit with commit.gpgsign disabled; main merges only signed commits."
+    } >&2
+    exit 1
 fi
 
 if ! $RANGE_USABLE && [[ $REFS -eq 1 && -n "$LOCAL_SHA" ]]; then
