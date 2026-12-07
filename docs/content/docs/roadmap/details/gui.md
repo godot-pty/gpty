@@ -4633,21 +4633,37 @@ Commits: b70dab9
 
 ## GUI-193
 
-**The Settings preview can show the vault graph at the chosen render scale** - the right-hand sample
-column is Appearance-only (`SettingsPanel.PREVIEW_SECTIONS` holds `appearance`), so the Performance
-section's Graph MSAA and Graph scale rows are tuned without a picture of what they change. A live
-orbital sample would close that gap the way the transition and effect samples close theirs.
+**The Settings preview can show the vault graph at the chosen render scale** - shipped.
 
-Two constraints make it non-trivial. The sample must render a fixed scratch graph, never the user's
-vault: opening a vault from a settings preview would put note content and file IO behind a tab
-switch, which the preview's current samples deliberately avoid. And it must settle inside the
-capture harness's budget, because GUI-189's `settings-performance` capture would otherwise wait on a
-3D scene that is still moving.
+The Performance section now owns a live sample: the preview column's stage hosts a real
+`VaultGraph3D` fed a fixed eight-note fixture (`SettingsPreview.GRAPH_FIXTURE`), so no vault content
+or file IO sits behind a tab switch. The view gains an `embedded` mode (GUI-193): no chrome, pointer
+(`MOUSE_FILTER_IGNORE`), key input (`_gui_input` returns first) or focus stop, and the overlay draws
+no note labels - a 232 px column collides them at any fitted zoom and the text is not what the
+quality rows preview. `accessibility_name` carries the caption (`"Graph: 8 notes · scale 75 % · MSAA
+4×"`), and `_describe()` names the sample a still picture, not a surface, for readers.
 
-Scheduled for v0.8.9: reuse `SettingsPreview`'s one-column slot and a `VaultGraph3D` with a fixture
-note set, hidden and paused on every section but Performance; never open the user's vault. The
-sample must settle inside the capture harness's budget; capture `v089-performance-preview` and add
-no per-frame cost while Settings is closed.
+Determinism and cost are structural, not pinned: a fresh view settles at construction (`show_graph`
+takes `_settle_now()`), so the SubViewport renders once (`UPDATE_ONCE`) and `set_process(false)`;
+leaving the section hides the sample and the existing visibility pause (`_pause_for_hidden`) takes
+over - zero per-frame cost while Settings is closed, none while it is open on any other section.
+`PREVIEW_SECTIONS` is now `["appearance", "performance"]`; `_render_section` shows the sample on
+entry, `_refresh_preview` keeps only the caption current on settings saves (the view subscribes to
+`settings_changed` itself, GUI-189's live path).
+
+Tests: `test_settings_preview.gd` gained `test_graph_sample_shows_a_static_fixture_graph`,
+`test_graph_caption_follows_the_store`, `test_refresh_hides_the_graph_and_pauses_it`;
+`test_settings_panel.gd` gained `test_the_performance_section_offers_the_graph_sample`;
+`test_vault_graph_3d.gd` gained `test_embedded_view_is_a_picture_not_a_surface`. The capture state
+`v089-performance-preview` repeats pixel-identically under `scripts/ui-capture-check` (2 states run,
+perturbation local), `--audit-focus` reports `unaccounted=0` and `--audit-accessibility` `unnamed=0`
+with the caption as the sample's name. Wiki Settings gained the preview paragraph and the Graph
+upscale row (bundles rebuilt).
+
+Screenshot: *The Performance section with its scratch-graph preview*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 143e6b0
 
 ## GUI-194
 
