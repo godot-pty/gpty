@@ -4585,17 +4585,51 @@ Commits: 97c0f2e
 
 ## GUI-192
 
-**The vault graph's render scale can upscale with FSR where Forward+ supports it** - GUI-189
-hardcodes `Viewport.SCALING_3D_MODE_BILINEAR` for the 75 % and 50 % graph scales
-(`godot/scenes/ui/vault_graph_3d.gd`, the `_ensure_scene` apply), because Bilinear is the one mode
-both renderers accept. Godot 4.7 exposes `Viewport.SCALING_3D_MODE_FSR` on Forward+ only, and the
-orbital rings and link edges are the thin geometry a downscaled buffer softens first.
+**The vault graph's render scale can upscale with FSR where Forward+ supports it** - shipped after
+the capture gate.
 
-Scheduled for v0.8.9: capture the 75 % and 50 % presets on Forward+ first. If the rings or edges are
-not visibly softer than 100 % at the same size, close 🚫 and add no setting. If they are, add a
-Performance row `GraphUpscaleOpt` (Bilinear/FSR) that the presets do not set, keep Compatibility on
-Bilinear with the renderer named as the disabled reason, and record the FSR frame-time delta on the
-same scene.
+Gate (2026-12-07, RTX 5070 Ti, Forward+): the new states `v089-graph-scale-75`/`-50` and
+`v089-graph-planetary-75`/`-50` captured the orbital map at the Performance presets' downscales
+against the 100 % references (`wiki-graph-orbital`, `wiki-graph-planetary`) at identical
+coordinates. At 75 % and 50 % the Bilinear upscale visibly softens the planet rings, sphere rims and
+one-pixel link edges - the row's premise holds. FSR restores the ring ellipses and rim edges; the
+thinnest far links read slightly dashed at 300 % crops, which is exactly why Bilinear stays the
+default, preset-unwritten, and FSR is the opt-in row.
+
+Store: `cfg_graph_upscale` ("bilinear"/"fsr", `GRAPH_UPSCALE_IDS`, validated on load like
+`cfg_renderer`, JSON key `graph_upscale`); default Bilinear. `PERF_PRESETS` untouched - no preset
+writes it; the Performance reset restores it.
+
+Renderer gate: `RendererInfo.supports_fsr(method)` - Forward+ only, beside `supports_glow`.
+`VaultGraph3D._upscale_mode(method)` resolves the stored choice and is the single writer in
+`_ensure_scene` and `_on_perf_settings_changed`, so a live row change moves the open `SubViewport`
+without a rebuild. The mode is `Viewport.SCALING_3D_MODE_FSR` (FSR 1.0, spatial); FSR2 was rejected
+- temporal, needs jitter, and the orbit camera moves.
+
+Settings: `GraphUpscaleOpt` (Bilinear/FSR) after the render-scale row, `GPU` impact tag; disabled on
+the other renderers with "FSR needs the Forward+ renderer; this window runs <label>." - the Glow
+row's grammar.
+
+Frame-time delta on the same scene (the row's requirement): windowed 240-frame render loop at 75 %
+with the buffer on `UPDATE_ALWAYS` and a held drag (TEMP probe, since `graph_bench`'s settle-phase
+medians are simulation-dominated - 0.3-36 ms, never agreeing twice): Bilinear medians 1.71/1.77/1.77
+ms, FSR medians 1.73/1.78/1.81 ms. FSR costs <= 0.07 ms/frame on this GPU at this scale - inside run
+noise; the sharpness is essentially free.
+
+Tests: `test_settings_performance.gd` gained the upscale round-trip/preset-independence test, the
+unknown-value fallback in `test_unknown_store_values_fall_back`, the reset assertion in
+`test_performance_reset_restores_every_default_the_section_owns`, the `GraphUpscaleOpt` badge entry,
+and `test_the_upscale_row_gates_on_the_renderer_and_writes_its_ids`; `test_vault_graph_3d.gd` gained
+`test_upscale_mode_gates_on_the_renderer` (mode matrix per method + a live `settings_changed`
+reaching the open viewport). The existing `test_viewport_quality_follows_the_performance_store`
+stays valid unchanged - the default is still Bilinear. `scripts/ui-capture-check` proves the five
+new states repeat pixel-identically. Wiki Settings Performance table gained the Graph upscale row
+(bundle rebuilt).
+
+Screenshot: *The Planetary map at 75 % with the FSR upscale*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: b70dab9
 
 ## GUI-193
 
