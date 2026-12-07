@@ -3085,32 +3085,65 @@ Commits: 5fec2ae
 
 ## BUILD-149
 
-**Each performance preset has a measured cold and warm cost** - GUI-189's renderer hints quote the
-2026-11-22 bake-off on the 0.8.5 build (667 MB warm / 1083 MB cold on Forward+, 310/363 on
-Compatibility, 592 warm on Mobile with one pane). The current build is reported at ~1 GB cold and
-800-900 MB warm, and BUILD-73 records a ~130 MB growth in the v0.8.6 Forward+ baseline, so those
-hints may already be stale. A preset that ships with the wrong number is the failure this row
-closes.
+**Each performance preset has a measured cold and warm cost** - closed. The 0.8.5 bake-off figures
+are replaced with this build's numbers (2026-12-07, RTX 5070 Ti, NVIDIA 620.85.02, release build
+from `./scripts/build` after every scene change in this session; each figure is the median of three
+`scripts/measure-cost` launches, min-max in brackets).
 
-Extend `scripts/measure-cost` with a passthrough for the launch method (`--rendering-method
-<method>`) and a seeded low-processor setting in its per-run sandbox; the script already owns the
-private sandbox, the discarded warm-up launch, the steady-state sample and the median. Measure
-Quality (Forward+), Balanced (Forward+), Mobile (manual) and Memory saver (Compatibility) cold and
-warm, three runs each, and record the run with `--record` so `docs/data/cost-history.json` and the
-chart carry it. Update GUI-189's tooltip/detail with the measured numbers if they differ from the
-bake-off, including the Mobile hint. Add a 30-second idle-CPU sample per low-processor setting and a
-second one capped at 30 FPS (seeded `max_fps: 30` in the sandbox) with the same sandbox method,
-recorded in this detail; they are the numbers GUI-147 and GUI-191 use, so do not invent one. A cap
-of 30 costs the same whether it comes from focus or from the setting, so the bench does not manage
-window focus: the focus transition is the unit test's job. BUILD-72's budget table takes these
-figures and BUILD-73's diagnostic uses the Forward+ cold/warm pair. The edit touches
-`scripts/measure-cost`, a tooling-class script, so run the tooling gates the classifier names
-alongside the cost gates.
+Table 1 - MiB, median of 3 [min-max]:
 
-Acceptance: a cold/warm table per preset in the detail; `./scripts/measure-cost --check` and
-`scripts/render-cost-chart --check --require-current` pass; every number in the Performance section,
-including the Mobile hint and the low-processor/30 FPS idle figures, matches the table. Depends on
-GUI-189 and GUI-191.
+| Preset (renderer at boot) | Cold first launch | Warm, one pane, idle |
+|---|---|---|
+| Quality (vulkan forward_plus) | 1227 [1220-1233] | 806 [804-813] |
+| Balanced (vulkan forward_plus) | 1237 [1217-1253] | 813 [806-813] |
+| Mobile, manual (vulkan mobile) | 1027 [1024-1043] | 733 [732-733] |
+| Memory saver (opengl3 gl_compatibility) | 387 [386-387] | 324 [322-326] |
+
+Supporting medians: zero-pane 813 / 813 / 733 / 324; eight-pane 805 / 811 / 732 / 339; 30k-line
+scrollback delta +32 / +34 / +32 / +37; GL-warm arm 325 / 325 / 324 / 330. The renderer actually
+booted is proven per arm by the run's `[renderer]` line (Quality and Balanced `vulkan
+(forward_plus)`, Mobile `vulkan (mobile)`, Memory saver `opengl3 (gl_compatibility)`): a preset's
+`renderer` value in a seeded `settings.json` is inert at boot - the engine reads only
+`override.cfg`/flags before scripts - so the matrix drives the renderer through
+`--rendering-method`, the new passthrough. Mobile costs 733 MB warm on this discrete GPU - much
+closer to Forward+ than to Compatibility, unlike the 0.8.5 bake-off's 592-vs-310 gap; that is why
+the Mobile item's tooltip now says so.
+
+Table 2 - idle CPU, Forward+ default, median of three 30 s utime+stime samples (measure-cost
+`--idle-cpu`):
+
+| Seed | idle_cpu_pct [min-max] |
+|---|---|
+| `low_processor:false` | 0.57 [0.57-0.60] |
+| `low_processor:true` | 0.67 [0.67-0.67] |
+| `low_processor:false, max_fps:30` | 0.53 [0.53-0.60] |
+| `low_processor:true, max_fps:30` | 0.73 [0.70-0.73] |
+
+At this floor (~0.16 s of CPU per 30 s) the arms differ by one to three clock ticks: the cap lowers
+idle CPU slightly, and low-processor mode did not lower the measured figure on this machine (the
+sleep loop trades wakeup count, which this sample counts identically to work; the power claim is the
+row's GUI-147 half, and these are its numbers - not invented). No focus management: a 30 FPS cap
+costs the same from the setting as from focus, so the focus transition stays the unit test's job
+(GUI-191).
+
+Script changes (`scripts/measure-cost`, tooling-class): `--rendering-method M` validated and
+appended to every launch except the arms that already pass `--rendering-driver` (mobile + opengl3
+exits the engine); `--seed-settings JSON` validated with `python3 -m json` and written to the
+sandbox's `settings.json` before the first launch; `--idle-cpu` mode (one launch, settle, 30 s of
+`/proc/PID/stat` utime+stime over `CLK_TCK`); `MEASURE_KEEP_SANDBOX=1` keeps the sandbox and `stdbuf
+-oL`s launches so the `[renderer]` line survives a TERM stop (Godot block-buffers stdout). Flag
+validation exits 2 on bad input; `bash -n` and `scripts/tooling-smoke` pass.
+
+Ledger: `./scripts/measure-cost --record` replaced the v0.8.8 entry (2026-12-07: idle_forward 805,
+idle_opengl3 323, cold 1216) and `render-cost-chart` redrew the SVG; `--check` and
+`--require-current` pass unchanged - every README figure matched, including the scrollback delta:
+the default (unseeded) arm - the one the README table quotes - measures +51 MB with spread 0 over 5
+samples across three re-runs, so the published number stays; the +32/+34/+32/+37 deltas in Table 1's
+supporting row belong to the seeded preset arms. Surfaces updated to the table: the RendererOpt
+tooltip and Mobile item tooltip (`settings_panel.gd`), the wiki Settings cost sentence (bundle
+rebuilt).
+
+Commits: 434e11a
 
 ## BUILD-150
 
