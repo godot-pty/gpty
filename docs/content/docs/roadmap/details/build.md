@@ -2663,12 +2663,28 @@ sidecar is the natural single source.
 
 ## BUILD-125
 
-**`draw_bench` prints one run, so a row's number is a hand-taken median** - the v0.8.7 backdrop row
-quotes `draw_us` 1432.1 flat / 1451.6 gradient as a median of three because one run moves by ±50 µs
-(measured 2026-11-24: five flat runs 1389-1436, three gradient runs 1419-1471 on the RTX 5070 Ti);
-the numbers only exist in the row text and the shell history. Fix: `BENCH_REPEAT=N` (or
-`--repeat N`) printing per-mode min/median/max and a machine-readable line, so a quoted figure names
-its statistic and a follow-up can re-take it.
+**`draw_bench` prints one run, so a row's number is a hand-taken median** - closed.
+
+`godot/tests/bench/draw_bench.gd` gained `BENCH_REPEAT=N` (default 1 keeps the single `grid=…
+draw_us=…` line byte-for-byte). With N > 1 the static path times the four modes N times and prints
+one line per mode, `mode=<idle|forced|row|overlay|draw> repeat=N min_us=… median_us=… max_us=…`,
+followed by one machine-readable `bench_json=` line (`JSON.stringify` over `{repeat, grid, cells,
+rows, modes:{mode:{min_us,median_us,max_us}}}`). The median is the sorted middle, an even count
+averaging the middle two - the same convention as `scripts/measure-cost`'s RSS sample. The stream
+modes stay single-run by design: they report frames and cadence, not a median (the header comment
+says so).
+
+Measured 2026-12-07 on the RTX 5070 Ti (90x30, `--disable-vsync`): `BENCH_REPEAT=3` printed idle
+281.9/282.3/301.0, forced 1657.4/1671.7/1673.5, row 335.5/347.8/349.5, overlay 293.3/297.1/301.3,
+draw 1370.7/1375.5/1391.2 (min/median/max, µs) - the 2026-11-24 ±50 µs spread is now inside the
+printed statistics instead of living in shell history, and a quoted figure names its statistic.
+`grep bench_json | jq -e` parses; min ≤ median ≤ max for every mode.
+
+Docs mirrors: `CONTRIBUTING.md`'s bench command block and
+`docs/content/docs/agents/gdscript-performance.md`'s harness bullet now name `BENCH_REPEAT=N` and
+the statistic lines. Rows that quote `draw_us` from here on cite the median and the repeat count.
+
+Commits: 29cba7a
 
 ## BUILD-126
 
