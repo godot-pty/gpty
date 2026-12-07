@@ -14,8 +14,14 @@ long, `skill://gpty-session-retro` may already be running its findings into rows
 ## 1. Pre-push state
 
 - `git status --porcelain` empty: no scratch scripts, probes, seeded stores, plan docs
-  or screenshots left in the tree (`TEMP/` is gitignored - scratch belongs there or in
+  or screenshots left in the tree (`TEMP/` is gitignored - scratch belongs there or
   `/tmp`, never the repo root, where `reuse lint` fails the tree).
+- `git log --format='%h %G?' origin/main..HEAD` shows `G` (or `U`) for **every** commit:
+  `main`'s ruleset blocks unsigned commits at merge time even when all checks are green,
+  and the queue gives no reason (`gh pr view --json mergeStateStatus` = `BLOCKED`);
+  `githooks/pre-push` now refuses the push, but a `--no-verify` or an amend with
+  `commit.gpgsign=false` slips through - re-sign with `git cherry-pick -S` before
+  pushing (measured 2026-12-07).
 - Every row's code commit carries its `Roadmap: <ID>` (and `Cause:` for fixes); the
   ledger flips and `Landed:` records land as their own `docs(roadmap)` commit after
   `./scripts/roadmap close <ID>` reads the trailers. `scripts/docs-check` and
