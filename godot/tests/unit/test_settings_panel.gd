@@ -128,15 +128,16 @@ func test_terminal_reset_restores_only_terminal_settings():
 	SettingsManager.cfg_shell_command = original_shell
 
 func test_system_reset_restores_system_settings():
+	# The frame cap moved to Performance (GUI-189): the System reset restores
+	# the chrome choices it still owns, and the Performance reset (its own test)
+	# restores Max FPS.
 	SettingsManager.cfg_window_mode = 2
-	SettingsManager.cfg_max_fps = 60
 
 	var btn := _tab_reset_button("System")
 	assert_not_null(btn, "System tab must have a reset button")
 	btn.pressed.emit()
 
 	assert_eq(SettingsManager.cfg_window_mode, 0, "window mode must reset to OS")
-	assert_eq(SettingsManager.cfg_max_fps, 0, "max fps must reset to unlimited")
 
 func test_reasoning_reset_restores_reasoning_settings():
 	SettingsManager.cfg_reasoning_max_turns = 3
@@ -157,8 +158,8 @@ func test_no_global_reset_button_remains():
 	for btn in _panel.find_children("*", "Button", true, false):
 		if btn.text == "Reset to defaults":
 			found.append(str(btn.name))
-	assert_eq(found.size(), 4,
-		"System, Terminal, Appearance and Reasoning own the per-section resets")
+	assert_eq(found.size(), 5,
+		"System, Performance, Terminal, Appearance and Reasoning own the per-section resets")
 	for name in found:
 		assert_true(name.ends_with("ResetBtn"),
 			"the only reset buttons are the section-header ones, not a global: %s" % name)
@@ -847,8 +848,9 @@ func test_the_rail_lists_the_sections_in_registry_order():
 		titles.append(text_label.text if text_label != null else "")
 		assert_eq(SettingsPanel.SECTION_GLYPHS[id],
 			UiWidgets.icon_text_glyph(btn).text if UiWidgets.icon_text_glyph(btn) != null else "")
-	assert_eq(titles, ["System", "Terminal", "Appearance", "Shortcuts", "Reasoning",
-		"Concepts", "Commands", "About"], "Shortcuts sits directly below Appearance")
+	assert_eq(titles, ["System", "Performance", "Terminal", "Appearance",
+		"Shortcuts", "Reasoning", "Concepts", "Commands", "About"],
+		"Performance sits after System; Shortcuts stays directly below Appearance")
 
 ## GUI-139: the rail has no variation of its own any more. A section row is a
 ## factory button, so the sidebar's rows and the rail's rows resolve the same
@@ -941,8 +943,9 @@ func test_up_down_move_the_rail_and_enter_enters_the_content():
 	var system_btn: Button = _panel._rail_buttons["system"]
 	system_btn.grab_focus()
 	_panel._rail_step(1)
-	assert_eq(_panel.current_section(), "Terminal")
-	assert_true((_panel._rail_buttons["terminal"] as Button).has_focus(),
+	assert_eq(_panel.current_section(), "Performance",
+		"Performance is the row after System in the registry")
+	assert_true((_panel._rail_buttons["performance"] as Button).has_focus(),
 		"the rail cursor follows the section")
 	var ev := InputEventKey.new()
 	ev.pressed = true
@@ -1670,8 +1673,9 @@ func test_the_settings_rail_row_folds_the_rail_and_the_caret_syncs_it():
 		"the System reset restores the text rail")
 	assert_eq(UiWidgets.radio_index(group), SettingsManager.SETTINGS_RAIL_TEXT)
 
-## Every System field owns a band at the design card: the window mode, Max FPS,
-## the sidebar width and the pop-up width never share a row.
+## Every System field owns a band at the design card: the window mode, the
+## sidebar width and the pop-up width never share a row (the frame cap moved to
+## Performance, GUI-189).
 func test_the_system_fields_own_their_rows():
 	_pin_window(Vector2i(1920, 1080))
 	SettingsManager.cfg_ui_scale = 100
@@ -1686,7 +1690,7 @@ func test_the_system_fields_own_their_rows():
 	if content == null:
 		return
 	var bands: Array = content.bands()
-	assert_eq(bands.size(), 4, "the four fields sit in four bands")
+	assert_eq(bands.size(), 3, "the three fields sit in three bands")
 	for band in bands:
 		var band_ctl := band as Control
 		assert_eq(band_ctl.get_child_count(), 1,

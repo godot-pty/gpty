@@ -4407,194 +4407,71 @@ Commits: 0ea7444
 
 ## GUI-189
 
-**The Settings panel has a Performance section with a preset and live quality rows** - the window's
-Forward+ cost is the product's largest fixed expense: the 2026-11-22 bake-off on the 0.8.5 build
-measured 667 MB warm / 1083 MB cold with one pane, against 310/363 on Compatibility and 592 warm on
-Mobile (`docs/content/docs/agents/testing.md`). Today the renderer is a command-line flag
-(`--rendering-method`/`--rendering-driver`) and the graph's MSAA is a constant at
-`godot/scenes/ui/vault_graph_3d.gd:349`; there is no surface to trade quality for memory, no
-low-processor switch, and no place to see which renderer is running. This row adds one Performance
-section to Settings. It follows the game-menu grammar the 2018 Game Developer settings checklist and
-Longshot's settings page use: a preset plus individual rows, restart-only rows labelled, unsupported
-rows disabled with a reason (gPTY's convention, where games hide them), live rows applied at once, a
-preset derived from the values so it never lies, and measured numbers in the hints, not adjectives.
+**The Settings panel has a Performance section with a preset and live quality rows** - landed
+2026-12-07 with the game-menu grammar as planned: a preset plus individual rows, restart-only rows
+labelled, unsupported rows disabled with a reason, live rows applied at once, a preset derived from
+the values, and measured numbers in the hints.
 
-**Section and rows.** `SettingsPanel.SETTINGS_SECTIONS` gains `"performance"` after `"system"`
-(`godot/scenes/ui/settings_panel.gd:17`), `SECTION_TITLES` gains `Performance`, `_build_ui` creates
-`_create_section("performance")` after System, and `_add_section_reset` restores the defaults below.
-Blocked by GUI-139-143: the controls go through the `UiWidgets` factory (GUI-139/140), the rows use
-the aligned grid (GUI-141), the Low-processor checkbox disables its sleep child like GUI-142's
-master toggles, and the rail entry joins GUI-143's icon map. Do not work this row before those land.
-The rows are `PerfPresetOpt` (Quality / Balanced / Memory saver / Custom), `RendererOpt` with
-`RendererRunningLabel`/`RendererPendingLabel`, `GraphMsaaOpt` (Off/2×/4×/8×), `GraphScaleOpt`
-(100/75/50 %), `GlowCb`, `FogCb`, the `FpsOpt` moved from System, `VsyncOpt` (On/Adaptive/Off),
-`LowProcessorCb`, `LowProcessorSleepSpin` (1-20 ms, value = µs/1000, disabled when the box is off)
-and `ShowFpsCb` ("FPS in the status bar", default on). GUI-191 adds `UnfocusedFpsOpt` directly
-after the sleep row in the same power block. Every Performance row carries a muted impact tag from
-the closed vocabulary `GPU`, `VRAM`, `CPU`, `Power`, `Restart`: `UiWidgets.setting_field` gains an
-optional `badge := ""` parameter (existing callers unchanged) that appends the Label after the
-control, with a tooltip naming the resource in words. The map: `renderer` "GPU · VRAM · Restart";
-`graph_msaa`, `graph_scale`, `glow`, `fog` "GPU"; `vsync`, `fps`, `low_processor`, `unfocused_fps`
-"Power"; `show_fps` "CPU"; the sleep spin shares its parent's "Power". The running line reuses
-`RendererInfo.about_text()`; the About tab's `godot/scenes/ui/settings_panel.gd:1775` line remains
-the independent record.
+The section (`"performance"` after `"system"` in `SettingsPanel.SETTINGS_SECTIONS`, rail glyph
+`Icons.GAUGE` U+E628): `PerfPresetOpt` (derived, never stored; `Custom` appears when none of the
+three tables matches), `PerfActiveCosts`, `RendererOpt` with
+`RendererRunningLabel`/`RendererPendingLabel`, `GraphMsaaOpt`, `GraphScaleOpt`, `GlowCb`, `FogCb`,
+the moved `FpsOpt`, `VsyncOpt` with `PerfVsyncHint`, `LowProcessorCb` + `LowProcessorSleepSpin` +
+`PerfSleepHint` (master/child via `UiWidgets.master_toggle`), and `ShowFpsCb`. Every row carries its
+impact tag through the new `UiWidgets.setting_field(..., badge := "")` (closed vocabulary
+`GPU`/`VRAM`/`CPU`/`Power`/`Restart`, tooltip spells the words; the tag hides below the compact
+threshold - a clipped shrink-end label reads a ~0 minimum and collapsed to a sliver, measured). The
+sticky header's title label clips so a long section name cannot widen the section minimum: at the
+560 px floor the rail is sized by "Performance" (108 px) and the Appearance effect grid re-bases to
+one column (measured 350 against 348).
 
-**Store.** `godot/scenes/autoloads/settings_manager.gd` gains `cfg_renderer` (validated against
-`forward_plus`/`mobile`/`gl_compatibility`, unknown falls back), `cfg_graph_msaa` (0-3 =
-Off/2×/4×/8×, default 1), `cfg_graph_scale` (50/75/100, default 100), `cfg_graph_glow` and
-`cfg_graph_fog` (both true), `cfg_low_processor` (false), `cfg_low_processor_sleep_usec` (clamped
-1000-20000, default 6900), `cfg_vsync` (`VSYNC_ENABLED`/`ADAPTIVE`/`DISABLED`, default ENABLED,
-clamped 0-2, key `"vsync"`) and `cfg_show_fps` (true, key `"show_fps"`). Each gets the `_as_*` read
-and the `_save_settings_file` write; the frame cap keeps its existing key and only its control
-moves. Neither the frame cap, V-Sync, `ShowFpsCb` nor GUI-191's `cfg_unfocused_fps` is a preset
-column. `PERF_PRESETS` is the one table, and `active_perf_preset()` compares the stored values
-against it on every settings change; `custom` when none matches. No preset is stored, so an edited
-row cannot leave a preset label lying.
+Store: `cfg_renderer` (validated, `RENDERER_DEFAULT` pinned by test to `project.godot`),
+`cfg_graph_msaa/scale/glow/fog`, `cfg_low_processor(+_sleep_usec clamped 1000-20000)`, `cfg_vsync`
+(clamped 0-2), `cfg_show_fps`, plus `PERF_PRESETS`/`active_perf_preset()`/`apply_perf_preset()`.
+`user://override.cfg` is written through `_write_text` (atomic temp+rename 0600) with
+remove-on-default - the default renderer pins nothing - and `project.godot` gained
+`application/config/project_settings_override`. `_startup_renderer_requested` is read in
+`_on_init()` before the writer. `RendererInfo.launch_override/pending_text`
+decide the pending line's four states. Two deviations from the plan, both
+measured on 4.7.2 after the first cut: the engine consumes `--disable-vsync`
+and both renderer flags from `OS.get_cmdline_args()` before any script can
+read them (and silently ignores the `--key=value` spelling), so neither the
+launch-flag state nor the bench flag is an argv read - `VsyncOpt` detects the
+bench flag from the boot-time `window_get_vsync_mode() == VSYNC_DISABLED`
+recorded in `_on_init()` (headless never blocked), and `launch_override`
+names a launch override from the start-up divergence between the stored and
+running method with no `user://override.cfg` ("a renderer flag overrode this
+launch to X").
 
-`RENDERER_DEFAULT` is `forward_plus`, and a test asserts it equals `godot/project.godot`'s
-`renderer/rendering_method`; a release that changes the default also migrates the stored value (the
-override writer's remove-on-default rule follows the constant). `RENDERER_LABELS` and
-`PERF_PRESET_LABELS` map ids to display names; the store and the override file keep the ids. On
-Compatibility, `VSYNC_ADAPTIVE` is unavailable in Godot 4.7's renderer matrix: `VsyncOpt` disables
-it with that reason and applies On while preserving the stored value. Under the headless display
-server `_apply_performance_settings` records the requested mode in an `_applied_vsync` seam instead
-of calling `window_set_vsync_mode`, so the GUT test does not need a display. `cfg_low_processor`
-defaults false because that is today's project default; GUI-147 owns the flip to true, and its row
-must update this default and the Quality preset in the same change.
+Live apply: `Workspace._apply_performance_settings()` (low-processor flags, V-Sync with the
+Compatibility Adaptive→On rule preserving the stored value and an `_applied_vsync` seam under
+headless, `StatusBar.set_fps_visible(cfg_show_fps)`, then the cap). `VaultGraph3D` maps
+`cfg_graph_msaa` through `MSAA_MODES`, sets `SCALING_3D_MODE_BILINEAR` + `scaling_3d_scale` on the
+3D buffer only, gates fog on `cfg_graph_fog` and glow on `dark and RendererInfo.supports_glow(...)
+and cfg_graph_glow`, and subscribes to `settings_changed` so an open graph updates without a
+rebuild.
 
-| Row | Quality | Balanced | Memory saver |
-|---|---|---|---|
-| Renderer | Forward+ | Forward+ | Compatibility |
-| Graph MSAA | 2× | Off | Off |
-| Graph scale | 100 % | 100 % | 75 % |
-| Glow | on | on | off |
-| Fog | on | off | off |
-| Low processor | off | on | on |
+Tests: `test_settings_performance.gd` (22: preset round-trips, non-columns outside the table,
+renderer validation, `RENDERER_DEFAULT`==project, `pending_text` states, `launch_override` effect states,
+override write/remove via the mock's `text:` seam, startup-file read, vsync-hint rules, sleep-rate
+text, active costs, badge vocabulary, reset, section membership, running/pending wiring,
+master/child, history hint); `test_status_bar.gd` +3 (hide/show, note rides, clock kept);
+`test_workspace_settings.gd` +1 (OS flags, `_applied_vsync`, segment push live);
+`test_vault_graph_3d.gd` +1 (viewport quality follows the store, live change reaches an open view).
+Moved/intentional updates: System loses its FPS assert and a band, `PerformanceResetBtn` joins the
+five resets, the rail gains "Performance" after System. `scripts/smoke_pane_api.py --renderer-smoke`
+gained `renderer_override_launch()` (seeded `override.cfg`, no flags, `[renderer]` line names
+`gl_compatibility` - PASS locally; joins the Linux and Windows CI steps through the same dispatch).
+Captures `settings-performance`, `settings-performance-150`, `v089-performance` repeat
+pixel-identically. Docs: README and testing.md now name the Settings row as the documented renderer
+opt-in, the flags the per-launch override; the wiki Settings page gained the Performance section
+(bundle rebuilt). BUILD-149 replaces the bake-off figures; the reflection/shadow-atlas rows stay
+absent until a 3D surface uses them.
 
-Frame cap and V-Sync stay user choices, as the game-menu grammar keeps the display preferences out
-of the quality preset.
+Screenshot: *The Performance section: preset, renderer, graph quality and power rows*
+([captures](../screenshots/v0.8.md#screenshots)).
 
-**Renderer, on restart.** `godot/project.godot` gains
-`application/config/project_settings_override="user://override.cfg"`; SettingsManager's
-`_write_renderer_override()` serializes the two-line `[rendering]` section and writes it through
-`_write_text` (the store's atomic temp+rename, 0600), never `ConfigFile.save` directly: a truncated
-startup file is read before any script can repair it. It removes the file when the value is the
-project default, so an untouched install pins nothing. It is called from `save_settings()` and once
-from `_on_init()` after `load_settings()` (never from `_save_settings_file`, which sidebar folds
-use). All three values keep the existing Windows fallback chain and the macOS/Linux paths. The row
-is honest about the running state. `_startup_renderer_requested` is read once in `_on_init()`,
-before `_write_renderer_override()`, from `ConfigFile.parse(_read_text("user://override.cfg"))`
-(empty when the file is absent or unparseable). `RendererInfo.launch_override(args)` returns
-`{kind, flag, value}` for the first `--rendering-method`/`--rendering-driver` in either
-`--flag value` or `--flag=value` form (empty when none), and `launch_override_now()` calls it with
-`OS.get_cmdline_args()`. `RendererInfo.pending_text(configured, current, startup_requested,
-override)` decides the label: when the configured and running methods differ and the startup request
-equals the configured one with no launch flag, the line says "Requested X; this machine runs Y" (a
-real engine fallback); otherwise it says "Restart to apply"; a non-empty launch override always
-appends " - this launch is overridden by <flag> <value>", and `RendererRunningLabel` names the flag
-in its running line. On a software rasterizer (`RendererInfo.is_software`) the running line carries
-the existing warning and the tooltip points at Compatibility; the menu does not auto-switch. The
-tooltip carries the three measured costs and the bloom/MSAA losses. Mobile's hint reads "a lighter
-GPU/VRAM pipeline for integrated and Apple-silicon GPUs; no glow. 592 MB warm with one pane (0.8.5
-bake-off; BUILD-149 replaces these figures)." Glow is
-disabled while `RendererInfo.supports_glow()` is false; the gate at
-`godot/scenes/ui/vault_graph_3d.gd:483` stays the single source of truth. The reflection and shadow
-atlas rows are deliberately absent: Godot 4.7 allocates the reflection atlas only when a
-`ReflectionProbe` first renders and the shadow atlases only when a shadow-casting light first
-renders; gPTY has no probe and its only light disables shadows
-(`godot/scenes/ui/vault_graph_3d.gd:406`), so those rows would change nothing. They return with a 3D
-surface that uses them, measured first.
-
-**Live apply.** `Workspace._on_settings_changed()` and `_ready` call
-`_apply_performance_settings()`: `OS.low_processor_usage_mode`, its `_sleep_usec`,
-`DisplayServer.window_set_vsync_mode(cfg_vsync)` unless `--disable-vsync` is on the command line
-(the bench flag keeps winning; `VsyncOpt` is disabled with that reason), `StatusBar.set_fps_visible
-(cfg_show_fps)` and the existing `_apply_fps_setting()` at
-`godot/scenes/terminal/workspace.gd:451`, whose effective value GUI-191 makes focus-aware.
-`VaultGraph3D._ensure_scene` maps `cfg_graph_msaa` to the `Viewport.MSAA_*` constants and sets
-`_viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR` plus
-`_viewport.scaling_3d_scale = cfg_graph_scale / 100.0`; the overlay stays full-resolution, only the
-3D buffer scales. `_apply_style` gates glow on `cfg_graph_glow` and sets
-`env.fog_enabled = cfg_graph_fog` (today `godot/scenes/ui/vault_graph_3d.gd:446` is unconditional).
-The view connects `SettingsManager.settings_changed` to its apply method so a live change reaches an
-open graph without a rebuild; the method sets MSAA/scale and calls `_apply_style()` for glow/fog,
-and is safe before `_ensure_scene` (the style is stored).
-
-**Panel and edges.** The panel calls `_sync_performance_rows()` in `NOTIFICATION_VISIBILITY_CHANGED`
-and after the debounce/control writes, like `_sync_motion_rows`, so an externally changed setting, a
-pending renderer, a hint and the cost line are current when the section opens.
-`RendererRunningLabel` autowraps (`TextServer.AUTOWRAP_WORD_SMART`) so a long adapter name does not
-widen the card, and the controls go through `UiWidgets` so GUI-140's gate covers them. The full
-frame/time/memory/power readout is GUI-146; this section only names the running renderer and the
-pending state.
-
-**V-Sync and frame-cap hints.** A `PerfVsyncHint` Label (autowrap, muted) sits under `VsyncOpt`.
-When `cfg_vsync != VSYNC_DISABLED`, `cfg_max_fps > 0`, the window's screen rate is known and
-`cfg_max_fps` exceeds it, it reads "V-Sync holds the window to the display's N Hz; the M FPS cap
-cannot be reached." When `cfg_vsync == VSYNC_DISABLED`, `cfg_max_fps == 0` and `not
-cfg_low_processor`, it reads "V-Sync is off and the cap is unlimited: the window redraws as fast as
-the GPU allows." Otherwise it is empty and hidden. It is rebuilt in `_sync_performance_rows()`; a
-monitor move while the section is open lands on the next show. The dropdown keeps three modes and
-deliberately omits `VSYNC_MAILBOX`: it is a platform-forced mode with no uncapped input path to
-pipeline, and `RendererInfo.vsync_label` still names it in the startup line when a platform reports
-it.
-
-**Readability and active costs.** The sleep hint reads "N ms sleep ≈ at most M idle wakeups/s; a
-longer sleep saves more power and adds up to that much latency to the first frame after input."
-(`M = round(1000 / N)`); its tooltip keeps TERM-23's input-latency gate. A `PerfActiveCosts` Label
-below `PerfPresetOpt` names the passes paid for outside this section: window opacity below 100 %
-(System), the ambient effect and its rate when animated (Appearance), and the scrollback rows per
-pane (Terminal). It reads `Active: <parts joined by "; ">.` - e.g. "Active: scrollback 10000 rows
-per pane (Terminal)." The Terminal section's history row gains a muted `HistoryMemoryHint` under
-`HistorySpin`: "Each pane keeps up to N scrollback rows in memory and on disk; halving this halves
-that cost. The renderer's share is on the Performance tab." `ShowFpsCb` toggles the status bar's FPS
-segment (and the software note that rides it) through `StatusBar.set_fps_visible`; the clock keeps
-its 1 Hz timer and `_refresh_status_bar()` keeps its frame work, so this is a customization, not a
-power lever. The low-processor switch is the user-facing half of GUI-147, which owns the loop and
-the project default.
-
-**Scope boundaries.** No Recommend/Detect-preset button: an adapter name and total RAM do not
-predict which renderer is faster, and the measured table is the recommendation. Bilinear stays the
-only 3D upscaling mode here; the FSR variant is GUI-192. The preview column stays Appearance-only;
-the live graph preview is GUI-193. Once CORE-24 exposes the OS power source, an "on battery ->
-Memory saver" toggle belongs at the top of the preset block; it is not in this row.
-
-**Frame cap move.** The System section drops `_add_fps_control` and its reset lines; Performance
-gains both. `test_settings_panel.gd:123` (`test_system_reset_restores_system_settings`) loses the
-max-fps assertion, and a Performance reset test asserts it. The row lands after GUI-188, which owns
-the pane `max_fps` precedence; this is the global row only.
-
-**Tests and gates.** New `godot/tests/unit/test_settings_performance.gd` covers preset computation,
-renderer validation, the four `pending_text` states, the override write/remove, the two V-Sync hint
-rules, the sleep-rate text, the active-costs line with and without opacity/effect, the badge
-vocabulary, the reset, `cfg_show_fps` and the low-processor apply. The override's read and remove
-use the same in-memory seam as its write: `_read_text`/`_write_text` already exist on
-`BasePersistenceManager`, a `_remove_text` joins them (remove the resolved path, ignore a missing
-file), and `_MockSettingsManager` overrides all three against `MockAutoloads`. The test asserts a
-non-default renderer writes `MockAutoloads.get_store("text:user://override.cfg")` and the default
-removes the mock key; no per-test cleanup stands between the suite and the developer's real file.
-`godot/tests/integration/test_vault_graph_3d.gd` asserts the viewport's MSAA, scale, glow and fog
-follow the settings. `test_workspace_settings.gd` asserts the OS flags, vsync and the
-`set_fps_visible` push (restoring the globals in teardown). `test_settings_panel.gd` asserts the
-section exists, the FPS row moved, the `ShowFpsCb` reset and the history hint. `test_status_bar.gd`
-adds hide/show and clock-kept assertions. `godot/tests/bench/ui_capture.gd` gains a
-`settings-performance` state (`tab: "Performance"`, `scroll_to` a lower row) plus a
-`settings-performance-150` state at 150 % UI scale (the pending label must wrap, not widen the
-card), the existing System state is recaptured because the FPS row moved, and
-`scripts/ui-capture-check` proves both Performance captures repeat. The Performance state does not
-seed opacity or effect values: its active-costs line shows the scrollback part, which is enough to
-prove the line.
-`scripts/smoke_pane_api.py` gains a renderer-override launch (seed `user://override.cfg`, launch,
-parse the `[renderer]` line) and joins the Linux and Windows renderer-smoke steps, so the startup
-file is proven by a real launch, not only by the unit test. BUILD-149 owns the numbers in the hints;
-BUILD-72 owns the budget table. `README.md` and `docs/content/docs/agents/testing.md` stop calling
-`--rendering-driver opengl3` the only opt-in; the Settings row is the documented one, the flags
-remain the launch override. Acceptance is `./scripts/gut-check`, `./scripts/ui-capture` +
-`./scripts/ui-capture-check`, `./scripts/ci-check`,
-`python3 scripts/docs-check` and `./scripts/build-docs --check`, plus a manual launch that shows the
-section, changes the live graph, and survives a renderer restart.
-
-Screenshot: *The Performance section: preset, renderer, graph quality and power rows* ([captures](../screenshots/v0.8.md#screenshots)).
+Commits: 2660dc2, 1a073c8
 
 ## GUI-190
 
@@ -4658,76 +4535,53 @@ startup line names the chosen method. Depends on GUI-189. No `Commits:` line unt
 
 ## GUI-191
 
-**A background window drops to its own frame cap and stops animating** - found 2026-11-28 while
-reviewing the v0.8.9 plan. `Workspace._notification` (`godot/scenes/terminal/workspace.gd:503-509`)
-handles only `NOTIFICATION_RESIZED` and `NOTIFICATION_WM_CLOSE_REQUEST`, and `_apply_fps_setting()`
-(`:451`) applies the same cap whether or not the window is frontmost. With `cfg_max_fps = 0`
-(Unlimited, the default at `godot/scenes/autoloads/settings_manager.gd:75`) and V-Sync off, the loop
-spins while gPTY sits behind another window or minimized. Animated surfaces keep waking it:
-`PaneEffects` runs an animated entry's `Timer` at 30 Hz (`grain`/`aurora` in
-`godot/scenes/ui/ui_effects.gd`), `AgentBadge._process` redraws while a `working`/`needs-attention`
-state is shown (`godot/scenes/ui/agent_badge.gd:115`), and the vault graph animates while unsettled
-(`godot/scenes/ui/vault_graph_3d.gd:901`). Cursor blink is deliberately left alone: at the capped
-rate it is two redraws a second, which does not justify a third gate.
+**A background window drops to its own frame cap and stops animating** - landed 2026-12-07 in the
+Performance section's power block (GUI-189 shipped the section; this row added `UnfocusedFpsOpt`
+directly after the sleep row).
 
-**Store.** `godot/scenes/autoloads/settings_manager.gd` gains `cfg_unfocused_fps: int = 30`, key
-`"unfocused_fps"`, allowed set `[0, 30, 15, 5]`; `0` means Unchanged. Load with `_as_int(d,
-"unfocused_fps", 30)` and map any value outside the set to 30 (a hand-edited value the picker cannot
-show falls back to the default, never to itself). It is not in `PERF_PRESETS`: like the frame cap
-and V-Sync, it is a display preference and stays out of the quality preset. The Performance
-section's reset restores 30.
+Store: `cfg_unfocused_fps = 30`, key `"unfocused_fps"`, allowed set `{0, 30, 15, 5}` - a hand-edited
+value outside the set falls back to 30, never to itself. Not a `PERF_PRESETS` column; the
+Performance reset restores 30.
 
-**UI.** `UnfocusedFpsOpt` in the Performance section's power block, directly after
-`LowProcessorSleepSpin`, items `Unchanged`, `30`, `15`, `5`, `name = "UnfocusedFpsOpt"`, tooltip
-`The frame cap while gPTY is behind another window or minimized. Unchanged keeps the normal cap.`
-The row goes through `UiWidgets` like every GUI-189 row and carries the `Power` impact badge from
-GUI-189's map.
+Cap: `Workspace._effective_fps()` resolves the focused base exactly as before (`Native` through
+`DisplayRate`, unlimited as 0) and, while `_backgrounded` with `cfg_unfocused_fps > 0`, returns the
+unfocused cap - the ceiling of a capped base, the value itself when unlimited.
+`_apply_fps_setting()` is one line over it, so display-rate moves and settings changes share the
+resolution. `NOTIFICATION_APPLICATION_FOCUS_IN/OUT` set the flag directly (a merely unfocused,
+un-minimized window is the case); `NOTIFICATION_WM_SIZE_CHANGED` runs the guarded
+`_sync_background_state()` (minimize backgrounds; only a really-focused window clears), so headless
+runs - where `window_is_focused()` can answer false - never land backgrounded on their own.
+`_set_backgrounded` is idempotent.
 
-**Apply.** `Workspace` gains `_backgrounded := false`, `_set_backgrounded(on: bool)` (idempotent:
-stores the flag and calls `_apply_fps_setting()`) and `_sync_background_state()`: `var minimized :=
-DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED` then
-`_set_backgrounded(minimized or not DisplayServer.window_is_focused())`. Call it from
-`_notification` on `NOTIFICATION_APPLICATION_FOCUS_IN`, `NOTIFICATION_APPLICATION_FOCUS_OUT` and
-`NOTIFICATION_WM_SIZE_CHANGED`. A headless run, where `window_is_focused()` can answer false, must
-not land in the background state: the size handler sets backgrounded only when the mode is minimized
-and otherwise clears it only when `DisplayServer.window_is_focused()` is true; the focus handlers
-follow the notification they received. `_backgrounded` starts false, so no headless test is affected
-unless it calls `_set_backgrounded` itself.
+Pause: each animated node handles the application-focus notifications itself, so hidden workspaces
+and panes need no walk. `PaneEffects` (the clock owner is `godot/scenes/terminal/pane_effects.gd`,
+not `ui_effects.gd` as the plan text said - that file is the `UiEffects` policy table):
+`_clock_wanted()` gains `and not _backgrounded` and focus-out stops the Timer, so a settings save in
+the background cannot restart it. `AgentBadge._refresh_animation()` gains the same term; focus-out
+drops `_process`, focus-in restores; a background `show_state` keeps the phase-0 silhouette.
+`VaultGraph3D`: focus-out rides `_pause_for_hidden()`, focus-in calls `_resume_from_hidden()` only
+when `is_visible_in_tree()`, and the visibility-resume branch refuses to resume while
+`_backgrounded` (a show-while-behind stays paused). Cursor blink deliberately untouched (two
+redraws/s at the capped rate).
 
-**Effective cap.** `_effective_fps() -> int` resolves the focused base exactly as
-`_apply_fps_setting()` does today (`cfg_max_fps == -1` -> `DisplayRate.current_rate()` as an int, 0
-when the rate is unknown; otherwise `cfg_max_fps`). When `_backgrounded and cfg_unfocused_fps > 0`,
-it returns `cfg_unfocused_fps` if the base is 0, else `mini(base, cfg_unfocused_fps)`.
-`_apply_fps_setting()` becomes `Engine.max_fps = _effective_fps()`, so a display-rate move and a
-settings change both reach the focus-aware value through the one function.
+Tests: `test_workspace_settings.gd` `test_the_unfocused_cap_clips_and_replaces_the_frame_cap`
+(matrix of 60/0/-1 x 15/30/0 focused/backgrounded, Engine.max_fps landing, idempotence);
+`test_pane_effects.gd` (integration) focus-out/in plus the no-restart-through-a-save assertion;
+`test_agent_badge.gd` background processing + silhouette + resume; `test_vault_graph_3d.gd`
+focus-out UPDATE_DISABLED, focus-in render request, focus-in while hidden stays paused;
+`test_settings_performance.gd` validation/reset/preset-independence and the `Power` tag of the row.
+Capture `v089-performance-power` (and the re-baselined `v089-performance`/`settings-performance*`)
+repeat pixel-identically. Screenshot key added; the wiki Settings page gained the Unfocused FPS row
+and the background-pause sentence (bundle rebuilt).
 
-**Pause animated surfaces.** Each node handles the engine's application-focus notifications itself,
-so hidden workspaces and panes need no walk:
-- `PaneEffects._notification`: focus out stops `_timer`; focus in calls `_sync_clock()`. A
-`var _backgrounded := false` joins the clock gate, and `_sync_clock()` refuses to start the timer
-while it is true, so a settings change in the background cannot restart the clock.
-- `AgentBadge._notification`: focus out `set_process(false)`; focus in calls
-`_refresh_animation()`. `_refresh_animation()` includes `not _backgrounded` in its start condition,
-so `show_state()` while backgrounded keeps the phase-0 silhouette and no clock.
-- `VaultGraph3D._notification`: focus out calls `_pause_for_hidden()`; focus in calls
-`_resume_from_hidden()` only when `is_visible_in_tree()`, because a focus-in must not resume a graph
-in a hidden workspace. `_hidden_paused` already carries the settled/unsettled split.
-
-**Tests.** `godot/tests/integration/test_workspace_settings.gd` covers `_effective_fps` with
-`cfg_max_fps` 60 / 15 / 0 and `cfg_unfocused_fps` 15 / 30 / 0, focused and backgrounded, plus
-`_set_backgrounded(true)` landing in `Engine.max_fps`; it restores `Engine.max_fps`, `cfg_max_fps`
-and `cfg_unfocused_fps` in teardown. `godot/tests/unit/test_pane_effects.gd` asserts an animated
-effect's timer stops on `NOTIFICATION_APPLICATION_FOCUS_OUT` and restarts on `IN`.
-`godot/tests/unit/test_agent_badge.gd` asserts a `working` badge does not process while backgrounded
-and does after focus-in. `godot/tests/integration/test_vault_graph_3d.gd` asserts focus-out sets
-`render_target_update_mode == SubViewport.UPDATE_DISABLED` and focus-in restores a render request.
+The focus transition is proven through the real `_notification` entry point (the
+same one Godot's windowing backend fires); no scripted WM focus switch exists on
+the KWin/Wayland workstation, so no desktop grab claims one.
 
 Screenshot: *The Performance section's power rows, including the unfocused cap*
 ([captures](../screenshots/v0.8.md#screenshots)).
 
-**Dependency.** After GUI-189, whose section owns the row and whose apply path gains
-`_effective_fps()`; GUI-191 does not alter the presets. Independent of GUI-190. No screenshot
-capture of its own: the shared `settings-performance` capture covers it.
+Commits: 97c0f2e
 
 ## GUI-192
 
@@ -5756,3 +5610,21 @@ resize. Register the three actions in the GUI-163 table with defaults `Ctrl++`, 
 Tests: up-and-back returns the original metrics; the clamp holds at both bounds; a hidden pane
 defers the reflow to the covered-pane resume path (v0.8.11 GUI-212); the staged capture grid renders
 at the top bound without clipping.
+
+## GUI-229
+
+**A capture proves the pixels repeat, not that the widget is visible; a zero-width impact badge passed every gate** - found
+2026-12-07 while landing GUI-189. `UiWidgets.setting_field` first gave the impact tag `clip_text` on
+a `SIZE_SHRINK_END` slot: a clipped `Label` reports a ~0 minimum, so the HBox gave it one pixel and
+every Performance row rendered with no badge at all. `test_settings_performance.gd` passed (it
+asserts `Label.text`), `ui-capture-check` passed (the sliver repeated pixel-identically in both
+runs), and only reading the PNG showed the defect - the same class GUI-215 measured for icon+text
+rows and GUI-217 caught for layout, now at the widget level. `pitfalls-gdscript.md` names the
+mechanism; the gate does not.
+
+Fix direction: extend `scripts/ui-capture` with an audit that walks the capture tree and fails on
+any `Label` with non-empty `text` whose drawn width is below a floor (a ~0-width clipped label
+outside the deliberate ellipsis vocabulary - rail rows, pane titles, `apply_label_column` columns).
+Run it as part of the settings capture states. Acceptance: the audit names the badge sliver when
+replayed against the pre-`0f21856` code, stays clean on the shipped tree, and
+`scripts/ui-capture-check`'s state list is unchanged.

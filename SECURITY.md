@@ -402,6 +402,12 @@ Each is either accepted for the current scope or tracked as a roadmap item.
   repaired to that mode when it is next read, and the directory that holds them is kept at 0700 -
   but the content is not encrypted: anything printed in a pane - tokens included - is stored on
   disk the same way a shell history file would be.
+- **The renderer startup file is two lines.** Choosing a renderer under Settings -> Performance
+  writes `user://override.cfg` with the same atomic owner-only grammar as every other store, and
+  the file is removed again when you choose the shipped default, so an untouched install pins
+  nothing. The engine reads it at start-up, before the app's own checks run - which is why it can
+  only ever name the rendering method, is always written whole-or-not-at-all, and is never written
+  by a background fold-save.
 - **Logs do not carry program text by default.** gPTY ships with Godot's file logging off
   (`project.godot` leaves `debug/file_logging` unset). The log calls that do run name ids, paths,
   counts and error discriminants; pane output, a captured buffer, injected or pasted text, an

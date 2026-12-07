@@ -1,6 +1,6 @@
 # Settings
 
-Settings is the global panel for how gPTY looks and behaves. Its rail lists eight sections — System, Terminal, Appearance, Shortcuts, Reasoning, Concepts, Commands, and About — and writes to `user://settings.json`. The rail can show its labels or a 48 px icon column; that choice is saved as `settings_rail`.
+Settings is the global panel for how gPTY looks and behaves. Its rail lists nine sections — System, Performance, Terminal, Appearance, Shortcuts, Reasoning, Concepts, Commands, and About — and writes to `user://settings.json`. The rail can show its labels or a 48 px icon column; that choice is saved as `settings_rail`.
 
 ## Opening, applying, resetting
 
@@ -15,16 +15,37 @@ Per-pane settings are a separate popup reached from a sidebar pane row or a pane
 | Setting | Default | Values |
 |---|---|---|
 | Window Mode | System Frame | System Frame, Borderless, Fullscreen |
-| Max FPS | Unlimited (`0`) | 60, 120, 144, 165, 240, Native (`-1`, follows the window's current monitor), Unlimited |
 | Sidebar | Expanded | Expanded, Icons |
 | Settings pop-up | Expanded | Expanded, Icons |
 | Check for updates on startup | On | On / Off |
 
-`Native` asks the display server for the window's current screen's refresh rate and caps there; on a multi-monitor setup that is the screen the window is on, not the primary one. Moving the window to another display re-resolves the cap within about two seconds, and every terminal's follow-the-display refresh cadence moves with it, so `Native` follows the window without a restart. `Unlimited` removes the cap entirely. Window Mode is the same value as the sidebar's window-mode dropdown, and the control's tooltip says what each value draws: `System Frame` keeps the operating system's window frame and its controls and hides gPTY's own titlebar, `Borderless` is a window with no desktop frame that draws gPTY's titlebar, and `Fullscreen` fills the screen and keeps that titlebar.
+Window Mode is the same value as the sidebar's window-mode dropdown, and the control's tooltip says what each value draws: `System Frame` keeps the operating system's window frame and its controls and hides gPTY's own titlebar, `Borderless` is a window with no desktop frame that draws gPTY's titlebar, and `Fullscreen` fills the screen and keeps that titlebar.
 
 **Sidebar** and **Settings pop-up** set the two vertical columns the same way: `Expanded` is the full width (the sidebar's 180 px section column, the Settings card's label-measured section menu), `Icons` the 48 px glyph rail. Each picker stays in sync with the control that shares its setting - `Ctrl+Shift+B` and the sidebar's caret for the sidebar, the rail's own fold caret for the pop-up - and the System reset restores both to `Expanded`.
 
 The update check is a startup query only; it installs nothing on its own.
+
+## Performance
+
+The Performance tab is the window's cost menu: one preset, the renderer choice, the vault graph's quality rows and the power switches. Every row carries an impact tag - `GPU`, `VRAM`, `CPU`, `Power`, `Restart` - and the tooltip says what it costs.
+
+| Setting | Default | Values |
+|---|---|---|
+| Preset | derived | Quality, Balanced, Memory saver (Custom shows when a row is edited away from one) |
+| Renderer (restart) | Forward+ | Forward+, Mobile, Compatibility - writes `user://override.cfg`, applied at the next start; `--rendering-method`/`--rendering-driver` stay the per-launch override |
+| Graph anti-aliasing | 2x | Off, 2x, 4x, 8x (live on an open vault graph) |
+| Graph render scale | 100 % | 100 / 75 / 50 % - the 3D buffer only; text overlay stays full resolution |
+| Glow | On | On / Off (a Forward+ feature; disabled with the reason on the other renderers) |
+| Fog | On | On / Off |
+| Max FPS | Unlimited (`0`) | 60, 120, 144, 165, 240, Native (`-1`, follows the window's current monitor), Unlimited |
+| V-Sync | On | On, Adaptive, Off (Adaptive is unavailable on Compatibility; the `--disable-vsync` launch flag owns the row for that window) |
+| Low-processor mode | Off | On / Off, with an Idle sleep child of 1-20 ms |
+| Unfocused FPS | 30 | Unchanged (`0`, keeps the normal cap), 30, 15, 5 |
+| FPS in the status bar | On | On / Off - a display choice; the frame sample and the clock keep running |
+
+While the window is behind another or minimized, `Unfocused FPS` clips the frame cap to its own value (and replaces it when the focused cap is unlimited); the animated ambient clock, the agent badge pulse and the vault graph's orbital loop pause with the window and resume at focus-in. The preset derives from the six quality rows on every visit, so an edited row never leaves a preset label lying; the frame cap, V-Sync and the status-bar switch are display preferences and stay outside it. The measured renderer costs (0.8.5 bake-off: Forward+ 667 MB warm with one pane, Mobile 592, Compatibility 310; BUILD-149 re-measures for this release) ride the row's tooltips. The active-costs line names what is paid for outside the section: window opacity below 100 % (System), an animated ambient effect and its rate (Appearance), and the scrollback rows per pane (Terminal).
+
+`Native` asks the display server for the window's current screen's refresh rate and caps there; on a multi-monitor setup that is the screen the window is on, not the primary one. Moving the window to another display re-resolves the cap within about two seconds, and every terminal's follow-the-display refresh cadence moves with it, so `Native` follows the window without a restart. `Unlimited` removes the cap entirely.
 
 ## Terminal
 

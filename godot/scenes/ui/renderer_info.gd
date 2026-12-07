@@ -98,6 +98,46 @@ static func warning(adapter_name: String) -> String:
 static func supports_glow(rendering_method: String) -> bool:
 	return rendering_method == "forward_plus"
 
+## The launch-time renderer override, decided by its effect: the engine
+## consumes `--rendering-method`/`--rendering-driver` (both the space and the
+## `=` spelling) from `OS.get_cmdline_args()` before any script runs, and
+## silently ignores the `=` form (measured 4.7.2: `--rendering-method=mobile`
+## starts Forward+ and stays in the list; `--rendering-method mobile` starts
+## Mobile and leaves it). So a start-up whose running method differs from the
+## stored one with no override file is a flag, whatever its spelling: the flag
+## is named by what it forced. Returns `{}` when nothing was overridden, else
+## `{kind, flag, value}`.
+static func launch_override(startup_requested: String, startup_cfg: String,
+		running_method: String) -> Dictionary:
+	if startup_requested != "" or running_method == startup_cfg:
+		return {}
+	return {"kind": "method", "flag": "a renderer flag", "value": running_method}
+
+## The pending line under the Renderer picker, in four states: matching methods
+## say nothing; a configured-and-requested-at-startup difference means the
+## engine fell back despite the file ("Requested X; this machine runs Y");
+## any other difference is a plain restart; an overridden launch always adds
+## its clause because the Settings value is not what this window runs.
+static func pending_text(configured: String, current: String,
+		startup_requested: String, override: Dictionary) -> String:
+	var line := ""
+	if configured != current:
+		if startup_requested == configured and override.is_empty():
+			line = "Requested %s; this machine runs %s" % [
+				SettingsManager.RENDERER_LABELS.get(configured, configured),
+				SettingsManager.RENDERER_LABELS.get(current, current)]
+		else:
+			line = "Restart to apply"
+	if not override.is_empty():
+		var clause := "a renderer flag overrode this launch to %s" % str(
+			SettingsManager.RENDERER_LABELS.get(
+				str(override.get("value", "")), str(override.get("value", ""))))
+		if line == "":
+			line = clause.left(1).to_upper() + clause.substr(1)
+		else:
+			line += " - " + clause
+	return line
+
 ## The About tab's line: the renderer the engine actually runs, with the
 ## software state called out because it changes what the frame rate means.
 static func about_text() -> String:

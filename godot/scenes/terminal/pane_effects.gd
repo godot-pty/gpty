@@ -49,6 +49,9 @@ var _animated_material: ShaderMaterial = null
 var _buffer: SubViewport = null
 var _buffer_rect: ColorRect = null
 var _timer: Timer = null
+## True while the application is behind another window (GUI-191): the animated
+## clock earns no wakeups, and a settings change cannot restart it.
+var _backgrounded := false
 var _phase := 0.0
 var _pinned := false
 var _configured_key := ""
@@ -196,7 +199,19 @@ func _sync_buffer_size(pane_size: Vector2) -> void:
 ## Whether the animated clock is wanted at all: Motion Off freezes the field at
 ## phase 0 (the frame a capture pins), so the pane keeps a static texture.
 func _clock_wanted() -> bool:
-	return _animated_material != null and not _pinned and UiMotion.enabled()
+	return _animated_material != null and not _pinned and UiMotion.enabled() \
+		and not _backgrounded
+
+func _notification(what: int) -> void:
+	# GUI-191: the engine's application-focus notifications reach every node,
+	# so hidden workspaces and panes need no walk from the workspace.
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_backgrounded = true
+		if _timer != null:
+			_timer.stop()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_backgrounded = false
+		_sync_clock()
 
 func _sync_clock() -> void:
 	if _timer == null:

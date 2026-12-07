@@ -44,6 +44,19 @@ const RADIO_CURRENT := &"radio_current"
 const RADIO_CALLBACK := &"radio_on_selected"
 const RADIO_SYNCING := &"radio_syncing"
 const MASTER_CHILDREN := &"master_children"
+## The closed impact-tag vocabulary for Settings rows (GUI-189): `setting_field`
+## appends the tag as a muted Label and the tooltip says what it costs in words.
+## A row outside this set is a vocabulary leak, not a new resource.
+const BADGE_TOOLTIPS := {
+	"GPU": "Graphics processor work",
+	"VRAM": "Video memory",
+	"CPU": "Processor work",
+	"Power": "Power draw",
+	"Restart": "Needs a restart to apply",
+}
+## The impact-tag `Label` `setting_field` appended to a row, when it appended
+## one. The Settings packer hides these below the compact threshold.
+const BADGE_META := &"setting_badge"
 ## The stable child names of `icon_text_button`'s row. They are deliberately
 ## different from `Icons.GLYPH_NAME`: `Icons.glyph`/`set_glyph` own the icon-only
 ## shape, and a composite action is not that shape.
@@ -527,7 +540,7 @@ static func setting_rows(parent: Node) -> Array:
 ## The three metas are what GUI-166's search reads, so a keyword search needs no
 ## label-text parsing. `wide` records the row's intent for the band packer
 ## (GUI-141); the packer still measures a short field before pairing it.
-static func setting_field(label: String, control: Control, wide := false) -> HBoxContainer:
+static func setting_field(label: String, control: Control, wide := false, badge := "") -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.set_meta(META, true)
 	row.add_theme_constant_override("separation", UiTokens.SPACE_MD)
@@ -541,6 +554,27 @@ static func setting_field(label: String, control: Control, wide := false) -> HBo
 	row.add_child(lbl)
 	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(control)
+	if badge != "":
+		# The impact tag rides at the row's right edge: the control keeps its
+		# expand flag, so the tag never widens the card. Its tooltip spells the
+		# abbreviations out (`BADGE_TOOLTIPS`, GUI-189). A clipped label would
+		# report a ~0 minimum and collapse to a sliver in a shrink-end slot,
+		# so the tag keeps its natural width and `_apply_band_compact` hides
+		# the row tags below the compact threshold (a clipped tag ellipsize
+		# proved invisible here, measured 2026-12-07).
+		var tag := Label.new()
+		tag.text = badge
+		tag.theme_type_variation = UiTheme.MUTED_LABEL
+		# The tooltip is the whole point, so the label must take the mouse:
+		# `Label` defaults to IGNORE and the tooltip lookup would skip it.
+		tag.mouse_filter = Control.MOUSE_FILTER_STOP
+		tag.size_flags_horizontal = Control.SIZE_SHRINK_END
+		var words := PackedStringArray()
+		for part in badge.split(" · "):
+			words.append(str(BADGE_TOOLTIPS.get(part, part)))
+		tag.tooltip_text = ", ".join(words)
+		row.set_meta(BADGE_META, tag)
+		row.add_child(tag)
 	return row
 
 ## One bordered group card: the `RAISED_PANEL` surface the Getting Started

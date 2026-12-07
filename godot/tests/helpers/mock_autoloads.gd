@@ -122,6 +122,11 @@ class _MockSettingsManager extends "res://scenes/autoloads/settings_manager.gd":
 	func _write_text(path: String, text: String) -> bool:
 		MockAutoloads.set_store("text:" + path, text)
 		return true
+	func _read_text(path: String) -> String:
+		var v = MockAutoloads.get_store("text:" + path)
+		return v if v is String else ""
+	func _remove_text(path: String) -> void:
+		MockAutoloads.remove_store("text:" + path)
 	func _on_init():
 		# Skip loading from disk during _ready
 		pass

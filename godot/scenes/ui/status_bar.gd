@@ -68,9 +68,10 @@ func _right_update():
 		var t = Time.get_time_dict_from_system()
 		_clock_text = "%02d:%02d:%02d" % [t.hour, t.minute, t.second]
 	# Clock sits immediately left of the version; the FPS segment is the only
-	# one that can still be empty (first frame, before the first sample).
+	# one that can still be empty (first frame, before the first sample) - and
+	# the Performance tab can hide it entirely (`set_fps_visible`).
 	var parts := PackedStringArray()
-	if _fps_text != "":
+	if _fps_text != "" and _fps_visible:
 		parts.append(_fps_text)
 	parts.append(_clock_text)
 	parts.append(_version_text)
@@ -78,6 +79,10 @@ func _right_update():
 
 var _fps_text: String = ""
 var _fps: int = 0
+## The Performance tab's "FPS in the status bar" switch (GUI-189). A
+## customization, not a power lever: the workspace keeps sampling frames and the
+## clock keeps its 1 Hz timer either way. The renderer note rides the segment.
+var _fps_visible := true
 ## The renderer note that rides beside the FPS (empty on a GPU): on a software
 ## rasterizer the frame rate measures the CPU, and the number alone would be
 ## read as the app's paint cost.
@@ -94,6 +99,15 @@ func set_fps(fps: int):
 		return
 	_fps = fps
 	_refresh_fps_text()
+
+## Show or hide the FPS segment (and the software-rasterizer note that rides
+## it) per the Performance row, even while the live readouts are frozen for a
+## capture.
+func set_fps_visible(on: bool) -> void:
+	if _fps_visible == on:
+		return
+	_fps_visible = on
+	_right_update()
 
 ## Name the renderer the FPS was measured on. Called once at startup when the
 ## engine had to fall back to a software rasterizer; an empty note clears it.

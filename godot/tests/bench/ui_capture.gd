@@ -243,6 +243,16 @@ const STATES := {
 		"tab": "Reasoning"},
 	"settings-concepts": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Concepts"},
+	# The Performance section (GUI-189): preset, renderer, graph quality and
+	# power rows. Scrolled to the low-processor block so the live rows, the
+	# master/child pair and the sleep hint are all in frame. No opacity or
+	# effect seeding: the active-costs line shows its scrollback part, which
+	# is enough to prove the line. The 150 % twin proves the pending renderer
+	# label wraps instead of widening the card.
+	"settings-performance": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Performance", "scroll_to": "LowProcessorCb", "cwd": "/"},
+	"settings-performance-150": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Performance", "scroll_to": "LowProcessorCb", "ui_scale": 150, "cwd": "/"},
 	# The Motion section at the bottom of Appearance: the master switch, the
 	# create/close/swap pickers and the selected animation's generated property
 	# rows (rows *Panes animate when they are created, destroyed or swapped* and
@@ -672,6 +682,15 @@ const STATES := {
 		"open": "pane-settings", "cwd": "/"},
 	"v088-shortcuts": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Shortcuts"},
+	# GUI-189's release frame: the Performance section from the preset through
+	# the power block. `scroll_to` lands on V-Sync so the graph rows above and
+	# the low-processor rows below bracket the frame.
+	"v089-performance": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Performance", "scroll_to": "VsyncOpt", "cwd": "/"},
+	# GUI-191's frame: the power block whole - low-processor master, sleep
+	# child and hint, the unfocused cap row and the status-bar switch.
+	"v089-performance-power": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Performance", "scroll_to": "UnfocusedFpsOpt", "cwd": "/"},
 	"v088-badge-contrast": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],

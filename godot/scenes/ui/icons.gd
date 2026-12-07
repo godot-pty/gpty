@@ -120,6 +120,7 @@ const CARET_DOWN = "\uE136"  # caret-down (return to live output)
 const CARET_UP   = "\uE13C"  # caret-up (jump to the start of the scrollback)
 const ADD      = "\uE3D4"  # plus
 const SETTINGS = "\uE272"  # gear-six
+const GAUGE = "\uE628"  # gauge (Settings rail: Performance)
 const TERMINAL_WINDOW = "\uEAE8"  # terminal-window (Settings rail: Terminal)
 const PALETTE = "\uE6C8"  # palette (Settings rail: Appearance)
 const BRAIN = "\uE74E"  # brain (Settings rail: Reasoning)

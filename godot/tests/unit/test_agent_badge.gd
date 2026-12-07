@@ -148,3 +148,21 @@ func test_motion_off_stops_the_clock_at_the_pinned_frame():
 	SettingsManager.settings_changed.emit()
 	assert_false(badge.is_processing())
 	assert_eq(badge._phase, 0.0)
+
+func test_a_backgrounded_badge_earns_no_frames():
+	# GUI-191: the application-focus notifications reach the badge directly,
+	# a state change in the background keeps the phase-0 silhouette, and
+	# focus-in restarts the clock.
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	var badge := AgentBadge.new()
+	add_child_autofree(badge)
+	badge.show_state("working")
+	assert_true(badge.is_processing(), "the pulse runs in the foreground")
+	badge.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	assert_false(badge.is_processing(), "no frames behind another window")
+	assert_eq(badge._phase, 0.0, "focus-out alone does not advance the phase")
+	badge.show_state("working")
+	assert_false(badge.is_processing(),
+		"a background state change keeps the silhouette, not a clock")
+	badge.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	assert_true(badge.is_processing(), "focus-in resumes the animation")

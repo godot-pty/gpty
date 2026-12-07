@@ -59,8 +59,8 @@ func _init() -> void:
 ## Add one setting field. A wide field owns its band; a short field joins the
 ## open band when there is room, otherwise it opens the next one. Returns the
 ## row `UiWidgets.setting_field` built.
-func field(label: String, control: Control, wide := false) -> HBoxContainer:
-	var row := UiWidgets.setting_field(label, control, wide)
+func field(label: String, control: Control, wide := false, badge := "") -> HBoxContainer:
+	var row := UiWidgets.setting_field(label, control, wide, badge)
 	_entries.append({"kind": "field", "row": row, "control": control, "wide": wide})
 	_rows.append(row)
 	if wide:

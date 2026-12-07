@@ -1375,3 +1375,103 @@ func test_a_settings_save_broadcasts_the_backdrop_to_every_terminal():
 	for body in bodies:
 		assert_eq(body.backdrop, SettingsManager.BACKDROP_GRADIENT,
 			"the terminal took the gradient backdrop")
+
+func test_performance_settings_apply_at_startup_and_on_change():
+	# GUI-189's live rows: the low-processor loop, the V-Sync seam and the
+	# status-bar FPS segment all move with a save, without a restart.
+	var original_lp := OS.low_processor_usage_mode
+	var original_sleep := OS.low_processor_usage_mode_sleep_usec
+	var original_fps := Engine.max_fps
+	SettingsManager.cfg_low_processor = true
+	SettingsManager.cfg_low_processor_sleep_usec = 12000
+	SettingsManager.cfg_vsync = DisplayServer.VSYNC_ADAPTIVE
+	SettingsManager.cfg_show_fps = false
+	SettingsManager.cfg_max_fps = 120
+	MockAutoloads.set_store(WorkspaceStore.FILE, {
+		"active": 0,
+		"workspaces": [{"name": "W", "layout": []}],
+	})
+	var ws = WorkspaceScript.new()
+	_ws = ws
+	add_child(ws)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_true(OS.low_processor_usage_mode, "the switch reaches the engine loop")
+	assert_eq(OS.low_processor_usage_mode_sleep_usec, 12000)
+	var expected_vsync := DisplayServer.VSYNC_ADAPTIVE
+	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		expected_vsync = DisplayServer.VSYNC_ENABLED  # Compatibility has no adaptive
+	assert_eq(ws._applied_vsync, expected_vsync,
+		"headless records the requested mode instead of touching the window")
+	assert_false(ws._status_bar._fps_visible, "the segment follows the setting off")
+	assert_eq(Engine.max_fps, 120, "the moved frame cap still lands")
+
+	SettingsManager.cfg_show_fps = true
+	SettingsManager.cfg_low_processor = false
+	SettingsManager.save_settings()
+	assert_true(ws._status_bar._fps_visible, "a save moves the segment live")
+	assert_false(OS.low_processor_usage_mode)
+
+	ws._status_bar.set_fps_visible(true)
+	OS.low_processor_usage_mode = original_lp
+	OS.low_processor_usage_mode_sleep_usec = original_sleep
+	Engine.max_fps = original_fps
+	# The autoload outlives this file: put every Performance value back.
+	SettingsManager.cfg_max_fps = 0
+	SettingsManager.cfg_vsync = DisplayServer.VSYNC_ENABLED
+	SettingsManager.cfg_low_processor_sleep_usec = 6900
+
+func test_the_unfocused_cap_clips_and_replaces_the_frame_cap():
+	# GUI-191: one resolution function, focused base then background ceiling
+	# (or replacement when the focused cap is unlimited). 0 means Unchanged.
+	var original_fps := Engine.max_fps
+	var original_max := SettingsManager.cfg_max_fps
+	var original_unfocused := SettingsManager.cfg_unfocused_fps
+	var saved_screen := DisplayRate.window_screen
+	var saved_rate := DisplayRate.screen_hz
+	MockAutoloads.set_store(WorkspaceStore.FILE, {
+		"active": 0,
+		"workspaces": [{"name": "W", "layout": []}],
+	})
+	var ws = WorkspaceScript.new()
+	_ws = ws
+	add_child(ws)
+	await get_tree().process_frame
+
+	SettingsManager.cfg_max_fps = 60
+	for unfocused in [15, 30, 0]:
+		SettingsManager.cfg_unfocused_fps = unfocused
+		assert_eq(ws._effective_fps(), 60, "focused: the unfocused value is not consulted")
+		ws._set_backgrounded(true)
+		var want := 60 if unfocused == 0 else mini(60, unfocused)
+		assert_eq(ws._effective_fps(), want, "backgrounded cap for %d" % unfocused)
+		assert_eq(Engine.max_fps, want, "_set_backgrounded lands the cap")
+		ws._set_backgrounded(false)
+		assert_eq(Engine.max_fps, 60, "the transition back is symmetric")
+
+	SettingsManager.cfg_max_fps = 0
+	SettingsManager.cfg_unfocused_fps = 30
+	ws._set_backgrounded(true)
+	assert_eq(ws._effective_fps(), 30, "unlimited focused: the unfocused cap replaces it")
+	assert_eq(Engine.max_fps, 30)
+	ws._set_backgrounded(false)
+	assert_eq(Engine.max_fps, 0)
+
+	DisplayRate.window_screen = func() -> int: return 0
+	DisplayRate.screen_hz = func(_s: int) -> float: return 144.0
+	SettingsManager.cfg_max_fps = -1
+	SettingsManager.cfg_unfocused_fps = 15
+	assert_eq(ws._effective_fps(), 144, "Native resolves the focused base first")
+	ws._set_backgrounded(true)
+	assert_eq(ws._effective_fps(), 15, "and the background clips it")
+	ws._set_backgrounded(false)
+	# idempotence: no re-apply on a same-value call
+	var before := Engine.max_fps
+	ws._set_backgrounded(false)
+	assert_eq(Engine.max_fps, before)
+
+	DisplayRate.window_screen = saved_screen
+	DisplayRate.screen_hz = saved_rate
+	SettingsManager.cfg_max_fps = original_max
+	SettingsManager.cfg_unfocused_fps = original_unfocused
+	Engine.max_fps = original_fps
