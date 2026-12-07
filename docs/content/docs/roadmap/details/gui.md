@@ -5610,3 +5610,21 @@ resize. Register the three actions in the GUI-163 table with defaults `Ctrl++`, 
 Tests: up-and-back returns the original metrics; the clamp holds at both bounds; a hidden pane
 defers the reflow to the covered-pane resume path (v0.8.11 GUI-212); the staged capture grid renders
 at the top bound without clipping.
+
+## GUI-229
+
+**A capture proves the pixels repeat, not that the widget is visible; a zero-width impact badge passed every gate** - found
+2026-12-07 while landing GUI-189. `UiWidgets.setting_field` first gave the impact tag `clip_text` on
+a `SIZE_SHRINK_END` slot: a clipped `Label` reports a ~0 minimum, so the HBox gave it one pixel and
+every Performance row rendered with no badge at all. `test_settings_performance.gd` passed (it
+asserts `Label.text`), `ui-capture-check` passed (the sliver repeated pixel-identically in both
+runs), and only reading the PNG showed the defect - the same class GUI-215 measured for icon+text
+rows and GUI-217 caught for layout, now at the widget level. `pitfalls-gdscript.md` names the
+mechanism; the gate does not.
+
+Fix direction: extend `scripts/ui-capture` with an audit that walks the capture tree and fails on
+any `Label` with non-empty `text` whose drawn width is below a floor (a ~0-width clipped label
+outside the deliberate ellipsis vocabulary - rail rows, pane titles, `apply_label_column` columns).
+Run it as part of the settings capture states. Acceptance: the audit names the badge sliver when
+replayed against the pre-`0f21856` code, stays clean on the shipped tree, and
+`scripts/ui-capture-check`'s state list is unchanged.
