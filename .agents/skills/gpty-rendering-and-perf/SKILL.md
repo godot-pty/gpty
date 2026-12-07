@@ -29,7 +29,10 @@ Gate unsupported options in the Settings UI (`settings_panel.gd`) instead of wri
 
 Standard AMD FSR scale presets (for `VaultGraph3D` / `SubViewport` scaling):
 - `ultra_quality`: `0.77` · `quality`: `0.67` · `balanced`: `0.59` · `performance`: `0.50` · `native`: `1.0` (`SCALING_3D_MODE_BILINEAR`).
-- On `forward_plus`, set `vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2` and `vp.scaling_3d_scale = scale`; fall back to `SCALING_3D_MODE_BILINEAR` on `gl_compatibility`.
+- On `forward_plus`, `Viewport.SCALING_3D_MODE_FSR2` is the sharper upscale; gPTY ships Bilinear on
+  every renderer today (`VaultGraph3D` sets `SCALING_3D_MODE_BILINEAR` + `scaling_3d_scale` from
+  `cfg_graph_scale`, GUI-189 - the 100/75/50 % row; FSR joining that row is GUI-192, capture-gated).
+  Do not write an unsupported mode to a `Viewport` (it logs warnings) - the Settings row gates it.
 - **Godot 4.7+:** `Viewport.SCALING_3D_MODE_NEAREST` supports crisp integer-divisor pixel scaling (`0.5`, `0.333`, `0.25`).
 
 ## 3. SubViewports & Idle Power / Frame Caps
@@ -39,7 +42,11 @@ Standard AMD FSR scale presets (for `VaultGraph3D` / `SubViewport` scaling):
   - `UPDATE_WHEN_VISIBLE` — active live views (`VaultGraph3D` while shown, animated `PaneEffects`).
   - `UPDATE_ONCE` — one-shot thumbnails/previews (e.g., Settings preview).
   - `UPDATE_DISABLED` — hidden workspaces, minimized panes, or paused views (`_hidden_paused`).
-- **Idle/background frame capping:** When the window is unfocused or nothing is animating, lower `Engine.max_fps` or gate per-frame `_process` work so an idle terminal does not burn GPU/battery at the display refresh rate (`DisplayServer.window_get_current_screen()` → `screen_get_refresh_rate(screen)`).
+- **Idle/background frame capping:** shipped (GUI-191): `Workspace._effective_fps()` is the single
+  writer of `Engine.max_fps` - the focused cap (`Native` via `DisplayRate`) clipped or replaced by
+  `cfg_unfocused_fps` while `NOTIFICATION_APPLICATION_FOCUS_OUT`/minimized - and the animated
+  surfaces (effect clock, agent badge, vault graph) pause themselves on the same notifications.
+  New animated surfaces gate on the application-focus notifications, not a workspace walk.
 - **Shader compilation stutter:** Background ubershaders (4.4+) handle most Forward+ stalls; on Compatibility, avoid introducing unseen shader permutations mid-interaction.
 
 ## 4. Runtime Telemetry & Debug Draw
