@@ -347,7 +347,7 @@ running one outside gPTY, since workspaces share one control socket) and why the
 permission rather than removing the surface; the AGENTS.md IPC trust-model bullet and the `gpty-ipc`
 README's secret bullet carry the same correction, so nothing describes the secret or the `GPTY_*`
 stripping as a boundary against a pane. Documentation only, no behaviour change. Enforcement is the
-v0.10.1 item "Panes are separated from the control surface by a permission the user grants".
+v0.11.1 item "Panes are separated from the control surface by a permission the user grants".
 
 Commits: d17bac7, 6cecfd6
 
@@ -375,7 +375,7 @@ two workspaces and drives all five dispatch methods - each returns an error nami
 names and both ids, both panes stay alive, and neither scrollback receives the injected marker;
 `test_a_unique_label_and_every_id_resolve_from_another_workspace` reads each pane by id from the
 other workspace and, after the duplicate `T1` is killed, resolves the surviving label.
-`test_pane_id_uniqueness.gd` follows the renamed resolver. Follow-up queued under v0.10.1: an id
+`test_pane_id_uniqueness.gd` follows the renamed resolver. Follow-up queued under v0.11.1: an id
 that names another workspace's pane resolves, but `focusPane` cannot bring that workspace into view.
 
 Commits: d17bac7, 872260d, 6cecfd6
@@ -500,7 +500,7 @@ pane's own - pins the whole control range for both branches, and drives the same
 through the real Ctrl+Shift+V branch; the range test starts at 1 because a Godot String cannot carry
 a NUL (`String.chr(0)` yields U+FFFD, `get_string_from_utf8` stops at the byte).
 `test_bracketed_paste.gd` still reads the mode from a real child and calls the real builder. The
-rule is written into `docs/content/docs/agents/security.md`, and the v0.9.5 file-drop and link items
+rule is written into `docs/content/docs/agents/security.md`, and the v0.8.11 file-drop and link items
 insert through this same function.
 
 Commits: d17bac7, 93f77cb, 6cecfd6
@@ -535,7 +535,7 @@ still holds); `test_trusted_store.gd` (new record shape, legacy string form, pla
 `plugin.rs` (plan-key precedence, argv, dedupe, empty profile). The rule is written into
 `docs/content/docs/agents/security.md` and the plugin guide; the wiki's trust pages say the same.
 The remaining coverage gap (a workspace restored from an approved plugin profile still prompts,
-because the workspace has no provenance) is folded into v0.9.5's **Workspaces can be restored**.
+because the workspace has no provenance) is folded into v0.8.11's **Workspaces can be restored**.
 
 Commits: d17bac7, 4a50245, 6cecfd6
 
@@ -1022,7 +1022,7 @@ under `allow`. The policy is user-owned state like `PaneEnvStore`: a layout, pro
 manifest cannot carry or pre-grant it. Needs the security review the parser's own comment requires
 for any new OSC, a line in `SECURITY.md`, and tests that a file cannot set the policy, an oversize
 or malformed payload is dropped, and a read request gets no reply. On Linux the primary-selection
-target maps to PRIMARY only once the v0.9.5 mouse-and-clipboard item exists; until then it is
+target maps to PRIMARY only once the v0.8.11 mouse-and-clipboard item exists; until then it is
 ignored.
 
 ## SEC-48
@@ -1148,7 +1148,7 @@ the opt-out.
 ## SEC-57
 
 **A workspace can be marked sensitive: nothing from it is persisted and the socket cannot see it** - design,
-resting on the v0.10.1 permission item and on `HistoryStore`. Root shells, production SSH sessions
+resting on the v0.11.1 permission item and on `HistoryStore`. Root shells, production SSH sessions
 and password-manager CLIs produce output that today lands in the plaintext history database
 (SECURITY.md: scrollback is plaintext in `user://`), and every pane's programs can reach the control
 surface; the only advice gPTY can give now is "do not mix them". This makes "root things in one
@@ -1167,7 +1167,7 @@ border or title tint, a lock glyph on the sidebar row and in the window title wh
 secret is not typed or pasted into the wrong workspace; (4) notifications and activity badges for it
 carry no output, as they already must. (5) *one choke point, and every other path closed* - a
 sensitive pane is treated as nonexistent by the single target resolver (`_find_pane_by_label`, the
-v0.10.1 scope check sits there too), by `list-panes`, by `broadcast`, by `pane-wait`'s pending
+v0.11.1 scope check sits there too), by `list-panes`, by `broadcast`, by `pane-wait`'s pending
 matches and by `pane-status`, and it is left out of the event stream and of concept matching, so
 neither `subscribe`/`eventsPoll` nor a matched line can carry its output or its id to another
 client; the ambiguous-label error from v0.7.1 must skip its panes too, so a sensitive workspace's
@@ -1250,8 +1250,8 @@ matrix from pane × tier to pane × tier × workspace, which is how a permission
 impossible to explain or audit. The legitimate cases do not need it: an agent that runs tests in a
 pane while the user watches does so inside one workspace, and anything that really spans workspaces
 is done by the user from the GUI, by an outside client (their own terminal's `gpty`), or by moving
-the pane (v0.9.5). Outside clients keep today's reach across workspaces. A workspace marked
-sensitive (v0.9.5) is excluded from the socket altogether, for outside clients too. State the limit
+the pane (v0.8.11). Outside clients keep today's reach across workspaces. A workspace marked
+sensitive (v0.8.11) is excluded from the socket altogether, for outside clients too. State the limit
 in SECURITY.md when it ships: a process that double-forks and reparents to init (or to a
 `systemd --user` subreaper) escapes the parent walk, and on systems without restrictive ptrace
 defaults a same-user process can also attach to the daemon or read its memory, so this is a speed

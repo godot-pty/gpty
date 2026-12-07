@@ -246,10 +246,10 @@ branch) or the typed `ipc_handlers.handle(ws, method, params: Dictionary)` raise
 aborts the whole function. The requests were already taken off the Rust queue
 (`drain_ipc_requests`), so everything after the bad one is neither handled nor answered; probe:
 three requests, the middle one `"[1,2]"`, handled one and lost the third. Any client that gets
-through the socket checks can do it, which includes any pane until the v0.10.1 permission item
+through the socket checks can do it, which includes any pane until the v0.11.1 permission item
 lands. Fix, at both ends: the Rust server rejects `params` that is neither absent nor an object with
 a JSON-RPC invalid-params error before queueing (the IPC crate owns the request edge, and a daemon
-will keep it, so this is not throwaway work next to the v0.10.1 Rust-side validation item, which
+will keep it, so this is not throwaway work next to the v0.11.1 Rust-side validation item, which
 covers per-method shapes and can build on it), and the GDScript drain keeps a `params is Dictionary`
 guard that answers an error and continues with the next request - defence in depth, because GDScript
 has no try/catch and the loop must never trust its queue. Tests: a Rust server test (an array

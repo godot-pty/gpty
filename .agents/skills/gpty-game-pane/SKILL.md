@@ -1,9 +1,9 @@
 ---
 name: gpty-game-pane
-description: "Build embedded mini-games for gPTY's Game Pane (v0.11): GameHost contract, pure-model FSM, 2D custom _draw() grids, strict keyboard focus/input isolation, visibility pausing, seeded RNG tests, and BasePersistenceManager high scores. Use when implementing GameHost or adding games (Snake, Minesweeper, falling blocks)."
+description: "Build embedded mini-games for gPTY's Game Pane (v0.14): GameHost contract, pure-model FSM, 2D custom _draw() grids, strict keyboard focus/input isolation, visibility pausing, seeded RNG tests, and BasePersistenceManager high scores. Use when implementing GameHost or adding games (Snake, Minesweeper, falling blocks)."
 ---
 
-# Embedded Game Pane in gPTY (`v0.11`, Godot 4.7+)
+# Embedded Game Pane in gPTY (`v0.14`, Godot 4.7+)
 
 > **When NOT to load:** Registering a brand-new top-level pane type in Rust/GDScript (`gpty-add-pane-type`), or building terminal shaders (`gpty-shaders`).
 

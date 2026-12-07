@@ -2628,7 +2628,7 @@ add a dependency-free `scripts/check-skills` instead of the linter.
 **A review pass repeats its own verification work: the adjudications have nowhere to live** - measured
 2026-11-08 on this tree: 24 slices through three lenses (a 12-13B local model, about 14 minutes of
 GPU) produced 195 findings, 165 distinct, 77 passing mechanical grounding, and after hand
-adjudication one new defect (the plugin output cap, queued in v0.9.5) - while about a dozen claims
+adjudication one new defect (the plugin output cap, queued in v0.8.11) - while about a dozen claims
 died on a *guard* worth remembering (`MAX_CAPTURE_BYTES` bounds the capture buffer, `note_path`
 rejects every non-`Normal` component, the audio resampler checks its sample arithmetic before
 allocating, IPC pending queues prune on timeout, `validate_program` refuses a relative PATH hit).

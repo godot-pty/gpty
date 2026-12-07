@@ -196,7 +196,7 @@ Commits: d17bac7
 and every wire example use `code_viewer`/`cli_view` (the pinned wire test in
 `crates/gpty-ipc/src/types.rs` asserts the kebab spelling for the struct). Nothing breaks today
 because the CLI builds its `params` with `serde_json::json!` strings and the GUI reads a Dictionary
-- but a future caller that serializes the struct (the v0.10.1 Rust-side param validation is exactly
+- but a future caller that serializes the struct (the v0.11.1 Rust-side param validation is exactly
 such a caller) produces a pane type the GUI rejects as unknown. Found while adding `cli_view` to the
 enum. Fix: align the serde spelling with the GUI keys (and update the pinned test in the same
 commit), or drop serde from the field if the struct is a test helper only. **Closed** by removing
@@ -509,7 +509,7 @@ has it stripped on restore; an unknown game id in the store is ignored.
 
 ## CORE-31
 
-**A game pane holds no daemon state** - With the v0.10.0 daemon a game is GUI-local: it owns no PTY,
+**A game pane holds no daemon state** - With the v0.11.0 daemon a game is GUI-local: it owns no PTY,
 a reattached window restores the pane at the game's start screen (not mid-game), and only scores
 persist. State it in AGENTS.md beside the pane-type rules. Tests: a `game` tile restores through
 layout restore and through reattach without a PTY and without error.
