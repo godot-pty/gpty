@@ -46,6 +46,8 @@ The Performance tab is the window's cost menu: one preset, the renderer choice, 
 
 While the window is behind another or minimized, `Unfocused FPS` clips the frame cap to its own value (and replaces it when the focused cap is unlimited); the animated ambient clock, the agent badge pulse and the vault graph's orbital loop pause with the window and resume at focus-in. The preset derives from the six quality rows on every visit, so an edited row never leaves a preset label lying; the frame cap, V-Sync and the status-bar switch are display preferences and stay outside it. The measured renderer costs (0.8.5 bake-off: Forward+ 667 MB warm with one pane, Mobile 592, Compatibility 310; BUILD-149 re-measures for this release) ride the row's tooltips. The active-costs line names what is paid for outside the section: window opacity below 100 % (System), an animated ambient effect and its rate (Appearance), and the scrollback rows per pane (Terminal).
 
+The card's preview column puts the graph rows in a picture: on Performance it shows a fixed scratch map, live at the stored MSAA, render scale, upscale and fog - it never opens a vault, the way the Appearance samples never spawn a pane.
+
 `Native` asks the display server for the window's current screen's refresh rate and caps there; on a multi-monitor setup that is the screen the window is on, not the primary one. Moving the window to another display re-resolves the cap within about two seconds, and every terminal's follow-the-display refresh cadence moves with it, so `Native` follows the window without a restart. `Unlimited` removes the cap entirely.
 
 ## Terminal

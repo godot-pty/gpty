@@ -36,6 +36,9 @@ const SETTLE_TICKS := 10
 ## Off/2×/4×/8× order is literally this list.
 const MSAA_MODES := [Viewport.MSAA_DISABLED, Viewport.MSAA_2X,
 	Viewport.MSAA_4X, Viewport.MSAA_8X]
+## Settings-preview mode (GUI-193): a picture of the map, not a surface -
+## no chrome, no pointer or key input, no focus stop. Set before `add_child`.
+var embedded := false
 const MIN_REST_LENGTH := 1.0
 
 ## The orbital map is perspective: an orthographic view made depth travel
@@ -197,7 +200,15 @@ func _ready() -> void:
 	clip_contents = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_ensure_scene()
-	_build_chrome()
+	if embedded:
+		# The preview column cannot hold the chrome and must not add a focus
+		# stop for a sample the user cannot drive; the chrome readers all
+		# null-guard, so skipping the build is the whole contract.
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		focus_mode = Control.FOCUS_NONE
+		accessibility_name = "Graph preview"
+	else:
+		_build_chrome()
 	apply_graph_theme(graph_theme)
 	SettingsManager.settings_changed.connect(_on_perf_settings_changed)
 	focus_entered.connect(func(): _overlay.queue_redraw())
@@ -709,6 +720,11 @@ func _build_chrome() -> void:
 
 
 func _describe() -> String:
+	if embedded:
+		# The preview column shows a still: the gesture grammar that tells a
+		# screen-reader what the window's own map accepts is wrong here.
+		return "%d notes, %d links. Preview of the orbital map - a still picture, not a surface." % [
+			nodes.size(), edges.size()]
 	var notes := 0
 	var ghosts := 0
 	for node in nodes:
@@ -1212,6 +1228,8 @@ func _node_screen_radius(id: String) -> float:
 # ═══════════════════════════════════════════════════════════════════════
 
 func _gui_input(event: InputEvent) -> void:
+	if embedded:
+		return
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 			if event.shift_pressed:
@@ -1887,6 +1905,10 @@ func _draw_overlay(canvas: Control) -> void:
 		_draw_focus_frame(canvas)
 		return
 	if font == null:
+		return
+	if embedded:
+		# The preview column is 232 px wide: note labels would collide at
+		# any fitted zoom, and the text is not what the quality rows preview.
 		return
 	var screens := _screen_positions()
 	var base_edge: Color = style["edge"]

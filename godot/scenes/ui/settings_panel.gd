@@ -22,9 +22,10 @@ const SECTION_TITLES := {
 	"reasoning": "Reasoning", "concepts": "Concepts", "commands": "Commands",
 	"shortcuts": "Shortcuts", "about": "About",
 }
-## The sections that show the live sample. The sample is hidden and paused on
+## The sections that show the live sample: the Appearance mocks and the
+## Performance scratch graph (GUI-193). The sample is hidden and paused on
 ## every other section.
-const PREVIEW_SECTIONS := ["appearance"]
+const PREVIEW_SECTIONS := ["appearance", "performance"]
 ## The rail takes only the width its labels need, clamped; the icon mode is the
 ## sidebar's 48 px column. `RAIL_ICONS_WIDTH` must equal `Sidebar.ICONS_WIDTH`.
 const RAIL_MIN_WIDTH := 96.0
@@ -483,6 +484,10 @@ func _render_section(id: String) -> void:
 		# and engine state that move while the card stays open (a deep link,
 		# the capture harness, an external save): make them current on entry.
 		_sync_performance_rows()
+		if _preview != null:
+			# The scratch graph (GUI-193) is what the quality rows change;
+			# it reads the store live by itself, so showing it is enough.
+			_preview.show_graph_sample()
 
 func _go_back() -> void:
 	if not _history.can_back():
@@ -534,9 +539,16 @@ func _on_rail_gui_input(event: InputEvent, _id: String) -> void:
 func _refresh_preview() -> void:
 	if _preview == null:
 		return
-	if not visible or _current_section != "appearance":
+	if not visible:
 		return
-	_preview.refresh()
+	if _current_section == "appearance":
+		_preview.refresh()
+	elif _current_section == "performance":
+		# The graph sample reads the store itself; only the caption (and its
+		# accessible name) is the panel's to keep current (GUI-193).
+		_preview.refresh_graph_caption()
+	else:
+		return
 	_apply_preview_visibility()
 
 func _on_settings_changed() -> void:

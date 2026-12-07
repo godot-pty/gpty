@@ -475,3 +475,18 @@ func test_focus_out_pauses_the_graph_and_a_hidden_one_stays_paused():
 	view.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
 	assert_eq(view._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
 		"a focus-in does not resume a graph in a hidden workspace")
+
+func test_embedded_view_is_a_picture_not_a_surface():
+	# GUI-193: the Settings preview reuses the shipped view in embedded mode -
+	# no chrome, no pointer, no focus stop - the map itself stays the one
+	# surface implementation.
+	var view := VaultGraph3D.new()
+	view.embedded = true
+	add_child_autofree(view)
+	assert_null(view.find_child("GraphControls", true, false), "no buttons in the column")
+	assert_null(view.find_child("GraphStatus", true, false), "no status line either")
+	assert_null(view.find_child("GraphHint", true, false), "and no gesture hint")
+	assert_eq(view.mouse_filter, Control.MOUSE_FILTER_IGNORE,
+		"drags and wheels pass straight through")
+	assert_eq(view.focus_mode, Control.FOCUS_NONE, "the sample is not a tab stop")
+	assert_eq(view.accessibility_name, "Graph preview", "but it still has a name")

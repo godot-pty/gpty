@@ -253,6 +253,11 @@ const STATES := {
 		"tab": "Performance", "scroll_to": "LowProcessorCb", "cwd": "/"},
 	"settings-performance-150": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Performance", "scroll_to": "LowProcessorCb", "ui_scale": 150, "cwd": "/"},
+	# The Performance section at its top (GUI-193): the graph quality rows
+	# beside the scratch-graph preview that is the row's subject. The fixture
+	# map settles at construction, so the image repeats without a pin.
+	"v089-performance-preview": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Performance", "cwd": "/"},
 	# The Motion section at the bottom of Appearance: the master switch, the
 	# create/close/swap pickers and the selected animation's generated property
 	# rows (rows *Panes animate when they are created, destroyed or swapped* and

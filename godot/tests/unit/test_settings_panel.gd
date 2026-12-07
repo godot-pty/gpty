@@ -1835,3 +1835,15 @@ func test_the_play_buttons_drive_the_preview():
 	if effect_play != null:
 		effect_play.pressed.emit()
 		assert_string_contains(_panel._preview.caption_text(), "Film grain")
+
+func test_the_performance_section_offers_the_graph_sample():
+	# GUI-193: the quality rows earn a live picture without a vault.
+	assert_true(SettingsPanel.PREVIEW_SECTIONS.has("appearance"),
+		"Appearance keeps its transition and effect sample")
+	assert_true(SettingsPanel.PREVIEW_SECTIONS.has("performance"),
+		"the Performance section joins the preview vocabulary")
+	_panel.show_section("Performance")
+	await get_tree().process_frame
+	assert_not_null(_panel._preview, "the card carries one preview column")
+	assert_not_null(_panel._preview._graph,
+		"opening Performance hands the slot to the scratch map")
