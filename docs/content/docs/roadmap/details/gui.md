@@ -4574,6 +4574,10 @@ Capture `v089-performance-power` (and the re-baselined `v089-performance`/`setti
 repeat pixel-identically. Screenshot key added; the wiki Settings page gained the Unfocused FPS row
 and the background-pause sentence (bundle rebuilt).
 
+The focus transition is proven through the real `_notification` entry point (the
+same one Godot's windowing backend fires); no scripted WM focus switch exists on
+the KWin/Wayland workstation, so no desktop grab claims one.
+
 Screenshot: *The Performance section's power rows, including the unfocused cap*
 ([captures](../screenshots/v0.8.md#screenshots)).
 
