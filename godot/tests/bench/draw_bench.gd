@@ -25,6 +25,12 @@ extends SceneTree
 #   BENCH_SPARSE=1          one line every 0.2 s instead: the case the row
 #                           split exists for - a mostly-idle streamer whose
 #                           repaint must not set the pane's settled cadence
+#   BENCH_REPEAT=N          the static screen only: time the four modes N times
+#                           and print per-mode min/median/max plus one
+#                           `bench_json=` line, so a quoted figure names its
+#                           statistic. Default 1 prints the old single line.
+#                           The stream modes (BENCH_FLOOD, BENCH_SPARSE) stay
+#                           single-run: they report frames, not a median.
 #
 # Both stream modes need `--max-fps 60` added when the question is the pane's
 # cadence: unthrottled, the loop outruns the flood back-off and every frame
@@ -61,12 +67,13 @@ var _pane
 func _initialize():
 	var cols := int(OS.get_environment("BENCH_COLS")) if OS.get_environment("BENCH_COLS") != "" else 90
 	var rows := int(OS.get_environment("BENCH_ROWS")) if OS.get_environment("BENCH_ROWS") != "" else 30
+	var repeat := maxi(1, int(OS.get_environment("BENCH_REPEAT")))
 	if OS.get_environment("BENCH_FLOOD") != "":
 		_measure_stream(cols, rows, FLOOD, "flood")
 	elif OS.get_environment("BENCH_SPARSE") != "":
 		_measure_stream(cols, rows, SPARSE, "sparse")
 	else:
-		_measure(cols, rows)
+		_measure(cols, rows, repeat)
 
 ## The stream modes: a pane whose child keeps producing, measured per frame for
 ## `FRAMES` frames. Every frame sees damage - a full screen in the flood, one
@@ -145,7 +152,7 @@ func _new_pane(cols: int, rows: int, cmd: String):
 	if OS.get_environment("BENCH_BACKDROP") == "gradient":
 		_pane.backdrop = 1
 
-func _measure(cols: int, rows: int):
+func _measure(cols: int, rows: int, repeat: int):
 	await _new_pane(cols, rows, CONTENT)
 
 	# Let the content land and the grid settle.
@@ -171,13 +178,60 @@ func _measure(cols: int, rows: int):
 		tag = "run"
 	root.get_texture().get_image().save_png("/tmp/gpty_draw_%s.png" % tag)
 
-	var idle := await _time_frames(0)
-	var forced := await _time_frames(1)
-	var row := await _time_frames(2)
-	var overlay := await _time_frames(3)
-	print("grid=%dx%d cells=%d rows=%d idle_us=%.1f forced_us=%.1f row_us=%.1f overlay_us=%.1f draw_us=%.1f" % [
-		cols, rows, cols * rows, rows, idle, forced, row, overlay, forced - idle])
+	if repeat <= 1:
+		var idle := await _time_frames(0)
+		var forced := await _time_frames(1)
+		var row := await _time_frames(2)
+		var overlay := await _time_frames(3)
+		print("grid=%dx%d cells=%d rows=%d idle_us=%.1f forced_us=%.1f row_us=%.1f overlay_us=%.1f draw_us=%.1f" % [
+			cols, rows, cols * rows, rows, idle, forced, row, overlay, forced - idle])
+		quit()
+		return
+
+	var runs := {"idle": [], "forced": [], "row": [], "overlay": [], "draw": []}
+	for _r in repeat:
+		var idle := await _time_frames(0)
+		var forced := await _time_frames(1)
+		var row := await _time_frames(2)
+		var overlay := await _time_frames(3)
+		runs["idle"].append(idle)
+		runs["forced"].append(forced)
+		runs["row"].append(row)
+		runs["overlay"].append(overlay)
+		runs["draw"].append(forced - idle)
+	var modes := {}
+	for mode in ["idle", "forced", "row", "overlay", "draw"]:
+		var stats := _stats(runs[mode])
+		modes[mode] = stats
+		print("mode=%s repeat=%d min_us=%.1f median_us=%.1f max_us=%.1f" % [
+			mode, repeat, stats["min_us"], stats["median_us"], stats["max_us"]])
+	print("bench_json=" + JSON.stringify({
+		"repeat": repeat,
+		"grid": [cols, rows],
+		"cells": cols * rows,
+		"rows": rows,
+		"modes": modes,
+	}))
 	quit()
+
+## min/median/max of one mode's per-run readings, in microseconds. The median
+## is the sorted middle; an even count averages the middle two (the same
+## convention as `scripts/measure-cost`'s RSS sample).
+func _stats(values: Array) -> Dictionary:
+	var sorted := values.duplicate()
+	sorted.sort()
+	var n := sorted.size()
+	var median := 0.0
+	if n > 0:
+		if n % 2 == 1:
+			median = float(sorted[(n - 1) / 2])
+		else:
+			median = (float(sorted[n / 2 - 1]) + float(sorted[n / 2])) / 2.0
+	return {
+		"min_us": float(sorted[0]) if n > 0 else 0.0,
+		"median_us": median,
+		"max_us": float(sorted[n - 1]) if n > 0 else 0.0,
+	}
 
 ## 0 = idle, 1 = a full repaint, 2 = one row, 3 = the overlay alone.
 func _time_frames(mode: int) -> float:

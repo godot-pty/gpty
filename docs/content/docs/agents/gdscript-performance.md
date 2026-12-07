@@ -103,7 +103,8 @@ UI-bound), and per-frame `Image` reuse for video (copy-on-write; the upload is t
   driver and `--disable-vsync`; under `--headless` every draw timing reads zero. Pure compute (the
   probe, a parser, a sort) may be headless.
 - Use the committed end-to-end harnesses: `draw_bench.gd` (full/row/overlay repaint and the stream
-  cadence), `graph_bench.gd` (query/parse/layout, request-to-canvas, and the 3D
+  cadence; `BENCH_REPEAT=N` prints per-mode min/median/max plus a `bench_json=` line, so a quoted
+  figure names its statistic - BUILD-125), `graph_bench.gd` (query/parse/layout, request-to-canvas, and the 3D
   build/step/link cost), `reasoning_bench.gd` (burst/catchup), `switch_bench.gd`
   (workspace switch, cold/warm), `spawn_bench.gd` (pane creation). The probe is the
   micro-number; the harness is the user-visible one.
