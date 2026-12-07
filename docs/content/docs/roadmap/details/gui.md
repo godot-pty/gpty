@@ -4529,76 +4529,49 @@ startup line names the chosen method. Depends on GUI-189. No `Commits:` line unt
 
 ## GUI-191
 
-**A background window drops to its own frame cap and stops animating** - found 2026-11-28 while
-reviewing the v0.8.9 plan. `Workspace._notification` (`godot/scenes/terminal/workspace.gd:503-509`)
-handles only `NOTIFICATION_RESIZED` and `NOTIFICATION_WM_CLOSE_REQUEST`, and `_apply_fps_setting()`
-(`:451`) applies the same cap whether or not the window is frontmost. With `cfg_max_fps = 0`
-(Unlimited, the default at `godot/scenes/autoloads/settings_manager.gd:75`) and V-Sync off, the loop
-spins while gPTY sits behind another window or minimized. Animated surfaces keep waking it:
-`PaneEffects` runs an animated entry's `Timer` at 30 Hz (`grain`/`aurora` in
-`godot/scenes/ui/ui_effects.gd`), `AgentBadge._process` redraws while a `working`/`needs-attention`
-state is shown (`godot/scenes/ui/agent_badge.gd:115`), and the vault graph animates while unsettled
-(`godot/scenes/ui/vault_graph_3d.gd:901`). Cursor blink is deliberately left alone: at the capped
-rate it is two redraws a second, which does not justify a third gate.
+**A background window drops to its own frame cap and stops animating** - landed 2026-12-07 in the
+Performance section's power block (GUI-189 shipped the section; this row added `UnfocusedFpsOpt`
+directly after the sleep row).
 
-**Store.** `godot/scenes/autoloads/settings_manager.gd` gains `cfg_unfocused_fps: int = 30`, key
-`"unfocused_fps"`, allowed set `[0, 30, 15, 5]`; `0` means Unchanged. Load with `_as_int(d,
-"unfocused_fps", 30)` and map any value outside the set to 30 (a hand-edited value the picker cannot
-show falls back to the default, never to itself). It is not in `PERF_PRESETS`: like the frame cap
-and V-Sync, it is a display preference and stays out of the quality preset. The Performance
-section's reset restores 30.
+Store: `cfg_unfocused_fps = 30`, key `"unfocused_fps"`, allowed set `{0, 30, 15, 5}` - a hand-edited
+value outside the set falls back to 30, never to itself. Not a `PERF_PRESETS` column; the
+Performance reset restores 30.
 
-**UI.** `UnfocusedFpsOpt` in the Performance section's power block, directly after
-`LowProcessorSleepSpin`, items `Unchanged`, `30`, `15`, `5`, `name = "UnfocusedFpsOpt"`, tooltip
-`The frame cap while gPTY is behind another window or minimized. Unchanged keeps the normal cap.`
-The row goes through `UiWidgets` like every GUI-189 row and carries the `Power` impact badge from
-GUI-189's map.
+Cap: `Workspace._effective_fps()` resolves the focused base exactly as before (`Native` through
+`DisplayRate`, unlimited as 0) and, while `_backgrounded` with `cfg_unfocused_fps > 0`, returns the
+unfocused cap - the ceiling of a capped base, the value itself when unlimited.
+`_apply_fps_setting()` is one line over it, so display-rate moves and settings changes share the
+resolution. `NOTIFICATION_APPLICATION_FOCUS_IN/OUT` set the flag directly (a merely unfocused,
+un-minimized window is the case); `NOTIFICATION_WM_SIZE_CHANGED` runs the guarded
+`_sync_background_state()` (minimize backgrounds; only a really-focused window clears), so headless
+runs - where `window_is_focused()` can answer false - never land backgrounded on their own.
+`_set_backgrounded` is idempotent.
 
-**Apply.** `Workspace` gains `_backgrounded := false`, `_set_backgrounded(on: bool)` (idempotent:
-stores the flag and calls `_apply_fps_setting()`) and `_sync_background_state()`: `var minimized :=
-DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED` then
-`_set_backgrounded(minimized or not DisplayServer.window_is_focused())`. Call it from
-`_notification` on `NOTIFICATION_APPLICATION_FOCUS_IN`, `NOTIFICATION_APPLICATION_FOCUS_OUT` and
-`NOTIFICATION_WM_SIZE_CHANGED`. A headless run, where `window_is_focused()` can answer false, must
-not land in the background state: the size handler sets backgrounded only when the mode is minimized
-and otherwise clears it only when `DisplayServer.window_is_focused()` is true; the focus handlers
-follow the notification they received. `_backgrounded` starts false, so no headless test is affected
-unless it calls `_set_backgrounded` itself.
+Pause: each animated node handles the application-focus notifications itself, so hidden workspaces
+and panes need no walk. `PaneEffects` (the clock owner is `godot/scenes/terminal/pane_effects.gd`,
+not `ui_effects.gd` as the plan text said - that file is the `UiEffects` policy table):
+`_clock_wanted()` gains `and not _backgrounded` and focus-out stops the Timer, so a settings save in
+the background cannot restart it. `AgentBadge._refresh_animation()` gains the same term; focus-out
+drops `_process`, focus-in restores; a background `show_state` keeps the phase-0 silhouette.
+`VaultGraph3D`: focus-out rides `_pause_for_hidden()`, focus-in calls `_resume_from_hidden()` only
+when `is_visible_in_tree()`, and the visibility-resume branch refuses to resume while
+`_backgrounded` (a show-while-behind stays paused). Cursor blink deliberately untouched (two
+redraws/s at the capped rate).
 
-**Effective cap.** `_effective_fps() -> int` resolves the focused base exactly as
-`_apply_fps_setting()` does today (`cfg_max_fps == -1` -> `DisplayRate.current_rate()` as an int, 0
-when the rate is unknown; otherwise `cfg_max_fps`). When `_backgrounded and cfg_unfocused_fps > 0`,
-it returns `cfg_unfocused_fps` if the base is 0, else `mini(base, cfg_unfocused_fps)`.
-`_apply_fps_setting()` becomes `Engine.max_fps = _effective_fps()`, so a display-rate move and a
-settings change both reach the focus-aware value through the one function.
-
-**Pause animated surfaces.** Each node handles the engine's application-focus notifications itself,
-so hidden workspaces and panes need no walk:
-- `PaneEffects._notification`: focus out stops `_timer`; focus in calls `_sync_clock()`. A
-`var _backgrounded := false` joins the clock gate, and `_sync_clock()` refuses to start the timer
-while it is true, so a settings change in the background cannot restart the clock.
-- `AgentBadge._notification`: focus out `set_process(false)`; focus in calls
-`_refresh_animation()`. `_refresh_animation()` includes `not _backgrounded` in its start condition,
-so `show_state()` while backgrounded keeps the phase-0 silhouette and no clock.
-- `VaultGraph3D._notification`: focus out calls `_pause_for_hidden()`; focus in calls
-`_resume_from_hidden()` only when `is_visible_in_tree()`, because a focus-in must not resume a graph
-in a hidden workspace. `_hidden_paused` already carries the settled/unsettled split.
-
-**Tests.** `godot/tests/integration/test_workspace_settings.gd` covers `_effective_fps` with
-`cfg_max_fps` 60 / 15 / 0 and `cfg_unfocused_fps` 15 / 30 / 0, focused and backgrounded, plus
-`_set_backgrounded(true)` landing in `Engine.max_fps`; it restores `Engine.max_fps`, `cfg_max_fps`
-and `cfg_unfocused_fps` in teardown. `godot/tests/unit/test_pane_effects.gd` asserts an animated
-effect's timer stops on `NOTIFICATION_APPLICATION_FOCUS_OUT` and restarts on `IN`.
-`godot/tests/unit/test_agent_badge.gd` asserts a `working` badge does not process while backgrounded
-and does after focus-in. `godot/tests/integration/test_vault_graph_3d.gd` asserts focus-out sets
-`render_target_update_mode == SubViewport.UPDATE_DISABLED` and focus-in restores a render request.
+Tests: `test_workspace_settings.gd` `test_the_unfocused_cap_clips_and_replaces_the_frame_cap`
+(matrix of 60/0/-1 x 15/30/0 focused/backgrounded, Engine.max_fps landing, idempotence);
+`test_pane_effects.gd` (integration) focus-out/in plus the no-restart-through-a-save assertion;
+`test_agent_badge.gd` background processing + silhouette + resume; `test_vault_graph_3d.gd`
+focus-out UPDATE_DISABLED, focus-in render request, focus-in while hidden stays paused;
+`test_settings_performance.gd` validation/reset/preset-independence and the `Power` tag of the row.
+Capture `v089-performance-power` (and the re-baselined `v089-performance`/`settings-performance*`)
+repeat pixel-identically. Screenshot key added; the wiki Settings page gained the Unfocused FPS row
+and the background-pause sentence (bundle rebuilt).
 
 Screenshot: *The Performance section's power rows, including the unfocused cap*
 ([captures](../screenshots/v0.8.md#screenshots)).
 
-**Dependency.** After GUI-189, whose section owns the row and whose apply path gains
-`_effective_fps()`; GUI-191 does not alter the presets. Independent of GUI-190. No screenshot
-capture of its own: the shared `settings-performance` capture covers it.
+Commits: 97c0f2e
 
 ## GUI-192
 
