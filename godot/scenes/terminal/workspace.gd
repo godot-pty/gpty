@@ -143,6 +143,9 @@ var _history_pruned: bool = false  # orphaned-scrollback sweep already attempted
 ## without ending the run (`_history_stats_provider`'s pattern).
 var quit_action: Callable = func(): get_tree().quit()
 var _quit_asking: bool = false  # a pane-ask walk for quitting is in flight
+## Records the requested V-Sync mode under the headless display server instead
+## of calling `window_set_vsync_mode`, so the GUT suite needs no display.
+var _applied_vsync := -1
 ## The one place a JSON-RPC answer leaves the GUI, behind a seam for the same
 ## reason as `quit_action`: `GptyTerminal.respond_ipc` has no push point from
 ## GUT, so the drain's deferred-answer tests replace this to observe what a
@@ -374,7 +377,7 @@ func _on_settings_changed():
 	if _sidebar != null:
 		_sidebar.set_mode(SettingsManager.cfg_sidebar_mode)
 	_sync_sidebar_effect()
-	_apply_fps_setting()
+	_apply_performance_settings()
 	_apply_window_mode()
 	_chrome.apply_opacity()
 	# Motion off (or a transition edit) applies without a restart: whatever is
@@ -457,6 +460,28 @@ func _apply_fps_setting():
 		Engine.max_fps = int(rr) if rr > 0 else 0
 	else:
 		Engine.max_fps = SettingsManager.cfg_max_fps
+
+## The Performance tab's live rows (GUI-189): the low-processor loop, V-Sync
+## and the status-bar FPS segment. The renderer row is startup-only and lives
+## in `user://override.cfg`, not here; the frame cap stays inside
+## `_apply_fps_setting`, which GUI-191 makes focus-aware.
+func _apply_performance_settings() -> void:
+	OS.low_processor_usage_mode = SettingsManager.cfg_low_processor
+	OS.low_processor_usage_mode_sleep_usec = SettingsManager.cfg_low_processor_sleep_usec
+	if not SettingsManager._startup_vsync_disabled:
+		var mode: int = SettingsManager.cfg_vsync
+		if mode == DisplayServer.VSYNC_ADAPTIVE \
+				and RenderingServer.get_current_rendering_method() == "gl_compatibility":
+			# Godot 4.7's renderer matrix has no adaptive path on Compatibility:
+			# apply On and keep the stored choice for when it can run.
+			mode = DisplayServer.VSYNC_ENABLED
+		if DisplayServer.get_name() == "headless":
+			_applied_vsync = mode
+		else:
+			DisplayServer.window_set_vsync_mode(mode)
+	if _status_bar != null:
+		_status_bar.set_fps_visible(SettingsManager.cfg_show_fps)
+	_apply_fps_setting()
 
 ## Start the low-frequency screen poll. The launch display is the baseline: the
 ## cap and cadence were just resolved against it, and `_ready` records it after

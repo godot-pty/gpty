@@ -1375,3 +1375,48 @@ func test_a_settings_save_broadcasts_the_backdrop_to_every_terminal():
 	for body in bodies:
 		assert_eq(body.backdrop, SettingsManager.BACKDROP_GRADIENT,
 			"the terminal took the gradient backdrop")
+
+func test_performance_settings_apply_at_startup_and_on_change():
+	# GUI-189's live rows: the low-processor loop, the V-Sync seam and the
+	# status-bar FPS segment all move with a save, without a restart.
+	var original_lp := OS.low_processor_usage_mode
+	var original_sleep := OS.low_processor_usage_mode_sleep_usec
+	var original_fps := Engine.max_fps
+	SettingsManager.cfg_low_processor = true
+	SettingsManager.cfg_low_processor_sleep_usec = 12000
+	SettingsManager.cfg_vsync = DisplayServer.VSYNC_ADAPTIVE
+	SettingsManager.cfg_show_fps = false
+	SettingsManager.cfg_max_fps = 120
+	MockAutoloads.set_store(WorkspaceStore.FILE, {
+		"active": 0,
+		"workspaces": [{"name": "W", "layout": []}],
+	})
+	var ws = WorkspaceScript.new()
+	_ws = ws
+	add_child(ws)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_true(OS.low_processor_usage_mode, "the switch reaches the engine loop")
+	assert_eq(OS.low_processor_usage_mode_sleep_usec, 12000)
+	var expected_vsync := DisplayServer.VSYNC_ADAPTIVE
+	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		expected_vsync = DisplayServer.VSYNC_ENABLED  # Compatibility has no adaptive
+	assert_eq(ws._applied_vsync, expected_vsync,
+		"headless records the requested mode instead of touching the window")
+	assert_false(ws._status_bar._fps_visible, "the segment follows the setting off")
+	assert_eq(Engine.max_fps, 120, "the moved frame cap still lands")
+
+	SettingsManager.cfg_show_fps = true
+	SettingsManager.cfg_low_processor = false
+	SettingsManager.save_settings()
+	assert_true(ws._status_bar._fps_visible, "a save moves the segment live")
+	assert_false(OS.low_processor_usage_mode)
+
+	ws._status_bar.set_fps_visible(true)
+	OS.low_processor_usage_mode = original_lp
+	OS.low_processor_usage_mode_sleep_usec = original_sleep
+	Engine.max_fps = original_fps
+	# The autoload outlives this file: put every Performance value back.
+	SettingsManager.cfg_max_fps = 0
+	SettingsManager.cfg_vsync = DisplayServer.VSYNC_ENABLED
+	SettingsManager.cfg_low_processor_sleep_usec = 6900

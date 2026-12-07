@@ -1,6 +1,7 @@
 extends BasePersistenceManager
 
 const SETTINGS_FILE = "user://settings.json"
+const RENDERER_OVERRIDE_FILE = "user://override.cfg"
 
 ## The window modes, in the order the index means them: the desktop's own frame,
 ## gPTY's borderless title bar, fullscreen. The stored value is the index, so
@@ -46,6 +47,37 @@ const OPACITY_MIN := 40
 const OPACITY_MAX := 100
 const OPACITY_DEFAULT := 100
 const OPACITY_PRESETS := [100, 95, 90, 85, 80, 75, 70, 60, 50, 40]
+## The renderer ids gPTY offers, their display names, and the shipped project
+## default. `RENDERER_DEFAULT` is the override writer's remove-on-default rule:
+## a release that changes the project's `rendering/rendering_method` changes
+## this constant and migrates the stored value in the same commit (a test pins
+## the pair). The store and `user://override.cfg` keep the ids.
+const RENDERER_DEFAULT := "forward_plus"
+const RENDERER_IDS := ["forward_plus", "mobile", "gl_compatibility"]
+const RENDERER_LABELS := {
+	"forward_plus": "Forward+",
+	"mobile": "Mobile",
+	"gl_compatibility": "Compatibility",
+}
+## The Performance preset table (GUI-189): six quality columns, no stored
+## preset. `active_perf_preset()` derives the label from the values so an
+## edited row cannot leave a preset lying; the frame cap, V-Sync, the status
+## bar FPS segment and the sleep length stay user choices outside the table.
+const PERF_PRESET_LABELS := {
+	"quality": "Quality",
+	"balanced": "Balanced",
+	"memory_saver": "Memory saver",
+	"custom": "Custom",
+}
+const PERF_PRESETS := {
+	"quality": {"renderer": "forward_plus", "graph_msaa": 1, "graph_scale": 100,
+		"graph_glow": true, "graph_fog": true, "low_processor": false},
+	"balanced": {"renderer": "forward_plus", "graph_msaa": 0, "graph_scale": 100,
+		"graph_glow": true, "graph_fog": false, "low_processor": true},
+	"memory_saver": {"renderer": "gl_compatibility", "graph_msaa": 0, "graph_scale": 75,
+		"graph_glow": false, "graph_fog": false, "low_processor": true},
+}
+const GRAPH_SCALE_CHOICES := [100, 75, 50]
 
 var cfg_cursor_shape := 0
 var cfg_cursor_blink := true
@@ -73,6 +105,29 @@ var cfg_scrollback_indicator: Color = _chrome_default("scrollback_indicator")
 var cfg_scheme_dark := ""
 var cfg_scheme_light := ""
 var cfg_max_fps := 0
+## The Performance section's store (GUI-189). `cfg_renderer` is startup-only
+## (it reaches the engine through `user://override.cfg`); the graph rows are
+## applied live by `VaultGraph3D`, the rest by `Workspace._apply_performance_settings`.
+var cfg_renderer := RENDERER_DEFAULT
+var cfg_graph_msaa := 1
+var cfg_graph_scale := 100
+var cfg_graph_glow := true
+var cfg_graph_fog := true
+var cfg_low_processor := false
+var cfg_low_processor_sleep_usec := 6900
+var cfg_vsync := DisplayServer.VSYNC_ENABLED
+var cfg_show_fps := true
+## True when the engine booted with V-Sync already off - the bench flag
+## `--disable-vsync` is consumed from `OS.get_cmdline_args()` before any script
+## can see it, so the flag's effect (a disabled window V-Sync at start-up,
+## which Godot gives no other way) is the detector. Recorded in `_on_init`,
+## before the first apply can move the mode. Headless runs answer a default
+## mode and are never blocked, so the GUT suite always exercises the live path.
+var _startup_vsync_disabled := false
+## The method the `user://override.cfg` carried when this process started.
+## Read once in `_on_init()` before the override writer can rewrite the file,
+## so the pending label can tell a real engine fallback from "restart needed".
+var _startup_renderer_requested := ""
 var cfg_font_path := "res://fonts/DejaVuSansMono.ttf"
 var cfg_font_size := 14
 ## Inset between a terminal pane's tile edge and its grid, per side, logical
@@ -232,6 +287,14 @@ signal settings_changed
 
 func _on_init():
 	load_settings()
+	if DisplayServer.get_name() != "headless":
+		_startup_vsync_disabled = (
+			DisplayServer.window_get_vsync_mode() == DisplayServer.VSYNC_DISABLED
+		)
+	# Read the file's request before the writer can rewrite it, so the pending
+	# label can distinguish "the engine fell back" from "a restart is needed".
+	_startup_renderer_requested = _read_override_renderer()
+	_write_renderer_override()
 	apply_ui_scale()
 	var window := get_window()
 	if window != null and not window.size_changed.is_connected(_on_window_resized):
@@ -345,6 +408,19 @@ func load_settings():
 	cfg_scheme_dark = _as_string(d, "scheme_dark", _as_string(d, "color_scheme", ""))
 	cfg_scheme_light = _as_string(d, "scheme_light", "")
 	cfg_max_fps = _as_int(d, "max_fps", 0)
+	cfg_renderer = _as_string(d, "renderer", RENDERER_DEFAULT)
+	if not RENDERER_IDS.has(cfg_renderer):
+		cfg_renderer = RENDERER_DEFAULT
+	cfg_graph_msaa = clampi(_as_int(d, "graph_msaa", 1), 0, 3)
+	cfg_graph_scale = _as_int(d, "graph_scale", 100)
+	if not GRAPH_SCALE_CHOICES.has(cfg_graph_scale):
+		cfg_graph_scale = 100
+	cfg_graph_glow = _as_bool(d, "graph_glow", true)
+	cfg_graph_fog = _as_bool(d, "graph_fog", true)
+	cfg_low_processor = _as_bool(d, "low_processor", false)
+	cfg_low_processor_sleep_usec = clampi(_as_int(d, "low_processor_sleep_usec", 6900), 1000, 20000)
+	cfg_vsync = clampi(_as_int(d, "vsync", DisplayServer.VSYNC_ENABLED), 0, 2)
+	cfg_show_fps = _as_bool(d, "show_fps", true)
 	cfg_window_mode = _as_int(d, "window_mode", 0)
 	cfg_window_opacity = clampi(_as_int(d, "window_opacity", OPACITY_DEFAULT), OPACITY_MIN, OPACITY_MAX)
 	cfg_show_titlebar = _as_bool(d, "show_titlebar", true)
@@ -395,6 +471,10 @@ func load_settings():
 		_as_string(d, "wiki_graph_theme", "default"))
 
 func save_settings():
+	# The startup renderer rides its own two-line file, written atomically:
+	# never from `_save_settings_file` (sidebar folds use that path), so the
+	# override only moves when a real save happens.
+	_write_renderer_override()
 	_save_settings_file()
 	# The palette follows the setting before anyone hears about the save, so a
 	# listener that pushes colours reads the set this file just chose.
@@ -428,7 +508,70 @@ func _save_settings_file():
 	d["reactive_effects_enabled"] = cfg_reactive_effects_enabled
 	d["backdrop"] = cfg_backdrop
 	d["wiki_graph_theme"] = cfg_wiki_graph_theme
+	d["renderer"] = cfg_renderer
+	d["graph_msaa"] = cfg_graph_msaa
+	d["graph_scale"] = cfg_graph_scale
+	d["graph_glow"] = cfg_graph_glow
+	d["graph_fog"] = cfg_graph_fog
+	d["low_processor"] = cfg_low_processor
+	d["low_processor_sleep_usec"] = cfg_low_processor_sleep_usec
+	d["vsync"] = cfg_vsync
+	d["show_fps"] = cfg_show_fps
 	_write_file(SETTINGS_FILE, d)
+
+## The preset the six quality columns currently spell, or `"custom"`. Derived
+## on every read so an edited row can never leave a preset label lying.
+func active_perf_preset() -> String:
+	for id in PERF_PRESETS:
+		var p: Dictionary = PERF_PRESETS[id]
+		if cfg_renderer == p["renderer"] and cfg_graph_msaa == p["graph_msaa"] \
+				and cfg_graph_scale == p["graph_scale"] and cfg_graph_glow == p["graph_glow"] \
+				and cfg_graph_fog == p["graph_fog"] and cfg_low_processor == p["low_processor"]:
+			return id
+	return "custom"
+
+## Write a preset's six values and save. The frame cap, V-Sync and the FPS
+## segment stay as they are: display preferences outside the quality table.
+func apply_perf_preset(id: String) -> void:
+	if not PERF_PRESETS.has(id):
+		return
+	var p: Dictionary = PERF_PRESETS[id]
+	cfg_renderer = p["renderer"]
+	cfg_graph_msaa = p["graph_msaa"]
+	cfg_graph_scale = p["graph_scale"]
+	cfg_graph_glow = p["graph_glow"]
+	cfg_graph_fog = p["graph_fog"]
+	cfg_low_processor = p["low_processor"]
+	save_settings()
+
+func _perf_values() -> Dictionary:
+	return {
+		"renderer": cfg_renderer,
+		"graph_msaa": cfg_graph_msaa,
+		"graph_scale": cfg_graph_scale,
+		"graph_glow": cfg_graph_glow,
+		"graph_fog": cfg_graph_fog,
+		"low_processor": cfg_low_processor,
+	}
+
+## The startup renderer file. Written through `_write_text` (the store's atomic
+## temp+rename, 0600), never `ConfigFile.save`: a truncated startup file is read
+## before any script can repair it. Removed when the value is the project
+## default, so an untouched install pins nothing.
+func _write_renderer_override() -> void:
+	if cfg_renderer == RENDERER_DEFAULT:
+		_remove_text(RENDERER_OVERRIDE_FILE)
+		return
+	_write_text(RENDERER_OVERRIDE_FILE,
+		"[rendering]\nrenderer/rendering_method=\"%s\"\n" % cfg_renderer)
+
+## The method the override file asked for at start-up; empty when the file is
+## absent or unparseable (the engine ignores a broken override the same way).
+func _read_override_renderer() -> String:
+	var cf := ConfigFile.new()
+	if cf.parse(_read_text(RENDERER_OVERRIDE_FILE)) != OK:
+		return ""
+	return str(cf.get_value("rendering", "renderer/rendering_method", ""))
 
 func apply_to_terminal(body: Control):
 	body.apply_settings({

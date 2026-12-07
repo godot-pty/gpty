@@ -14,10 +14,11 @@ const CARD_SIZE := Vector2(960, 640)
 ## The eight sections, in rail order. The ids are stable; `SECTION_TITLES` is
 ## the one display-name map the rail, the header, the deep links and the
 ## capture harness share.
-const SETTINGS_SECTIONS := ["system", "terminal", "appearance", "shortcuts",
-	"reasoning", "concepts", "commands", "about"]
+const SETTINGS_SECTIONS := ["system", "performance", "terminal", "appearance",
+	"shortcuts", "reasoning", "concepts", "commands", "about"]
 const SECTION_TITLES := {
-	"system": "System", "terminal": "Terminal", "appearance": "Appearance",
+	"system": "System", "performance": "Performance",
+	"terminal": "Terminal", "appearance": "Appearance",
 	"reasoning": "Reasoning", "concepts": "Concepts", "commands": "Commands",
 	"shortcuts": "Shortcuts", "about": "About",
 }
@@ -31,6 +32,7 @@ const RAIL_MAX_WIDTH := 116.0
 const RAIL_ICONS_WIDTH := 48.0
 const SECTION_GLYPHS := {
 	"system": Icons.SETTINGS,
+	"performance": Icons.GAUGE,
 	"terminal": Icons.TERMINAL_WINDOW,
 	"appearance": Icons.PALETTE,
 	"reasoning": Icons.BRAIN,
@@ -46,6 +48,11 @@ const PREVIEW_MIN_CARD_WIDTH := 800.0
 ## Below this card width every setting field is wide: at the 560 px floor the
 ## half column cannot hold a label and its control, so the packer stops pairing.
 const COMPACT_CARD_WIDTH := 720.0
+## The frame-cap picker's steps (GUI-189 moved it from System to Performance):
+## the numbers, "Native" (follow the monitor) and "Unlimited". `cfg_max_fps`
+## outside this list shows as its own trailing "(custom)" entry, house shape.
+const FPS_PRESETS: Array[int] = [60, 120, 144, 165, 240, -1, 0]
+const FPS_LABELS: Array[String] = ["60", "120", "144", "165", "240", "Native", "Unlimited"]
 ## The three one-click atmosphere presets at the top of Appearance. Each writes
 ## five settings and saves once; there is no active-preset state, because the
 ## controls below are the record of what was written. The backdrop values are
@@ -112,6 +119,28 @@ var _color_rows: Array[Dictionary] = []
 ## How the row reads the store size. Overridable so a test can pin a number:
 ## the real store grows while the suite runs (every pane has a writer thread).
 var _history_stats_provider := Callable()
+## The Performance section's rows (GUI-189), kept so `_sync_performance_rows`
+## can make every label, hint and disabled state current when the section opens
+## or a row writes: the preset derives from the values, and the pending renderer
+## line depends on the file this process started with.
+var _perf_preset_opt: OptionButton = null
+var _perf_active_costs: Label = null
+var _perf_renderer_opt: OptionButton = null
+var _perf_renderer_running: Label = null
+var _perf_renderer_pending: Label = null
+var _perf_msaa_opt: OptionButton = null
+var _perf_scale_opt: OptionButton = null
+var _perf_glow_cb: CheckButton = null
+var _perf_fog_cb: CheckButton = null
+var _perf_fps_opt: OptionButton = null
+var _perf_vsync_opt: OptionButton = null
+var _perf_vsync_hint: Label = null
+var _perf_lowproc_master: CheckButton = null
+var _perf_sleep_spin: SpinBox = null
+var _perf_sleep_hint: Label = null
+var _perf_show_fps_cb: CheckButton = null
+## The scrollback cost hint under the Terminal history row (GUI-189).
+var _history_memory_hint: Label = null
 var _command_list: ItemList = null
 var _command_empty: Label = null
 ## The Commands section's row buttons by role ("add", "edit", "delete", "up",
@@ -256,13 +285,28 @@ func _apply_band_compact() -> void:
 		var content := _sections[id]["content"] as Control
 		if content is SettingBands:
 			(content as SettingBands).set_compact(compact)
+			# Impact tags ride the row's natural width (a clipped tag reads a
+			# ~0 minimum and collapses to a sliver), so below the threshold
+			# they leave: the floor's job is the fields, the tooltip's job is
+			# the vocabulary, and the row's minimum must fit the column.
+			for row in (content as SettingBands).rows():
+				if not row.has_meta(UiWidgets.BADGE_META):
+					continue
+				var tag: Variant = row.get_meta(UiWidgets.BADGE_META)
+				if tag != null and is_instance_valid(tag):
+					(tag as Label).visible = not compact
 	# The three-across grids re-base at the floor: a three-column grid's
 	# minimum is three options wide, and the 544 px card's Appearance column
 	# cannot hold them (measured 2026-12-02: 425 against 395 for the effect
 	# grid, 542 against 536 for the scope). Above the threshold the row
-	# spreads as asked; below it the same controls wrap two-across.
+	# spreads as asked; below it the scope wraps two-across and the effect
+	# list runs single-column (GUI-189).
 	if _effect_grid != null:
-		_effect_grid.columns = 2 if compact else 3
+		# One column at the floor (GUI-189): the grid's row also carries the
+		# Play button, and with the rail sized by the widest section label
+		# ("Performance", 108 px) the two-across minimum no longer fits the
+		# 560 px card's column. Measured 2026-12-07: 350 against 348.
+		_effect_grid.columns = 1 if compact else 3
 	if _scope_grid != null:
 		_scope_grid.columns = 2 if compact else 3
 
@@ -337,6 +381,7 @@ func _notification(what: int):
 		# The Motion pickers and generated property rows read the settings on
 		# every show for the same reason: the panel outlives a visit.
 		_sync_motion_rows()
+		_sync_performance_rows()
 		_sync_effect_rows()
 		_sync_reactive_rows()
 		_sync_backdrop_row()
@@ -431,6 +476,11 @@ func _render_section(id: String) -> void:
 	_apply_preview_visibility()
 	if id == "appearance" and _preview != null:
 		_preview.refresh()
+	if id == "performance":
+		# The preset, the pending renderer line and the hints derive from store
+		# and engine state that move while the card stays open (a deep link,
+		# the capture harness, an external save): make them current on entry.
+		_sync_performance_rows()
 
 func _go_back() -> void:
 	if not _history.can_back():
@@ -570,20 +620,18 @@ func _build_ui():
 
 	# Section 1: System. Every field owns its row: the window mode carries three
 	# labels, and the two width pickers - the sidebar column and the Settings
-	# pop-up's section menu - each name the column it sizes.
+	# pop-up's section menu - each name the column it sizes. The frame cap lives
+	# on Performance now (GUI-189), beside the other dials that trade cost.
 	var t_sys := _create_section("system") as SettingBands
 	var win_mode_opt = _add_window_mode_control(t_sys)
-	var fps_opt = _add_fps_control(t_sys)
 	var sidebar_mode_opt = _add_sidebar_mode_control(t_sys)
 	var settings_rail_opt = _add_settings_rail_mode_control(t_sys)
 	var check_updates_cb = _add_check_updates_control(t_sys)
 	_add_section_reset("system", func():
 		SettingsManager.cfg_window_mode = 0
-		SettingsManager.cfg_max_fps = 0
 		SettingsManager.cfg_sidebar_mode = SettingsManager.SIDEBAR_EXPANDED
 		SettingsManager.cfg_check_updates = true
 		UiWidgets.set_radio_index(win_mode_opt, 0)
-		fps_opt.selected = 6  # "Unlimited" (0)
 		UiWidgets.set_radio_index(sidebar_mode_opt, SettingsManager.SIDEBAR_EXPANDED)
 		SettingsManager.set_settings_rail(SettingsManager.SETTINGS_RAIL_TEXT)
 		UiWidgets.set_radio_index(settings_rail_opt, SettingsManager.SETTINGS_RAIL_TEXT)
@@ -592,7 +640,13 @@ func _build_ui():
 		SettingsManager.save_settings()
 	)
 
-	# Section 2: Terminal
+	# Section 2: Performance (GUI-189). A preset plus individual rows,
+	# game-menu grammar: restart-only rows labelled, unsupported rows disabled
+	# with a reason, live rows applied at once, measured numbers in the hints.
+	var t_perf := _create_section("performance") as SettingBands
+	_add_performance_section(t_perf)
+
+	# Section 3: Terminal
 	var t_term := _create_section("terminal") as SettingBands
 	var shape_opt = _add_cursor_control(t_term)
 	var blink_cb = _add_blink_control(t_term)
@@ -632,7 +686,7 @@ func _build_ui():
 		SettingsManager.save_settings()
 	)
 
-	# Section 3: Appearance
+	# Section 4: Appearance
 	var t_app := _create_section("appearance") as SettingBands
 	_add_atmosphere_presets(t_app)
 	_add_wiki_theme_control(t_app)
@@ -705,12 +759,12 @@ func _build_ui():
 		SettingsManager.save_settings()
 	)
 
-	# Section 4: Shortcuts — directly below Appearance, where the release's
+	# Section 5: Shortcuts — directly below Appearance, where the release's
 	# keyboard vocabulary sits with the other chrome preferences.
 	var t_keys = _create_section("shortcuts")
 	_add_shortcut_section(t_keys)
 
-	# Section 5: Reasoning
+	# Section 6: Reasoning
 	var t_reas := _create_section("reasoning") as SettingBands
 	var reason_spins = _add_reasoning_control(t_reas)
 	_add_section_reset("reasoning", func():
@@ -721,15 +775,15 @@ func _build_ui():
 		SettingsManager.save_settings()
 	)
 
-	# Section 6: Concepts
+	# Section 7: Concepts
 	var t_con = _create_section("concepts")
 	_add_concept_section(t_con)
 
-	# Section 7: Commands — before About, so the shipped sections keep their order
+	# Section 8: Commands — before About, so the shipped sections keep their order
 	var t_cmd = _create_section("commands")
 	_add_command_section(t_cmd)
 
-	# Section 8: About — the bundled README and the documents it links. A fill
+	# Section 9: About — the bundled README and the documents it links. A fill
 	# section: the Markdown body owns its scrollbar inside the one card size.
 	var t_about = _create_section("about", true)
 	_add_about_section(t_about)
@@ -799,6 +853,12 @@ func _create_section(id: String, fill := false) -> VBoxContainer:
 	lbl.text = title
 	lbl.add_theme_font_size_override("font_size", UiTokens.FS_HEADING)
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# The title yields before the reset button (the sidebar row's grammar):
+	# at the 560 px floor a long section name must not widen the section's
+	# minimum past the host (GUI-189's "Performance" is the widest name the
+	# panel carries, and the sticky header is what pinned it).
+	lbl.clip_text = true
+	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	header.add_child(lbl)
 	var reset_host := HBoxContainer.new()
 	reset_host.name = "%sResetHost" % title
@@ -1011,6 +1071,15 @@ func _add_history_control(v: SettingBands) -> SpinBox:
 		100.0, 100000.0, 100.0)
 	spin.name = "HistorySpin"
 	v.field("History lines:", spin)
+	# The cost sentence (GUI-189): rows are memory and disk, and the renderer's
+	# share is the Performance tab's. Refreshed with the disk-usage row.
+	_history_memory_hint = Label.new()
+	_history_memory_hint.name = "HistoryMemoryHint"
+	_history_memory_hint.theme_type_variation = UiTheme.MUTED_LABEL
+	_history_memory_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_history_memory_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.block(_history_memory_hint)
+	_refresh_history_size()
 	return spin
 
 ## What scrollback costs on disk.
@@ -1029,6 +1098,11 @@ func _add_history_size_row(v: SettingBands) -> void:
 	_refresh_history_size()
 
 func _refresh_history_size() -> void:
+	if _history_memory_hint != null and is_instance_valid(_history_memory_hint):
+		_history_memory_hint.text = "Each pane keeps up to %d scrollback rows in " % \
+			SettingsManager.cfg_history_lines + \
+			"memory and on disk; halving this halves that cost. The renderer's " + \
+			"share is on the Performance tab."
 	if _history_size_label == null or not is_instance_valid(_history_size_label):
 		return
 	var raw := (
@@ -1787,25 +1861,307 @@ func _add_file_picker(v: SettingBands, label: String, current_path: String, filt
 	v.field(label, field)
 	return btn
 
-func _add_fps_control(v: SettingBands) -> OptionButton:
-	var presets = [60, 120, 144, 165, 240, -1, 0]
-	var labels: Array = ["60", "120", "144", "165", "240", "Native", "Unlimited"]
-	var fps_idx: int = presets.find(SettingsManager.cfg_max_fps)
-	if fps_idx < 0:
+## The frame-cap steps as `UiWidgets.option` entries (`id` becomes the item
+## metadata, so a sync can rebuild the list without stale captured indices).
+func _fps_entries() -> Array:
+	var entries: Array = []
+	for i in FPS_PRESETS.size():
+		entries.append({"label": FPS_LABELS[i], "id": FPS_PRESETS[i]})
+	if not FPS_PRESETS.has(SettingsManager.cfg_max_fps):
 		# Hand-edited / unsupported value: find() returns -1, and selected = -1
 		# leaves the dropdown blank with no way to see the current value. Show
 		# the actual setting as its own trailing entry instead.
-		presets.append(SettingsManager.cfg_max_fps)
-		labels.append(str(SettingsManager.cfg_max_fps) + " (custom)")
-		fps_idx = presets.size() - 1
-	var fps_opt := UiWidgets.option(labels, fps_idx)
+		entries.append({"label": "%d (custom)" % SettingsManager.cfg_max_fps,
+			"id": SettingsManager.cfg_max_fps})
+	return entries
+
+func _fps_index() -> int:
+	for i in FPS_PRESETS.size():
+		if FPS_PRESETS[i] == SettingsManager.cfg_max_fps:
+			return i
+	return FPS_PRESETS.size()  # the custom entry
+
+func _add_fps_control(v: SettingBands, badge := "") -> OptionButton:
+	var fps_opt := UiWidgets.option(_fps_entries(), _fps_index())
 	fps_opt.name = "FpsOpt"
 	fps_opt.item_selected.connect(func(idx: int):
-		SettingsManager.cfg_max_fps = presets[idx]
+		SettingsManager.cfg_max_fps = int(fps_opt.get_item_metadata(idx))
 		SettingsManager.save_settings()
 	)
-	v.field("Max FPS:", fps_opt)
+	v.field("Max FPS:", fps_opt, false, badge)
 	return fps_opt
+
+## One muted, wrapping explanation line owned by the Performance section.
+func _perf_muted_block(v: SettingBands, node_name: String) -> Label:
+	var lbl := Label.new()
+	lbl.name = node_name
+	lbl.theme_type_variation = UiTheme.MUTED_LABEL
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	# Several of these lines carry tooltips (the running renderer names the
+	# fallback), and a tooltip on a mouse-ignoring label cannot be read.
+	lbl.mouse_filter = Control.MOUSE_FILTER_STOP
+	return v.block(lbl) as Label
+
+## Build the Performance section (GUI-189): the game-menu grammar - a preset
+## plus individual rows, restart-only rows labelled, unsupported rows disabled
+## with a reason, live rows applied at once, measured numbers in the hints.
+func _add_performance_section(v: SettingBands) -> void:
+	# The preset, derived from the values on every sync - never stored, so an
+	# edited row cannot leave the label claiming a preset it no longer spells.
+	var preset_ids := ["quality", "balanced", "memory_saver"]
+	_perf_preset_opt = UiWidgets.option([], 0)
+	_perf_preset_opt.name = "PerfPresetOpt"
+	_perf_preset_opt.tooltip_text = "Writes the six quality rows below. The frame cap, V-Sync and the status-bar FPS stay as they are: display preferences outside the quality preset."
+	_perf_preset_opt.item_selected.connect(func(idx: int):
+		if idx < preset_ids.size():
+			SettingsManager.apply_perf_preset(preset_ids[idx])
+		_sync_performance_rows()
+	)
+	v.field("Preset:", _perf_preset_opt)
+	_perf_active_costs = _perf_muted_block(v, "PerfActiveCosts")
+
+	# The renderer: startup-only, so the row labels what restarts and the two
+	# lines below tell what actually runs.
+	_perf_renderer_opt = UiWidgets.option([], 0)
+	_perf_renderer_opt.name = "RendererOpt"
+	for id in SettingsManager.RENDERER_IDS:
+		_perf_renderer_opt.add_item(str(SettingsManager.RENDERER_LABELS[id]))
+	_perf_renderer_opt.tooltip_text = "Which GPU pipeline the window starts with; applying it takes a restart. Measured 0.8.5 warm, one pane: Forward+ 667 MB, Mobile 592 MB, Compatibility 310 MB (BUILD-149 replaces these figures). Compatibility and Mobile lose the vault graph's glow and 3D anti-aliasing."
+	_perf_renderer_opt.set_item_tooltip(SettingsManager.RENDERER_IDS.find("mobile"),
+		"a lighter GPU/VRAM pipeline for integrated and Apple-silicon GPUs; no glow. 592 MB warm with one pane (0.8.5 bake-off; BUILD-149 replaces these figures).")
+	_perf_renderer_opt.item_selected.connect(func(idx: int):
+		SettingsManager.cfg_renderer = str(SettingsManager.RENDERER_IDS[idx])
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("Renderer:", _perf_renderer_opt, false, "GPU · VRAM · Restart")
+	_perf_renderer_running = _perf_muted_block(v, "RendererRunningLabel")
+	_perf_renderer_pending = _perf_muted_block(v, "RendererPendingLabel")
+
+	# Graph quality, live on an open graph: MSAA and render scale are Forward+
+	# costs; glow and fog are passes the graph pays every frame it redraws.
+	_perf_msaa_opt = UiWidgets.option(["Off", "2×", "4×", "8×"], SettingsManager.cfg_graph_msaa)
+	_perf_msaa_opt.name = "GraphMsaaOpt"
+	_perf_msaa_opt.item_selected.connect(func(idx: int):
+		SettingsManager.cfg_graph_msaa = idx
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("Graph anti-aliasing:", _perf_msaa_opt, false, "GPU")
+	_perf_scale_opt = UiWidgets.option(["100 %", "75 %", "50 %"], 0)
+	_perf_scale_opt.name = "GraphScaleOpt"
+	_perf_scale_opt.tooltip_text = "Renders the vault graph's 3D buffer smaller and upscales it. Thin rings and link edges soften first; the text overlay stays full-resolution."
+	_perf_scale_opt.item_selected.connect(func(idx: int):
+		SettingsManager.cfg_graph_scale = int(SettingsManager.GRAPH_SCALE_CHOICES[idx])
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("Graph render scale:", _perf_scale_opt, false, "GPU")
+	_perf_glow_cb = UiWidgets.toggle("", SettingsManager.cfg_graph_glow)
+	_perf_glow_cb.name = "GlowCb"
+	_perf_glow_cb.toggled.connect(func(on: bool):
+		SettingsManager.cfg_graph_glow = on
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("Glow:", _perf_glow_cb, false, "GPU")
+	_perf_fog_cb = UiWidgets.toggle("", SettingsManager.cfg_graph_fog)
+	_perf_fog_cb.name = "FogCb"
+	_perf_fog_cb.tooltip_text = "Depth fog over the graph's ground. One environment pass per redraw."
+	_perf_fog_cb.toggled.connect(func(on: bool):
+		SettingsManager.cfg_graph_fog = on
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("Fog:", _perf_fog_cb, false, "GPU")
+
+	# The frame cap moved from System (GUI-189): it is a cost dial now, not an
+	# OS miscellany.
+	_perf_fps_opt = _add_fps_control(v, "Power")
+
+	# V-Sync plus the two hint rules: an unreachable cap and an uncapped redraw.
+	var vsync_modes := [DisplayServer.VSYNC_ENABLED, DisplayServer.VSYNC_ADAPTIVE,
+		DisplayServer.VSYNC_DISABLED]
+	_perf_vsync_opt = UiWidgets.option(["On", "Adaptive", "Off"], 0)
+	_perf_vsync_opt.name = "VsyncOpt"
+	_perf_vsync_opt.item_selected.connect(func(idx: int):
+		SettingsManager.cfg_vsync = int(vsync_modes[idx])
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("V-Sync:", _perf_vsync_opt, false, "Power")
+	_perf_vsync_hint = _perf_muted_block(v, "PerfVsyncHint")
+
+	# The low-processor switch: a master toggle whose sleep child disables with
+	# it (GUI-142 grammar), the sleep length named in ms with its wakeup math.
+	_perf_sleep_spin = UiWidgets.number_field(
+		float(SettingsManager.cfg_low_processor_sleep_usec) / 1000.0, 1.0, 20.0, 1.0, " ms")
+	_perf_sleep_spin.name = "LowProcessorSleepSpin"
+	_perf_sleep_spin.tooltip_text = "How long an idle window sleeps between frames. Shorter sleep reacts to input faster; longer sleep draws less power."
+	var sleep_row := UiWidgets.setting_field("Idle sleep:", _perf_sleep_spin, true)
+	_perf_sleep_spin.value_changed.connect(func(value: float):
+		SettingsManager.cfg_low_processor_sleep_usec = int(round(value * 1000.0))
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	_perf_lowproc_master = UiWidgets.master_toggle([sleep_row], SettingsManager.cfg_low_processor)
+	_perf_lowproc_master.name = "LowProcessorCb"
+	_perf_lowproc_master.text = "Low-processor mode"
+	_perf_lowproc_master.tooltip_text = "Sleeps between frames while the window is idle - the biggest power switch here. Applies at once. A background window caps its frames separately on the row below."
+	_perf_lowproc_master.toggled.connect(func(on: bool):
+		SettingsManager.cfg_low_processor = on
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.block(_perf_lowproc_master)
+	v.block(sleep_row)
+	v.track(sleep_row)
+	_perf_sleep_hint = _perf_muted_block(v, "PerfSleepHint")
+
+	# The status-bar segment: a customization, not a power lever - the sample
+	# and the clock keep running either way.
+	_perf_show_fps_cb = UiWidgets.toggle("", SettingsManager.cfg_show_fps)
+	_perf_show_fps_cb.name = "ShowFpsCb"
+	_perf_show_fps_cb.tooltip_text = "Shows the frame rate in the status bar. The frame sample and the clock keep running either way: this is a display choice, not a power lever."
+	_perf_show_fps_cb.toggled.connect(func(on: bool):
+		SettingsManager.cfg_show_fps = on
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("FPS in the status bar:", _perf_show_fps_cb, false, "CPU")
+
+	_add_section_reset("performance", func():
+		SettingsManager.cfg_renderer = SettingsManager.RENDERER_DEFAULT
+		SettingsManager.cfg_graph_msaa = 1
+		SettingsManager.cfg_graph_scale = 100
+		SettingsManager.cfg_graph_glow = true
+		SettingsManager.cfg_graph_fog = true
+		SettingsManager.cfg_low_processor = false
+		SettingsManager.cfg_low_processor_sleep_usec = 6900
+		SettingsManager.cfg_vsync = DisplayServer.VSYNC_ENABLED
+		SettingsManager.cfg_max_fps = 0
+		SettingsManager.cfg_show_fps = true
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+
+## The passes the user pays for outside this section, named with their numbers
+## so the preset is not the only cost on screen (GUI-189).
+func perf_active_costs_text() -> String:
+	var parts: Array[String] = []
+	if SettingsManager.cfg_window_opacity < SettingsManager.OPACITY_MAX:
+		parts.append("window opacity %d %% (System)" % SettingsManager.cfg_window_opacity)
+	var ambient := UiEffects.ambient_id()
+	var spec: Dictionary = UiEffects.AMBIENT.get(ambient, {})
+	if UiEffects.level() > UiEffects.OFF and bool(spec.get("animated", false)):
+		parts.append("%s at %d Hz (Appearance)" % [str(spec.get("label", ambient)), int(spec.get("hz", 0))])
+	parts.append("scrollback %d rows per pane (Terminal)" % SettingsManager.cfg_history_lines)
+	return "Active: %s." % "; ".join(parts)
+
+## The two V-Sync hint rules: a cap the display refresh makes unreachable,
+## and an uncapped compositor-free redraw. Empty means no line.
+func perf_vsync_hint_text() -> String:
+	var rate := int(DisplayRate.current_rate())
+	if SettingsManager.cfg_vsync != DisplayServer.VSYNC_DISABLED \
+			and SettingsManager.cfg_max_fps > 0 and rate > 0 \
+			and SettingsManager.cfg_max_fps > rate:
+		return "V-Sync holds the window to the display's %d Hz; the %d FPS cap cannot be reached." % [
+			rate, SettingsManager.cfg_max_fps]
+	if SettingsManager.cfg_vsync == DisplayServer.VSYNC_DISABLED \
+			and SettingsManager.cfg_max_fps == 0 and not SettingsManager.cfg_low_processor:
+		return "V-Sync is off and the cap is unlimited: the window redraws as fast as the GPU allows."
+	return ""
+
+## The sleep row's wakeup arithmetic, stated in ms and wakeups/s (GUI-189).
+func perf_sleep_hint_text() -> String:
+	var ms := maxi(int(round(float(SettingsManager.cfg_low_processor_sleep_usec) / 1000.0)), 1)
+	return "%d ms sleep ≈ at most %d idle wakeups/s; a longer sleep saves more power and adds up to that much latency to the first frame after input." % [
+		ms, roundi(1000.0 / float(ms))]
+
+func _vsync_blocked_by_flag() -> bool:
+	# The bench flag's effect, recorded at start-up before any apply could
+	# move it (`OS.get_cmdline_args()` never shows the consumed flag).
+	return SettingsManager._startup_vsync_disabled
+
+## Make every Performance row current: the derived preset label, the running and
+## pending renderer lines, the hints, and the disabled states with their
+## reasons. Runs when the section opens and after each row's own write, like
+## `_sync_motion_rows` (the panel outlives a visit; an external change must not
+## show a stale picker).
+func _sync_performance_rows() -> void:
+	if _perf_preset_opt == null:
+		return
+	var preset_ids := ["quality", "balanced", "memory_saver"]
+	var active := SettingsManager.active_perf_preset()
+	_perf_preset_opt.clear()
+	for id in preset_ids:
+		_perf_preset_opt.add_item(str(SettingsManager.PERF_PRESET_LABELS[id]))
+	if active == "custom":
+		_perf_preset_opt.add_item(str(SettingsManager.PERF_PRESET_LABELS["custom"]))
+	_perf_preset_opt.selected = preset_ids.find(active) if active != "custom" \
+		else preset_ids.size()
+	_perf_active_costs.text = perf_active_costs_text()
+
+	_perf_renderer_opt.selected = maxi(SettingsManager.RENDERER_IDS.find(
+		SettingsManager.cfg_renderer), 0)
+	var launch := RendererInfo.launch_override_now()
+	var running := "Running: " + RendererInfo.about_text()
+	if not launch.is_empty():
+		running += " - this launch is overridden by %s %s" % [
+			str(launch.get("flag", "")), str(launch.get("value", ""))]
+	_perf_renderer_running.text = running
+	if RendererInfo.is_software(RenderingServer.get_video_adapter_name()):
+		_perf_renderer_running.tooltip_text = "No GPU context was created, so every frame is CPU-bound. The Compatibility renderer is the lighter path on this machine."
+	else:
+		_perf_renderer_running.tooltip_text = ""
+	var pending := RendererInfo.pending_text(SettingsManager.cfg_renderer,
+		RenderingServer.get_current_rendering_method(),
+		SettingsManager._startup_renderer_requested, launch)
+	_perf_renderer_pending.text = pending
+	_perf_renderer_pending.visible = pending != ""
+
+	_perf_msaa_opt.selected = SettingsManager.cfg_graph_msaa
+	_perf_scale_opt.selected = maxi(SettingsManager.GRAPH_SCALE_CHOICES.find(
+		SettingsManager.cfg_graph_scale), 0)
+	_perf_glow_cb.button_pressed = SettingsManager.cfg_graph_glow
+	var glow_ok := RendererInfo.supports_glow(RenderingServer.get_current_rendering_method())
+	_perf_glow_cb.disabled = not glow_ok
+	_perf_glow_cb.tooltip_text = "" if glow_ok \
+		else "Glow is a Forward+ feature; the renderer this window runs ignores it."
+	_perf_fog_cb.button_pressed = SettingsManager.cfg_graph_fog
+
+	_sync_fps_opt()
+
+	var blocked := _vsync_blocked_by_flag()
+	var adaptive_off_on_renderer := RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	_perf_vsync_opt.disabled = blocked
+	_perf_vsync_opt.tooltip_text = "The --disable-vsync launch flag owns V-Sync for this window." if blocked else ""
+	_perf_vsync_opt.set_item_disabled(1, adaptive_off_on_renderer)
+	_perf_vsync_opt.set_item_tooltip(1,
+		"Adaptive V-Sync is unavailable on Compatibility" if adaptive_off_on_renderer else "")
+	_perf_vsync_opt.selected = [DisplayServer.VSYNC_ENABLED, DisplayServer.VSYNC_ADAPTIVE,
+		DisplayServer.VSYNC_DISABLED].find(SettingsManager.cfg_vsync)
+	_perf_vsync_hint.text = perf_vsync_hint_text()
+	_perf_vsync_hint.visible = _perf_vsync_hint.text != ""
+
+	_perf_lowproc_master.set_pressed_no_signal(SettingsManager.cfg_low_processor)
+	UiWidgets.reapply_master(_perf_lowproc_master)
+	_perf_sleep_spin.value = float(SettingsManager.cfg_low_processor_sleep_usec) / 1000.0
+	_perf_sleep_hint.text = perf_sleep_hint_text()
+	_perf_show_fps_cb.button_pressed = SettingsManager.cfg_show_fps
+
+## Rebuild the moved frame-cap picker from the store, so a preset, a reset or a
+## hand-edited value lands on the right item (the item's metadata carries the
+## value the handler writes back).
+func _sync_fps_opt() -> void:
+	if _perf_fps_opt == null:
+		return
+	var entries := _fps_entries()
+	_perf_fps_opt.clear()
+	for i in entries.size():
+		_perf_fps_opt.add_item(str(entries[i]["label"]))
+		_perf_fps_opt.set_item_metadata(i, entries[i]["id"])
+	_perf_fps_opt.selected = _fps_index()
 
 func _add_show_titlebar_control(v: SettingBands) -> CheckButton:
 	var cb := UiWidgets.toggle("Show titlebar", SettingsManager.cfg_show_titlebar)

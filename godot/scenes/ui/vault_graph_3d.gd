@@ -32,6 +32,10 @@ const CENTER_PULL := 0.02
 const MAX_SPRING_FORCE := 6000.0
 const SETTLE_SPEED := 2.0
 const SETTLE_TICKS := 10
+## The `cfg_graph_msaa` index → viewport mode map (GUI-189): the row's
+## Off/2×/4×/8× order is literally this list.
+const MSAA_MODES := [Viewport.MSAA_DISABLED, Viewport.MSAA_2X,
+	Viewport.MSAA_4X, Viewport.MSAA_8X]
 const MIN_REST_LENGTH := 1.0
 
 ## The orbital map is perspective: an orthographic view made depth travel
@@ -192,12 +196,25 @@ func _ready() -> void:
 	_ensure_scene()
 	_build_chrome()
 	apply_graph_theme(graph_theme)
+	SettingsManager.settings_changed.connect(_on_perf_settings_changed)
 	focus_entered.connect(func(): _overlay.queue_redraw())
 	focus_exited.connect(func(): _overlay.queue_redraw())
 	set_process_unhandled_key_input(false)
 	if _bodies.is_empty() or _settled:
 		set_process(false)
 		set_physics_process(false)
+
+## Live graph quality (GUI-189): the MSAA level and render scale move on the
+## existing SubViewport, and glow/fog ride `_apply_style` - so an open graph
+## updates without a scene rebuild. `_request_render` is the settled view's
+## only repaint, and it no-ops while hidden or paused.
+func _on_perf_settings_changed() -> void:
+	if _viewport != null:
+		_viewport.msaa_3d = MSAA_MODES[clampi(SettingsManager.cfg_graph_msaa, 0, 3)]
+		_viewport.scaling_3d_scale = clampf(
+			float(SettingsManager.cfg_graph_scale) / 100.0, 0.5, 1.0)
+	_apply_style()
+	_request_render()
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -346,7 +363,12 @@ func _ensure_scene() -> void:
 	_viewport.gui_disable_input = true
 	_viewport.physics_object_picking = false
 	_viewport.transparent_bg = true
-	_viewport.msaa_3d = Viewport.MSAA_2X
+	# The Performance section's graph quality (GUI-189): MSAA levels and a
+	# downscaled 3D buffer upscaled with Bilinear. Only the 3D buffer scales -
+	# the text overlay is a sibling Control and keeps full resolution.
+	_viewport.msaa_3d = MSAA_MODES[clampi(SettingsManager.cfg_graph_msaa, 0, 3)]
+	_viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	_viewport.scaling_3d_scale = clampf(float(SettingsManager.cfg_graph_scale) / 100.0, 0.5, 1.0)
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_container.add_child(_viewport)
 
@@ -443,7 +465,7 @@ func _make_environment() -> Environment:
 	env.background_mode = Environment.BG_CLEAR_COLOR
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.fog_enabled = true
+	env.fog_enabled = SettingsManager.cfg_graph_fog
 	env.fog_light_color = Color.BLACK
 	env.fog_light_energy = 1.0
 	env.fog_density = 0.0
@@ -477,11 +499,16 @@ func _apply_style() -> void:
 		var background: Color = style["background"]
 		env.fog_light_color = background
 		env.fog_light_energy = 1.0
-		env.fog_density = float(style["fog_density"])
-		# Fog is a depth cue for the graph, never a repaint of the ground.
-		env.fog_sky_affect = 0.0
-		env.glow_enabled = dark and RendererInfo.supports_glow(
-			RenderingServer.get_current_rendering_method())
+		if SettingsManager.cfg_graph_fog:
+			env.fog_density = float(style["fog_density"])
+			# Fog is a depth cue for the graph, never a repaint of the ground.
+			env.fog_sky_affect = 0.0
+			env.fog_enabled = true
+		else:
+			env.fog_enabled = false
+		env.glow_enabled = dark and SettingsManager.cfg_graph_glow \
+			and RendererInfo.supports_glow(
+				RenderingServer.get_current_rendering_method())
 		if env.glow_enabled:
 			env.glow_intensity = float(style["glow_intensity"])
 			env.glow_strength = float(style["glow_strength"])

@@ -77,3 +77,32 @@ func test_a_renderer_note_set_after_the_fps_updates_it():
 	_bar.set_render_note("")
 	assert_false(_bar._right_label.text.contains("software"),
 		"an empty note clears the marker")
+
+func test_hiding_the_fps_segment_drops_it_and_its_note():
+	# The Performance row's "FPS in the status bar" (GUI-189): the segment and
+	# the software note ride together, the clock and version stay.
+	_bar.set_render_note("software")
+	_bar.set_fps(80)
+	_bar.set_fps_visible(false)
+	var parts := _bar._right_label.text.split("  |  ")
+	assert_eq(parts.size(), 2, "FPS and its note leave as one unit")
+	assert_false(_bar._right_label.text.contains("software"))
+	var re := RegEx.new()
+	re.compile("^\\d\\d:\\d\\d:\\d\\d$")
+	assert_not_null(re.search(parts[0]), "the clock is now the left segment")
+	assert_true(parts[1].begins_with("v"), "the version stays rightmost")
+
+func test_showing_the_fps_segment_restores_the_last_value():
+	_bar.set_fps(80)
+	_bar.set_fps_visible(false)
+	_bar.set_fps_visible(true)
+	assert_string_contains(_bar._right_label.text, "80 FPS",
+		"hiding does not lose the sample")
+
+func test_hiding_the_segment_keeps_the_clock_timer_running():
+	# The switch is a customization, not a power lever: the 1 Hz clock timer
+	# keeps ticking whether or not the FPS is on screen.
+	var timer: Timer = _bar.get_node("ClockTimer")
+	assert_eq(timer.wait_time, 1.0)
+	_bar.set_fps_visible(false)
+	assert_true(timer.is_stopped() == false, "the clock survives a hidden FPS segment")

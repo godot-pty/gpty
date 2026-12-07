@@ -392,3 +392,40 @@ func test_the_planetary_theme_swaps_glyphs_without_moving_bodies():
 	assert_eq(view._notes_mesh.multimesh.mesh, view._quad, "the default is back to billboards")
 	assert_false(view._sun.visible)
 	assert_eq(view._rings_mesh.multimesh.instance_count, 0)
+
+func test_viewport_quality_follows_the_performance_store():
+	# GUI-189: MSAA, render scale, glow and fog come from the store at scene
+	# build and move on `settings_changed` without rebuilding the scene.
+	var o_msaa := SettingsManager.cfg_graph_msaa
+	var o_scale := SettingsManager.cfg_graph_scale
+	var o_glow := SettingsManager.cfg_graph_glow
+	var o_fog := SettingsManager.cfg_graph_fog
+	SettingsManager.cfg_graph_msaa = 0
+	SettingsManager.cfg_graph_scale = 75
+	SettingsManager.cfg_graph_glow = false
+	SettingsManager.cfg_graph_fog = false
+	var view := _make_view()
+	assert_eq(view._viewport.msaa_3d, Viewport.MSAA_DISABLED, "index 0 is Off")
+	assert_eq(view._viewport.scaling_3d_mode, Viewport.SCALING_3D_MODE_BILINEAR)
+	assert_eq(view._viewport.scaling_3d_scale, 0.75, "the 3D buffer renders at 75 %")
+	if view._env != null and view._env.environment != null:
+		assert_false(view._env.environment.fog_enabled, "fog off is fog off at build")
+		assert_false(view._env.environment.glow_enabled, "glow off is glow off at build")
+	SettingsManager.cfg_graph_msaa = 2
+	SettingsManager.cfg_graph_scale = 100
+	SettingsManager.cfg_graph_fog = true
+	SettingsManager.cfg_graph_glow = true
+	SettingsManager.settings_changed.emit()
+	assert_eq(view._viewport.msaa_3d, Viewport.MSAA_4X,
+		"a live change reaches the open graph without a rebuild")
+	assert_eq(view._viewport.scaling_3d_scale, 1.0)
+	if view._env != null and view._env.environment != null:
+		var env := view._env.environment
+		assert_true(env.fog_enabled, "fog returns with the row")
+		assert_eq(env.glow_enabled,
+			RendererInfo.supports_glow(RenderingServer.get_current_rendering_method()),
+			"glow rides the renderer gate, not the row alone, on a dark scheme")
+	SettingsManager.cfg_graph_msaa = o_msaa
+	SettingsManager.cfg_graph_scale = o_scale
+	SettingsManager.cfg_graph_glow = o_glow
+	SettingsManager.cfg_graph_fog = o_fog

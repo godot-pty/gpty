@@ -325,6 +325,13 @@ func _write_text(path: String, text: String) -> bool:
 	DirAccess.remove_absolute(abs_tmp)
 	return direct != null
 
+## Remove a text asset written through `_write_text`. A missing file is not an
+## error — the remove-on-default writer runs on every save.
+func _remove_text(path: String) -> void:
+	var abs := ProjectSettings.globalize_path(resolve_store_path(path))
+	if FileAccess.file_exists(abs):
+		DirAccess.remove_absolute(abs)
+
 func _write_file(path: String, data: Dictionary):
 	# Write a sibling temp file and rename it into place. FileAccess.WRITE
 	# truncates the target the moment it opens, so a crash or power loss

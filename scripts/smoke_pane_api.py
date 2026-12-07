@@ -848,6 +848,69 @@ class Smoke:
             )
         print(f"[renderer] {label}: {line}", flush=True)
 
+    def renderer_override_launch(self) -> None:
+        """Boot with the Settings writer's `user://override.cfg` and no flags.
+
+        GUI-189's Renderer row persists through this file and
+        `application/config/project_settings_override`; this is the proof a
+        real start-up honours it: the method in the `[renderer]` line must be
+        the file's request, with the driver left to the platform's fallback
+        chain (which the launches above already exercised).
+        """
+        self.enter("renderer (override.cfg -> gl_compatibility)")
+        user_root = (
+            Path(self.env.get("APPDATA", ""))
+            if WINDOWS
+            else Path(self.env.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+        )
+        override_dir = user_root / "godot" / "app_userdata" / "gPTY"
+        override_dir.mkdir(parents=True, exist_ok=True)
+        override_file = override_dir / "override.cfg"
+        override_file.write_text(
+            '[rendering]\nrenderer/rendering_method="gl_compatibility"\n',
+            encoding="utf-8",
+        )
+        engine_log = self.tmp / "renderer-override-engine.log"
+        argv = [
+            self.godot,
+            "--path",
+            "godot",
+            "--quit-after",
+            "180",
+            "--log-file",
+            str(engine_log),
+        ]
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                env=self.env,
+                timeout=RENDERER_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            override_file.unlink(missing_ok=True)
+            self.fail("the override launch did not exit within "
+                      f"{RENDERER_TIMEOUT_S:.0f}s")
+            raise  # unreachable
+        override_file.unlink(missing_ok=True)
+        text = strip_ansi((proc.stdout or "") + (proc.stderr or ""))
+        if engine_log.exists():
+            text += "\n" + strip_ansi(engine_log.read_text(errors="replace"))
+        if proc.returncode != 0:
+            self.fail(f"the override launch exited {proc.returncode}", text[-2000:])
+        line = self._renderer_line(text)
+        self.require(line, "the override launch printed no [renderer] line", text[-2000:])
+        _driver_name, rest = line.split(" (", 1)
+        method = rest.split(") on ", 1)[0]
+        self.require(
+            method == "gl_compatibility",
+            "the seeded override.cfg must reach the renderer the window runs",
+            line,
+        )
+        print(f"[renderer] override: {line}", flush=True)
+
     @staticmethod
     def _renderer_line(text: str) -> str:
         """The startup record, not the warning: it carries ` (method) on `."""
@@ -1368,6 +1431,10 @@ def main() -> int:
             smoke.renderer_launch("")
             for driver in drivers:
                 smoke.renderer_launch(driver)
+            # GUI-189's startup file: the Settings renderer row writes exactly
+            # this `user://override.cfg`, so a real launch must honour it
+            # without any command-line flag.
+            smoke.renderer_override_launch()
             print("PASS renderer-smoke")
             return 0
         smoke.build()
