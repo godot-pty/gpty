@@ -1,6 +1,6 @@
 # Settings
 
-Settings is the global panel for how gPTY looks and behaves. Its rail lists eight sections — System, Terminal, Appearance, Shortcuts, Reasoning, Concepts, Commands, and About — and writes to `user://settings.json`. The rail can show its labels or a 48 px icon column; that choice is saved as `settings_rail`.
+Settings is the global panel for how gPTY looks and behaves. Its rail lists nine sections — System, Performance, Terminal, Appearance, Shortcuts, Reasoning, Concepts, Commands, and About — and writes to `user://settings.json`. The rail can show its labels or a 48 px icon column; that choice is saved as `settings_rail`.
 
 ## Opening, applying, resetting
 

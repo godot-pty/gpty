@@ -4471,7 +4471,7 @@ absent until a 3D surface uses them.
 Screenshot: *The Performance section: preset, renderer, graph quality and power rows*
 ([captures](../screenshots/v0.8.md#screenshots)).
 
-Commits: 2660dc2
+Commits: 2660dc2, 1a073c8
 
 ## GUI-190
 
