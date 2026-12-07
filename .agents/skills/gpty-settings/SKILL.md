@@ -57,6 +57,24 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
   the seven chrome-colour rows reset through `func() -> Color: return UiPalette.active().color(token)`,
   and `appearance_changed` re-points their swatches. A captured default silently restores the
   palette the panel was built under
+- A cost tag on a row is the impact-badge vocabulary (GUI-189): `UiWidgets.setting_field(label,
+  control, wide, badge)` stamps a muted `Label` after the control and registers it as
+  `BADGE_META`; `_apply_band_compact` hides the tags below the compact threshold. Never give the
+  tag `clip_text` - a clipped `Label` reports a ~0 minimum and a `SIZE_SHRINK_END` slot collapses
+  it to a one-pixel sliver that still satisfies every text assertion (measured 2026-12-07;
+  GUI-229 queues the visibility audit). The vocabulary is the closed `BADGE_TOOLTIPS` set
+- A derived preset (GUI-189): the table is one `PERF_PRESETS` const on SettingsManager,
+  `active_perf_preset()` compares the stored values on every read, and no preset id is stored -
+  an edited row cannot leave the label lying. The picker follows `_add_fps_control`'s house shape
+  (a trailing Custom entry only when none matches); values outside the picker's set never live in
+  the store - the loader maps them to the default
+- A live setting another surface reads on its own (the graph's MSAA/scale/glow/fog) connects
+  `SettingsManager.settings_changed` in its own `_ready` (`VaultGraph3D._on_perf_settings_changed`)
+  rather than waiting for a workspace walk; the handler guards "before the scene exists"
+- A launch-time engine flag is invisible to scripts - `OS.get_cmdline_args()` has already lost
+  the consumed ones (pitfalls-platform-ci): a row that must know one recorded the *effect* in
+  `_on_init()` before anything could move it (`_startup_renderer_requested`,
+  `_startup_vsync_disabled`)
 - Add the reset to the owning tab's `_add_tab_reset(tab, func(): ...)` lambda **and** set the
   control's own value/selection there: the lambda restores the `cfg_` values, and the visible
   control does not follow by itself
