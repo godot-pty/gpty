@@ -979,6 +979,121 @@ class Smoke:
                 second.kill()
                 second.wait(timeout=10)
 
+    def restart_hands_the_socket_over(self) -> None:
+        """GUI-190: a `--gpty-restart` window waits for the predecessor's socket.
+
+        The defect this pins: the restart flow spawns the new process while the
+        old one is still finishing `_exit_tree` and its store writes, so the
+        new window's bind races the old listener and is refused - and the
+        refusal quits the only GUI left. `serve_retrying` covers exactly that
+        window: a launch carrying `--gpty-restart` retries the live-socket
+        refusal for ten seconds, then binds once the predecessor is gone; past
+        the window it still refuses, so two running windows cannot orphan each
+        other. This is the last case: it tears the primary down.
+        """
+        self.enter("restart handoff")
+
+        def launch_restart(label: str) -> tuple[subprocess.Popen, Path]:
+            """Start a GUI the way `_restart_now` does: same env, user args appended."""
+            log = self.tmp / f"godot-{label}.log"
+            engine_log = self.tmp / f"godot-{label}-engine.log"
+            with log.open("w") as out:
+                proc = subprocess.Popen(
+                    [
+                        self.godot,
+                        "--headless",
+                        "--log-file",
+                        str(engine_log),
+                        "--path",
+                        "godot",
+                        "--",
+                        "--gpty-restart",
+                    ],
+                    cwd=ROOT,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    env=self.env,
+                )
+            return proc, log
+
+        def tail(path: Path) -> str:
+            try:
+                return path.read_text(errors="replace")[-600:]
+            except OSError:
+                return "<no log>"
+
+        restart, restart_log = launch_restart("restart")
+        adopted = False
+        try:
+            # (a) The predecessor still listens: the restart must WAIT for it,
+            # not record the refusal and exit.
+            time.sleep(2.0)
+            self.require(
+                restart.poll() is None,
+                "a restart window must wait for the socket instead of refusing it "
+                f"(its log tail: {tail(restart_log)!r})",
+            )
+
+            # (b) The predecessor goes; the restart binds inside its window.
+            self.cli("--no-daemon", "daemon", "stop", "--json", check=False)
+            try:
+                self.gui.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                self.fail("the primary GUI must exit after daemon stop")
+            deadline = time.monotonic() + 15
+            payload: dict = {}
+            while time.monotonic() < deadline:
+                payload = self.cli("--no-daemon", "list-panes", "--json", check=False)
+                if payload.get("result", {}).get("panes") is not None:
+                    break
+                time.sleep(0.25)
+            self.require(
+                payload.get("result", {}).get("panes") is not None,
+                "the restart window must take over the socket inside its window "
+                f"(its log tail: {tail(restart_log)!r})",
+            )
+            self.require(
+                restart.poll() is None,
+                "the restarted window must still be running after it took over",
+            )
+            # Teardown tracks the live process; the old Popen is already gone.
+            self.gui = restart
+            adopted = True
+
+            # (c) A restart while the new window lives is refused past the
+            # window, leaving the serving window reachable.
+            third, third_log = launch_restart("restart-refused")
+            try:
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline and third.poll() is None:
+                    time.sleep(0.25)
+                self.require(
+                    third.poll() is not None,
+                    "a restart window must exit when its predecessor stays past the window "
+                    f"(its log tail: {tail(third_log)!r})",
+                )
+                text = third_log.read_text(errors="replace")
+                self.require(
+                    "refusing to replace its" in text,
+                    "the refused restart must name the control-endpoint refusal in its log "
+                    "(not just an event-socket backoff line)",
+                    text[-600:],
+                )
+                payload = self.cli("--no-daemon", "list-panes", "--json", check=False)
+                self.require(
+                    payload.get("result", {}).get("panes") is not None,
+                    "the serving window must still answer after a refused restart",
+                    payload,
+                )
+            finally:
+                if third.poll() is None:
+                    third.kill()
+                    third.wait(timeout=10)
+        finally:
+            if not adopted and restart.poll() is None:
+                restart.kill()
+                restart.wait(timeout=10)
+
     def process_hardening(self, pane_id: str) -> None:
         """A pane's programs must not read the GUI's or a client's environment.
 
@@ -2413,6 +2528,11 @@ def main() -> int:
             "a running GUI must drop an uninstalled plugin's concept",
             [c.get("name") for c in concepts],
         )
+
+        # ── restart handoff: the relaunched window waits for the socket ──
+        # Last, and nothing may need the primary afterwards: the case stops
+        # it so the restart window can take over.
+        smoke.restart_hands_the_socket_over()
 
         smoke.enter("teardown")
         print("PASS")

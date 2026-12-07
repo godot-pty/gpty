@@ -48,6 +48,8 @@ While the window is behind another or minimized, `Unfocused FPS` clips the frame
 
 The card's preview column puts the graph rows in a picture: on Performance it shows a fixed scratch map, live at the stored MSAA, render scale, upscale and fog - it never opens a vault, the way the Appearance samples never spawn a pane.
 
+While a startup setting waits ("Restart to apply"), the section's sticky header gains a **Restart now** button beside Reset (GUI-190). It closes every pane and starts gPTY again with the saved settings in place: the layout restores, the processes do not, so a busy pane earns the consent card first - it names them and answers "Restart anyway". The relaunch forwards only what came after `--`, never a launch-time renderer flag.
+
 `Native` asks the display server for the window's current screen's refresh rate and caps there; on a multi-monitor setup that is the screen the window is on, not the primary one. Moving the window to another display re-resolves the cap within about two seconds, and every terminal's follow-the-display refresh cadence moves with it, so `Native` follows the window without a restart. `Unlimited` removes the cap entirely.
 
 ## Terminal

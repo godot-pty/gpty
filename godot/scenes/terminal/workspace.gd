@@ -143,6 +143,11 @@ var _history_pruned: bool = false  # orphaned-scrollback sweep already attempted
 ## without ending the run (`_history_stats_provider`'s pattern).
 var quit_action: Callable = func(): get_tree().quit()
 var _quit_asking: bool = false  # a pane-ask walk for quitting is in flight
+## The restart's spawn behind a seam (GUI-190): tests replace it to watch the
+## handoff without launching a second window. `OS.create_process` answers the
+## child's PID, or -1 when it could not start.
+var _spawn_process: Callable = func(exe: String, args: Array) -> int:
+	return OS.create_process(exe, args)
 ## Records the requested V-Sync mode under the headless display server instead
 ## of calling `window_set_vsync_mode`, so the GUT suite needs no display.
 var _applied_vsync := -1
@@ -1095,10 +1100,13 @@ func _ask_close_then(
 ##
 ## `action` is the caller's phrase for what is about to happen ("Closing the
 ## 'git' workspace", "Quitting"); `qualify_entries` is false when that phrase
-## already names the workspace, so the pane lines do not repeat it.
+## already names the workspace, so the pane lines do not repeat it. `ok_text`
+## is the consent's verb (GUI-190): a restart asks the same question and
+## answers it with "Restart anyway", never the close's "Close anyway".
 func _ask_running_then(
 		bodies: Array, next: Callable, declined := Callable(),
-		action := "Closing", qualify_entries := true) -> void:
+		action := "Closing", qualify_entries := true,
+		ok_text := "Close anyway") -> void:
 	var busy: Array = []
 	var total := 0
 	for body in bodies:
@@ -1125,9 +1133,9 @@ func _ask_running_then(
 	var dialog := AppDialog.confirm(self, "Stop running processes?")
 	dialog.name = "RunningWorkConfirm"
 	AppDialog.set_text(dialog, (
-		"%s\n\n%s\n\nClose anyway?"
-		% [running_ask_intro(action, busy.size(), total), "\n".join(names)]))
-	dialog.ok_button_text = "Close anyway"
+		"%s\n\n%s\n\n%s?"
+		% [running_ask_intro(action, busy.size(), total), "\n".join(names), ok_text]))
+	dialog.ok_button_text = ok_text
 	dialog.cancel_button_text = "Cancel"
 	dialog.confirmed.connect(func():
 		dialog.hide()
@@ -1174,6 +1182,87 @@ func request_quit() -> void:
 		func(): _quit_asking = false,
 		true, "Quitting",
 	)
+
+## Restart gPTY in place to apply pending startup settings (GUI-190). The
+## same consent as a quit - every pane's shell is named and stopped - under
+## the restart's grammar: the layout restores, the processes do not, so
+## "Restart now" is never the silent default. A clean workspace skips the
+## dialog exactly as a close does. The `_quit_asking` guard makes a second
+## request during the walk a no-op rather than a second dialog; Cancel
+## clears it so a later request still works.
+func request_restart() -> void:
+	if _quit_asking:
+		return
+	_quit_asking = true
+	_ask_running_then(
+		_all_pane_bodies(),
+		func():
+			_quit_asking = false
+			_restart_now(),
+		func(): _quit_asking = false,
+		"Restarting", true, "Restart anyway",
+	)
+
+## Save first, then hand off: `save_settings` writes the pending renderer's
+## `user://override.cfg`, `_save` writes the workspace the new window
+## restores. A failed spawn leaves this window up - the user closes it by
+## hand rather than losing the GUI to a race. `_exit_tree`'s duplicate save
+## after a successful one is harmless.
+func _restart_now() -> void:
+	SettingsManager.save_settings()
+	_save()
+	var cmd := _restart_command()
+	var pid: int = _spawn_process.call(cmd[0], cmd[1])
+	if pid <= 0:
+		ToastManager.error(
+			"gPTY could not start a new process. Close this window and launch gPTY again.")
+		return
+	quit_action.call()
+
+## The relaunch command for this platform: `[program, args]`. Only what came
+## after `--` is forwarded (never `OS.get_cmdline_args()`), so a launch-time
+## `--rendering-method` or `--rendering-driver` cannot silently undo the
+## Settings choice the restart exists to apply. The one-second delay lets
+## this process finish its store writes; the new window's `serve_retrying`
+## closes whatever gap remains. Pure so the unit matrix needs no OS.
+static func _restart_command_for(os_name: String, exe: String, appimage: String,
+		user_args: Array) -> Array:
+	if os_name == "Windows":
+		var quoted: Array[String] = []
+		for arg in user_args:
+			quoted.append('"%s"' % str(arg))
+		quoted.append('"--gpty-restart"')
+		return ["cmd.exe", ["/c",
+			'timeout /t 1 /nobreak >nul & start "" "%s" %s'
+			% [exe, " ".join(quoted)]]]
+	if os_name == "macOS" and exe.contains(".app/Contents/MacOS/"):
+		# A bundled app is asked through LaunchServices, the path through the
+		# first `.app`; a loose binary falls back to the Unix form.
+		var bundle := exe.substr(0, exe.find(".app") + 4)
+		var open_args: Array = ["-n", "-a", bundle, "--args"]
+		open_args.append_array(user_args)
+		open_args.append("--gpty-restart")
+		return ["/usr/bin/open", open_args]
+	var target := exe
+	if os_name == "Linux" and appimage != "":
+		# An AppImage's own executable path points inside the temporary
+		# /tmp/.mount_* directory that disappears when it exits.
+		target = appimage
+	var sh_args: Array = ["-c", "sleep 1; exec \"$@\"", "sh", target]
+	sh_args.append_array(user_args)
+	sh_args.append("--gpty-restart")
+	return ["/bin/sh", sh_args]
+
+func _restart_command() -> Array:
+	return _restart_command_for(OS.get_name(), OS.get_executable_path(),
+		OS.get_environment("APPIMAGE"), OS.get_cmdline_user_args())
+
+## Capture-only seam (GUI-199): stage the real restart consent card without
+## `request_restart`'s spawn-and-quit behind it. The walk's next and declined
+## are empty callables, so nothing launches even if the capture clicked OK.
+func stage_restart_dialog() -> void:
+	_ask_running_then(_all_pane_bodies(), Callable(), Callable(),
+		"Restarting", true, "Restart anyway")
 
 ## Close one pane the user asked to close. Stopping a running command and
 ## discarding unsaved work are both questions; a Cancel leaves the pane.

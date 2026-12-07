@@ -374,10 +374,19 @@ func test_the_renderer_row_labels_the_restart_and_the_running_state():
 		RenderingServer.get_current_rendering_method(),
 		SettingsManager._startup_renderer_requested, {})
 	assert_eq(pending.text, expected, "the row shows the decision, not a second one")
+	# GUI-190: the header's Restart now answers the same state as the line.
+	var restart := _panel.find_child("RestartBtn", true, false) as Button
+	assert_not_null(restart, "Restart now lives in the Performance sticky header")
+	assert_eq(restart.get_parent().get_child(0), restart,
+		"and sits left of Reset, outside the scroll")
+	assert_true(restart.visible, "an unapplied startup setting offers the handoff")
+	assert_eq(restart.tooltip_text,
+		"Close every pane and start gPTY again with the pending settings")
 	SettingsManager.cfg_renderer = SettingsManager.RENDERER_DEFAULT
 	SettingsManager.save_settings()
 	_panel._sync_performance_rows()
 	assert_false(pending.visible, "a matching renderer hides the line")
+	assert_false(restart.visible, "and the button with it - nothing to apply")
 
 func test_the_low_processor_master_disables_its_sleep_child():
 	SettingsManager.cfg_low_processor = false

@@ -337,7 +337,20 @@ pub async fn start_ipc_server_inner(socket_path: &str) {
     }
 
     log::info!("IPC server starting on {}", socket_path);
-    if let Err(e) = server.serve().await {
+    // A window relaunched by `Restart now` (`--gpty-restart`, GUI-190) starts
+    // while its predecessor is still closing its stores, so its bind can be
+    // refused for a moment. It waits up to ten seconds for that socket to go;
+    // every other launch binds at once. Past the window the refusal is the one
+    // below unchanged, so two live windows still cannot orphan each other.
+    let restart_handoff = std::env::args().any(|arg| arg == "--gpty-restart");
+    let served = if restart_handoff {
+        server
+            .serve_retrying(std::time::Duration::from_secs(10))
+            .await
+    } else {
+        server.serve().await
+    };
+    if let Err(e) = served {
         // The server never started, so this instance cannot serve the pane
         // API. Quitting is the correct outcome — a second window whose socket
         // was refused is a workspace nothing can reach — and the reason is

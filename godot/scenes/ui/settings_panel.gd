@@ -142,6 +142,7 @@ var _perf_sleep_spin: SpinBox = null
 var _perf_sleep_hint: Label = null
 var _perf_unfocused_opt: OptionButton = null
 var _perf_show_fps_cb: CheckButton = null
+var _perf_restart_btn: Button = null
 ## The scrollback cost hint under the Terminal history row (GUI-189).
 var _history_memory_hint: Label = null
 var _command_list: ItemList = null
@@ -2084,6 +2085,19 @@ func _add_performance_section(v: SettingBands) -> void:
 		_sync_performance_rows()
 	)
 
+	# Restart now (GUI-190): the sticky header's second control, left of
+	# Reset and outside the scroll, visible exactly while the pending line
+	# says a startup setting waits. Consent still happens in the workspace's
+	# running-process dialog, not here.
+	_perf_restart_btn = UiWidgets.button("Restart now")
+	_perf_restart_btn.name = "RestartBtn"
+	_perf_restart_btn.tooltip_text = "Close every pane and start gPTY again with the pending settings"
+	_perf_restart_btn.pressed.connect(func(): _workspace.request_restart())
+	_perf_restart_btn.visible = false
+	var restart_host := _sections["performance"]["reset_host"] as HBoxContainer
+	restart_host.add_child(_perf_restart_btn)
+	restart_host.move_child(_perf_restart_btn, 0)
+
 ## The passes the user pays for outside this section, named with their numbers
 ## so the preset is not the only cost on screen (GUI-189).
 func perf_active_costs_text() -> String:
@@ -2161,6 +2175,10 @@ func _sync_performance_rows() -> void:
 		SettingsManager._startup_renderer_requested, launch)
 	_perf_renderer_pending.text = pending
 	_perf_renderer_pending.visible = pending != ""
+	# GUI-190: the button answers exactly the line's plain-restart state.
+	# The engine-fallback line ("Requested X; this machine runs Y") hides it -
+	# a restart cannot fix a fallback - and so does a matching renderer.
+	_perf_restart_btn.visible = pending.begins_with("Restart to apply")
 
 	_perf_msaa_opt.selected = SettingsManager.cfg_graph_msaa
 	_perf_scale_opt.selected = maxi(SettingsManager.GRAPH_SCALE_CHOICES.find(
