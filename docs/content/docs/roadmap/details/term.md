@@ -1053,3 +1053,36 @@ GDScript keeps only `draw_string`/`draw_rect`. Scheduled for v0.9.1 as TERM-25's
 `forced_us` misses the 15 % gate, implement `get_row_runs(row)`; if it meets the gate, close 🚫. The
 current per-cell work is known and bounded, and moving run segmentation adds an FFI payload to every
 damaged row. Supporting analysis: `TEMP/gdscript-opportunities.md`.
+
+## TERM-64
+
+**Selection needs the mouse: no keyboard copy-mode reaches the clipboard** - evidence: every
+selection affordance in the v0.8.11 ergonomics chain is pointer-based - TERM-44 (context menu,
+primary selection, copy-on-select), TERM-45 (double/triple-click), TERM-60 (delete the
+double-clicked word) - and a keyboard-first user cannot copy a path out of scrollback without
+leaving the home row for the mouse; the v0.8.0 accessibility baseline promises keyboard parity for
+pointer actions. Fix: a modal copy-mode on the focused terminal pane - enter and exit through the
+GUI-163 keybinding table (a bindable action, not a hardcoded chord), move a cursor through the grid
+and the HistoryStore-reachable older lines (TERM-59), extend by character/word/line motions,
+`y`-style copy into the clipboard and leave the mode, Esc cancels with the pre-mode selection
+untouched. The mode draws its cursor over the terminal cursor without moving it and pauses blink
+while active (UiMotion rules). No engine change: selection is already GDScript-side state over the
+grid, so copy-mode is a second producer of that state, never a new buffer. Tests: unit - enter,
+motion and extend mirror a drag selection on a fixture grid; copy yields the same string as
+drag+copy; word motion handles the double-width cases already tested for TERM-45; focus loss drops
+the mode without copying.
+
+## TERM-65
+
+**A pane's session cannot be exported as a shareable recording (asciinema cast)** - evidence:
+AGENT-25's finished sessions are readable only in the app, and the only artifacts the project ships
+today are PNGs and GIFs through the capture pipeline - a bug report, a post or an auditor gets no
+replayable capture of what the pane showed. HistoryStore (TERM-59) already holds the scrollback, the
+grid carries the timing, and cast v2 is a JSON header plus one array per frame: one more grid
+projection, not a new subsystem. Fix: `gpty export` on the CLI plus the matching IPC method, same
+autospawn and validation rules as `pane-read`: walk the history at a bounded frame rate over the
+visible region, write header and frames to a caller-given path, enforce a size cap and a
+partial-file refusal (never a truncated artifact), and honor the SEC-57 invariant - a sensitive
+workspace exports nothing, on the socket too. Logging stays hygiene-clean: paths and counts, never
+pane text. Tests: a scripted stream replays to the same final screen after a cast parse; the cap
+refuses cleanly; both surfaces refuse a sensitive workspace.

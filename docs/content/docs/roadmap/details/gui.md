@@ -5729,3 +5729,30 @@ back to its default white `font_hover_pressed_color`, making the label invisible
 `t.set_color("font_hover_pressed_color", "Button", p.ACCENT_HOVER)` (and cover `hover_pressed` in
 `_button_box` or `ACCENT_BUTTON` if needed) and add a `test_ui_theme.gd` assertion covering
 `font_hover_pressed_color` in both palettes.
+
+## GUI-227
+
+**The window cannot pin above other applications** - evidence-gated: watching an agent run while
+working elsewhere means alt-tabbing; GUI-211 floats a pane inside the grid, which does not cross
+applications, and the window modes are only decorated, borderless and fullscreen. The October 2026
+daily-driver assessment recorded no demand for a pinned window. The flag itself is cheap
+(`WINDOW_FLAG_ALWAYS_ON_TOP` in Godot, per-platform WM quirks aside); the open question is product
+drift: a pinned window over sensitive panes re-raises the screen and attention decisions the v0.11.1
+permission work makes for the socket, and the focus rules the v0.8.2 close-fallback work set.
+Revisit with a concrete watch-while-working workflow a user runs, or fold it into a v0.9.7
+display/kiosk case.
+
+## GUI-228
+
+**Terminal text scale changes only through the Settings panel, never from the keyboard** - evidence:
+font size lives in Settings (the v0.8.2-era re-apply fix keeps an edit there from navigating; the
+scheme picker and the terminal font are deliberately separate controls), so zooming for a projector,
+a shallow pane or tired eyes costs a mode switch out of the terminal; GUI-163 rebinds existing
+actions and no live-scale action exists to bind. Fix: zoom-in, zoom-out and zoom-reset pane actions
+that scale the terminal font through the existing settings re-apply path, clamped to the same bounds
+the Settings control enforces, session-scoped (the profile keeps its own value; no second scale
+state). One reflow per chord press, no autorepeat flood - the GUI-162 palette lesson applies to
+resize. Register the three actions in the GUI-163 table with defaults `Ctrl++`, `Ctrl+-`, `Ctrl+0`.
+Tests: up-and-back returns the original metrics; the clamp holds at both bounds; a hidden pane
+defers the reflow to the covered-pane resume path (v0.8.11 GUI-212); the staged capture grid renders
+at the top bound without clipping.
