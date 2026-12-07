@@ -40,6 +40,7 @@ func after_each():
 	SettingsManager.cfg_vsync = DisplayServer.VSYNC_ENABLED
 	SettingsManager.cfg_show_fps = true
 	SettingsManager.cfg_max_fps = 0
+	SettingsManager.cfg_unfocused_fps = 30
 	SettingsManager.cfg_window_opacity = SettingsManager.OPACITY_DEFAULT
 	SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
@@ -259,6 +260,7 @@ func test_the_badge_map_is_the_closed_vocabulary():
 		"FogCb": "GPU",
 		"FpsOpt": "Power",
 		"VsyncOpt": "Power",
+		"UnfocusedFpsOpt": "Power",
 		"ShowFpsCb": "CPU",
 	}
 	for control_name in expected:
@@ -357,3 +359,24 @@ func test_the_history_row_names_its_scrollback_cost():
 	assert_not_null(hint, "GUI-189 puts the cost sentence under History lines")
 	assert_true(hint.text.contains("10000 scrollback rows"), hint.text)
 	assert_true(hint.text.contains("Performance tab"), hint.text)
+
+# ── The unfocused cap (GUI-191) ────────────────────────────────────────
+
+func test_unfocused_fps_validates_resets_and_stays_out_of_the_preset():
+	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"unfocused_fps": 7})
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_unfocused_fps, 30,
+		"a value the picker cannot show falls back to the default, never to itself")
+	SettingsManager.apply_perf_preset("balanced")
+	SettingsManager.cfg_unfocused_fps = 5
+	assert_eq(SettingsManager.active_perf_preset(), "balanced",
+		"the unfocused cap is a display preference, not a preset column")
+
+	var btn := _panel.find_child("PerformanceResetBtn", true, false) as Button
+	btn.pressed.emit()
+	assert_eq(SettingsManager.cfg_unfocused_fps, 30)
+	var opt: OptionButton = _panel.find_child("UnfocusedFpsOpt", true, false)
+	assert_eq(opt.selected, 1, "and the row shows it")
+	opt.selected = 3  # "5"
+	opt.item_selected.emit(3)
+	assert_eq(SettingsManager.cfg_unfocused_fps, 5, "the picker writes its own value list")

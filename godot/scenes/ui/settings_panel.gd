@@ -138,6 +138,7 @@ var _perf_vsync_hint: Label = null
 var _perf_lowproc_master: CheckButton = null
 var _perf_sleep_spin: SpinBox = null
 var _perf_sleep_hint: Label = null
+var _perf_unfocused_opt: OptionButton = null
 var _perf_show_fps_cb: CheckButton = null
 ## The scrollback cost hint under the Terminal history row (GUI-189).
 var _history_memory_hint: Label = null
@@ -2007,7 +2008,7 @@ func _add_performance_section(v: SettingBands) -> void:
 	_perf_lowproc_master = UiWidgets.master_toggle([sleep_row], SettingsManager.cfg_low_processor)
 	_perf_lowproc_master.name = "LowProcessorCb"
 	_perf_lowproc_master.text = "Low-processor mode"
-	_perf_lowproc_master.tooltip_text = "Sleeps between frames while the window is idle - the biggest power switch here. Applies at once. A background window caps its frames separately on the row below."
+	_perf_lowproc_master.tooltip_text = "Sleeps between frames while the window is idle - the biggest power switch here. Applies at once. A background window caps its frames on the Unfocused FPS row."
 	_perf_lowproc_master.toggled.connect(func(on: bool):
 		SettingsManager.cfg_low_processor = on
 		SettingsManager.save_settings()
@@ -2017,6 +2018,20 @@ func _add_performance_section(v: SettingBands) -> void:
 	v.block(sleep_row)
 	v.track(sleep_row)
 	_perf_sleep_hint = _perf_muted_block(v, "PerfSleepHint")
+
+	# The unfocused cap (GUI-191): what a window behind another costs. The
+	# picker's own values are the allowed set; anything else the file holds
+	# fell back to 30 in the loader.
+	var unfocused_values := SettingsManager.UNFOCUSED_FPS_CHOICES
+	_perf_unfocused_opt = UiWidgets.option(["Unchanged", "30", "15", "5"], 1)
+	_perf_unfocused_opt.name = "UnfocusedFpsOpt"
+	_perf_unfocused_opt.tooltip_text = "The frame cap while gPTY is behind another window or minimized. Unchanged keeps the normal cap."
+	_perf_unfocused_opt.item_selected.connect(func(idx: int):
+		SettingsManager.cfg_unfocused_fps = int(unfocused_values[idx])
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("Unfocused FPS:", _perf_unfocused_opt, false, "Power")
 
 	# The status-bar segment: a customization, not a power lever - the sample
 	# and the clock keep running either way.
@@ -2041,6 +2056,7 @@ func _add_performance_section(v: SettingBands) -> void:
 		SettingsManager.cfg_vsync = DisplayServer.VSYNC_ENABLED
 		SettingsManager.cfg_max_fps = 0
 		SettingsManager.cfg_show_fps = true
+		SettingsManager.cfg_unfocused_fps = 30
 		SettingsManager.save_settings()
 		_sync_performance_rows()
 	)
@@ -2148,6 +2164,8 @@ func _sync_performance_rows() -> void:
 	UiWidgets.reapply_master(_perf_lowproc_master)
 	_perf_sleep_spin.value = float(SettingsManager.cfg_low_processor_sleep_usec) / 1000.0
 	_perf_sleep_hint.text = perf_sleep_hint_text()
+	_perf_unfocused_opt.selected = maxi(SettingsManager.UNFOCUSED_FPS_CHOICES.find(
+		SettingsManager.cfg_unfocused_fps), 1)
 	_perf_show_fps_cb.button_pressed = SettingsManager.cfg_show_fps
 
 ## Rebuild the moved frame-cap picker from the store, so a preset, a reset or a

@@ -78,6 +78,10 @@ const PERF_PRESETS := {
 		"graph_glow": false, "graph_fog": false, "low_processor": true},
 }
 const GRAPH_SCALE_CHOICES := [100, 75, 50]
+## The unfocused frame-cap picker's steps (GUI-191). A value outside the set -
+## a hand-edited file - falls back to 30, never to itself: the picker must be
+## able to show what is stored. `0` means Unchanged (keep the focused cap).
+const UNFOCUSED_FPS_CHOICES := [0, 30, 15, 5]
 
 var cfg_cursor_shape := 0
 var cfg_cursor_blink := true
@@ -117,6 +121,9 @@ var cfg_low_processor := false
 var cfg_low_processor_sleep_usec := 6900
 var cfg_vsync := DisplayServer.VSYNC_ENABLED
 var cfg_show_fps := true
+## The frame cap while the window is behind another window or minimized
+## (GUI-191). A display preference like the cap and V-Sync: outside the preset.
+var cfg_unfocused_fps := 30
 ## True when the engine booted with V-Sync already off - the bench flag
 ## `--disable-vsync` is consumed from `OS.get_cmdline_args()` before any script
 ## can see it, so the flag's effect (a disabled window V-Sync at start-up,
@@ -421,6 +428,8 @@ func load_settings():
 	cfg_low_processor_sleep_usec = clampi(_as_int(d, "low_processor_sleep_usec", 6900), 1000, 20000)
 	cfg_vsync = clampi(_as_int(d, "vsync", DisplayServer.VSYNC_ENABLED), 0, 2)
 	cfg_show_fps = _as_bool(d, "show_fps", true)
+	var unfocused_fps := _as_int(d, "unfocused_fps", 30)
+	cfg_unfocused_fps = unfocused_fps if UNFOCUSED_FPS_CHOICES.has(unfocused_fps) else 30
 	cfg_window_mode = _as_int(d, "window_mode", 0)
 	cfg_window_opacity = clampi(_as_int(d, "window_opacity", OPACITY_DEFAULT), OPACITY_MIN, OPACITY_MAX)
 	cfg_show_titlebar = _as_bool(d, "show_titlebar", true)
@@ -517,6 +526,7 @@ func _save_settings_file():
 	d["low_processor_sleep_usec"] = cfg_low_processor_sleep_usec
 	d["vsync"] = cfg_vsync
 	d["show_fps"] = cfg_show_fps
+	d["unfocused_fps"] = cfg_unfocused_fps
 	_write_file(SETTINGS_FILE, d)
 
 ## The preset the six quality columns currently spell, or `"custom"`. Derived

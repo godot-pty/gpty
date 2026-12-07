@@ -262,3 +262,20 @@ func test_a_cue_at_motion_off_keeps_the_rate_limit():
 	assert_false(_probe._effects.flash_at("pulse", 100), "inside the 334 ms window")
 	assert_true(_probe._effects.flash_at("pulse", 400), "the window has passed")
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
+
+func test_application_focus_out_stops_the_clock_and_in_restarts_it():
+	# GUI-191: an idle window behind another earns no shader wakeups, and a
+	# settings save while backgrounded must not restart the clock.
+	_seed_cache(2, 4)
+	_apply("grain", UiEffects.FULL)
+	await _mount_probe()
+	_probe._effects._sync_clock()
+	assert_false(_probe._effects._timer.is_stopped(), "grain advances in the foreground")
+
+	_probe._effects.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	assert_true(_probe._effects._timer.is_stopped(), "focus-out stops the clock")
+	SettingsManager.settings_changed.emit()
+	assert_true(_probe._effects._timer.is_stopped(),
+		"a save cannot restart the clock while backgrounded")
+	_probe._effects.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	assert_false(_probe._effects._timer.is_stopped(), "focus-in restarts it")

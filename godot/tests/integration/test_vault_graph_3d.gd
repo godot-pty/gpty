@@ -429,3 +429,25 @@ func test_viewport_quality_follows_the_performance_store():
 	SettingsManager.cfg_graph_scale = o_scale
 	SettingsManager.cfg_graph_glow = o_glow
 	SettingsManager.cfg_graph_fog = o_fog
+
+func test_focus_out_pauses_the_graph_and_a_hidden_one_stays_paused():
+	# GUI-191: the unsettled orbital loop must not keep the (capped) frame
+	# rate behind another window; a focus-in for a graph in a hidden
+	# workspace must not resume it - the visibility branch owns that.
+	var view := _make_view()
+	await _prepare(view)
+	await _await_settled(view)
+	view.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	assert_true(view._hidden_paused, "focus-out rides the hidden pause")
+	assert_eq(view._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"a background window earns no graph frames")
+	view.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	assert_ne(view._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"focus-in books a render request for a visible view")
+
+	view.visible = false
+	await get_tree().process_frame
+	view.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	view.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	assert_eq(view._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"a focus-in does not resume a graph in a hidden workspace")

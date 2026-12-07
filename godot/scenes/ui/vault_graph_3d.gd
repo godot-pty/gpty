@@ -162,6 +162,9 @@ var _settled := true
 var _settle_ticks := 0
 var _ticks := 0
 var _hidden_paused := false
+## True while the application is behind another window (GUI-191): the graph
+## rides the same hidden-pause and a show must not resume it early.
+var _backgrounded := false
 var _needs_fit := false
 var _degrees: Dictionary = {}
 var _max_degree := 1
@@ -2047,7 +2050,10 @@ func _notification(what: int) -> void:
 				return
 			if is_visible_in_tree():
 				if _hidden_paused:
-					_resume_from_hidden()
+					# A show while the app is still behind another window
+					# keeps the pause (GUI-191): focus-in resumes.
+					if not _backgrounded:
+						_resume_from_hidden()
 				elif _settled:
 					_request_render()
 				else:
@@ -2056,6 +2062,18 @@ func _notification(what: int) -> void:
 				_pause_for_hidden()
 		NOTIFICATION_THEME_CHANGED:
 			apply_graph_theme(graph_theme)
+		NOTIFICATION_APPLICATION_FOCUS_OUT:
+			# GUI-191: an unsettled orbital scene must not keep the loop at
+			# the (capped) frame rate behind another window; the shared
+			# hidden-pause freezes bodies and stops the render target.
+			_backgrounded = true
+			_pause_for_hidden()
+		NOTIFICATION_APPLICATION_FOCUS_IN:
+			_backgrounded = false
+			# A focus-in must not resume a graph that lives in a hidden
+			# workspace: the visibility branch owns that one.
+			if is_visible_in_tree():
+				_resume_from_hidden()
 
 
 func _build_dust() -> void:

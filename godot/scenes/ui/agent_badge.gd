@@ -59,6 +59,8 @@ const STATES := {
 
 var _state := ""
 var _phase := 0.0
+## True while the application is behind another window (GUI-191).
+var _backgrounded := false
 var _plate := StyleBoxFlat.new()
 
 func _init() -> void:
@@ -89,12 +91,15 @@ func _ready() -> void:
 	SettingsManager.settings_changed.connect(_refresh_animation)
 	_refresh_animation()
 
-## An animated state earns frames only while the Motion setting allows it. Off
-## keeps the phase-0 silhouette (the frame a capture pins) and stops the clock.
+## An animated state earns frames only while the Motion setting allows it and
+## while the window is frontmost (GUI-191): Off keeps the phase-0 silhouette
+## (the frame a capture pins), a backgrounded `show_state` keeps it too, and
+## the clock restarts at focus-in.
 func _refresh_animation() -> void:
 	if not UiMotion.enabled():
 		_phase = 0.0
-	set_process(visible and animated(_state) and UiMotion.enabled())
+	set_process(visible and animated(_state) and UiMotion.enabled()
+		and not _backgrounded)
 	queue_redraw()
 
 ## A state animates itself: `working` turns its notch, `needs-attention`
@@ -162,6 +167,14 @@ func _process(delta: float) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_THEME_CHANGED:
 		queue_redraw()
+	# GUI-191: the application-focus notifications reach every node, so a
+	# badge on a hidden workspace pauses with the rest.
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_backgrounded = true
+		set_process(false)
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_backgrounded = false
+		_refresh_animation()
 
 func _draw() -> void:
 	var spec: Dictionary = STATES.get(_state, {})

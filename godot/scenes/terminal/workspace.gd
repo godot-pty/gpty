@@ -146,6 +146,9 @@ var _quit_asking: bool = false  # a pane-ask walk for quitting is in flight
 ## Records the requested V-Sync mode under the headless display server instead
 ## of calling `window_set_vsync_mode`, so the GUT suite needs no display.
 var _applied_vsync := -1
+## True while the window is behind another window or minimized (GUI-191): the
+## cap drops to the unfocused value and the animated surfaces pause.
+var _backgrounded := false
 ## The one place a JSON-RPC answer leaves the GUI, behind a seam for the same
 ## reason as `quit_action`: `GptyTerminal.respond_ipc` has no push point from
 ## GUT, so the drain's deferred-answer tests replace this to observe what a
@@ -452,14 +455,48 @@ func _sync_pane_titlebars():
 			if tb: tb.visible = SettingsManager.cfg_show_titlebar
 
 func _apply_fps_setting():
+	# GUI-191: one resolution for the focused base and the background cap, so
+	# a display-rate move and a settings change reach the same effective value.
+	Engine.max_fps = _effective_fps()
+
+## The frame cap this window should render at right now: the focused value
+## (`Native` resolves through `DisplayRate`), and while backgrounded the
+## unfocused cap as a ceiling (or as the value when the focused cap is
+## unlimited). `cfg_unfocused_fps == 0` (Unchanged) disables the whole branch.
+func _effective_fps() -> int:
+	var base: int
 	if SettingsManager.cfg_max_fps == -1:
 		# The window's screen, not the primary one: on a multi-monitor setup
 		# the two refresh rates can differ, and the window is the one being
 		# drawn (`DisplayRate` is the one reader, and the one seam).
 		var rr := DisplayRate.current_rate()
-		Engine.max_fps = int(rr) if rr > 0 else 0
+		base = int(rr) if rr > 0 else 0
 	else:
-		Engine.max_fps = SettingsManager.cfg_max_fps
+		base = SettingsManager.cfg_max_fps
+	if _backgrounded and SettingsManager.cfg_unfocused_fps > 0:
+		return SettingsManager.cfg_unfocused_fps if base == 0 \
+			else mini(base, SettingsManager.cfg_unfocused_fps)
+	return base
+
+## The backgrounded flag, idempotent: only a real transition re-resolves the
+## cap. `_backgrounded` starts false so no headless test is affected unless it
+## calls this itself.
+func _set_backgrounded(on: bool) -> void:
+	if _backgrounded == on:
+		return
+	_backgrounded = on
+	_apply_fps_setting()
+
+## The size-change path, headless-safe: a window that is not minimized is
+## cleared back to foregrounded only when the display server really says it is
+## focused (headless answers otherwise, so the suite never lands backgrounded
+## by accident). Focus notifications take the direct route instead - a merely
+## unfocused, un-minimized window is exactly what GUI-191 must catch.
+func _sync_background_state() -> void:
+	if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED:
+		_set_backgrounded(true)
+	elif DisplayServer.window_is_focused():
+		_set_backgrounded(false)
 
 ## The Performance tab's live rows (GUI-189): the low-processor loop, V-Sync
 ## and the status-bar FPS segment. The renderer row is startup-only and lives
@@ -537,6 +574,16 @@ func _notification(what):
 		# auto_accept_quit is off (see _ready): the close request is ours to
 		# answer, and the answer is the pane ask.
 		request_quit()
+	# GUI-191: the focus notifications follow themselves - a merely unfocused,
+	# un-minimized window is the case the cap exists for, and the guarded size
+	# path would refuse to background it. The size path stays guarded so a
+	# headless run (which can answer "not focused") never lands backgrounded.
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_set_backgrounded(false)
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_set_backgrounded(true)
+	if what == NOTIFICATION_WM_SIZE_CHANGED:
+		_sync_background_state()
 
 # NOTE: We save in _exit_tree(), not NOTIFICATION_WM_CLOSE_REQUEST.
 # WM_CLOSE_REQUEST does not fire when the Godot editor stops the game,

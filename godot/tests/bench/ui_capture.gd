@@ -687,6 +687,10 @@ const STATES := {
 	# the low-processor rows below bracket the frame.
 	"v089-performance": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Performance", "scroll_to": "VsyncOpt", "cwd": "/"},
+	# GUI-191's frame: the power block whole - low-processor master, sleep
+	# child and hint, the unfocused cap row and the status-bar switch.
+	"v089-performance-power": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Performance", "scroll_to": "UnfocusedFpsOpt", "cwd": "/"},
 	"v088-badge-contrast": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
