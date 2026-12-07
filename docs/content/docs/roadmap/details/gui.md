@@ -4475,63 +4475,63 @@ Commits: 2660dc2, 1a073c8
 
 ## GUI-190
 
-**A restart applies pending startup settings in place** - found 2026-11-28 while planning GUI-189.
-The Performance section labels renderer changes "Restart to apply"; a game menu offers Later and
-Restart now at that point, and gPTY should too. The obvious implementation - `OS.create_process`
-followed by `get_tree().quit()` - races the single-instance socket: the IPC server refuses a second
-GUI while the first listens (`crates/gpty-ipc/src/server.rs:417`, `SocketState::Live`), so a fast
-child can refuse the live name and exit, leaving no GUI at all.
+**A restart applies pending startup settings in place** - shipped.
 
-**Button and consent.** `RestartBtn` is not inline beside `RendererOpt`: it joins the Performance
-section's sticky header (`_add_section_reset`'s `reset_host` HBox, outside the scroll, left of
-Reset), is visible only while a startup setting is pending, reads "Restart now", and its tooltip is
-"Close every pane and start gPTY again with the pending settings". `Workspace.request_restart()`
-guards on `_quit_asking`, then calls `_ask_running_then(_all_pane_bodies(), func(): _restart_now(),
-Callable(), "Restarting", true, "Restart anyway")`. `_ask_running_then` gains a trailing
-`ok_text := "Close anyway"` parameter; it sets `dialog.ok_button_text = ok_text` and replaces the
-hardcoded "Close anyway?" sentence in the body with "<ok_text>?", so existing callers are unchanged
-and the restart's dialog names the panes and running commands (the GUI-62 grammar) under a "Restart
-anyway" answer. A clean workspace skips the dialog, exactly as a close does. Every pane's shell is
-closed; the layout restores, the processes do not, so Restart now is not the default.
+Button and consent. `RestartBtn` lives in the Performance section's sticky header
+(`_add_section_reset`'s `reset_host`, index 0, left of Reset, outside the scroll), appears exactly
+while `RendererInfo.pending_text` begins "Restart to apply" (hidden for a matching renderer and for
+the engine-fallback line, which a restart cannot fix), and calls `Workspace.request_restart()`. That
+guards on `_quit_asking` and runs the existing running-process walk with a trailing `ok_text :=
+"Close anyway"` parameter added to `_ask_running_then`: the restart passes "Restarting"/"Restart
+anyway", so the card names the busy panes (GUI-62 grammar) and no existing caller changed. A clean
+workspace skips the dialog, exactly as a close does.
 
-**Save, then spawn.** On consent `_restart_now()` calls `SettingsManager.save_settings()` (which
-writes the override file) and `_save()` (the workspace store), then spawns the detached process and
-quits with `get_tree().quit()`; `_exit_tree()` still runs and its duplicate save is harmless. If
-`OS.create_process` returns a PID `<= 0`, show "gPTY could not start a new process. Close this
-window and launch gPTY again." and do not quit.
+Save, then spawn. `_restart_now` runs `SettingsManager.save_settings()` (the override file) and
+`_save()` (the workspace store), spawns through the `_spawn_process` seam and quits via
+`quit_action`; a PID `<= 0` shows "gPTY could not start a new process. Close this window and launch
+gPTY again." and does not quit.
 
-**Launch target and arguments.** Linux relaunches `OS.get_environment("APPIMAGE")` when it is
-non-empty, else `OS.get_executable_path()`: an AppImage's executable path points inside the
-temporary `/tmp/.mount_*` directory that disappears on exit. macOS relaunches the bundle with
-`/usr/bin/open -n -a <bundle> --args ...` when the executable path contains `.app/Contents/MacOS/`
-(the path through the first `.app`), else the Unix form. Windows and the Unix fallback use the
-executable path. Forward only `OS.get_cmdline_user_args()` (the args after `--`) plus
-`--gpty-restart`; never forward `OS.get_cmdline_args()`, so a launch-time `--rendering-method` or
-`--rendering-driver` cannot silently undo the Settings choice. gPTY has no app-specific
-engine-style args today; a future one joins this list explicitly. Exact Unix command:
-`OS.create_process("/bin/sh", ["-c", "sleep 1; exec \"$@\"", "sh", <exe>] +
-OS.get_cmdline_user_args() + ["--gpty-restart"])`. Exact Windows command: build
-`timeout /t 1 /nobreak >nul & start "" "<exe>"` plus each user arg and `"--gpty-restart"` quoted,
-and pass it as `cmd.exe /c <line>`.
+Launch target and arguments (`_restart_command_for`, pure so the unit matrix pins every branch):
+Linux relaunches `APPIMAGE` when set (the mount path disappears on exit) else the executable, as
+`/bin/sh -c 'sleep 1; exec "$@"' sh <exe> <user args…> --gpty-restart`; macOS routes a
+`.app/Contents/MacOS/` path through `/usr/bin/open -n -a <bundle through the first .app> --args …`,
+else the Unix form; Windows builds `timeout /t 1 /nobreak >nul & start "" "<exe>" …` for `cmd.exe
+/c`. Only `OS.get_cmdline_user_args()` is forwarded - never `OS.get_cmdline_args()` - so a
+launch-time `--rendering-method` cannot undo the Settings choice the restart exists to apply.
 
-**Deterministic handoff.** The one-second delay stays: it lets the old process finish `_exit_tree`
-and its store writes. The bounded retry is standard on every restart, not a fallback:
-`crates/gpty-ipc/src/server.rs` gains `pub async fn serve_retrying(&self, timeout: Duration) ->
-io::Result<()>`, which retries `serve()` only while the error kind is `AlreadyExists`, sleeping
-100 ms between attempts and returning the last error after `timeout`.
-`crates/gpty-gdext/src/ipc.rs` calls it with a 10-second wait when `std::env::args()` contains
-`--gpty-restart`, else `serve()`; the live-socket refusal and its "Another gPTY window is already
-running - this one will close." reason are unchanged after the window expires, so the refusal still
-keeps two listeners from orphaning each other.
+Deterministic handoff. `crates/gpty-ipc` gained `serve_retrying(timeout)` (retries only
+`AlreadyExists`, 100 ms apart, returns the last error when the window expires - the live-socket
+refusal and its sentence are unchanged); `crates/gpty-gdext/src/ipc.rs` takes that path with a 10 s
+window when argv contains `--gpty-restart`.
 
-**Tests and acceptance.** `crates/gpty-ipc` gains a bounded-refusal test: with a live socket,
-`serve_retrying(300 ms)` returns `AlreadyExists` after at least the wait and under 2 s.
-`scripts/smoke_pane_api.py` gains a two-instance case: B launched with `--gpty-restart` while A
-listens waits; when A exits inside the window B serves the socket, and with A alive past the window
-B records the live-socket refusal and exits. Acceptance: a relaunch on Linux under X11 and Wayland
-from both a plain binary and an AppImage, the Windows `windows` job smoke, and a manual macOS `.app`
-launch; the panes restore; no orphaned second listener exists; and the new process's `[renderer]`
-startup line names the chosen method. Depends on GUI-189. No `Commits:` line until the work lands.
+Tests: `test_workspace_restart.gd` (6: plain Linux, AppImage target, user-args-only forwarding,
+`.app` bundle, loose macOS binary, Windows quoting); `test_pane_close_guard.gd` +4 (clean restart
+spawns+quits without a dialog, failed spawn keeps the window, restart grammar names "Restart anyway"
+in the card and answer, the asking guard holds during a walk); `test_settings_performance.gd`
+extends the renderer-row test with the button's visibility, header position and tooltip;
+`serve_retrying_refuses_a_live_socket_until_the_window_expires` +
+`serve_retrying_binds_immediately_when_the_socket_is_free` in `gpty-ipc`;
+`scripts/smoke_pane_api.py` gained `restart_hands_the_socket_over` (B waits while A listens; B takes
+over within the window after `daemon stop`; C is refused and exits while B lives, B still answering)
+- full local smoke PASS. The `restart-dialog` capture state stages through the capture-only
+`stage_restart_dialog` seam (no spawn, no quit); `ui-capture-check` repeats it pixel-identically and
+the focus audit is clean.
+
+Coverage, measured 2026-12-07: Linux/Wayland e2e on `dist/gpty` - run1 boots Forward+ with the
+store's `gl_compatibility` pending, writes `override.cfg` into the engine user directory; the
+restart-form child waits while the parent listens, takes the socket when it exits, and its
+`[renderer]` line reads `opengl3 (gl_compatibility)`: the pending startup setting applies in place
+with no orphaned listener - the socket file itself is deliberately left at shutdown (the fail-closed
+rule never unlinks blindly) and the next bind classifies and replaces it as stale, which the
+take-over exercised. X11 and Windows legs run in the CI smokes; a macOS box is not on this
+workstation, so the `.app` branch is pinned by the builder matrix only. The AppImage branch is
+proven by unit matrix plus the env-seam form; no AppImage artifact exists in this repository to
+launch yet.
+
+Screenshot: *The restart consent card over a busy pane*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 14bfabe
 
 ## GUI-191
 
