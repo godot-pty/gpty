@@ -1941,9 +1941,9 @@ func _add_performance_section(v: SettingBands) -> void:
 	_perf_renderer_opt.name = "RendererOpt"
 	for id in SettingsManager.RENDERER_IDS:
 		_perf_renderer_opt.add_item(str(SettingsManager.RENDERER_LABELS[id]))
-	_perf_renderer_opt.tooltip_text = "Which GPU pipeline the window starts with; applying it takes a restart. Measured 0.8.5 warm, one pane: Forward+ 667 MB, Mobile 592 MB, Compatibility 310 MB (BUILD-149 replaces these figures). Compatibility and Mobile lose the vault graph's glow and 3D anti-aliasing."
+	_perf_renderer_opt.tooltip_text = "Which GPU pipeline the window starts with; applying it takes a restart. Measured 0.8.9 (2026-12-07) warm, one pane: Forward+ 806 MB, Mobile 733 MB, Compatibility 324 MB; cold 1227 / 1027 / 387 MB. Compatibility and Mobile lose the vault graph's glow and 3D anti-aliasing."
 	_perf_renderer_opt.set_item_tooltip(SettingsManager.RENDERER_IDS.find("mobile"),
-		"a lighter GPU/VRAM pipeline for integrated and Apple-silicon GPUs; no glow. 592 MB warm with one pane (0.8.5 bake-off; BUILD-149 replaces these figures).")
+		"a lighter GPU/VRAM pipeline for integrated and Apple-silicon GPUs; no glow. Measured 0.8.9: 733 MB warm with one pane, 324 for Compatibility - Mobile sits much closer to Forward+ than to Compatibility on a discrete GPU.")
 	_perf_renderer_opt.item_selected.connect(func(idx: int):
 		SettingsManager.cfg_renderer = str(SettingsManager.RENDERER_IDS[idx])
 		SettingsManager.save_settings()

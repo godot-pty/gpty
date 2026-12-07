@@ -17,6 +17,18 @@
 #                                          # a build that predates the socket is
 #                                          # measured as it opens (scripts/backfill-
 #                                          # cost-history walks a folder of them)
+#        scripts/measure-cost --rendering-method M [--seed-settings JSON] [--json]
+#                                          # boot every app launch with a renderer
+#                                          # method (forward_plus|mobile|gl_compatibility);
+#                                          # --seed-settings writes the JSON verbatim as
+#                                          # the sandbox's user://settings.json before
+#                                          # the first launch, the way a preset is booted
+#        scripts/measure-cost --idle-cpu [--seed-settings JSON] [--rendering-method M]
+#                                          # one launch, then a 30 s utime+stime sample
+#                                          # from /proc: prints idle_cpu_pct=...
+#
+# MEASURE_KEEP_SANDBOX=1 keeps the per-run sandbox (with its launch logs) after
+# the run instead of deleting it; the path is printed on stderr.
 #
 # The README's "Trade-offs" table is a published claim, not a changelog: an
 # idle gPTY costs what it costs, and a release that quietly grows the renderer
@@ -77,6 +89,11 @@ FLOOD_LINES="${MEASURE_FLOOD_LINES:-30000}"
 PANE_OPS=1
 RSS_FLOOR="${MEASURE_RSS_FLOOR:-150}"
 
+# Extra engine arguments every app launch carries; empty by default.
+METHOD_ARGS=()
+# The seeded sandbox settings.json (empty = leave the store absent).
+SEED_SETTINGS=""
+
 MODE=measure
 JSON=0
 RECORD=0
@@ -89,6 +106,34 @@ while (($#)); do
         --date) MODE=date ;;
         --json) JSON=1 ;;
         --record) RECORD=1 ;;
+        --idle-cpu) MODE=idle_cpu ;;
+        --rendering-method)
+            [[ $# -ge 2 ]] || {
+                echo "measure-cost: --rendering-method needs a method" >&2
+                exit 2
+            }
+            case "$2" in
+                forward_plus | mobile | gl_compatibility) ;;
+                *)
+                    echo "measure-cost: --rendering-method must be forward_plus, mobile or gl_compatibility (got '$2')" >&2
+                    exit 2
+                    ;;
+            esac
+            METHOD_ARGS=(--rendering-method "$2")
+            shift
+            ;;
+        --seed-settings)
+            [[ $# -ge 2 ]] || {
+                echo "measure-cost: --seed-settings needs a JSON object" >&2
+                exit 2
+            }
+            if ! printf '%s' "$2" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+                echo "measure-cost: --seed-settings is not valid JSON" >&2
+                exit 2
+            fi
+            SEED_SETTINGS="$2"
+            shift
+            ;;
         --release-dir)
             [[ $# -ge 2 ]] || {
                 echo "measure-cost: --release-dir needs a path" >&2
@@ -98,7 +143,7 @@ while (($#)); do
             shift
             ;;
         -h | --help)
-            sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'
+            awk 'NR > 1 && /^set -euo pipefail$/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
             exit 0
             ;;
         *)
@@ -218,7 +263,11 @@ CLI="$ROOT/target/release/gpty"
 APP_PID=""
 cleanup() {
     stop_app
-    gpty_sandbox_cleanup
+    if [[ -n "${MEASURE_KEEP_SANDBOX:-}" ]]; then
+        echo "measure-cost: kept sandbox $GPTY_SANDBOX (MEASURE_KEEP_SANDBOX)" >&2
+    else
+        gpty_sandbox_cleanup
+    fi
 }
 trap cleanup EXIT
 
@@ -302,8 +351,21 @@ launch() {
     # setsid without --fork execs the app in place, so $! stays the app's pid
     # and the app becomes its own session/group leader. The release's own
     # directory is the working directory, the way a user starts it.
+    #
+    # --rendering-method rides every launch except the arm that already names a
+    # driver: the script's OpenGL3 rows pass --rendering-driver opengl3, and a
+    # Vulkan-only method (mobile) against that driver makes the engine exit.
+    local extra=("${METHOD_ARGS[@]}") arg launcher=(setsid)
+    for arg in "$@"; do
+        [[ "$arg" == --rendering-driver* ]] && extra=()
+    done
+    # Kept runs line-buffer the app's stdout so its start-up record survives a
+    # TERM stop; a normal run keeps the engine's own buffering untouched.
+    if [[ -n "${MEASURE_KEEP_SANDBOX:-}" ]] && command -v stdbuf >/dev/null 2>&1; then
+        launcher=(setsid stdbuf -oL -eL)
+    fi
     pushd "$APP_DIR" >/dev/null
-    setsid "$@" >"$GPTY_SANDBOX/$label.log" 2>&1 &
+    "${launcher[@]}" "$@" "${extra[@]}" >"$GPTY_SANDBOX/$label.log" 2>&1 &
     APP_PID=$!
     popd >/dev/null
     wait_ready "$label"
@@ -379,11 +441,40 @@ measure_release() {
     stop_app
 }
 
+# ── --idle-cpu: one launch, thirty seconds of utime+stime ───────────────
+# A cap costs the same whether it comes from focus or from the setting, so the
+# bench does not manage window focus; the focus transition is the unit test's
+# job. /proc fields 14+15 are utime+stime in clock ticks.
+idle_cpu_ticks() {
+    awk '{ print $14 + $15 }' "/proc/$APP_PID/stat" 2>/dev/null
+}
+
+measure_idle_cpu() {
+    launch idle-cpu "$BIN"
+    sleep "$SETTLE"
+    local start end hz
+    start="$(idle_cpu_ticks)"
+    [[ -n "$start" ]] || die "could not read /proc/$APP_PID/stat - the app exited?" 5
+    sleep 30
+    end="$(idle_cpu_ticks)"
+    [[ -n "$end" ]] || die "could not read /proc/$APP_PID/stat after the sample" 5
+    hz="$(getconf CLK_TCK)"
+    awk -v s="$start" -v e="$end" -v hz="$hz" 'BEGIN { printf "idle_cpu_pct=%.2f\n", (e - s) / hz / 30 * 100 }'
+    stop_app
+}
+
 gpty_sandbox_init
+if [[ -n "$SEED_SETTINGS" ]]; then
+    printf '%s\n' "$SEED_SETTINGS" >"$GPTY_TEST_USER_DIR/settings.json"
+fi
 echo "measure-cost: $BIN, workspace $(crate_version), $(driver_note), sandbox $GPTY_SANDBOX" >&2
 
 if [[ "$MODE" == release ]]; then
     measure_release
+elif [[ "$MODE" == idle_cpu ]]; then
+    # One number, no table and no ledger: this mode is a single sample.
+    measure_idle_cpu
+    exit 0
 else
 # ── First launch, cold pipeline cache ───────────────────────────────────
 # A fresh sandbox has an empty XDG_CACHE_HOME, so the driver compiles its
