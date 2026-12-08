@@ -381,6 +381,46 @@ func test_a_canceled_quit_can_be_asked_again():
 	_ws.request_quit()
 	assert_true(_quit_called, "the next quit is not blocked by the canceled one")
 
+## TERM-66: an IPC action's caller cannot answer a dialog, so `ask_running`
+## is false and naming the action is the consent. The panes are still walked.
+func test_an_ipc_action_skips_the_running_ask_but_still_walks_the_panes():
+	var a := ScriptedPane.new()
+	a.running = true
+	var b := ScriptedPane.new()
+	b.running = true
+	var done := []
+	_ws._ask_close_then([a, b], func(): done.append(true), Callable(), false)
+	assert_eq(done, [true], "skipping the running ask continues at once")
+	assert_eq([a.asks, b.asks], [1, 1],
+		"the per-pane unsaved-work walk still runs")
+	assert_null(_ws.find_child("RunningWorkConfirm", false, false),
+		"the skipped ask must not be raised, only passed over")
+
+## The shutdown flag's exact state: every live shell is busy (Windows
+## conservatively, Linux by a foreground command), and the quit must go
+## through without a dialog nobody can answer in a headless GUI.
+func test_the_shutdown_flag_quits_a_busy_workspace_without_a_dialog():
+	if not ClassDB.class_exists("GptyTerminal"):
+		pending("the GDExtension is not loaded")
+		return
+	var body = _ws._spawn_pane("terminal")
+	assert_not_null(body, "the test needs a real terminal")
+	assert_true(await _wait_for_shell_output(body, 30000),
+		"the shell must print before it is typed into: %s" % _status_text(body))
+	if ShellFixtures.is_windows():
+		assert_true(body.has_running_work(),
+			"the TERM-66 state: ConPTY reports every live shell as busy")
+	else:
+		body._terminal.send_line("sleep 600")
+		assert_true(await _wait_for_work_state(body, true, 10000),
+			"a foreground command must be reported: %s" % _status_text(body))
+	_quit_called = false
+	_ws.request_quit(false)
+	assert_true(_quit_called,
+		"a shutdown quit past a busy pane must never wait on an answer")
+	assert_null(_ws.find_child("RunningWorkConfirm", false, false),
+		"the headless stall this pins was exactly this dialog left unanswered")
+
 # ── Restart (GUI-190: the same walk, the restart's grammar) ────────────
 
 func test_restarting_a_clean_workspace_spawns_and_quits_without_a_dialog():

@@ -1090,32 +1090,31 @@ refuses cleanly; both surfaces refuse a sensitive workspace.
 ## TERM-66
 
 **A Windows GUI running the full smoke state does not exit on `daemon stop`** - measured 2026-12-08
-on run 47963370349 (`windows` job, head `2541501`): the `restart_hands_the_socket_over` case sent
-`daemon stop` to the primary after the normal smoke body had left panes across every type (terminal,
-cli_view, wiki, media), and the process was still alive after 45 s of polling; the case now falls
-back to killing it (the same fallback `teardown` has always used, which is why the graceful path
-never showed up broken). Every prior Windows run hid this: `teardown` kills after 10 s, so the exit
-itself was never asserted.
+on run 47963370349 (`windows` job, head `2541501`), reproduced on rerun 47966375260 (head
+`45fbee0`): `restart_hands_the_socket_over` sent `daemon stop` to the primary and the process was
+still alive after polling; the case's kill fallback had hidden this in every prior Windows run.
 
-Why it matters beyond the test: the restart handoff (GUI-190) assumes the predecessor finishes its
-quit within roughly `sleep 1 + wait cap 10 s + child boot + serve_retrying 10 s`; a shutdown that
-stalls past that leaves the relaunched child at a still-live endpoint, refused, and it exits - the
-user is left with no window until they launch again.
+Root cause, verified against `097a06f` - it corrects the two hypotheses recorded here earlier:
+- `daemon stop` sets the shutdown flag (`shutdown_handler`, `crates/gpty-gdext/src/ipc.rs`) and
+`Workspace._poll_ipc_requests` answered it with the plain `request_quit()` - including the
+running-work consent ask. The claim that the stop path was `ask_running=false` was wrong.
+- `TerminalPane.running_work_from_status` counts `foreground_job == null` as busy, and under ConPTY
+every live shell is `null` there (`crates/gpty-core/src/term.rs`). So on Windows the walk pops
+`RunningWorkConfirm` - in a GUI the smoke runs `--headless` on every platform, where nothing can
+answer it. The quit never advances. Linux reports an idle shell as not busy: that asymmetry is the
+whole Windows-only behavior.
+- The rerun's last engine-log line (`vault index ... vaults.db is unreadable ... moving it aside`)
+is not part of the stall: no vault opener is reachable from the quit path (only the wiki pane calls
+the vault verbs, and the base `request_close` answers immediately for terminal/media/ cli_view
+panes). It was logged earlier in the run; the stall happens before teardown starts. Why vaults.db
+read as NotADatabase on Windows mid-run stays unexplained.
 
-Repro direction: run `python scripts/smoke_pane_api.py` on a Windows runner with a print of
-`self.gui.poll()` + the engine-log tail at every 5 s of the post-stop window (the harness change in
-this case already dumps the primary's engine log on failure), and bisect which pane type's
-`request_close`/`_exit_tree` stage blocks (media's worker thread and ConPTY teardown are the first
-suspects; the IPC stop path is `ask_running=false`, so consent is not the stall). Fix the stall in
-the owning teardown stage; until then the smoke case treats a 20 s graceful window as the assertion
-and falls back to a kill, which is documented in the case comment.
+Beyond the test: the restart handoff (GUI-190) assumes the predecessor finishes its quit within
+roughly `sleep 1 + wait cap 10 s + child boot + serve_retrying 10 s`; a stall past it strands the
+user with no window until they launch again.
 
-Reproduced on the rerun (run 47966375260 windows job, head `45fbee0`): the fallback note fired again
-- and the primary's own engine-log tail names a concrete stall site. The last line before the kill
-is the primary logging `[gpty_core::store] vault index ...vaults.db is unreadable (file is not a
-database); moving it aside to ...vaults.db.corrupt` at shutdown: no other process touches that file
-any more (the restart child now boots only after the predecessor is gone and uses its own store
-dirs), so the stall candidate is the primary re-opening its own vault index in the quit path,
-failing the open, and never completing the shutdown it started. Follow TERM-66 from there:
-instrument `Workspace._exit_tree`'s store writes and the vault-index open inside it on the Windows
-runner; the smoke fallback's log dump prints whatever the next repro leaves behind.
+Fix: the shutdown flag calls `request_quit(false)` - an IPC caller cannot answer a dialog and naming
+the action is its consent to stop processes (the existing IPC consent grammar); the per-pane
+unsaved-work walk stays. `test_pane_close_guard` pins the skip-and-still-walk semantics and the
+busy-pane shutdown quit, and the smoke case's kill fallback is replaced by a hard graceful-exit
+assertion on every platform - the windows job is now the regression gate.

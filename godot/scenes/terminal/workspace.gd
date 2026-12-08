@@ -1170,7 +1170,11 @@ func _ask_close_step(bodies: Array, index: int, next: Callable, declined: Callab
 ## unsaved work are asked first, and a Cancel cancels the quit. A second
 ## request during the walk is ignored rather than stacking dialogs; the flag
 ## clears when the walk ends, so a request after a cancelled one still works.
-func request_quit() -> void:
+## `ask_running` is false only for the shutdown flag: the IPC caller cannot
+## answer the running-work dialog and naming `daemon stop` is its consent to
+## stop processes (the grammar of the `_ask_close_then` comment). The per-pane
+## unsaved-work walk runs either way.
+func request_quit(ask_running := true) -> void:
 	if _quit_asking:
 		return
 	_quit_asking = true
@@ -1180,7 +1184,7 @@ func request_quit() -> void:
 			_quit_asking = false
 			quit_action.call(),
 		func(): _quit_asking = false,
-		true, "Quitting",
+		ask_running, "Quitting",
 	)
 
 ## Restart gPTY in place to apply pending startup settings (GUI-190). The
@@ -3536,9 +3540,12 @@ func _poll_ipc_requests():
 			# hang instead of exiting.
 			quit_action.call()
 			return
-		# A normal shutdown request still asks: it must not drop what a pane
-		# holds (the same walk the window close uses).
-		request_quit()
+		# A normal shutdown request keeps the per-pane walk - it must not drop
+		# what a pane holds - but skips the running-work ask. A headless
+		# Windows GUI counts every live shell as busy (`foreground_job` is
+		# `None` under ConPTY), so that dialog could never be answered: the
+		# TERM-66 stall, where `daemon stop` left the window up forever.
+		request_quit(false)
 		return
 	# GptyTerminal is a GodotClass — call static methods on the class
 	var reqs = GptyTerminal.drain_ipc_requests()

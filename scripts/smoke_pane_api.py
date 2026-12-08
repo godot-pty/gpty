@@ -1084,12 +1084,11 @@ class Smoke:
                 f"(its log tail: {tail(restart_log)!r})",
             )
 
-            # (b) The predecessor goes; the restart binds inside its window.
-            # The graceful path is asserted for 20 s - then the primary is
-            # killed, which is what `teardown` has always fallen back to on
-            # Windows where a full-smoke-state GUI stalls on `daemon stop`
-            # (TERM-66). Either way the wrapper's pid poll releases and the
-            # child takes the endpoint - live or stale.
+            # (b) The predecessor goes: the primary GUI must exit gracefully
+            # within 20 s of `daemon stop` on every platform. Until the
+            # TERM-66 fix (the shutdown quit raising a running-work dialog
+            # nothing answers on headless Windows) this case fell back to a
+            # kill here, which hid the stall for every prior Windows run.
             self.cli("--no-daemon", "daemon", "stop", "--json", check=False)
             exited = False
             deadline = time.monotonic() + 20
@@ -1098,15 +1097,13 @@ class Smoke:
                     exited = True
                     break
                 time.sleep(0.5)
-            if not exited:
-                primary_tail = tail(self.engine_log) if self.engine_log else ""
-                print(
-                    "note: the primary GUI is still up 20 s after daemon stop "
-                    f"(Windows stall - see TERM-66); killing it. Engine log tail: "
-                    f"{primary_tail[-400:]!r}"
-                )
-                self.gui.kill()
-                self.gui.wait(timeout=10)
+            self.require(
+                exited,
+                "the primary GUI must exit within 20 s of daemon stop on "
+                "every platform (TERM-66); a stall here is the unanswered "
+                "shutdown dialog coming back. Engine log tail: "
+                f"{tail(self.engine_log)[-400:]!r}",
+            )
             deadline = time.monotonic() + 20
             payload: dict = {}
             while time.monotonic() < deadline:
