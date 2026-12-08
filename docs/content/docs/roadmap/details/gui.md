@@ -5774,3 +5774,17 @@ one-past-the-live-count is out of bounds by definition; `settings_performance` (
 which the dummy driver answers like Wayland does.
 
 Commits: 8a3dc8b
+
+## GUI-233
+
+**The sidebar's user colour has the title bar's ungraded-ink defect** - found 2026-12-08 during
+GUI-220's class fix: `cfg_sidebar_bg` paints the sidebar while its text and control inks are the
+theme's TEXT/TEXT_MUTED, graded only against the page surfaces (`CONTRAST_PAIRS` has no
+sidebar-vs-user entry), so a user-chosen light sidebar under dark chrome reproduces the
+unreadable-ink defect for every sidebar surface - the Add Pane glyph grid, the workspace/profile
+rows and the pane list. `StatusBar.apply_chrome_colors` needs the same audit. Fix direction: reuse
+`UiPalette.readable_ink` and `UiWidgets.bar_ink` over the sidebar's clusters (plated children
+excluded the way the pill is), graded in both palettes, plus a capture state with a light sidebar
+under dark chrome. Test: colour assertions beside `test_window_chrome.gd`'s
+`test_the_wordmark_ink_follows_the_bar_colour` and in `test_workspace_settings.gd`'s live-re-apply
+pass.
