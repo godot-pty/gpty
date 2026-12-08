@@ -21,6 +21,7 @@ CI_CHECK="${CI_CHECK_BIN:-$REPO_ROOT/scripts/ci-check}"
 RANGE_FROM=""
 RANGE_USABLE=true
 REFS=0
+BRANCHES=()
 LOCAL_SHA=""
 UNSIGNED=""
 while read -r _local_ref local_sha remote_ref remote_sha; do
@@ -36,6 +37,7 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
         continue
     fi
     REFS=$((REFS + 1))
+    BRANCHES+=("${remote_ref#refs/heads/}")
     LOCAL_SHA="$local_sha"
     # main's branch protection refuses unsigned commits at merge time, and the
     # merge queue says nothing until then (measured 2026-12-07: one amend made
@@ -67,6 +69,17 @@ done
 
 if [[ $REFS -eq 0 ]]; then
     exit 0
+fi
+
+# BUILD-177: the ruleset requires the bot as the last pusher of a branch that
+# has an open PR; a raw `git push` records this credential instead and strands
+# the maintainer's own approval. `scripts/pr push` exports the marker for the
+# pushes it starts; the probe is a no-op offline (guard-push allows when gh
+# cannot answer). Emergency: git push --no-verify.
+if [[ ${#BRANCHES[@]} -gt 0 && -x "$REPO_ROOT/scripts/pr" ]]; then
+    for branch in "${BRANCHES[@]}"; do
+        "$REPO_ROOT/scripts/pr" guard-push "$branch" || exit 1
+    done
 fi
 
 if [[ -n "$UNSIGNED" ]]; then

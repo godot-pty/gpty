@@ -4,6 +4,7 @@
 # Usage:
 #   scripts/pr push   [--key PATH] [--base BRANCH] [--reclaim] [--dry-run] [BRANCH]
 #   scripts/pr open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
+#   scripts/pr guard-push BRANCH   # the pre-push hook's last-pusher probe
 #   scripts/pr wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
 #   scripts/pr checks [PR] [--json]
 #   scripts/pr checks [PR] --wait [--timeout SEC] [--interval SEC]
@@ -22,6 +23,13 @@
 # creates the PR as the bot; `wait` follows the merge queue; `land` checks the
 # bot author, optionally approves, enqueues, waits, prunes and prints the
 # post-merge runs.
+# `guard-push` is what the pre-push hook calls on a raw push (BUILD-177): a
+# branch with an open bot PR is refused unless the push carries the script's
+# own marker (`GPTY_PR_PUSH=1`, exported by `push`), because a hand push
+# records the maintainer as the last pusher and the ruleset then blocks the
+# maintainer's own approval. `open` applies the same rule forward: it pushes
+# what is unpushed and reclaims a hand-pushed remote head before creating the
+# PR, so a branch never opens stranded.
 # `checks` prints the required set and names a run that is wedged (every job
 # recorded, still in_progress past 10 minutes) with its cancel/re-run commands;
 # `checks --wait` blocks until the set settles and prints only when it changes.
@@ -49,6 +57,7 @@ usage: scripts/pr <command> [options]
 commands:
   push   [--key PATH] [--base BRANCH] [--reclaim] [--dry-run] [BRANCH]
   open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
+  guard-push BRANCH
   wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
   checks [PR] [--json|--wait [--timeout SEC] [--interval SEC]]
   status PR [--json] [--base BRANCH]
@@ -165,6 +174,61 @@ push_bot() {
     GIT_ASKPASS="$PWD/scripts/git-askpass-token" GIT_TERMINAL_PROMPT=0 \
         GPTY_GIT_TOKEN_FILE= GPTY_BOT_TOKEN_FILE="$bt" \
         git -c credential.helper= push "https://x-access-token@github.com/$repo.git" "$sha:refs/heads/$branch"
+    bot_push_stamp "$branch" "$sha"
+}
+
+# Records that the bot pushed `sha` on `branch` (the push GitHub credits with
+# last-push approval). Best-effort: a missing stamp only costs one same-tree
+# reclaim commit, never a stranded approval (BUILD-177).
+bot_push_stamp() {
+    local branch=$1 sha=$2 dir
+    dir=$(git rev-parse --git-dir 2>/dev/null) || return 0
+    printf '%s %s\n' "$branch" "$sha" >>"$dir/gpty-pr-bot"
+}
+
+bot_push_stamped() {
+    local branch=$1 sha=$2 dir
+    dir=$(git rev-parse --git-dir 2>/dev/null) || return 1
+    [ -f "$dir/gpty-pr-bot" ] && grep -qx -- "$branch $sha" "$dir/gpty-pr-bot"
+}
+
+# The last-pusher guard's decision. Pure, so `pr selftest` pins it without
+# gh or a remote: a branch with an open PR accepts only a marked push,
+# because a raw push records the maintainer - whose approval the ruleset then
+# refuses as the last pusher (BUILD-177).
+guard_plan() {
+    local has_pr=$1 marker=${2:-}
+    if [ "$has_pr" = yes ] && [ "$marker" != 1 ]; then
+        printf 'refuse\n'
+    else
+        printf 'allow\n'
+    fi
+}
+
+# `scripts/pr guard-push BRANCH` - githooks/pre-push's probe. A gh or network
+# failure never blocks the push: the marker and the reclaim remedy are the
+# contract, this is the tripwire.
+cmd_guard_push() {
+    local branch=${1:-}
+    [ -n "$branch" ] || die "guard-push: one branch required"
+    if [ "${GPTY_PR_PUSH:-}" = 1 ]; then
+        return 0
+    fi
+    command -v gh >/dev/null 2>&1 || return 0
+    local existing has=no
+    existing=$(gh pr list --repo "$repo" --head "$branch" --state open \
+        --json number --jq '.[0].number // empty' 2>/dev/null || true)
+    if [ -n "$existing" ]; then
+        has=yes
+    fi
+    if [ "$(guard_plan "$has" "${GPTY_PR_PUSH:-}")" = refuse ]; then
+        printf 'pr: %s has open PR #%s; this push does not carry the scripts/pr marker.\n' \
+            "$branch" "$existing" >&2
+        printf 'pr: a raw git push makes you the last pusher and the ruleset blocks your\n' >&2
+        printf 'pr: own approval. Push with `scripts/pr push`; after a hand push, with it\n' >&2
+        printf 'pr: again plus `--reclaim`.\n' >&2
+        return 1
+    fi
 }
 
 queue_state() {
@@ -562,6 +626,10 @@ prune_branches() {
 }
 
 cmd_push() {
+    # BUILD-177: the marker githooks/pre-push reads - every push this command
+    # starts (maintainer leg included) is the sanctioned channel for a
+    # branch that has, or will get, a bot PR.
+    export GPTY_PR_PUSH=1
     local key="" dry=false reclaim=false base=main branch=""
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -704,6 +772,19 @@ cmd_open() {
             return 0
         fi
         die "PR #$num ($url) was opened by $author; only a bot-authored PR can be approved by another user"
+    fi
+
+    # BUILD-177: the PR must open with the bot as its last pusher. Anything
+    # not already ended in a bot push of this exact head - an unpushed branch,
+    # or a remote head a hand push left - goes through the push command first
+    # (with reclaim when the trees already match, so no file change is
+    # invented for the push to carry).
+    local remote_head
+    remote_head=$(git ls-remote --heads origin "refs/heads/$head" 2>/dev/null | cut -f1 || true)
+    if [ "$remote_head" != "$(git rev-parse HEAD)" ]; then
+        cmd_push --base "$base" "$head"
+    elif ! bot_push_stamped "$head" "$remote_head"; then
+        cmd_push --reclaim --base "$base" "$head"
     fi
 
     local token args=()
@@ -1059,18 +1140,39 @@ STUB
     grep -qE '(^| )-S( |$)' "$tmp/reclaim-commit-tree-args" \
         || die 'selftest: reclaim_commit did not pass -S when commit.gpgsign=true'
 
+    # BUILD-177: the last-pusher guard's plan, and the bot-push stamp `open`
+    # trusts instead of reclaiming.
+    [ "$(guard_plan no "")" = allow ] \
+        || die 'selftest: a branch without an open PR was refused'
+    [ "$(guard_plan yes 1)" = allow ] \
+        || die 'selftest: a marked scripts/pr push was refused'
+    [ "$(guard_plan yes "")" = refuse ] \
+        || die 'selftest: a raw push of an open-PR branch was allowed'
+    local stamp_sha
+    stamp_sha=$(fixture_git rev-parse HEAD)
+    ( clean_git_env; cd "$dir" && bot_push_stamp topic "$stamp_sha" )
+    ( clean_git_env; cd "$dir" && bot_push_stamped topic "$stamp_sha" ) \
+        || die 'selftest: the bot-push stamp did not round-trip'
+    if ( clean_git_env; cd "$dir" && bot_push_stamped topic deadbeef ); then
+        die 'selftest: a different sha read as bot-pushed'
+    fi
+    if ( clean_git_env; cd "$dir" && bot_push_stamped other "$stamp_sha" ); then
+        die 'selftest: the stamp leaked across branches'
+    fi
+
     [ "$(status_line OPEN REVIEW_REQUIRED BLOCKED QUEUED)" = \
         'state=OPEN review=REVIEW_REQUIRED merge=BLOCKED queue=QUEUED' ] \
         || die 'selftest: status_line lost a field'
     [ "$(status_line OPEN "" "" "")" = 'state=OPEN review=none merge=unknown queue=none' ] \
         || die 'selftest: status_line did not name the empty fields'
 
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document)\n'
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document)\n'
 }
 
 case "${1:-}" in
     push) shift; cmd_push "$@" ;;
     open) shift; cmd_open "$@" ;;
+    guard-push) shift; cmd_guard_push "$@" ;;
     wait) shift; cmd_wait "$@" ;;
     checks) shift; cmd_checks "$@" ;;
     status) shift; cmd_status "$@" ;;
