@@ -5710,6 +5710,8 @@ the error spam). So the defect is not only log noise: the `!is_inside_tree()` re
 bodies are the same sequence that, timed differently, crashes the closing process. Re-rank priority
 accordingly: a flaky shutdown crash with a known trigger sequence.
 
+Commits: 5eb7b6f
+
 ## GUI-231
 
 **A waiting restart instance restores stores the live predecessor still owns** - fixed same session

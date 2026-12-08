@@ -3576,3 +3576,5 @@ the exact `/bin/sh -c 'sleep 1; exec "$@"' sh <exe> --headless --gpty-restart` a
 with `daemon stop`, and assert both the socket take-over and the child's `[renderer]` method line
 from the closed run's log. Headless works (the existing case proves the renderer override boots
 there); wire it into the Linux and Windows CI steps through the existing dispatch.
+
+Commits: 3ab7741

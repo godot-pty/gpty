@@ -1118,3 +1118,5 @@ the action is its consent to stop processes (the existing IPC consent grammar); 
 unsaved-work walk stays. `test_pane_close_guard` pins the skip-and-still-walk semantics and the
 busy-pane shutdown quit, and the smoke case's kill fallback is replaced by a hard graceful-exit
 assertion on every platform - the windows job is now the regression gate.
+
+Commits: a1d068e, b20bc49
