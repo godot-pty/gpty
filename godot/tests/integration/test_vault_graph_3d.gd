@@ -454,6 +454,21 @@ func test_upscale_mode_gates_on_the_renderer():
 	SettingsManager.cfg_graph_upscale = o_upscale
 	SettingsManager.settings_changed.emit()
 
+## GUI-230: closing the window saves settings while the graph's 3D bodies are
+## already out of the tree; a view still connected at that point reads their
+## global transforms - the error spam, and the sequence that crashed a capture
+## run once in fifty.
+func test_leaving_the_tree_disconnects_the_performance_settings_signal():
+	var view := _make_view()
+	await _prepare(view)
+	remove_child(view)
+	assert_false(
+		SettingsManager.settings_changed.is_connected(view._on_perf_settings_changed),
+		"the view must not be reachable from settings once it has left the tree")
+	# Without the disconnect this reaches the out-of-tree bodies; GUT counts
+	# the engine errors as a failure, which is exactly the GUI-230 spam.
+	SettingsManager.settings_changed.emit()
+
 func test_focus_out_pauses_the_graph_and_a_hidden_one_stays_paused():
 	# GUI-191: the unsettled orbital loop must not keep the (capped) frame
 	# rate behind another window; a focus-in for a graph in a hidden
