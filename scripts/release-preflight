@@ -12,13 +12,15 @@ Each gate prints one PASS/FAIL line. A failing gate prints the tail of its
 output and the run exits 1. The gates are: the tree version, `release-prepare
 --check`, the release chain's `roadmap release-check`, `docs-check`,
 `build-wiki --check`, `build-docs --check`, `measure-cost --stamp`, the release
-screenshot `docs/static/images/vX.Y.Z_1.png`, and every image the release blog
-references.
+screenshot `docs/static/images/vX.Y.Z_1.png`, every image the release blog
+references, and the freshness of every committed `vX.Y.Z_*.png` against the
+newest commit touching the UI surfaces (`UI_PATHS` below, BUILD-171).
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -28,6 +30,97 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE_RE = re.compile(r"/images/[A-Za-z0-9._-]+")
 VERSION_RE = re.compile(r"^v?(\d+\.\d+\.\d+)$")
+
+# BUILD-171: the surfaces a release image can go stale under. A commit here
+# newer than the image's own last commit means the capture predates the tree
+# it claims to show (the v0.8.8 set: Aurora dropped after the images landed,
+# the rail shape and System table changed, and the status bar still read
+# v0.8.7 because the captures predate the bump).
+UI_PATHS = [
+    "godot/scenes/ui/",
+    "godot/shaders/effects/",
+    "godot/tests/bench/ui_capture.gd",
+]
+
+# A git fixture inside a live git process inherits the caller's index. The
+# rule is testing.md's; the selftest's fixture strips these before its first
+# command.
+GIT_ENV_KEYS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+)
+
+
+def clean_git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in GIT_ENV_KEYS}
+
+
+def last_commit_ts(
+    paths: list[str], root: Path, before: int | None = None
+) -> int | None:
+    """The newest committer timestamp touching `paths`, or None when git has
+    no answer - an untracked file, no commit, or a history read that failed."""
+    cmd = ["git", "-C", str(root), "log", "-1", "--format=%ct"]
+    if before is not None:
+        cmd.append(f"--before={before}")
+    cmd += ["--", *paths]
+    result = subprocess.run(cmd, capture_output=True, text=True, env=clean_git_env())
+    stamp = result.stdout.strip()
+    if result.returncode != 0 or not stamp:
+        return None
+    try:
+        return int(stamp)
+    except ValueError:
+        return None
+
+
+def tag_time(version: str, root: Path) -> int | None:
+    """The tagged commit's timestamp, or None while the release is untagged."""
+    result = subprocess.run(
+        ["git", "-C", str(root), "log", "-1", "--format=%ct", f"refs/tags/v{version}"],
+        capture_output=True,
+        text=True,
+        env=clean_git_env(),
+    )
+    stamp = result.stdout.strip()
+    if result.returncode != 0 or not stamp:
+        return None
+    try:
+        return int(stamp)
+    except ValueError:
+        return None
+
+
+def stale_assets(version: str, root: Path) -> list[str]:
+    """Release images that predate the UI they are supposed to show. The
+    boundary is the release's own tag: while it is untagged every UI commit
+    counts (the set must show the tree about to ship), and after it later
+    commits belong to the next release, not a staleness of this one."""
+    images = sorted((root / "docs" / "static" / "images").glob(f"v{version}_*.png"))
+    if not images:
+        return []  # the missing-screenshot case is asset_offenders' job
+    boundary = tag_time(version, root)
+    ui_ct = last_commit_ts(UI_PATHS, root, before=boundary)
+    if boundary is None and last_commit_ts(UI_PATHS, root) is None:
+        return ["cannot read the UI history - the stale gate needs a committed tree"]
+    if ui_ct is None:
+        return []  # no UI commit inside this release's window: nothing to stale
+    offenders: list[str] = []
+    for image in images:
+        rel = image.relative_to(root).as_posix()
+        img_ct = last_commit_ts([rel], root)
+        if img_ct is None:
+            offenders.append(f"stale release image {rel} - not committed; recapture and commit")
+        elif img_ct < ui_ct:
+            offenders.append(
+                f"stale release image {rel} - a newer UI commit exists; recapture"
+            )
+    return offenders
 
 
 def run(cmd: list[str]) -> tuple[bool, str]:
@@ -95,6 +188,72 @@ def selftest() -> int:
         blog.unlink()
         if not any("blog page" in o for o in asset_offenders("9.9.9", root)):
             problems.append("missing blog page not reported")
+    with tempfile.TemporaryDirectory() as tmp:
+        # BUILD-171: the stale-image gate over a real git history, with fixed
+        # dates so the verdict is arithmetic, never wall-clock luck.
+        root = Path(tmp)
+        (root / "nohooks").mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], env=clean_git_env(), check=True)
+        for setting in (
+            ["core.hooksPath", str(root / "nohooks")],
+            ["commit.gpgsign", "false"],
+            ["user.name", "release-preflight fixture"],
+            ["user.email", "fixture@example.invalid"],
+        ):
+            subprocess.run(
+                ["git", "-C", str(root), "config", *setting], env=clean_git_env(), check=True
+            )
+
+        def commit_file(path: str, when: str) -> None:
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("a", encoding="utf-8") as handle:
+                handle.write(when + "\n")
+            env = clean_git_env()
+            env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when
+            subprocess.run(
+                ["git", "-C", str(root), "add", "--", path], env=env, check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-qm", f"fixture {path}"],
+                env=env,
+                check=True,
+            )
+
+        if stale_assets("9.9.9", root):
+            problems.append("an empty image set was reported")
+        commit_file("docs/static/images/v9.9.9_1.png", "2026-01-01T00:00:00+00:00")
+        commit_file("godot/scenes/ui/late_change.gd", "2026-01-02T00:00:00+00:00")
+        subprocess.run(
+            ["git", "-C", str(root), "tag", "v9.9.9"], env=clean_git_env(), check=True
+        )
+        offenders = stale_assets("9.9.9", root)
+        if not any("v9.9.9_1.png" in o and "newer UI commit" in o for o in offenders):
+            problems.append(f"stale image not reported: {offenders}")
+        commit_file("docs/static/images/v9.9.9_1.png", "2026-01-03T00:00:00+00:00")
+        if stale_assets("9.9.9", root):
+            problems.append("a recommitted image is still stale")
+        # A UI commit after the tag belongs to the next release; the shipped
+        # set must not be judged against it.
+        commit_file("godot/scenes/ui/next_release.gd", "2026-01-04T00:00:00+00:00")
+        if stale_assets("9.9.9", root):
+            problems.append("a post-tag UI commit staled the tagged set")
+        untracked = root / "docs" / "static" / "images" / "v9.9.9_2.png"
+        untracked.write_bytes(b"")
+        offenders = stale_assets("9.9.9", root)
+        if not any("v9.9.9_2.png" in o and "not committed" in o for o in offenders):
+            problems.append(f"uncommitted image not reported: {offenders}")
+        # Untagged again - the active release's set is judged against every UI
+        # commit, including ones after a deleted tag.
+        subprocess.run(
+            ["git", "-C", str(root), "tag", "-d", "v9.9.9"],
+            env=clean_git_env(),
+            check=True,
+            capture_output=True,
+        )
+        offenders = stale_assets("9.9.9", root)
+        if not any("v9.9.9_1.png" in o and "newer UI commit" in o for o in offenders):
+            problems.append(f"untagged set not judged post-tag: {offenders}")
     if problems:
         for problem in problems:
             print(f"release-preflight: selftest: {problem}", file=sys.stderr)
@@ -169,7 +328,19 @@ def main(argv: list[str]) -> int:
             "preflight: PASS release assets - screenshot and every blog image exist"
         )
 
-    total = len(gates) + 2
+    stale = stale_assets(version, ROOT)
+    if stale:
+        failed += 1
+        print("preflight: FAIL release image freshness", file=sys.stderr)
+        for offender in stale:
+            print(f"  {offender}", file=sys.stderr)
+    else:
+        print(
+            "preflight: PASS release image freshness - "
+            "every committed image postdates the UI it shows"
+        )
+
+    total = len(gates) + 3
     if failed:
         print(
             f"preflight: {total - failed}/{total} pass, {failed} failed",
