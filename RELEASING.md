@@ -523,7 +523,12 @@ privilege is present while project code runs:
 Review the `gpty-release-dist` artifact (three archives, the SBOM and
 `SHA256SUMS`) before approving the first environment; the same environment
 protects `publish-crates` and the chained `mcp-registry`, so expect three
-approvals.
+approvals. `./scripts/release-watch watch --tag vX.Y.Z` follows the tag's run
+and prints each job's conclusion; `./scripts/release-watch approve --run <id>`
+lists the pending deployments, refuses to continue unless you type `approve`,
+POSTs integer `environment_ids` through a JSON file, and reads the deployments
+back to prove the approval landed. `gh run approve` is not a substitute: it
+exits 0 without approving.
 
 ### Nightly builds
 
@@ -572,18 +577,27 @@ four crates and the chained `mcp-registry` job publishes the descriptor; check
 that they did, rather than publishing by hand:
 
 ```bash
+./scripts/release-watch audit --tag vX.Y.Z
+```
+
+It downloads the assets, checks the release page's exactly six assets, verifies
+`SHA256SUMS`, the `LICENSE` and `LICENSE-EXCEPTIONS.md` copies in every archive,
+each archive's build-provenance subject digest and workflow ref, the SBOM
+predicate attestation, and the four crates.io versions (`--skip-crates` runs it
+offline). A missing version means the job failed: re-run the failed job, not
+`cargo publish`; the pre-check skips crates already on the index.
+
+By hand: the crates.io API refuses a bare `curl` with 403, so every call
+carries a User-Agent, and the assets are downloaded and checked with:
+
+```bash
 for crate in gpty-core gpty-ipc gpty-plugin gpty; do
-  curl -fsS -o /dev/null "https://crates.io/api/v1/crates/${crate}/${RELEASE#v}" \
+  curl -fsS -A 'gpty-release (https://github.com/godot-pty/gpty)' \
+    -o /dev/null "https://crates.io/api/v1/crates/${crate}/${RELEASE#v}" \
     && echo "${crate}: ${RELEASE#v} live" \
     || echo "${crate}: MISSING"
 done
-```
 
-A missing version means the job failed: re-run the failed job, not `cargo
-publish`; the pre-check skips crates already on the index. Then download and
-verify the assets:
-
-```bash
 mkdir -p /tmp/gpty-release
 gh release download vX.Y.Z --pattern 'SHA256SUMS' --dir /tmp/gpty-release
 gh release download vX.Y.Z --pattern 'gpty-vX.Y.Z-*' --dir /tmp/gpty-release
@@ -605,11 +619,12 @@ gh attestation verify gpty-vX.Y.Z-linux-x86_64.tar.gz --repo godot-pty/gpty \
 
 Each archive must carry `LICENSE` and `LICENSE-EXCEPTIONS.md` next to the
 binaries (GPLv3 §4/§6). Check with `tar -tzf` for the tarball and `unzip -l`
-for the zips. Verify the build-provenance attestation by its **subject digest**,
-not by the exit code: `gh attestation verify <asset> --repo godot-pty/gpty
---format json` can print nothing and exit 0 for a file with no matching
-attestation; confirm the statement's subject digest equals the downloaded
-file's SHA-256.
+for the zips. The audit verifies the build-provenance attestation by its
+**subject digest**, not by the exit code: `gh attestation verify <asset> --repo
+godot-pty/gpty --format json` can print nothing and exit 0 for a file with no
+matching attestation; the statement's subject digest must equal the downloaded
+file's SHA-256 and the certificate's workflow ref must name the tag's
+`release.yml`.
 
 For the macOS archive, verify the new deployment floor and the dylib layout:
 
