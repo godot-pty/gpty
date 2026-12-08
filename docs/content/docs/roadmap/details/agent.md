@@ -476,3 +476,46 @@ status to the active/configured provider (such as `hooks.json` lifecycle + `gpty
 streaming `thinking.delta`). Keep the strict field allowlist, bounded caps, and per-PTY capability
 gate intact. Tests: Rust allowlist/translation unit tests for non-OMP wire events and GUT
 `ReasoningPane` tests for generalized status and event routing.
+
+## AGENT-32
+
+**Side questions in the Inspector have no topics, no history and no steering drafts** - measured
+2026-12-08 against omp v19.4.9: `omp --mode rpc` exposes `btw` (`{question, recordId?, inject?}`,
+returns the running record), `btw_cancel` (`{recordId?}`) and `get_btw_history` (module
+`modes/rpc/rpc-btw.ts`), and streams `btw_delta {recordId, delta}` plus `btw_record {record,
+inject?}` lifecycle frames - last frame per id wins, and `record.inject` carries the parsed
+`<inject>`-block steering prompt of a completed turn. A record is `{id, question, images?, answer,
+status running|complete|cancelled|error|interrupted, createdAt, updatedAt, error?, leafId,
+followUps[]}`; a topic is a record plus follow-ups asked with its `recordId`. Probed end to end with
+the exact spawn shape gpty-ai uses (`omp --mode rpc --no-tools --no-session`,
+`crates/gpty-ai/src/omp.rs`): `get_btw_history` answered `records: []`, `btw` acked a running record
+and streamed `btw_record`; the ephemeral child works because the manager calls
+`sessionManager.ensureOnDisk()` itself. This rides the Inspector's own private child, so it does not
+reopen the AGENT-28 hosting decision. Fix: the `Omp` backend writes the three frames and maps
+`btw_delta`/`btw_record` onto new `AiEvent` variants (own `EventChannel`, terminal-safe like the
+answer lane); `GptyAi` gains `session_btw`, `session_btw_cancel` and `session_btw_history` beside
+`session_prompt`, behind the same `checked_session` gate; `inspector_pane.gd` gains a chat|btw mode
+toggle - btw lists topics with status and folded follow-ups, and an `inject: true` ask shows its
+steering draft as a copyable block, never auto-typed anywhere. Answer text is display-only per the
+logging rule. Tests: fake-child omp.rs tests (ack shape, delta reassembly onto a record id, cancel
+bool, history list), GUT render of a multi-topic history.
+
+## AGENT-33
+
+**A `/btw` asked in an `omp` TUI is invisible outside that terminal** - measured 2026-12-08: the TUI
+persists every side-question topic as schema-validated JSON under the session's own directory,
+`<session-dir>/btw-history/entry-<id>.json` with `.lock` and `.title` siblings (validator
+`session/btw-history.ts`, ids `[A-Za-z0-9][A-Za-z0-9_-]{0,127}`); live records exist under
+`~/.omp/agent/sessions/--<project>--/<stamp>_<uuid>/btw-history/`. gPTY already learns the live
+session's id from `session.bound` (`@gpty/omp-events`), so the directory is resolvable. The
+interactive TUI has no inbound control socket, so nothing outside it can ask or stream a topic: the
+RPC `btw` commands reach only a spawned rpc-mode child (AGENT-32), and injecting `/btw ...`
+keystrokes is fragile - the answer renders in the TUI, not in gPTY. Fix direction stays
+observe-never-orchestrate: a read-only surface - the Inspector or the sessions list (AGENT-24/25) -
+shows the main session's btw topics from disk (question, status, answer, follow-ups) using the
+existing file-watch path; asking remains a TUI action. Inferred, verify when building: disk records
+land on lifecycle saves, so a running topic shows its last saved state, not live deltas; live
+streaming needs `@gpty/omp-events` to forward `btw_delta`/`btw_record`, whose reach from the
+extension API is unconfirmed. Tests: reader tests over history fixtures (newest-first order, a
+corrupt entry skipped like the TUI reader does, a `running` record surfaced), GUT list render; text
+display-only, never logged.
