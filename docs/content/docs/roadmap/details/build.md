@@ -3559,3 +3559,20 @@ token can answer. Test: `scripts/pr selftest` exercises the reclaim push through
 (approval by the maintainer stops being refused).
 
 Commits: a4b8656
+
+## BUILD-176
+
+**The restart's boot leg is proven by a hand-typed probe, not by the smoke** - GUI-190's end-to-end
+proof ran 2026-12-07 as an ad-hoc two-process bash sequence in a `scripts/ui-sandbox`: seed
+`override.cfg` into the engine user directory (not `$GPTY_TEST_USER_DIR` - the split is now a
+pitfall line), launch the parent while the stored renderer is still pending, launch the child in
+exactly the `_restart_command_for` Unix form with `--gpty-restart`, stop the parent, then assert the
+child took the socket and its `[renderer]` line names `opengl3 (gl_compatibility)`. It needed a
+mid-flight fix - Godot block-buffers stdout under a pipe, so the assertion only works after the
+child's clean stop - which is exactly what should not be re-typed per release. Fix direction: extend
+`scripts/smoke_pane_api.py`'s `--renderer-smoke` dispatch with `renderer_restart_boot()`: seed via
+the same engine-directory path `renderer_override_launch()` already writes, spawn the child through
+the exact `/bin/sh -c 'sleep 1; exec "$@"' sh <exe> --headless --gpty-restart` argv, stop the parent
+with `daemon stop`, and assert both the socket take-over and the child's `[renderer]` method line
+from the closed run's log. Headless works (the existing case proves the renderer override boots
+there); wire it into the Linux and Windows CI steps through the existing dispatch.
