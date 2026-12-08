@@ -152,3 +152,19 @@ static func mode() -> int:
 ## tool) gets the dark set.
 static func active() -> UiPalette:
 	return light() if _mode == MODE_LIGHT else dark()
+
+## An ink that stays readable on a surface the user chose (the title-bar
+## colour, GUI-220): the active set's TEXT while it clears the pair minimum
+## the CONTRAST_PAIRS table grades, the other set's TEXT when only that
+## clears, and the stronger of black/white otherwise (one of them always
+## clears 4.5:1). A palette's own surface answers its own TEXT, so the
+## default bars are not repainted. The pair minimum is the table's 4.5.
+static func readable_ink(bg: Color) -> Color:
+	var here := active().TEXT
+	if UiTokens.contrast_ratio(here, bg) >= 4.5:
+		return here
+	var there := dark().TEXT if mode() == MODE_LIGHT else light().TEXT
+	if UiTokens.contrast_ratio(there, bg) >= 4.5:
+		return there
+	return Color.BLACK if UiTokens.contrast_ratio(Color.BLACK, bg) \
+		>= UiTokens.contrast_ratio(Color.WHITE, bg) else Color.WHITE

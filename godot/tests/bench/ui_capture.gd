@@ -86,6 +86,11 @@ extends SceneTree
 ##     clamps windows cannot change the image.
 
 const DEFAULT_SIZE := Vector2i(1920, 1080)
+## GUI-229: the narrowest drawn width a visible non-empty Label may have. A
+## clipped label reports a ~0 minimum, so a shrink-end slot that clips it
+## renders nothing the reader can see; anything at or under this floor is a
+## sliver, ellipsis vocabulary included.
+const LABEL_WIDTH_FLOOR := 4.0
 ## Two saved commands, one insert and one run. Shared by the two states that
 ## show this feature's surfaces: the Commands tab and the palette section.
 const COMMAND_FIXTURE := [
@@ -752,6 +757,13 @@ const STATES := {
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-attention"}},
 		],
 	},
+	"v089-brand-contrast": {
+		# GUI-220's evidence frame: a user-light bar under dark chrome. The
+		# window bar carries the wordmark and pill over it and the four pane
+		# bars their titles; every ink is derived, none is the theme fallback.
+		"size": DEFAULT_SIZE, "panes": 4,
+		"settings": {"cfg_window_mode": 1, "cfg_title_bar_bg": Color("d6d7dd")},
+	},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
 ## only need one line to grab, and each pane prints a line so the drag capture
@@ -855,10 +867,11 @@ func _initialize() -> void:
 	if not args.has("out") and not args.get("hold", false) \
 			and not args.get("audit_focus", false) \
 			and not args.get("audit_accessibility", false) \
-			and not args.get("audit_layout", false):
+			and not args.get("audit_layout", false) \
+			and not args.get("audit_labels", false):
 		_fail(
 			"--out <dir> is required unless --hold, --audit-focus, "
-			+ "--audit-accessibility or --audit-layout is given")
+			+ "--audit-accessibility, --audit-layout or --audit-labels is given")
 		return
 
 	await _run(state_name, STATES[state_name], args)
@@ -949,6 +962,13 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 		quit(await _audit_layout())
 		return
 
+	if args.get("audit_labels", false):
+		# The visibility half of the audit (GUI-229): a capture proves the
+		# pixels repeat, not that the widget is visible. Its exit code is the
+		# verdict. Same staged state.
+		quit(await _audit_labels())
+		return
+
 	if args.get("hold", false):
 		_write_ready(str(args.get("ready", "")), state_name, size)
 		print("ui_capture: ready state=%s size=%dx%d" % [state_name, size.x, size.y])
@@ -958,6 +978,14 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 
 	if args.get("unpinned_arrival", false):
 		_start_unpinned_arrival()
+
+	# A settings surface is not done staging until every visible label draws
+	# its text (GUI-229): the sliver class passed the pixel-repeat gate for a
+	# whole release, so the audit is a precondition of the capture itself, not
+	# a separate run - the determinism and perturb legs get it for free.
+	if str(state.get("open", "")) == "settings" and await _audit_labels() != 0:
+		quit(1)
+		return
 
 	if await _capture(state_name, str(args.get("out", ""))):
 		quit(0)
@@ -2240,6 +2268,40 @@ func _audit_row(row: Control, limit: float) -> int:
 	return 0 if fits else 1
 
 
+## The visibility half of the capture (GUI-229): every visible Label with text
+## is measured in the staged state. A width under `LABEL_WIDTH_FLOOR` is the
+## clipped-label sliver (its minimum collapses to ~0 and a shrink-end slot
+## gives it a pixel), and a non-clipped, non-wrapped label narrower than its
+## own text is squeezed away from readable (a wrapped one is at its wrap
+## column, which is a design, not a defect). The deliberate ellipsis vocabulary - rail
+## rows, pane titles, `apply_label_column` columns - draws at column widths
+## far above the floor, so it needs no exemption: a label at the floor is
+## unreadable even with its ellipsis. `slivers=0` is the pass, and every
+## `open: "settings"` capture refuses on anything else.
+func _audit_labels() -> int:
+	var labels := 0
+	var slivers := 0
+	for node in _workspace.find_children("*", "Label", true, false):
+		var label := node as Label
+		if label == null or not label.is_visible_in_tree():
+			continue
+		if label.text.strip_edges() == "":
+			continue
+		labels += 1
+		# A wrapped label's own width is the wrap column, not the string's
+		# single-line measure, so only a non-wrapping, non-clipping label can
+		# be squeezed below its text; a clipped one is judged by the floor.
+		var squeezed := (not label.clip_text) \
+			and label.autowrap_mode == TextServer.AUTOWRAP_OFF \
+			and label.size.x + 0.5 < UiWidgets.label_text_width(label)
+		if label.size.x < LABEL_WIDTH_FLOOR or squeezed:
+			slivers += 1
+			print("label-audit: FAIL path=%s text=%s width=%d" % [
+				_short_path(label), label.text, int(label.size.x)])
+	print("label-audit: labels=%d slivers=%d" % [labels, slivers])
+	return 0 if slivers == 0 else 1
+
+
 ## The private-use glyph a button renders: its own text, or a child Label's
 ## (the window controls paint the codepoint into a Label). "" for a text button.
 func _button_glyph(button: BaseButton) -> String:
@@ -2505,6 +2567,8 @@ func _parse_args(raw: PackedStringArray) -> Dictionary:
 				out["audit_accessibility"] = true
 			"--audit-layout":
 				out["audit_layout"] = true
+			"--audit-labels":
+				out["audit_labels"] = true
 			"--list":
 				out["list"] = true
 			"--compare":

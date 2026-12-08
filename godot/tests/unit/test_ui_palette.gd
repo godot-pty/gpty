@@ -49,6 +49,26 @@ func test_every_contrast_pair_clears_its_minimum_in_both_sets():
 			assert_gte(ratio, minimum,
 				"%s (%s): %s measures %.2f:1, needs %.1f:1" % [label, mode, label, ratio, minimum])
 
+## GUI-220: the bar-ink helper must clear the pair minimum on any colour the
+## user can choose for the title bar, in either palette, and must not repaint
+## the palette's own bar.
+func test_readable_ink_clears_its_minimum_on_any_bar():
+	var bars := [
+		UiPalette.dark().SURFACE_RAISED, UiPalette.light().SURFACE_RAISED,
+		Color("d6d7dd"), Color("1a1a1a"), Color("777777"),
+		Color.WHITE, Color.BLACK,
+	]
+	for which in [UiPalette.MODE_DARK, UiPalette.MODE_LIGHT]:
+		UiPalette.use(which)
+		var mode := "dark" if which == UiPalette.MODE_DARK else "light"
+		for bar in bars:
+			var ink := UiPalette.readable_ink(bar)
+			assert_gte(UiTokens.contrast_ratio(ink, bar), 4.5,
+				"%s on %s (%s): readable ink needed" % [ink.to_html(), bar.to_html(), mode])
+		assert_eq(UiPalette.readable_ink(UiPalette.active().SURFACE_RAISED),
+			UiPalette.active().TEXT, "%s: the palette's own bar keeps its ink" % mode)
+	# after_each restores the dark set.
+
 func test_the_two_measured_failures_are_fixed_in_both_sets():
 	# The numbers the roadmap row quotes, re-measured against both sets so a
 	# later tweak cannot quietly undo them: the status bar's muted text on the

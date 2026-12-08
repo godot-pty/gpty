@@ -293,6 +293,35 @@ func test_the_selected_row_variation_is_a_cursor_not_a_button():
 	assert_eq(cursor.border_width_left, 2, "the cursor has a second, non-colour channel")
 	assert_eq(cursor.border_color, UiPalette.active().ACCENT)
 
+## The pressed+hovered state is the one a held toggle spends most of its time
+## in: an unset `hover_pressed` makes Godot fall back to its default Button box
+## and white ink, which turns a pressed Light-mode radio invisible in the light
+## set (GUI-226). Every Button-typed surface answers it from the palette, both
+## sets.
+func test_the_hover_pressed_state_stays_on_the_palette():
+	for pass_no in 2:
+		if pass_no == 1:
+			UiPalette.use(UiPalette.MODE_LIGHT)
+			_theme = UiTheme.build()
+		var p := UiPalette.active()
+		assert_eq(_theme.get_color("font_hover_pressed_color", "Button"), p.ACCENT_HOVER,
+			"a hovered pressed button keeps the hover ink, not the engine default")
+		assert_eq(_theme.get_color("font_hover_pressed_color", UiTheme.ACCENT_BUTTON), p.ACCENT_HOVER,
+			"the accent variation agrees")
+		for type in ["Button", "OptionButton"]:
+			var hp := _theme.get_stylebox("hover_pressed", type) as StyleBoxFlat
+			assert_not_null(hp, "%s/hover_pressed is themed" % type)
+			assert_eq(hp.bg_color, _theme.get_stylebox("pressed", type).bg_color,
+				"%s keeps the pressed surface under the pointer" % type)
+		for variation in [UiTheme.ICON_BUTTON, UiTheme.SELECTED_ROW]:
+			var box := _theme.get_stylebox("hover_pressed", variation) as StyleBoxFlat
+			assert_eq(box.bg_color, _theme.get_stylebox("pressed", variation).bg_color,
+				"%s holds its pressed look while hovered" % variation)
+		assert_eq(_theme.get_stylebox("hover_pressed_mirrored", "Button").bg_color,
+			_theme.get_stylebox("pressed", "Button").bg_color,
+			"the RTL mirror agrees")
+	UiPalette.use(UiPalette.MODE_DARK)
+
 ## The v0.8.7 elevation rule: one floating-surface variation, so a card's
 ## shadow and its light top edge come from the theme rather than a per-widget
 ## stylebox that would pin the palette mode it was built under.

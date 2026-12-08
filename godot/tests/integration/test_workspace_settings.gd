@@ -511,6 +511,13 @@ func test_ui_colors_apply_live_to_existing_wrappers():
 	assert_not_null(tbg, "pane titlebar must carry a named bg rect")
 	assert_eq(tbg.color, Color(0.1, 0.9, 0.1),
 		"pane titlebar bg must update live on existing panes")
+	# GUI-220: the same user colour paints the bar behind the title text, so
+	# the ink must be re-derived in the same pass.
+	var tl = tb.get_node_or_null("TitleLabel") as Label
+	assert_not_null(tl, "pane titlebar carries its title label")
+	assert_eq(tl.get_theme_color("font_color"),
+		UiPalette.readable_ink(Color(0.1, 0.9, 0.1)),
+		"pane title ink follows the bar colour live")
 	assert_eq(ws._sidebar_bg.color, Color(0.1, 0.1, 0.9),
 		"sidebar bg must update live")
 

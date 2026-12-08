@@ -111,6 +111,8 @@ func build(ws: Control) -> Control:
 	_wordmark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_wordmark.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_wordmark.visible = true
+	# The ink for the bar's own content is derived, not theme fallback: one
+	# `apply_bar_colors` pass at the end of `build` and on every re-push.
 	_brand.add_child(_wordmark)
 
 	_pill = PanelContainer.new()
@@ -172,6 +174,8 @@ func build(ws: Control) -> Control:
 	# The anchor layout has run by now, so the first frame already shows the
 	# right brand nodes; `resized` covers everything after.
 	_sync_brand_visibility()
+	# One ink pass for the bar's own content (wordmark, controls), GUI-220.
+	apply_bar_colors()
 	return titlebar
 
 
@@ -200,6 +204,25 @@ func _sync_brand_visibility() -> void:
 		_pill.visible = _workspace_name != "" and titlebar.size.x >= PILL_HIDE_BELOW
 	if _wordmark != null:
 		_wordmark.visible = titlebar.size.x >= WORDMARK_HIDE_BELOW
+
+
+## Re-push the user's bar colour and the ink that must read on it (GUI-220).
+## Called at the end of `build` and from `Workspace._apply_ui_colors`, the one
+## funnel every bar-colour change and every palette switch goes through; the
+## theme fallback is the page ink, which is graded against the page surfaces,
+## not against a colour the user picked for the bar. The window controls join
+## the pass: their glyphs sit on the bar itself.
+func apply_bar_colors() -> void:
+	if titlebar == null:
+		return
+	var ink := UiPalette.readable_ink(SettingsManager.cfg_title_bar_bg)
+	var bg := titlebar.get_node_or_null("TitleBarBg") as ColorRect
+	if bg != null:
+		bg.color = SettingsManager.cfg_title_bar_bg
+	UiWidgets.bar_ink(_wordmark, ink)
+	if _controls != null:
+		for b in _controls.get_children():
+			UiWidgets.bar_ink(b as Control, ink)
 
 
 ## Put the configured window mode on the window. `force` re-applies it even

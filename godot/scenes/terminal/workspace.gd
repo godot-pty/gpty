@@ -415,10 +415,8 @@ func _apply_ui_colors():
 		_window_bg.color = UiPalette.active().BG
 	if _sidebar_bg:
 		_sidebar_bg.color = SettingsManager.cfg_sidebar_bg
-	if _titlebar:
-		var chrome_bg := _titlebar.get_node_or_null("TitleBarBg")
-		if chrome_bg is ColorRect:
-			chrome_bg.color = SettingsManager.cfg_title_bar_bg
+	if _chrome != null:
+		_chrome.apply_bar_colors()
 	for ws in _workspaces:
 		for t in ws.tm.tiles:
 			var wrapper: Control = t.wrapper
@@ -431,6 +429,7 @@ func _apply_ui_colors():
 				var tbg := tb.get_node_or_null("TitleBarBg")
 				if tbg is ColorRect:
 					tbg.color = SettingsManager.cfg_title_bar_bg
+				TerminalManager.paint_title_bar_ink(tb)
 	if _status_bar:
 		_status_bar.apply_chrome_colors()
 	if _sidebar_effects != null:

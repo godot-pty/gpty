@@ -454,6 +454,28 @@ static func _set_enabled(node: Node, on: bool) -> void:
 	for child in node.get_children():
 		_set_enabled(child, on)
 
+## Ink for content that sits directly on the user's title-bar colour
+## (GUI-220). A `Button` gets every state ink — its wash is the theme's
+## translucent accent over the user's colour, so the ink must stay clear in
+## all states — and a glyph `Label` child (the icon buttons paint the
+## codepoint into one) gets the same derived ink. Plated children (the pill,
+## the agent badge) are never passed here: their surface is themed and
+## already graded in `CONTRAST_PAIRS`.
+static func bar_ink(target: Control, ink: Color) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	# theme-ok: the ink is derived per-bar by UiPalette.readable_ink and
+	# re-pushed with the bar colour; nothing is pinned to a palette mode.
+	if target is Label:
+		(target as Label).add_theme_color_override("font_color", ink)  # theme-ok: derived per-bar, re-pushed with the colour (GUI-220)
+	if target is Button:
+		for item in ["font_color", "font_hover_color", "font_pressed_color",
+				"font_focus_color", "font_hover_pressed_color"]:
+			(target as Button).add_theme_color_override(item, ink)  # theme-ok: derived per-bar, re-pushed with the colour (GUI-220)
+	for child in target.get_children():
+		if child is Label:
+			(child as Label).add_theme_color_override("font_color", ink)  # theme-ok: derived per-bar, re-pushed with the colour (GUI-220)
+
 ## The measured text width of a label, using the font and size it resolves now.
 ## Used by `fit_label_column` and the Settings rail; it reads `text`, so a
 ## `clip_text` label still measures the words it would draw.
@@ -563,6 +585,7 @@ static func setting_field(label: String, control: Control, wide := false, badge 
 		# the row tags below the compact threshold (a clipped tag ellipsize
 		# proved invisible here, measured 2026-12-07).
 		var tag := Label.new()
+		tag.name = "ImpactTag"
 		tag.text = badge
 		tag.theme_type_variation = UiTheme.MUTED_LABEL
 		# The tooltip is the whole point, so the label must take the mouse:

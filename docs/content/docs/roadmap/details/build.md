@@ -3494,44 +3494,96 @@ Commits: 03aa493
 
 ## BUILD-171
 
-**A close-out capture set goes stale under later UI commits and no release gate notices** - found
-releasing v0.8.8: the seventeen-state release set landed 2026-12-01 (764a2f8, PR #105), but 3e2477b
-(2026-12-02) dropped the Aurora preset button the captures show, bf9c2e2 changed the rail shape and
-the System table the rail captures render, and every image's status bar still read v0.8.7 because
-the captures predate the bump. `scripts/release-preflight`'s release-assets check proves the files
-exist, not that they match the shipped tree; the review-pause vision pass caught it and all
-seventeen states plus the window grab were re-recorded on the 0.8.8 build. Fix direction: make
-freshness mechanical - either re-run `scripts/ui-capture` over the release-named states during
-preflight and fail when the committed `docs/static/images/vX.Y.Z_*.png` differ (`ui-capture
---compare` already exists), or cheaper: fail when any release-set image predates the newest commit
-touching `godot/scenes/ui/`, `godot/shaders/effects/` or `godot/tests/bench/ui_capture.gd` since the
-tag's chain opened. Test: a preflight fixture with a UI commit newer than the images must report the
-stale set by name.
+**A close-out capture set goes stale under later UI commits and no release gate notices** - closed
+with BUILD-171, choosing the row's cheaper commit-timestamp option (no display needed; `ui-capture
+--compare` stays the manual pixel tool).
+
+What shipped: `scripts/release-preflight` gained `stale_assets(version, root)`, a second
+release-asset gate beside `asset_offenders`. It names every committed
+`docs/static/images/vX.Y.Z_*.png` whose own last commit predates the newest commit touching
+`godot/scenes/ui/`, `godot/shaders/effects/` or `godot/tests/bench/ui_capture.gd`, and any release
+image with no commit at all (untracked - the 2026-12-01 shape: the v0.8.8 set landed 2026-12-01,
+`3e2477b` and `bf9c2e2` changed the UI under it on 2026-12-02, and no gate noticed). The boundary is
+the release's own tag (`tag_time`): while untagged every UI commit counts - the set must show the
+tree about to ship - and after it later commits belong to the next release, so a shipped set is not
+re-judged forever; a history read that fails is itself an offender, never a silent pass. The gate
+prints `preflight: FAIL release image freshness` with each file named and joins the `N/N` total
+(`total = len(gates) + 3`).
+
+Tests: `release-preflight --selftest` (run by `scripts/tooling-smoke`) builds a git fixture in the
+temp tree - stripped-`GIT_*` env per testing.md, `core.hooksPath` to an empty dir,
+`commit.gpgsign=false`, `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` pinned so the verdict is arithmetic.
+Six cases: empty set silent, image-behind-UI named, recaptured image clean, a post-tag UI commit not
+staling the tagged set, an uncommitted image named, and the untagged release judged against every
+commit including post-tag ones. Measured live on this tree (version 0.8.8, tagged): `PASS release
+image freshness` - the naive unbounded comparison had flagged all seventeen v0.8.8 images against
+the v0.8.9 work, which is exactly the false positive the tag boundary exists to refuse. GUI-199's
+recapture clears the untagged 0.8.9 set.
+
+Commits: ac9e471
 
 ## BUILD-172
 
-**The release run, its environment approvals and its attestation audit are hand-driven** - releasing
-v0.8.8 needed four throwaway /tmp watcher scripts (the first inline one died on heredoc quoting) and
-three tool traps paid for by hand: `gh run approve <run> <job>` exits 0 *without approving* - the
-jobs stay `waiting` - and the approval must be POSTed to `/actions/runs/<run>/pending_deployments`
-with integer `environment_ids` (`-f` sends strings and 422s, so `--input` JSON); `curl` against
-crates.io 403s without a User-Agent; `gh attestation verify --format json` puts the subjects at
+**The release run, its environment approvals and its attestation audit are hand-driven** - closed
+with BUILD-172.
+
+The v0.8.8 release paid for this by hand: four throwaway /tmp watcher scripts (the first died on
+heredoc quoting), and three traps - `gh run approve` exits 0 without approving (the jobs stay
+`waiting`; the approval must be POSTed to `/actions/runs/<run>/pending_deployments` with integer
+`environment_ids`, and `-f` sends strings and 422s), `curl` against crates.io 403s without a
+User-Agent, and `gh attestation verify --format json` puts the subjects at
 `.[].verificationResult.statement.subject[]` and the binding workflow ref at
 `.[].verificationResult.signature.certificate.githubWorkflowRef`, not under
-`.attestation.statement`, so two jq drafts failed before the digest comparison worked. Fix
-direction: one owned script (a `scripts/release-watch` or a `scripts/pr release` mode) that waits
-for the tag's run, lists pending deployments, approves them after the operator confirms the artifact
-review, re-reads them to prove the approval landed, then runs the asset audit (sums, licenses,
-per-asset subject-digest match, SBOM predicate, crates.io with a UA). Test: tooling-smoke fixtures
-over recorded API payloads for the approve/readback path.
+`.attestation.statement`.
+
+What shipped: `scripts/release-watch` (python3), one owned script with three subcommands. `watch
+--tag` resolves the tag's `release.yml` run (`gh run list --json databaseId,headBranch,...`), polls
+`gh run view --json status,conclusion,jobs` through transient gh API failures (3 retries per poll,
+the RELEASING.md gotcha) and prints the job table, exiting on the conclusion. `approve --run` GETs
+`pending_deployments`, prints the environment list with the `gpty-release-dist` review reminder
+(three approvals expected on the shared `release` environment), continues only on the operator
+typing `approve` exactly, POSTs `{"environment_ids": [ints], "state": "approved", ...}` as JSON
+through `--input` (never `-f`), then re-reads the endpoint and proves the approval landed. `audit
+--tag` runs nine checks without network (`--skip-crates` for the offline fixture): exactly six
+assets, `sha256sum -c`, LICENSE/LICENSE-EXCEPTIONS.md inside each archive, per-asset subject-digest
+equality and workflow-ref binding (an empty verify output exits 0 and is a FAIL - the digest is the
+proof), the SBOM predicate check, and the crates.io loop with the `gpty-release (...)` UA; one
+PASS/FAIL line per check, `N/M checks pass`, exit 1 on any FAIL.
+
+Tests: `scripts/tooling-smoke` grew two fixtures over recorded API payloads - the approve fixture's
+gh stub captures the `--input` body and the check asserts every `environment_ids` entry is a JSON
+number plus `state == "approved"`, the readback proof, and the refusal path (stdin `no` exits 1 and
+writes no body); the audit fixture builds real archives with real sums and drives the stub through
+the clean run (9/9), a mismatched subject digest (FAIL naming the asset, 8/9) and an empty
+attestation list (FAIL). `release-watch` joined the python compile list, the help/unknown-option
+contract and `TOOLING_PATTERNS`. RELEASING.md §9/§10 lead with the three commands and keep the
+by-hand forms under their own heading. The first live consumer is the v0.8.9 release run.
+
+Commits: b0c411f
 
 ## BUILD-173
 
-**`scripts/pr open` ends with the `gh event listen` preview boilerplate instead of the PR URL** - opening
-the v0.8.8 release PR, the tail of the output was event-subscription help text, and confirming
-creation needed a separate `gh pr list` call (#121); #122 showed the URL one line above the same
-boilerplate. Fix: print the PR URL as the script's last line; keep the event-listen hint only behind
-`--verbose`. Test: the existing pr tooling-smoke fixture asserts the URL is the final output line.
+**`scripts/pr open` ends with the `gh event listen` preview boilerplate instead of the PR URL** - closed
+with BUILD-173.
+
+What shipped: `cmd_open` no longer lets `gh pr create`'s raw stdout be the script's output. Two new
+pure helpers: `pr_url_from_output` (last `https://github.com/…/pull/<n>` match in a captured
+payload, exit 1 when absent) and `emit_created` (prints the raw payload only under the new
+`--verbose` flag, then the bare URL as the script's last line). `gh pr create` runs with `2>&1`
+captured: a non-zero exit dumps the payload to stderr and dies; a zero exit without a URL does the
+same. The existing-PR branch now prints `pr: #<n>` then the URL on the final line.
+
+Tests: `scripts/pr selftest` gained the recorded-payload case - the v0.8.8 release PR's actual tail
+(URL line followed by the event-subscription help boilerplate) through the helper (extraction),
+through `emit_created` default (final line is exactly the URL), through `emit_created` verbose
+(boilerplate present, URL still last), and the no-URL payload (refusal). `./scripts/tooling-smoke`'s
+existing `pr selftest` check runs it; `bash -n scripts/pr` stays in the shell list.
+
+Measured before: the #121/#122 output ended in gh's preview text and confirming creation needed a
+separate `gh pr list` call. Measured after: the script's final line is the PR URL (selftest
+assertion).
+
+Commits: 1b84122
 
 ## BUILD-174
 

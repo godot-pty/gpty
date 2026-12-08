@@ -1,0 +1,634 @@
+#!/usr/bin/env python3
+"""Watch the release run, approve its environments, and audit its assets.
+
+Usage:
+    scripts/release-watch watch --tag vX.Y.Z [--run ID] [--interval 30] [--timeout 3600]
+    scripts/release-watch approve --run ID [--comment TEXT]
+    scripts/release-watch audit --tag vX.Y.Z [--dir DIR] [--skip-crates]
+
+`watch` waits for the tag's release.yml run and prints one `job  conclusion`
+line per job; it exits 0 only for a successful run. `approve` lists the run's
+pending deployments, refuses to continue unless the operator types `approve`,
+POSTs the approval, and reads the deployments back to prove it landed. `audit`
+downloads the published assets and checks the sums, the GPLv3 licence copies in
+every archive, each archive's build-provenance subject digest and workflow ref,
+the SBOM predicate attestation, and the four crates.io versions.
+
+Three traps are encoded here, all measured during the v0.8.8 release:
+
+- `gh run approve` exits 0 without approving. The approval must be POSTed to
+  `/actions/runs/<run>/pending_deployments` with integer `environment_ids`;
+  `gh api -f` sends strings and the API answers 422, so the body goes through
+  a JSON file and `--input`.
+- crates.io refuses a bare `curl` with 403; the API call carries a User-Agent.
+- `gh attestation verify --format json` can exit 0 printing nothing for a file
+  with no matching attestation, so the audit compares subject digests rather
+  than trusting the exit code. The digest lives at
+  `.[].verificationResult.statement.subject[].digest.sha256` and the binding
+  workflow ref at
+  `.[].verificationResult.signature.certificate.githubWorkflowRef`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+WORKFLOW = "release.yml"
+CRATES = ("gpty-core", "gpty-ipc", "gpty-plugin", "gpty")
+SBOM_PREDICATE = "https://spdx.dev/Document"
+CRATES_UA = "gpty-release (https://github.com/godot-pty/gpty)"
+
+
+def gh(*args: str) -> tuple[int, str, str]:
+    """Run gh and return (returncode, stdout, stderr)."""
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def last_line(text: str) -> str:
+    lines = [line for line in text.splitlines() if line.strip()]
+    return lines[-1].strip() if lines else ""
+
+
+def fail(message: str) -> int:
+    print(f"release-watch: {message}", file=sys.stderr)
+    return 1
+
+
+def repo() -> str:
+    """The repository gh should act on: GH_REPO, else the checkout's remote."""
+    configured = os.environ.get("GH_REPO", "").strip()
+    if configured:
+        return configured
+    rc, out, err = gh("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+    if rc != 0 or not out.strip():
+        print(
+            "release-watch: cannot resolve the repository; set GH_REPO or run "
+            f"inside the checkout ({last_line(err) or 'gh repo view failed'})",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return out.strip()
+
+
+def json_list(raw: str, what: str) -> tuple[list, str | None]:
+    if not raw.strip():
+        return [], None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return [], f"{what}: gh returned unreadable JSON"
+    if isinstance(data, dict):
+        return [data], None
+    if not isinstance(data, list):
+        return [], f"{what}: gh returned {type(data).__name__}, not a list"
+    return data, None
+
+
+# ── watch ─────────────────────────────────────────────────────────────
+
+
+def find_run(name: str, tag: str) -> tuple[int | None, str | None]:
+    rc, out, err = gh(
+        "run",
+        "list",
+        "--workflow",
+        WORKFLOW,
+        "--repo",
+        name,
+        "--limit",
+        "20",
+        "--json",
+        "databaseId,headBranch,status,conclusion",
+    )
+    if rc != 0:
+        return None, f"gh run list failed: {last_line(err or out)}"
+    runs, error = json_list(out, "gh run list")
+    if error:
+        return None, error
+    for run in runs:
+        branch = str(run.get("headBranch") or "").strip()
+        if branch in (tag, f"refs/tags/{tag}"):
+            return int(run["databaseId"]), None
+    return None, f"no {WORKFLOW} run found for {tag} in the last 20 runs"
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    name = repo()
+    run_id = args.run
+    if run_id is None:
+        run_id, error = find_run(name, args.tag)
+        if error:
+            return fail(error)
+    print(f"release-watch: watching run {run_id} (tag {args.tag})")
+    deadline = time.monotonic() + args.timeout
+    streak = 0
+    while True:
+        rc, out, err = gh(
+            "run",
+            "view",
+            str(run_id),
+            "--repo",
+            name,
+            "--json",
+            "status,conclusion,jobs",
+        )
+        if rc != 0:
+            # A transient API failure is expected during a release; keep
+            # polling instead of reporting a red run that is still building.
+            streak += 1
+            message = last_line(err or out) or "unknown error"
+            if streak <= 3:
+                print(
+                    f"release-watch: transient gh failure {streak}/3 on run "
+                    f"{run_id}: {message}",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"release-watch: gh still failing on run {run_id}: {message}",
+                    file=sys.stderr,
+                )
+        else:
+            streak = 0
+            try:
+                data = json.loads(out)
+            except json.JSONDecodeError:
+                return fail(f"gh run view {run_id} returned unreadable JSON")
+            if data.get("status") == "completed":
+                for job in data.get("jobs") or []:
+                    print(
+                        f"{job.get('name', '?')}  "
+                        f"{job.get('conclusion') or job.get('status') or '?'}"
+                    )
+                conclusion = data.get("conclusion")
+                if conclusion == "success":
+                    print(f"release-watch: run {run_id} completed successfully")
+                    return 0
+                return fail(f"run {run_id} completed with {conclusion or 'no conclusion'}")
+            print(f"release-watch: run {run_id} is {data.get('status') or 'unknown'}")
+        if time.monotonic() >= deadline:
+            return fail(f"timed out after {args.timeout}s waiting for run {run_id}")
+        delay = min(args.interval, max(0.0, deadline - time.monotonic()))
+        if delay <= 0:
+            continue
+        time.sleep(delay)
+
+
+# ── approve ───────────────────────────────────────────────────────────
+
+
+def pending_deployments(name: str, run_id: int) -> tuple[list | None, str | None]:
+    path = f"repos/{name}/actions/runs/{run_id}/pending_deployments"
+    rc, out, err = gh("api", path)
+    if rc != 0:
+        return None, f"gh api {path} failed: {last_line(err or out)}"
+    return json_list(out, "pending_deployments")
+
+
+def environment_id(deployment: dict) -> int | None:
+    environment = deployment.get("environment") or {}
+    value = environment.get("id")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    name = repo()
+    path = f"repos/{name}/actions/runs/{args.run}/pending_deployments"
+    pending, error = pending_deployments(name, args.run)
+    if error:
+        return fail(error)
+    if not pending:
+        print("release-watch: no pending deployments")
+        return 0
+
+    print("release-watch: pending deployments on the release environment:")
+    environment_ids: list[int] = []
+    for deployment in pending:
+        environment = deployment.get("environment") or {}
+        env_id = environment_id(deployment)
+        if env_id is None:
+            return fail("a pending deployment carries no integer environment id")
+        environment_ids.append(env_id)
+        print(f"  {environment.get('name', '?')} (environment id {env_id})")
+    print(
+        "release-watch: review the gpty-release-dist artifact (three archives, "
+        "the SBOM and SHA256SUMS) before approving."
+    )
+    print(
+        "release-watch: the same environment protects publish, publish-crates "
+        "and mcp-registry - three approvals are expected."
+    )
+    print("release-watch: type 'approve' to approve, anything else to abort:")
+    answer = sys.stdin.readline().strip()
+    if answer != "approve":
+        return fail("refused; nothing was approved")
+
+    body = {
+        "environment_ids": environment_ids,
+        "state": "approved",
+        "comment": args.comment,
+    }
+    handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+    try:
+        with handle:
+            # json.dumps keeps the ids integers; `gh api -f` would send
+            # strings and the API answers 422.
+            json.dump(body, handle)
+        rc, out, err = gh(
+            "api", "--method", "POST", path, "--input", handle.name
+        )
+    finally:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+    if rc != 0:
+        return fail(f"the approval POST failed: {last_line(err or out)}")
+    print(f"release-watch: approved environment ids {environment_ids}")
+
+    remaining, error = pending_deployments(name, args.run)
+    if error:
+        return fail(error)
+    approved = set(environment_ids)
+    still_pending = [
+        deployment
+        for deployment in remaining
+        if environment_id(deployment) in approved
+    ]
+    if still_pending:
+        for deployment in still_pending:
+            environment = deployment.get("environment") or {}
+            print(
+                f"  still pending: {environment.get('name', '?')} "
+                f"(environment id {environment_id(deployment)})"
+            )
+        return fail("the readback still lists an approved environment")
+    if not remaining:
+        print("release-watch: readback: pending_deployments is empty - the approval landed")
+    else:
+        print("release-watch: readback: no approved environment is still pending")
+    return 0
+
+
+# ── audit ─────────────────────────────────────────────────────────────
+
+
+def expected_assets(tag: str) -> list[str]:
+    return [
+        f"gpty-{tag}-linux-x86_64.tar.gz",
+        f"gpty-{tag}-windows-x86_64.zip",
+        f"gpty-{tag}-macos.zip",
+        "SHA256SUMS",
+        f"gpty-{tag}.spdx.json",
+        f"gpty-{tag}.intoto.jsonl",
+    ]
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def archive_names(path: Path) -> tuple[list[str], str | None]:
+    """The entry basenames of an archive, via tar -tzf / unzip -l."""
+    if path.name.endswith(".zip"):
+        command = ["unzip", "-l", str(path)]
+    else:
+        command = ["tar", "-tzf", str(path)]
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        return [], f"{command[0]} is not installed ({exc})"
+    if proc.returncode != 0:
+        return [], last_line(proc.stderr or proc.stdout)
+    names = []
+    for line in proc.stdout.splitlines():
+        fields = line.split()
+        if fields:
+            names.append(Path(fields[-1]).name)
+    return names, None
+
+
+def attestation_entries(raw: str) -> list[dict]:
+    try:
+        data = json.loads(raw) if raw.strip() else []
+    except json.JSONDecodeError:
+        return []
+    if isinstance(data, dict):
+        return [data]
+    if not isinstance(data, list):
+        return []
+    return [entry for entry in data if isinstance(entry, dict)]
+
+
+def verification_result(entry: dict) -> dict:
+    result = entry.get("verificationResult")
+    return result if isinstance(result, dict) else {}
+
+
+def subject_digests(entry: dict) -> list[str]:
+    statement = verification_result(entry).get("statement") or {}
+    subjects = statement.get("subject") or []
+    digests = []
+    for subject in subjects:
+        if not isinstance(subject, dict):
+            continue
+        digest = subject.get("digest") or {}
+        value = digest.get("sha256")
+        if value:
+            digests.append(str(value))
+    return digests
+
+
+def workflow_ref(entry: dict) -> str:
+    signature = verification_result(entry).get("signature") or {}
+    certificate = signature.get("certificate") or {}
+    return str(certificate.get("githubWorkflowRef") or "")
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    tag = args.tag
+    version = tag[1:] if tag.startswith("v") else tag
+    name = repo()
+    target = Path(args.dir)
+    target.mkdir(parents=True, exist_ok=True)
+    results: list[tuple[bool, str]] = []
+
+    def record(ok: bool, label: str) -> None:
+        results.append((ok, label))
+        print(f"{'PASS' if ok else 'FAIL'} {label}")
+
+    def summary() -> int:
+        passed = sum(1 for ok, _ in results if ok)
+        print(f"release-watch: {passed}/{len(results)} checks pass")
+        return 0 if passed == len(results) else 1
+
+    rc, out, err = gh(
+        "release",
+        "download",
+        tag,
+        "--repo",
+        name,
+        "--pattern",
+        "SHA256SUMS",
+        "--pattern",
+        f"gpty-{tag}-*",
+        "--pattern",
+        f"gpty-{tag}.spdx.json",
+        "--dir",
+        str(target),
+    )
+    if rc != 0:
+        record(False, f"download {tag}: {last_line(err or out)}")
+        return summary()
+
+    expected = expected_assets(tag)
+    rc, out, err = gh("release", "view", tag, "--repo", name, "--json", "assets")
+    if rc != 0:
+        record(False, f"release assets: gh release view failed: {last_line(err or out)}")
+    else:
+        try:
+            payload = json.loads(out)
+        except json.JSONDecodeError:
+            record(False, "release assets: gh returned unreadable JSON")
+        else:
+            if isinstance(payload, dict):
+                assets = payload.get("assets") or []
+            elif isinstance(payload, list):
+                assets = payload
+            else:
+                assets = []
+            names = [
+                str(asset.get("name") or "")
+                for asset in assets
+                if isinstance(asset, dict)
+            ]
+            missing = [asset for asset in expected if asset not in names]
+            extra = [asset for asset in names if asset not in expected]
+            if len(names) != 6 or missing or extra:
+                detail = []
+                if missing:
+                    detail.append("missing " + ", ".join(missing))
+                if extra:
+                    detail.append("unexpected " + ", ".join(extra))
+                if len(names) != 6:
+                    detail.append(f"found {len(names)} assets, expected 6")
+                record(False, "release assets: " + "; ".join(detail))
+            else:
+                record(True, "release assets: exactly six")
+
+    sums = target / "SHA256SUMS"
+    if not sums.is_file():
+        record(False, "checksums: SHA256SUMS is missing")
+    else:
+        proc = subprocess.run(
+            ["sha256sum", "-c", "--ignore-missing", "SHA256SUMS"],
+            cwd=target,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            record(True, "checksums: sha256sum -c SHA256SUMS")
+        else:
+            record(
+                False,
+                "checksums: " + (last_line(proc.stdout + proc.stderr) or "mismatch"),
+            )
+
+    archives = expected[:3]
+    for asset in archives:
+        path = target / asset
+        if not path.is_file():
+            record(False, f"license {asset}: archive is missing")
+            continue
+        names, error = archive_names(path)
+        if error:
+            record(False, f"license {asset}: {error}")
+            continue
+        missing = [
+            licence
+            for licence in ("LICENSE", "LICENSE-EXCEPTIONS.md")
+            if licence not in names
+        ]
+        if missing:
+            record(False, f"license {asset}: missing {', '.join(missing)}")
+        else:
+            record(True, f"license {asset}: LICENSE and LICENSE-EXCEPTIONS.md")
+
+    expected_ref = f"{name}/.github/workflows/{WORKFLOW}@refs/tags/{tag}"
+    for asset in archives:
+        path = target / asset
+        if not path.is_file():
+            record(False, f"attestation {asset}: file is missing")
+            continue
+        digest = sha256_file(path)
+        rc, out, err = gh(
+            "attestation", "verify", str(path), "--repo", name, "--format", "json"
+        )
+        if rc != 0:
+            record(
+                False,
+                f"attestation {asset}: verify failed: {last_line(err or out)}",
+            )
+            continue
+        entries = attestation_entries(out)
+        if not entries:
+            # Exit 0 with no output is not proof: the file may carry no
+            # matching attestation at all.
+            record(False, f"attestation {asset}: no attestation entries")
+            continue
+        digests = [value for entry in entries for value in subject_digests(entry)]
+        refs = [workflow_ref(entry) for entry in entries]
+        if digest not in digests:
+            record(
+                False,
+                f"attestation {asset}: no subject digest matches the file's sha256",
+            )
+            continue
+        if not any(ref.startswith(expected_ref) for ref in refs):
+            record(
+                False,
+                f"attestation {asset}: no workflow ref under {expected_ref}",
+            )
+            continue
+        record(True, f"attestation {asset}: subject digest and workflow ref match")
+
+    linux = target / archives[0]
+    if not linux.is_file():
+        record(False, "sbom predicate: no archive to verify")
+    else:
+        rc, out, err = gh(
+            "attestation",
+            "verify",
+            str(linux),
+            "--repo",
+            name,
+            "--predicate-type",
+            SBOM_PREDICATE,
+            "--format",
+            "json",
+        )
+        if rc != 0:
+            record(
+                False,
+                "sbom predicate: verify failed: " + (last_line(err or out) or "error"),
+            )
+        elif not attestation_entries(out):
+            record(False, "sbom predicate: no attestation entries")
+        else:
+            record(True, f"sbom predicate: {SBOM_PREDICATE}")
+
+    if args.skip_crates:
+        print("SKIP crates.io (--skip-crates)")
+    else:
+        for crate in CRATES:
+            url = f"https://crates.io/api/v1/crates/{crate}/{version}"
+            request = urllib.request.Request(url, headers={"User-Agent": CRATES_UA})
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    ok = 200 <= response.status < 300
+                record(ok, f"crates.io {crate} {version}")
+            except urllib.error.HTTPError as exc:
+                record(False, f"crates.io {crate} {version}: HTTP {exc.code}")
+            except (urllib.error.URLError, OSError) as exc:
+                record(False, f"crates.io {crate} {version}: {exc}")
+
+    return summary()
+
+
+# ── entry point ───────────────────────────────────────────────────────
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="release-watch",
+        description=(
+            "Watch a release.yml run, approve its release-environment "
+            "deployments, and audit the published assets."
+        ),
+    )
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    watch = sub.add_parser(
+        "watch",
+        help="wait for the tag's release run and print each job's conclusion",
+        description=(
+            "Find the run for --tag (or use --run) and poll it until it "
+            "completes. Exits 0 only for a successful run."
+        ),
+    )
+    watch.add_argument("--tag", required=True, help="release tag, e.g. v0.8.9")
+    watch.add_argument("--run", type=int, help="run id; skips the tag lookup")
+    watch.add_argument(
+        "--interval", type=int, default=30, help="seconds between polls (default 30)"
+    )
+    watch.add_argument(
+        "--timeout",
+        type=int,
+        default=3600,
+        help="seconds to wait before failing (default 3600)",
+    )
+    watch.set_defaults(func=cmd_watch)
+
+    approve = sub.add_parser(
+        "approve",
+        help="approve a run's pending release-environment deployments",
+        description=(
+            "List the run's pending deployments, require the operator to type "
+            "'approve', POST the approval with integer environment ids, and "
+            "read the deployments back as proof."
+        ),
+    )
+    approve.add_argument("--run", type=int, required=True, help="release run id")
+    approve.add_argument(
+        "--comment", default="approved with scripts/release-watch", help="API comment"
+    )
+    approve.set_defaults(func=cmd_approve)
+
+    audit = sub.add_parser(
+        "audit",
+        help="verify the published release assets",
+        description=(
+            "Download the tag's assets and check the sums, the licence copies "
+            "in each archive, each archive's provenance subject digest and "
+            "workflow ref, the SBOM predicate, and the crates.io versions."
+        ),
+    )
+    audit.add_argument("--tag", required=True, help="release tag, e.g. v0.8.9")
+    audit.add_argument(
+        "--dir", default="/tmp/gpty-release", help="download directory"
+    )
+    audit.add_argument(
+        "--skip-crates",
+        action="store_true",
+        help="skip the crates.io checks (offline fixture)",
+    )
+    audit.set_defaults(func=cmd_audit)
+
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -5510,14 +5510,33 @@ Commits: e84bc1d
 
 ## GUI-220
 
-**The titlebar brand is drawn in the theme foreground over a user-chosen title-bar colour** - found
-2026-12-01 while landing GUI-197. `WindowChrome` paints `cfg_title_bar_bg` behind the `AppWordmark`
-and the `WorkspacePill`, while the wordmark takes the theme's Label foreground and the pill its
-`SURFACE_RAISED` box: a light bar in dark chrome (or the reverse) leaves the wordmark unreadable and
-the pill low-contrast. GUI-184 solved the same problem for the agent badge with an opaque plate and
-`UiPalette.CONTRAST_PAIRS`; the brand needs the same treatment (a measured plate or a derived
-foreground from the bar colour), graded in both palettes, with a capture state that puts a light bar
-under the brand.
+**The titlebar brand is drawn in the theme foreground over a user-chosen title-bar colour** - closed
+with GUI-220 as a whole-class derived-ink fix (user decision 2026-12-08, chosen over the GUI-184
+plate because the same `cfg_title_bar_bg` paints every pane bar).
+
+Before: the bar colour is the user's (`WindowChrome.TitleBarBg`, each pane's `TitleBarBg` in
+`terminal_manager.gd`), while the wordmark, the pane `TitleLabel` and the bars' glyph buttons kept
+the theme ink - `CONTRAST_PAIRS` grades TEXT only against the page surfaces, so a light bar under
+dark chrome left them unreadable (dark TEXT `e6e8ec` on `d6d7dd` is ~1.4:1).
+
+What shipped: `UiPalette.readable_ink(bg)` answers the active TEXT while it clears 4.5:1, the other
+set's TEXT when only that clears, else the stronger of black/white (one of them clears 4.5:1 on any
+colour); `UiWidgets.bar_ink(target, ink)` applies it to a control, its states and its glyph Label -
+plated children (the pill, the agent badge) keep their already-graded surfaces and are never passed.
+`WindowChrome.apply_bar_colors()` runs the pass for the wordmark and the window controls at the end
+of `build` and on re-push; `TerminalManager.paint_title_bar_ink(bar)` does the pane title and its
+three controls; `Workspace._apply_ui_colors` - the one funnel every bar-colour change and palette
+switch reaches - drives both. The three override lines carry reviewed `# theme-ok:` markers.
+
+Tests: `test_readable_ink_clears_its_minimum_on_any_bar` (both modes, seven bars including the
+mid-grey, and the palette's own bar keeps its ink), `test_the_wordmark_ink_follows_the_bar_colour`
+(build, change, re-push, restore), and the pane-title assertion in `test_workspace_settings.gd`'s
+live re-apply pass; scoped gut-checks all pass, `check-theme-tokens` and `check-ui-widgets` clean.
+Evidence: capture state `v089-brand-contrast` (light bar under dark chrome, four panes) - the PNG
+shows wordmark, all four pane titles and both control clusters readable, and the capture repeats
+pixel-identically. The sidebar sibling found on the way is queued as GUI-233.
+
+Commits: 8c7f3ba
 
 ## GUI-221
 
@@ -5631,15 +5650,24 @@ untouched.
 
 ## GUI-226
 
-**Hovered pressed buttons in Light mode paint white text on a white surface** - `godot/scenes/ui/ui_theme.gd:87-94`
-sets `font_color`, `font_hover_color`, `font_pressed_color`, `font_focus_color`, and
-`font_disabled_color` for `"Button"`, but omits `font_hover_pressed_color` (unlike
-`CheckBox`/`CheckButton` at line 113). When a toggle-mode `Button` (such as `AppearanceOpt`'s
-`Light` radio button) is both pressed and hovered in Light mode (`#ffffff` surface), Godot falls
-back to its default white `font_hover_pressed_color`, making the label invisible. Fix: set
-`t.set_color("font_hover_pressed_color", "Button", p.ACCENT_HOVER)` (and cover `hover_pressed` in
-`_button_box` or `ACCENT_BUTTON` if needed) and add a `test_ui_theme.gd` assertion covering
-`font_hover_pressed_color` in both palettes.
+**Hovered pressed buttons in Light mode paint white text on a white surface** - closed with GUI-226.
+
+Reproduced first: `test_the_hover_pressed_state_stays_on_the_palette` failed 25/26 against the old
+theme - `UiTheme.build()` set five Button font colours (ui_theme.gd:87-91) and never
+`font_hover_pressed_color`, so a toggle that is both pressed and hovered resolved Godot's default
+Button box and its white ink; the white-on-white surface itself is the row's hypothesis (the missing
+theme item is the in-tree fact).
+
+What shipped, all in `ui_theme.gd`: `font_hover_pressed_color` = `ACCENT_HOVER` for Button and
+ACCENT_BUTTON; `hover_pressed`/`hover_pressed_mirrored` styleboxes answered explicitly - Button and
+OptionButton get the pressed box (OptionButton with its `SPACE_LG` arrow margin), ICON_BUTTON its
+pressed accent wash, SELECTED_ROW its cursor box. The states stay out of `_button_states()` so the
+CheckBox/CheckButton empty-box rule (the label must not shift under the pointer) is untouched.
+
+Tests: the new both-palette test asserts the two ink items and the four surfaces equal their pressed
+counterparts; `./scripts/gut-check test_ui_theme.gd` 26/26, `check-theme-tokens` clean.
+
+Commits: 7863786
 
 ## GUI-227
 
@@ -5670,21 +5698,33 @@ at the top bound without clipping.
 
 ## GUI-229
 
-**A capture proves the pixels repeat, not that the widget is visible; a zero-width impact badge passed every gate** - found
-2026-12-07 while landing GUI-189. `UiWidgets.setting_field` first gave the impact tag `clip_text` on
-a `SIZE_SHRINK_END` slot: a clipped `Label` reports a ~0 minimum, so the HBox gave it one pixel and
-every Performance row rendered with no badge at all. `test_settings_performance.gd` passed (it
-asserts `Label.text`), `ui-capture-check` passed (the sliver repeated pixel-identically in both
-runs), and only reading the PNG showed the defect - the same class GUI-215 measured for icon+text
-rows and GUI-217 caught for layout, now at the widget level. `pitfalls-gdscript.md` names the
-mechanism; the gate does not.
+**A capture proves the pixels repeat, not that the widget is visible; a zero-width impact badge passed every gate** - closed
+with GUI-229.
 
-Fix direction: extend `scripts/ui-capture` with an audit that walks the capture tree and fails on
-any `Label` with non-empty `text` whose drawn width is below a floor (a ~0-width clipped label
-outside the deliberate ellipsis vocabulary - rail rows, pane titles, `apply_label_column` columns).
-Run it as part of the settings capture states. Acceptance: the audit names the badge sliver when
-replayed against the pre-`0f21856` code, stays clean on the shipped tree, and
-`scripts/ui-capture-check`'s state list is unchanged.
+The class, measured 2026-12-07 while landing GUI-189: `UiWidgets.setting_field` first gave the
+impact tag `clip_text` on a `SIZE_SHRINK_END` slot, the clipped Label reported a ~0 minimum, the
+HBox gave the badge one pixel, and every Performance row rendered without it -
+`test_settings_performance.gd` (asserting `Label.text`) and `ui-capture-check` (the sliver repeating
+pixel-identically) both passed, and only reading the PNG showed it. The badge shipped natural-width
+in `2660dc2` (the row's `0f21856` reference was the docs commit; corrected here).
+
+What shipped: `_audit_labels()` in `godot/tests/bench/ui_capture.gd` walks every visible non-empty
+`Label` of the staged state and fails one that draws under `LABEL_WIDTH_FLOOR` (4 px) or - when it
+neither clips nor wraps - under its own `UiWidgets.label_text_width`. A wrapped label is at its wrap
+column and a clipped one is judged by the floor, so the deliberate ellipsis vocabulary (rail rows,
+pane titles, `apply_label_column` columns) needs no exemption. It prints `label-audit: FAIL path=...
+text=... width=...` per offender and the summary `labels=N slivers=M`; `slivers=0` is the pass.
+Reach: `scripts/ui-capture --audit-labels <state>` beside `--audit-layout`, and as a capture
+precondition of every `open: "settings"` state, so `ui-capture-check`'s determinism and perturb legs
+enforce it with no change to its state list (row acceptance). The tag node is now named `ImpactTag`
+so a failure names the widget. testing.md carries the audit line.
+
+Measured: the shipped `settings-performance` tree reports `labels=94 slivers=0`; replaying the old
+clip (adding `clip_text` + `OVERRUN_TRIM_ELLIPSIS` to the tag, pre-fix shape) makes the audit exit 1
+naming `ImpactTag text=Power width=1` and 10 slivers in total; removing the replay returns it to
+clean. `scripts/ui-capture --check` loads headless.
+
+Commits: 27d420c
 
 ## GUI-230
 
@@ -5774,3 +5814,17 @@ one-past-the-live-count is out of bounds by definition; `settings_performance` (
 which the dummy driver answers like Wayland does.
 
 Commits: 8a3dc8b
+
+## GUI-233
+
+**The sidebar's user colour has the title bar's ungraded-ink defect** - found 2026-12-08 during
+GUI-220's class fix: `cfg_sidebar_bg` paints the sidebar while its text and control inks are the
+theme's TEXT/TEXT_MUTED, graded only against the page surfaces (`CONTRAST_PAIRS` has no
+sidebar-vs-user entry), so a user-chosen light sidebar under dark chrome reproduces the
+unreadable-ink defect for every sidebar surface - the Add Pane glyph grid, the workspace/profile
+rows and the pane list. `StatusBar.apply_chrome_colors` needs the same audit. Fix direction: reuse
+`UiPalette.readable_ink` and `UiWidgets.bar_ink` over the sidebar's clusters (plated children
+excluded the way the pill is), graded in both palettes, plus a capture state with a light sidebar
+under dark chrome. Test: colour assertions beside `test_window_chrome.gd`'s
+`test_the_wordmark_ink_follows_the_bar_colour` and in `test_workspace_settings.gd`'s live-re-apply
+pass.
