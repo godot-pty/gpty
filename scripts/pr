@@ -792,6 +792,10 @@ cmd_open() {
     args=(--base "$base" --head "$head")
     if [ -n "$title" ]; then
         args+=(--title "$title")
+        # BUILD-178: gh needs a body non-interactively; --fill supplies the
+        # commit-derived one while the explicit title stands (measured:
+        # `--title` alone dies in a usage dump at the end of the output).
+        [ -n "$body" ] || args+=(--fill)
     else
         args+=(--fill)
     fi
