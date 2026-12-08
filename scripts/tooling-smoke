@@ -702,8 +702,8 @@ case "$1 $2" in
         if [ -n "${STUB_BAD_ASSET:-}" ] && [ "$base" = "$STUB_BAD_ASSET" ]; then
             digest=0000000000000000000000000000000000000000000000000000000000000000
         fi
-        printf '[{"verificationResult":{"statement":{"subject":[{"digest":{"sha256":"%s"}}]},"signature":{"certificate":{"githubWorkflowRef":"%s/.github/workflows/release.yml@refs/tags/%s"}}}}]\n' \
-            "$digest" "${STUB_REPO:?}" "$tag"
+        printf '[{"verificationResult":{"statement":{"subject":[{"digest":{"sha256":"%s"}}]},"signature":{"certificate":{"buildSignerURI":"https://github.com/%s/.github/workflows/release.yml@refs/tags/%s","githubWorkflowRef":"refs/tags/%s"}}}}]\n' \
+            "$digest" "${STUB_REPO:?}" "$tag" "$tag"
         ;;
     *)
         printf 'stub gh: unexpected args: %s\n' "$*" >&2
