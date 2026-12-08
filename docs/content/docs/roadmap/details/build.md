@@ -3469,15 +3469,28 @@ Commits: d51951d
 
 ## BUILD-170
 
-**The docs bundles are rebuilt by habit, not by the gate** - found 2026-12-01: every docs-changing
-session must remember to run `build-docs` and `build-wiki` before the docs commit, because CI's docs
-job only *checks* bundle freshness (`--check`): prose updated with a stale bundle reads `doc-drift`
-and lands as a red remote job or a late follow-up commit. Make the rebuild mechanical - the
-pre-commit hook (or a `scripts/docs-stamp` step on the fast gate's docs path) regenerates
-`godot/docs.json` and `godot/knowledge.json` whenever `docs/content/**` or the root instruction
-files are staged, and folds them into the same commit. Acceptance: a docs edit whose bundles were
-not hand-rebuilt still commits green locally because the hook rebuilt them, and `build-docs --check`
-/ `build-wiki --check` stay the remote assertion.
+**The docs bundles are rebuilt by habit, not by the gate** - closed by BUILD-170.
+
+What shipped: `scripts/docs-stamp` (bash) is the mechanical rebuild. The `githooks/pre-commit` hook
+calls it before delegating to `ci-check --fast`: when any staged path matches `DOCS_PATTERNS` (the
+one source, `scripts/ci-classes.env`; the matcher mirrors `ci-check`'s `docs_class_path`), it runs
+`python3 scripts/build-docs && python3 scripts/build-wiki` and `git add`s `godot/docs.json` and
+`godot/knowledge.json` into the same commit. A builder failure exits non-zero and blocks the commit;
+a stage with no docs path exits 0 without touching the bundles. `scripts/docs-stamp` joined
+`TOOLING_PATTERNS`, the `bash -n` list, and the `--help`/unknown-option contracts.
+
+Tests: the tooling-smoke `docs-stamp fixture` builds a fresh repository whose index answers `git
+diff --cached` against the empty tree (the first-commit case) with a fixture `git` shim stripping
+`GIT_*`; a staged doc edit rebuilds both bundles, stages `godot/docs.json`, and leaves `build-docs
+--check` / `build-wiki --check` green; a code-only stage invents nothing. The hook dogfooded this on
+the close commit below: the ledger edit staged a `docs/content/**` path and the bundles were folded
+in without a hand rebuild.
+
+Now closed: `./scripts/ci-check --fast` passed on both commits and `./scripts/tooling-smoke` is
+green (docs-stamp fixture, help, unknown-option); `build-docs --check` / `build-wiki --check` remain
+the remote assertion.
+
+Commits: 03aa493
 
 ## BUILD-171
 

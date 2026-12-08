@@ -126,7 +126,7 @@ for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/co
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
     scripts/dev-linker scripts/export-check scripts/screenshot-gpty \
-    scripts/record-demo; do
+    scripts/docs-stamp scripts/record-demo; do
     check "bash -n $f" bash -n "$f"
 done
 
@@ -438,6 +438,44 @@ EOF
 check "docs-check evidence fixture" check_docs_evidence_fixture
 check "fixture git environment" check_fixture_git_env
 
+# BUILD-170: a staged docs path rebuilds both bundles into the index; a
+# code-only stage invents nothing. The fixture repo has no commit yet, so
+# `diff --cached` answers against the empty tree — the first-commit case the
+# hook must cover.
+check_docs_stamp_fixture() {
+    local repo="$tmp/docs-stamp"
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/docs/content/docs" "$repo/docs/content/wiki" \
+        "$repo/godot/scenes" "$repo/nohooks"
+    cp scripts/docs-stamp scripts/ci-classes.env scripts/build-docs scripts/build-wiki "$repo/scripts/"
+    printf '# Root\n\n[A doc](docs/content/docs/a.md)\n' >"$repo/README.md"
+    printf '# A\n\nbefore\n' >"$repo/docs/content/docs/a.md"
+    printf '# N\n\nnote\n' >"$repo/docs/content/wiki/n.md"
+    git -C "$repo" init -q
+    git -C "$repo" config core.hooksPath nohooks
+    git -C "$repo" config commit.gpgsign false
+    git -C "$repo" config user.name 'Tooling fixture'
+    git -C "$repo" config user.email 'fixture@example.invalid'
+    git -C "$repo" add README.md docs
+    "$repo/scripts/docs-stamp" >/dev/null || { echo "docs-stamp failed on a docs stage"; return 1; }
+    [ -f "$repo/godot/docs.json" ] || { echo "docs.json not rebuilt"; return 1; }
+    [ -f "$repo/godot/knowledge.json" ] || { echo "knowledge.json not rebuilt"; return 1; }
+    git -C "$repo" diff --cached --name-only | grep -qx 'godot/docs.json' \
+        || { echo "rebuilt docs.json is not staged"; return 1; }
+    python3 "$repo/scripts/build-docs" --check \
+        || { echo "docs bundle stale after stamp"; return 1; }
+    python3 "$repo/scripts/build-wiki" --check \
+        || { echo "wiki bundle stale after stamp"; return 1; }
+    rm -f "$repo/godot/docs.json" "$repo/godot/knowledge.json"
+    git -C "$repo" rm -r --cached -q .
+    printf 'extends Control\n' >"$repo/godot/scenes/x.gd"
+    git -C "$repo" add godot/scenes/x.gd
+    "$repo/scripts/docs-stamp" >/dev/null || { echo "docs-stamp failed on a code stage"; return 1; }
+    [ ! -e "$repo/godot/docs.json" ] || { echo "docs.json rebuilt for a code-only stage"; return 1; }
+    return 0
+}
+check "docs-stamp fixture" check_docs_stamp_fixture
+
 # The static secret gate scans the git index; the full-history scan is gitleaks
 # in .github/workflows/secret-scan.yml.
 check "check-secrets" ./scripts/check-secrets
@@ -729,7 +767,7 @@ help_scripts=(
     scripts/build-wiki scripts/build-docs scripts/docs-check scripts/ui-capture
     scripts/ui-capture-check scripts/ci-check scripts/ci-changes scripts/tooling-smoke
     scripts/classify-changes scripts/codeql-gate scripts/ci-gate \
-    scripts/record-demo scripts/demo-compose \
+    scripts/docs-stamp scripts/record-demo scripts/demo-compose \
     scripts/release-watch
 )
 for f in "${help_scripts[@]}"; do
