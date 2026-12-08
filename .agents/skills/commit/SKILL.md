@@ -89,6 +89,13 @@ cell, and re-verify the selection after any failed commit (measured 2026-12-01:
 two hook rejections and one parse error landed sixteen paths under a one-file
 message and cost a `git reset` to split).
 
+**In Python the selectors are coroutines too**: a bare `d.take(...)`, `d.drop(...)` or
+`d.only(...)` runs no selection at all - the cell parses, the call only warns, and the
+following `d.commit(...)` ships whatever the draft pre-selected (measured 2026-12-07: an
+un-awaited `drop` rode four unrelated ledger paths into a feature commit and cost an
+amend). `await` every mutator, and give `take`/`drop` exactly one path per call - a
+second positional argument reads as a unit id, so two files are two awaited calls.
+
 ### 6. Report
 
 Summarize what was committed, in which groups, and why. Note any files deliberately left uncommitted and why.
