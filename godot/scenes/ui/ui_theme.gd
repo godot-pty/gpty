@@ -89,8 +89,15 @@ static func build() -> Theme:
 	t.set_color("font_pressed_color", "Button", p.ACCENT)
 	t.set_color("font_focus_color", "Button", p.TEXT)
 	t.set_color("font_disabled_color", "Button", p.TEXT_DISABLED)
+	# `hover_pressed` is the held-toggle state; left unset it resolves Godot's
+	# default Button box and white ink, invisible on a light surface (GUI-226).
+	# It is answered here and not added to `_button_states()` so the CheckBox
+	# comment below (a filled hover-pressed box would shift its label) stays.
+	t.set_color("font_hover_pressed_color", "Button", p.ACCENT_HOVER)
 	for state in _button_states():
 		t.set_stylebox(state, "Button", _button_box(state))
+	for state in ["hover_pressed", "hover_pressed_mirrored"]:
+		t.set_stylebox(state, "Button", _button_box("pressed"))
 
 	# CheckBox/CheckButton fall back to Button's type for any item they don't
 	# define, so their styleboxes are emptied explicitly: a checkbox keeps its
@@ -118,6 +125,10 @@ static func build() -> Theme:
 		var box := _button_box(state)
 		box.content_margin_right = UiTokens.SPACE_LG
 		t.set_stylebox(state, "OptionButton", box)
+	for state in ["hover_pressed", "hover_pressed_mirrored"]:
+		var hp := _button_box("pressed")
+		hp.content_margin_right = UiTokens.SPACE_LG
+		t.set_stylebox(state, "OptionButton", hp)
 
 	# --- Inputs ---------------------------------------------------------------
 	t.set_font_size("font_size", "LineEdit", UiTokens.FS_SMALL)
@@ -271,6 +282,7 @@ static func build() -> Theme:
 	t.set_color("font_hover_color", ACCENT_BUTTON, p.ACCENT_HOVER)
 	t.set_color("font_pressed_color", ACCENT_BUTTON, p.ACCENT)
 	t.set_color("font_focus_color", ACCENT_BUTTON, p.ACCENT)
+	t.set_color("font_hover_pressed_color", ACCENT_BUTTON, p.ACCENT_HOVER)
 
 	# The icon-only treatment: no chrome at rest, an accent wash under the
 	# pointer, and the same 1 px accent focus ring an input gets. `StyleBoxEmpty`
@@ -281,6 +293,8 @@ static func build() -> Theme:
 	t.set_stylebox("disabled", ICON_BUTTON, StyleBoxEmpty.new())
 	t.set_stylebox("hover", ICON_BUTTON, _flat(Color(p.ACCENT, 0.16)))
 	t.set_stylebox("pressed", ICON_BUTTON, _flat(Color(p.ACCENT, 0.32)))
+	t.set_stylebox("hover_pressed", ICON_BUTTON, _flat(Color(p.ACCENT, 0.32)))
+	t.set_stylebox("hover_pressed_mirrored", ICON_BUTTON, _flat(Color(p.ACCENT, 0.32)))
 	t.set_stylebox("focus", ICON_BUTTON, _padded(_flat(Color.TRANSPARENT, p.ACCENT, 1), UiTokens.SPACE_XS))
 
 	# The palette's keyboard cursor: nothing at rest, a faint wash under a
@@ -292,6 +306,8 @@ static func build() -> Theme:
 	t.set_stylebox("focus", SELECTED_ROW, StyleBoxEmpty.new())
 	t.set_stylebox("hover", SELECTED_ROW, _flat(Color(p.ACCENT, 0.10)))
 	t.set_stylebox("pressed", SELECTED_ROW, _selected_row_box())
+	t.set_stylebox("hover_pressed", SELECTED_ROW, _selected_row_box())
+	t.set_stylebox("hover_pressed_mirrored", SELECTED_ROW, _selected_row_box())
 
 	return t
 
