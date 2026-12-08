@@ -308,6 +308,17 @@
         "idle_opengl3": 323,
         "cold": 1216
       }
+    },
+    {
+      "version": "0.8.9",
+      "date": "2026-12-08",
+      "source": "scripts/measure-cost on the v0.8.9 build",
+      "driver": "NVIDIA 620.85.02 (Vulkan 1.4.363)",
+      "values": {
+        "idle_forward": 810,
+        "idle_opengl3": 325,
+        "cold": 1230
+      }
     }
   ]
 }
