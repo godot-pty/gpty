@@ -28,7 +28,8 @@ cd gpty
 
 This installs:
 
-- `pre-commit` (fast checks: `fmt`, `lint`, `clippy`)
+- `pre-commit` (`scripts/docs-stamp` folds fresh docs bundles into a docs-
+  staging commit, then the fast checks: `fmt`, `lint`, `clippy`)
 - `commit-msg` (Conventional Commits enforcement)
 - `pre-push` (full CI suite).
 
