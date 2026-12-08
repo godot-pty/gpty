@@ -1,14 +1,17 @@
 class_name SettingsPreview
 extends VBoxContainer
-## The Settings card's one live sample: a scratch pane mock that plays the
-## selected transition through `PaneTransitions` and the selected ambient effect
-## through `PaneEffects`, with a sidebar strip when the effect scope includes it.
+## The Settings card's one live sample: on Appearance, a scratch pane mock that
+## plays the selected transition through `PaneTransitions` and the selected
+## ambient effect through `PaneEffects`, with a sidebar strip when the effect
+## scope includes it; on Performance, the shipped `VaultGraph3D` shows a fixed
+## scratch map under the stored graph quality (GUI-193).
 ##
-## The sample is never a pane body. The transition runner and the effect host
-## are the shipped implementations, so "Pop" here is the Pop a pane spawn will
-## play, and "Film grain" is the shader a pane's ground will paint. The preview
-## is hidden and paused on every section but Appearance, and below the card
-## width that cannot hold its column.
+## The sample is never a pane body and never a vault: the transition runner,
+## the effect host and the graph view are the shipped implementations, so "Pop"
+## here is the Pop a pane spawn will play, "Film grain" is the shader a pane's
+## ground will paint, and the map is the fixture note set - no user content or
+## file IO behind a tab switch. The preview is hidden and paused on every
+## other section, and below the card width that cannot hold its column.
 
 const STAGE_HEIGHT := 170.0
 const SIDEBAR_STRIP_WIDTH := 40.0
