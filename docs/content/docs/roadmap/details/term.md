@@ -1109,3 +1109,13 @@ this case already dumps the primary's engine log on failure), and bisect which p
 suspects; the IPC stop path is `ask_running=false`, so consent is not the stall). Fix the stall in
 the owning teardown stage; until then the smoke case treats a 20 s graceful window as the assertion
 and falls back to a kill, which is documented in the case comment.
+
+Reproduced on the rerun (run 47966375260 windows job, head `45fbee0`): the fallback note fired again
+- and the primary's own engine-log tail names a concrete stall site. The last line before the kill
+is the primary logging `[gpty_core::store] vault index ...vaults.db is unreadable (file is not a
+database); moving it aside to ...vaults.db.corrupt` at shutdown: no other process touches that file
+any more (the restart child now boots only after the predecessor is gone and uses its own store
+dirs), so the stall candidate is the primary re-opening its own vault index in the quit path,
+failing the open, and never completing the shutdown it started. Follow TERM-66 from there:
+instrument `Workspace._exit_tree`'s store writes and the vault-index open inside it on the Windows
+runner; the smoke fallback's log dump prints whatever the next repro leaves behind.
