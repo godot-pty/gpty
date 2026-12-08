@@ -4531,6 +4531,13 @@ launch yet.
 Screenshot: *The restart consent card over a busy pane*
 ([captures](../screenshots/v0.8.md#screenshots)).
 
+CI correction (2026-12-08, GUI-231): the "sleep 1; exec" Unix command and the Windows `timeout /t 1
+& start` line named above were replaced after the Windows smoke caught the overlap - the child must
+wait on the predecessor pid, not on a second. `_restart_command_for` now takes `pid` and wraps the
+relaunch in the bounded wait preamble (`_wait_preamble()`); the marker/args-forwarding contract, the
+consent grammar, and the save-then-spawn order are unchanged. See that row's record for the race and
+its tests.
+
 Commits: 14bfabe
 
 ## GUI-191
@@ -5702,3 +5709,42 @@ The same teardown race segfaulted once in five `v089-graph-planetary-50` runs (2
 the error spam). So the defect is not only log noise: the `!is_inside_tree()` reads on half-freed
 bodies are the same sequence that, timed differently, crashes the closing process. Re-rank priority
 accordingly: a flaky shutdown crash with a known trigger sequence.
+
+## GUI-231
+
+**A waiting restart instance restores stores the live predecessor still owns** - fixed same session
+(CI run 47958295558, windows job).
+
+The defect: GUI-190's handoff delayed the child by a flat `sleep 1`, but a Windows headless GUI
+boots inside that second while the parent is still up. The child's restore then reads stores the
+parent owns mid-write - the run log shows `vault index ...vaults.db is unreadable (file is not a
+database); moving it aside to ...vaults.db.corrupt` (`gpty_core::store::quarantine_unreadable`)
+against the live parent's file, and the parent did not exit for 15 s after `daemon stop`. Cause
+class `race`: two processes treated one store directory as their own because the spawn contract
+waited on time, not on the predecessor.
+
+The fix: `_restart_command_for` now takes the predecessor `pid` (from `OS.get_process_id()`, passed
+by `_restart_command`) and wraps the relaunch in a bounded wait that execs/starts the app only after
+that pid is gone - the Unix preamble polls `kill -0` at 100 ms (`_wait_preamble()`, `sleep 1` kept
+as the store-write floor), the Windows form runs `Get-Process`/`Start-Sleep` inside a PowerShell
+`Start-Process` line. Both are capped at ~10 s to match `serve_retrying`'s window: a wedged
+predecessor cannot strand the restart, and a child that boots past the cap still ends through the
+existing live-endpoint refusal, unchanged. `serve_retrying` remains the belt-and-braces path for a
+crash that left a stale socket.
+
+Tests: `test_workspace_restart.gd` matrix re-pinned to the bounded-wait shape on every branch (the
+exact preamble string is asserted verbatim, so the shipped form, the matrix, and the smoke case's
+mirror cannot drift apart silently); `test_pane_close_guard.gd`'s restart test is now host-neutral
+(compares against `_restart_command()`, asserts the wait names this pid) and green on the Windows
+GUT job; `scripts/smoke_pane_api.py`'s handoff case launches the child through the same wrapper
+(mirrored preamble + PowerShell form, its own store directories so the child never reads the
+parent's), waits for the primary's exit by polling (45 s - the old 15 s guess was the Windows
+timeout), and the refusal assertion now names the control endpoint (`listening on <GPTY_SOCKET>;`)
+so the events-socket backoff line cannot satisfy it.
+
+Proof: full Linux smoke PASS (handoff takes over, refusal past the window exits with the
+control-endpoint sentence, serving window untouched); wrapper take-over re-proven on `dist/gpty`
+(the child answers `list-panes` after the parent exits); GUT matrices green; `check-test-guards`
+clean. Windows proof lands with the CI jobs on this PR (smoke + GUT).
+
+Commits: 797e31a
