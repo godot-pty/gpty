@@ -4861,7 +4861,7 @@ Measured: `ui-capture-check` PASS (112 states); `--audit-focus settings-performa
 settings-performance` `slivers=0` (the GUI-229 gate, in-harness, on this very state); no SCRIPT
 ERROR; the five PNGs pairwise distinct and vision-read. DOCS-59 consumes the captures.
 
-Commits: 66c1f1e
+Commits: b834085
 
 ## GUI-200
 
@@ -5838,3 +5838,8 @@ excluded the way the pill is), graded in both palettes, plus a capture state wit
 under dark chrome. Test: colour assertions beside `test_window_chrome.gd`'s
 `test_the_wordmark_ink_follows_the_bar_colour` and in `test_workspace_settings.gd`'s live-re-apply
 pass.
+
+Placement decision (2026-12-08, release review pause): moving to v0.8.10 rather than blocking the
+v0.8.9 tag. GUI-220 closed the title-bar half of the class; fixing the sidebar now would re-shoot
+every release capture (all five frames carry the sidebar) hours before the cut. Not declined - the
+ink walk (`UiWidgets.bar_ink`) and the grading pattern exist and the fix direction stands.
