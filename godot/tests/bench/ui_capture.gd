@@ -752,6 +752,13 @@ const STATES := {
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-attention"}},
 		],
 	},
+	"v089-brand-contrast": {
+		# GUI-220's evidence frame: a user-light bar under dark chrome. The
+		# window bar carries the wordmark and pill over it and the four pane
+		# bars their titles; every ink is derived, none is the theme fallback.
+		"size": DEFAULT_SIZE, "panes": 4,
+		"settings": {"cfg_window_mode": 1, "cfg_title_bar_bg": Color("d6d7dd")},
+	},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
 ## only need one line to grab, and each pane prints a line so the drag capture

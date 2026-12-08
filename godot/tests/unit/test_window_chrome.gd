@@ -106,6 +106,25 @@ func test_the_narrow_bar_drops_the_pill_then_the_wordmark():
 		"widening again brings both back")
 
 
+## GUI-220: the wordmark sits on the user's bar colour, so its ink is derived
+## at build and re-pushed with the bar; the pill keeps its opaque plate.
+func test_the_wordmark_ink_follows_the_bar_colour():
+	var wordmark := _bar.find_child("AppWordmark", true, false) as Label
+	assert_eq(wordmark.get_theme_color("font_color"),
+		UiPalette.readable_ink(SettingsManager.cfg_title_bar_bg),
+		"the wordmark answers with derived ink at build")
+	var original: Color = SettingsManager.cfg_title_bar_bg
+	SettingsManager.cfg_title_bar_bg = Color("d6d7dd")
+	_chrome.apply_bar_colors()
+	var ink := wordmark.get_theme_color("font_color")
+	assert_eq(ink, UiPalette.readable_ink(Color("d6d7dd")),
+		"a light bar under dark chrome gets the readable ink")
+	assert_gte(UiTokens.contrast_ratio(ink, Color("d6d7dd")), 4.5,
+		"the derived ink clears the pair minimum on the light bar")
+	SettingsManager.cfg_title_bar_bg = original
+	_chrome.apply_bar_colors()
+
+
 func test_the_bar_adds_no_focus_stop():
 	_bar.visible = true
 	await wait_frames(1)

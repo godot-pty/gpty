@@ -258,6 +258,7 @@ func _add_title_bar(parent: VBoxContainer, title: String, root: Control) -> Labe
 	btn_hbox.add_child(close_btn)
 
 	_wire_chrome_keyboard(btn_hbox)
+	paint_title_bar_ink(bar)
 
 	return lbl
 
@@ -271,6 +272,20 @@ static func set_title_label(wrapper: Control, text: String) -> void:
 		return
 	lbl.text = " " + text
 	lbl.tooltip_text = text
+
+## GUI-220: derive the ink for content that sits directly on the user's bar
+## colour and give it to the title and the three controls. Called at build
+## here and from `Workspace._apply_ui_colors` on every bar-colour or palette
+## change, so the walk is written once; the agent badge paints its own plate.
+static func paint_title_bar_ink(bar: Control) -> void:
+	if bar == null or not is_instance_valid(bar):
+		return
+	var ink := UiPalette.readable_ink(SettingsManager.cfg_title_bar_bg)
+	UiWidgets.bar_ink(bar.get_node_or_null("TitleLabel") as Control, ink)
+	var buttons := bar.get_node_or_null(TITLE_BAR_BUTTONS) as Container
+	if buttons != null:
+		for b in buttons.get_children():
+			UiWidgets.bar_ink(b as Control, ink)
 
 ## Make the title bar's buttons a keyboard toolbar: one explicit ring
 ## (`KeyboardFocus.ring`), so Tab moves through the chrome and wraps instead of
