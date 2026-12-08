@@ -1120,3 +1120,20 @@ busy-pane shutdown quit, and the smoke case's kill fallback is replaced by a har
 assertion on every platform - the windows job is now the regression gate.
 
 Commits: a1d068e, b20bc49
+
+## TERM-67
+
+**`daemon stop` with a dirty Wiki pane re-raises the TERM-66 stall through the per-pane walk** - the
+TERM-66 fix (2026-12-08, `b20bc49`) gave the shutdown flag `request_quit(false)`: it skips the
+running-work consent, which no headless GUI can answer. The per-pane half still walks
+`request_close`, and the wiki pane's Save/Discard dialog (`wiki_pane._request_leave`) is a second
+dialog nobody can answer in a headless launch with an unsaved buffer - the same shape, narrower
+reach (a windowed user sees the dialog and answers it, and the smoke never leaves a buffer dirty, so
+nothing CI runs hits it today). The IPC grammar says a caller that cannot answer must refuse with an
+error naming the pane (`killPane`, `profileLoad`), but the shutdown handler already answers
+`{"shutting_down": true}` before GDScript ever sees the flag, so a refusal would be a lying
+response. Decide one: auto-discard with a persisted scratch copy (the pane's own recovery copy makes
+this cheap), answer the dialog through the pane API, or gate the CLI response on the walk actually
+finishing. Until then the data-loss guard is intact and only headless-with-dirty-buffer stalls -
+same defect class as TERM-66 (`platform-parity` of answerability), recorded as its own thread by the
+wrap-up audit.

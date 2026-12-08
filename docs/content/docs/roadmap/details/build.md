@@ -3604,3 +3604,14 @@ locally-untouched branch head pushed by hand. Correct the skill line. A `pr self
 guard plan (refuse/allow) without a remote.
 
 Commits: 2fdaecc
+
+## BUILD-178
+
+**`scripts/pr open` with only `--title` dies in a `gh pr create` usage dump** - measured 2026-12-08
+during the v0.8.9 wrap-up: `cmd_open` passed `--title` and no body, and non-interactive gh answers
+"must provide `--title` and `--body` (or `--fill` …)" - the exit status is loud but the output ends
+in help text, and the branch was pushed with no PR. Fix: when `--title` is set and `--body-file` is
+not, append `--fill` too - measured: the explicit title stands and gh fills the body from the branch
+commits (verified on PR #135). `--body-file` and the no-title `--fill` paths are unchanged.
+
+Commits: 983f02a
