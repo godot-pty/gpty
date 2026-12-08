@@ -848,6 +848,27 @@ class Smoke:
             )
         print(f"[renderer] {label}: {line}", flush=True)
 
+    def _seed_renderer_override(self, env: dict) -> Path:
+        """Write the Settings writer's pending `user://override.cfg` into the
+        engine's own user directory of `env` (not `GPTY_TEST_USER_DIR` - the
+        split is a recorded pitfall) and return its path.
+        `renderer_override_launch` seeds the launcher's own environment; the
+        restart-boot case seeds the child's, whose store dirs the restart
+        wrapper dedicated (`_launch_restart`)."""
+        user_root = (
+            Path(env.get("APPDATA", ""))
+            if WINDOWS
+            else Path(env.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+        )
+        override_dir = user_root / "godot" / "app_userdata" / "gPTY"
+        override_dir.mkdir(parents=True, exist_ok=True)
+        override_file = override_dir / "override.cfg"
+        override_file.write_text(
+            '[rendering]\nrenderer/rendering_method="gl_compatibility"\n',
+            encoding="utf-8",
+        )
+        return override_file
+
     def renderer_override_launch(self) -> None:
         """Boot with the Settings writer's `user://override.cfg` and no flags.
 
@@ -858,18 +879,7 @@ class Smoke:
         chain (which the launches above already exercised).
         """
         self.enter("renderer (override.cfg -> gl_compatibility)")
-        user_root = (
-            Path(self.env.get("APPDATA", ""))
-            if WINDOWS
-            else Path(self.env.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
-        )
-        override_dir = user_root / "godot" / "app_userdata" / "gPTY"
-        override_dir.mkdir(parents=True, exist_ok=True)
-        override_file = override_dir / "override.cfg"
-        override_file.write_text(
-            '[rendering]\nrenderer/rendering_method="gl_compatibility"\n',
-            encoding="utf-8",
-        )
+        override_file = self._seed_renderer_override(self.env)
         engine_log = self.tmp / "renderer-override-engine.log"
         argv = [
             self.godot,
@@ -989,6 +999,74 @@ class Smoke:
         'shift; exec "$@"'
     )
 
+    def _launch_restart(self, label: str, wait_pid: int,
+                        headless: bool = True
+                        ) -> tuple[subprocess.Popen, Path, dict]:
+        """Start a GUI wrapped exactly like `_restart_now` spawns it: same
+        socket env, dedicated store dirs, predecessor-pid wait first. Returns
+        the wrapper, its stdout log (engine log at `godot-<label>-engine.log`)
+        and the child's environment - the dirs are the child's, so anything
+        meant to be pending for its boot must be seeded into them.
+        `headless=False` boots the window for real (BUILD-176: under
+        `--headless` the dummy renderer makes any `[renderer]` assertion
+        vacuous)."""
+        def pw_quote(value: str) -> str:
+            return value.replace("'", "''")
+
+        log = self.tmp / f"godot-{label}.log"
+        engine_log = self.tmp / f"godot-{label}-engine.log"
+        child_env = dict(self.env)
+        for key, sub in (
+            ("GPTY_TEST_USER_DIR", "user"),
+            ("XDG_DATA_HOME", "data"),
+            ("LOCALAPPDATA", "localappdata"),
+        ):
+            if key in child_env or sub == "user":
+                d = self.tmp / f"{label}-{sub}"
+                d.mkdir(parents=True, exist_ok=True)
+                child_env[key] = str(d)
+        app_args = [self.godot]
+        if headless:
+            app_args.append("--headless")
+        app_args += [
+            "--log-file",
+            str(engine_log),
+            "--path",
+            "godot",
+            "--",
+            "--gpty-restart",
+        ]
+        if sys.platform == "win32":
+            argument_list = ",".join(
+                "'%s'" % pw_quote(arg) for arg in app_args[1:]
+            )
+            line = (
+                "Start-Sleep -Milliseconds 1000; "
+                "$n = 0; "
+                f"while ((Get-Process -Id {wait_pid} -ErrorAction SilentlyContinue) "
+                "-and ($n -lt 100)) { Start-Sleep -Milliseconds 100; $n++ }; "
+                f"Start-Process -FilePath '{pw_quote(app_args[0])}' "
+                f"-ArgumentList {argument_list} "
+                f"-RedirectStandardOutput '{pw_quote(str(log))}'"
+            )
+            argv = [
+                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-Command", line,
+            ]
+            with open(os.devnull, "w") as sink:
+                proc = subprocess.Popen(
+                    argv, cwd=ROOT, stdout=sink, stderr=subprocess.STDOUT,
+                    env=child_env,
+                )
+        else:
+            argv = ["/bin/sh", "-c", self.RESTART_WAIT, "sh", str(wait_pid)] + app_args
+            with log.open("w") as out:
+                proc = subprocess.Popen(
+                    argv, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT,
+                    env=child_env,
+                )
+        return proc, log, child_env
+
     def restart_hands_the_socket_over(self) -> None:
         """GUI-190/GUI-231: a restart wrapper waits for its predecessor, then takes the socket.
 
@@ -1007,72 +1085,13 @@ class Smoke:
         """
         self.enter("restart handoff")
 
-        def pw_quote(value: str) -> str:
-            return value.replace("'", "''")
-
-        def launch_restart(label: str, wait_pid: int) -> tuple[subprocess.Popen, Path]:
-            """Start a GUI wrapped exactly like `_restart_now` spawns it: same
-            socket env, dedicated store dirs, predecessor-pid wait first."""
-            log = self.tmp / f"godot-{label}.log"
-            engine_log = self.tmp / f"godot-{label}-engine.log"
-            child_env = dict(self.env)
-            for key, sub in (
-                ("GPTY_TEST_USER_DIR", "user"),
-                ("XDG_DATA_HOME", "data"),
-                ("LOCALAPPDATA", "localappdata"),
-            ):
-                if key in child_env or sub == "user":
-                    d = self.tmp / f"{label}-{sub}"
-                    d.mkdir(parents=True, exist_ok=True)
-                    child_env[key] = str(d)
-            app_args = [
-                self.godot,
-                "--headless",
-                "--log-file",
-                str(engine_log),
-                "--path",
-                "godot",
-                "--",
-                "--gpty-restart",
-            ]
-            if sys.platform == "win32":
-                argument_list = ",".join(
-                    "'%s'" % pw_quote(arg) for arg in app_args[1:]
-                )
-                line = (
-                    "Start-Sleep -Milliseconds 1000; "
-                    "$n = 0; "
-                    f"while ((Get-Process -Id {wait_pid} -ErrorAction SilentlyContinue) "
-                    "-and ($n -lt 100)) { Start-Sleep -Milliseconds 100; $n++ }; "
-                    f"Start-Process -FilePath '{pw_quote(app_args[0])}' "
-                    f"-ArgumentList {argument_list} "
-                    f"-RedirectStandardOutput '{pw_quote(str(log))}'"
-                )
-                argv = [
-                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-Command", line,
-                ]
-                with open(os.devnull, "w") as sink:
-                    proc = subprocess.Popen(
-                        argv, cwd=ROOT, stdout=sink, stderr=subprocess.STDOUT,
-                        env=child_env,
-                    )
-            else:
-                argv = ["/bin/sh", "-c", self.RESTART_WAIT, "sh", str(wait_pid)] + app_args
-                with log.open("w") as out:
-                    proc = subprocess.Popen(
-                        argv, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT,
-                        env=child_env,
-                    )
-            return proc, log
-
         def tail(path: Path) -> str:
             try:
                 return path.read_text(errors="replace")[-600:]
             except OSError:
                 return "<no log>"
 
-        restart, restart_log = launch_restart("restart", self.gui.pid)
+        restart, restart_log, _ = self._launch_restart("restart", self.gui.pid)
         adopted = False
         try:
             # (a) The predecessor still listens: the wrapper must WAIT on its
@@ -1146,7 +1165,7 @@ class Smoke:
             if sys.platform == "win32":
                 return
             control = self.env.get("GPTY_SOCKET", "")
-            third, third_log = launch_restart("restart-refused", restart.pid)
+            third, third_log, _ = self._launch_restart("restart-refused", restart.pid)
             try:
                 deadline = time.monotonic() + 90
                 text = ""
@@ -1192,6 +1211,137 @@ class Smoke:
             if not adopted and restart.poll() is None:
                 restart.kill()
                 restart.wait(timeout=10)
+
+    def renderer_restart_boot(self) -> None:
+        """BUILD-176: a pending renderer override reaches the restarted child.
+
+        The ad-hoc two-process probe of 2026-12-07, automated: a headless
+        parent runs while the Settings writer's `override.cfg` is seeded (the
+        renderer is pending - the parent never re-reads it), the child is
+        launched through the exact shipped restart wrapper but WINDOWED (under
+        `--headless` the dummy renderer makes the method line vacuous), the
+        parent is stopped, and the child's own `[renderer]` line names the
+        override's method. Godot block-buffers stdout under a pipe, so the
+        line is read only after the child's clean stop - which the case then
+        performs through the same graceful `daemon stop` path TERM-66 fixed.
+        """
+        self.enter("renderer restart boot")
+
+        def tail(path: Path) -> str:
+            try:
+                return path.read_text(errors="replace")[-600:]
+            except OSError:
+                return "<no log>"
+
+        self.launch()
+        child, child_log, child_env = self._launch_restart(
+            "restart-boot", self.gui.pid, headless=False
+        )
+        # Seed after the wrapper is up: the restart dirs exist by then, and
+        # the child boots only once the parent is gone below - the override
+        # is pending for exactly that boot.
+        override_file = self._seed_renderer_override(child_env)
+        child_engine_log = self.tmp / "godot-restart-boot-engine.log"
+        try:
+            # The wrapper waits on the predecessor's pid: nothing has asked
+            # the parent to leave yet, so the child must not be up.
+            time.sleep(2.0)
+            if sys.platform != "win32":
+                self.require(
+                    child.poll() is None,
+                    "the restart wrapper must wait on the parent, not boot "
+                    f"(its log tail: {tail(child_log)!r})",
+                )
+
+            # The parent goes; the wrapper's poll releases and the child
+            # boots into the socket window (the headless parent has no panes,
+            # so its graceful exit needs no consent here either).
+            self.cli("--no-daemon", "daemon", "stop", "--json", check=False)
+            exited = False
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if self.gui.poll() is not None:
+                    exited = True
+                    break
+                time.sleep(0.5)
+            self.require(
+                exited,
+                "the parent GUI must exit gracefully on daemon stop "
+                f"(its log tail: {tail(self.engine_log)!r})",
+            )
+
+            # The child took the endpoint: it is the GUI the CLI now answers.
+            deadline = time.monotonic() + 20
+            payload: dict = {}
+            while time.monotonic() < deadline:
+                payload = self.cli("--no-daemon", "list-panes", "--json", check=False)
+                if payload.get("result", {}).get("panes") is not None:
+                    break
+                time.sleep(0.25)
+            self.require(
+                payload.get("result", {}).get("panes") is not None,
+                "the restart child must take over the socket "
+                f"(its log tail: {tail(child_log)!r})",
+            )
+
+            # Stop the child and wait for it: stdout flushes only on exit.
+            # A Windows child was detached by `Start-Process` - the status
+            # probe is the handle; a still-live one fails the case, and the
+            # renderer step is the job's last socket user.
+            self.cli("--no-daemon", "daemon", "stop", "--json", check=False)
+            gone = False
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if sys.platform == "win32":
+                    status = self.cli(
+                        "--no-daemon", "daemon", "status", "--json", check=False
+                    )
+                    if not status.get("result", {}).get("version"):
+                        gone = True
+                        break
+                elif child.poll() is not None:
+                    gone = True
+                    break
+                time.sleep(0.5)
+            self.require(
+                gone,
+                "the restarted child must exit on daemon stop - its "
+                f"[renderer] line flushes with it: {tail(child_log)!r}",
+            )
+
+            text = ""
+            try:
+                text = child_log.read_text(errors="replace")
+            except OSError:
+                pass
+            if child_engine_log.exists():
+                text += "\n" + child_engine_log.read_text(errors="replace")
+            line = self._renderer_line(strip_ansi(text))
+            self.require(
+                line,
+                "the restarted child must record its renderer at startup "
+                f"(its log tail: {tail(child_log)!r})",
+            )
+            _driver_name, rest = line.split(" (", 1)
+            method = rest.split(") on ", 1)[0]
+            self.require(
+                method == "gl_compatibility",
+                "the pending override.cfg must reach the renderer the "
+                "restarted window runs",
+                line,
+            )
+            print(f"[renderer] restart-boot: {line}", flush=True)
+        finally:
+            override_file.unlink(missing_ok=True)
+            if self.gui is not None and self.gui.poll() is None:
+                self.gui.kill()
+                self.gui.wait(timeout=10)
+            if sys.platform != "win32" and child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+            # The case leaves no live GUI on either platform when it passes;
+            # `teardown` must not stop a window that was never its own.
+            self.gui = None
 
     def process_hardening(self, pane_id: str) -> None:
         """A pane's programs must not read the GUI's or a client's environment.
@@ -1649,6 +1799,9 @@ def main() -> int:
             # this `user://override.cfg`, so a real launch must honour it
             # without any command-line flag.
             smoke.renderer_override_launch()
+            # BUILD-176: the boot leg - a pending override reaches the window
+            # launched through the shipped restart wrapper.
+            smoke.renderer_restart_boot()
             print("PASS renderer-smoke")
             return 0
         smoke.build()
