@@ -260,15 +260,25 @@ def cmd_approve(args: argparse.Namespace) -> int:
         return fail(f"the approval POST failed: {last_line(err or out)}")
     print(f"release-watch: approved environment ids {environment_ids}")
 
-    remaining, error = pending_deployments(name, args.run)
-    if error:
-        return fail(error)
+    # GitHub settles the approval asynchronously: an immediate readback can
+    # still list the environment it just approved (measured live on the
+    # v0.8.9 run - the jobs were already in_progress while the endpoint
+    # still showed them pending). Retry before refusing.
     approved = set(environment_ids)
-    still_pending = [
-        deployment
-        for deployment in remaining
-        if environment_id(deployment) in approved
-    ]
+    still_pending: list[dict] = []
+    remaining: list[dict] = []
+    for attempt in range(6):
+        remaining, error = pending_deployments(name, args.run)
+        if error:
+            return fail(error)
+        still_pending = [
+            deployment
+            for deployment in remaining
+            if environment_id(deployment) in approved
+        ]
+        if not still_pending:
+            break
+        time.sleep(2)
     if still_pending:
         for deployment in still_pending:
             environment = deployment.get("environment") or {}
