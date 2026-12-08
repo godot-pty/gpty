@@ -3,7 +3,7 @@
 #
 # Usage:
 #   scripts/pr push   [--key PATH] [--base BRANCH] [--reclaim] [--dry-run] [BRANCH]
-#   scripts/pr open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
+#   scripts/pr open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE] [--verbose]
 #   scripts/pr guard-push BRANCH   # the pre-push hook's last-pusher probe
 #   scripts/pr wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
 #   scripts/pr checks [PR] [--json]
@@ -56,7 +56,7 @@ usage: scripts/pr <command> [options]
 
 commands:
   push   [--key PATH] [--base BRANCH] [--reclaim] [--dry-run] [BRANCH]
-  open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE]
+  open   [--key PATH] [--base BRANCH] [--title TITLE] [--body-file FILE] [--verbose]
   guard-push BRANCH
   wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
   checks [PR] [--json|--wait [--timeout SEC] [--interval SEC]]
@@ -741,14 +741,35 @@ cmd_push() {
     echo "pr: bot push $head"
 }
 
+# The PR URL gh announces, however much the payload keeps talking after it
+# (BUILD-173: the `gh event listen` preview boilerplate used to be the
+# script's last lines, so confirming creation needed a second gh pr list).
+pr_url_from_output() {
+    grep -Eo 'https://github\.com/[^[:space:]]+/pull/[0-9]+' | tail -1
+}
+
+# The open command's output tail: gh's own payload only under --verbose, and
+# the bare PR URL as the script's last line either way. Fails when the
+# payload carries no URL, so the caller can dump what gh actually printed.
+emit_created() {
+    local out=$1 verbose=${2:-0} url
+    url=$(printf '%s\n' "$out" | pr_url_from_output) || return 1
+    [ -n "$url" ] || return 1
+    if [ "$verbose" = 1 ]; then
+        printf '%s\n' "$out"
+    fi
+    printf '%s\n' "$url"
+}
+
 cmd_open() {
-    local key="" base=main title="" body=""
+    local key="" base=main title="" body="" verbose=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --key) [ $# -ge 2 ] || die "open: --key needs a value"; key=$2; shift 2 ;;
             --base) [ $# -ge 2 ] || die "open: --base needs a value"; base=$2; shift 2 ;;
             --title) [ $# -ge 2 ] || die "open: --title needs a value"; title=$2; shift 2 ;;
             --body-file) [ $# -ge 2 ] || die "open: --body-file needs a value"; body=$2; shift 2 ;;
+            --verbose) verbose=1; shift ;;
             -h|--help) usage; exit 0 ;;
             *) die "open: unknown option $1" ;;
         esac
@@ -768,7 +789,7 @@ cmd_open() {
         url=$(jq -r '.url' <<<"$existing")
         num=$(jq -r '.number' <<<"$existing")
         if [ "$author" = "app/gpty-bot" ]; then
-            printf 'pr: #%s %s\n' "$num" "$url"
+            printf 'pr: #%s\n%s\n' "$num" "$url"
             return 0
         fi
         die "PR #$num ($url) was opened by $author; only a bot-authored PR can be approved by another user"
@@ -802,7 +823,13 @@ cmd_open() {
     if [ -n "$body" ]; then
         args+=(--body-file "$body")
     fi
-    GH_TOKEN="$token" gh pr create "${args[@]}"
+    local out
+    if ! out=$(GH_TOKEN="$token" gh pr create "${args[@]}" 2>&1); then
+        printf '%s\n' "$out" >&2
+        die "gh pr create failed"
+    fi
+    emit_created "$out" "$verbose" \
+        || { printf '%s\n' "$out" >&2; die "gh pr create printed no PR URL"; }
 }
 
 cmd_wait() {
@@ -1034,6 +1061,31 @@ cmd_selftest() {
             || die 'selftest: an open pull request lost its merge state'
         [ -z "$(pr_merge_value '{"state":"OPEN"}')" ] \
             || die 'selftest: an absent merge state did not read empty'
+
+        # BUILD-173: the created-PR tail. The recorded #121 payload is gh's
+        # real output: the URL first, then the `gh event listen` preview
+        # boilerplate that used to be the script's last lines.
+        local recorded tail
+        recorded=$(printf 'https://github.com/godot-pty/gpty/pull/121\n\nWatch events as they are created:\n\n  gh event listen repo | jq -r ".type"\n')
+        [ "$(printf '%s\n' "$recorded" | pr_url_from_output)" = "https://github.com/godot-pty/gpty/pull/121" ] \
+            || die 'selftest: the URL was not extracted from the recorded payload'
+        tail=$(emit_created "$recorded" 0) || die 'selftest: emit_created refused a payload with a URL'
+        [ "$(printf '%s\n' "$tail" | tail -1)" = "https://github.com/godot-pty/gpty/pull/121" ] \
+            || die 'selftest: the default output did not end with the PR URL'
+        if printf '%s\n' "$tail" | grep -q 'event listen'; then
+            die 'selftest: the default output leaked the boilerplate'
+        fi
+        tail=$(emit_created "$recorded" 1) || die 'selftest: emit_created refused under --verbose'
+        printf '%s\n' "$tail" | grep -q 'event listen' \
+            || die 'selftest: --verbose lost gh'"'"'s payload'
+        [ "$(printf '%s\n' "$tail" | tail -1)" = "https://github.com/godot-pty/gpty/pull/121" ] \
+            || die 'selftest: --verbose did not end with the PR URL'
+        if printf 'warning: no pull request here\n' | pr_url_from_output | grep -q .; then
+            die 'selftest: extraction matched a payload with no PR URL'
+        fi
+        if emit_created "$(printf 'warning: no pull request here\n')" 0 >/dev/null 2>&1; then
+            die 'selftest: emit_created accepted a payload with no PR URL'
+        fi
 
         # BUILD-168's wiring, end to end: build_checks_doc reads the PR, the
         # run, the checks and the ruleset through gh, so a stub answers each
