@@ -585,6 +585,7 @@ static func setting_field(label: String, control: Control, wide := false, badge 
 		# the row tags below the compact threshold (a clipped tag ellipsize
 		# proved invisible here, measured 2026-12-07).
 		var tag := Label.new()
+		tag.name = "ImpactTag"
 		tag.text = badge
 		tag.theme_type_variation = UiTheme.MUTED_LABEL
 		# The tooltip is the whole point, so the label must take the mouse:
