@@ -4837,21 +4837,33 @@ Commits: 764a2f8
 
 ## GUI-199
 
-**The v0.8.9 close-out recaptures the Performance release** - GUI-189..193 and BUILD-125/BUILD-149
-add the Performance section, the graph scale and preview, the restart flow and the background cap;
-the release's screenshots must show that build, not the 0.8.6/0.8.7 set. Recapture
-`settings-performance` (preset, renderer diagnosis, V-Sync/frame-cap, active costs),
-`settings-performance-costs`, `settings-performance-launch` (one launch-override state),
-`v089-performance-preview` and `restart-dialog`; add `v089-graph-upscale` only if GUI-192 ships. The
-dialog state is staged through a capture-only seam that builds it without calling `request_restart`,
-spawning a process or quitting.
+**The v0.8.9 close-out recaptures the Performance release** - closed on the 0.8.9 build.
 
-Pin the status bar's FPS/memory capture mode, `SettingsPreview.pin_effect` and any arrival; the
-Performance controls are read-only in the capture, so no PTY resize is staged. Save `v0.8.9_<n>.png`
-under `docs/static/images/`, list each under Screenshots on the v0.8 page with a caption naming
-GUI-189/GUI-190/GUI-191/GUI-192/GUI-193/BUILD-125/BUILD-149; include the graph preview in the
-focus/accessibility audit; `scripts/ui-capture-check` passes; the audit on the Performance section
-reports `unaccounted=0`; no `SCRIPT ERROR`. DOCS-59 consumes the captures.
+The detail's state names were stale: `settings-performance-costs` and `settings-performance-launch`
+never existed; the release frames are `v089-performance`, `v089-performance-power`,
+`v089-performance-preview`, `v089-graph-upscale` (GUI-192 shipped, so it is in) and
+`restart-dialog`, all staging through the existing seams (`StatusBar.freeze_readouts` pins clock and
+FPS - there is no memory readout - the `workspace.stage_restart_dialog()` capture-only card,
+`_pin_preview` for the scratch map).
+
+What shipped: the bump commit moved the tree to 0.8.9 first, so every frame's status bar reads the
+shipping version - the exact miss that made the v0.8.8 set read v0.8.7 (BUILD-171). The release set
+is now six numbered images under the convention `v0.8.9_<n>.png`: `_1` is the
+`scripts/screenshot-gpty` window grab of the fresh launch on the built 0.8.9 app (its IPC-version
+check refuses a stale build), and `_2`.._6` are the five staged states, recaptured and renamed off
+the suffixed `v0.8.9_1_performance.png` set that predated `release-preflight`'s exact-name
+requirement; the Screenshots page and the blog refs moved with them. Two states were re-framed
+because the shipped card made three of the five frames pixel-identical at 1080p (the section fits
+whole, so `scroll_to` was a no-op): `v089-performance-power` stages at 1280x720 and
+`v089-performance-preview` stages the 75 % render scale with the FSR upscale, so the preview column
+answers those rows and the derived preset reads Custom in the same frame.
+
+Measured: `ui-capture-check` PASS (112 states); `--audit-focus settings-performance`
+`unaccounted=0`; `--audit-accessibility v089-performance-preview` `unnamed=0`; `--audit-labels
+settings-performance` `slivers=0`; the launch grab's status bar reads v0.8.9 and all six images are
+pairwise distinct and vision-read; no SCRIPT ERROR. DOCS-59 and the blog consume the set.
+
+Commits: b834085, 055672a
 
 ## GUI-200
 
@@ -5828,3 +5840,8 @@ excluded the way the pill is), graded in both palettes, plus a capture state wit
 under dark chrome. Test: colour assertions beside `test_window_chrome.gd`'s
 `test_the_wordmark_ink_follows_the_bar_colour` and in `test_workspace_settings.gd`'s live-re-apply
 pass.
+
+Placement decision (2026-12-08, release review pause): moving to v0.8.10 rather than blocking the
+v0.8.9 tag. GUI-220 closed the title-bar half of the class; fixing the sidebar now would re-shoot
+every release capture (all five frames carry the sidebar) hours before the cut. Not declined - the
+ink walk (`UiWidgets.bar_ink`) and the grading pattern exist and the fix direction stands.

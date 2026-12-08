@@ -771,21 +771,28 @@ Commits: aaf3d22, 6a49564
 
 ## DOCS-59
 
-**The v0.8.9 changelog records the performance release** - release-time: write
-`docs/content/docs/changelog/v0.8.9.md`, link it from `CHANGELOG.md`, and cover the Performance
-section, the three presets and the derived Custom, the renderer override, the graph scale/preview
-and FSR, the restart flow (including the AppImage/`.app` launch target and the stripped engine args),
-the measured cold/warm numbers and `draw_bench` repeats, the vault graph's
-MSAA/render-scale/glow/fog rows, low-processor mode, the unfocused and minimized frame cap and what
-pauses with it, the active-costs line (window opacity, ambient effect, scrollback), the
-V-Sync/frame-cap hints, the status-bar FPS toggle, the launch-flag line in the renderer diagnosis,
-and the moved frame cap and V-Sync. Use the v0.8.9 close-out captures (GUI-199:
-`settings-performance`, `settings-performance-costs`, `settings-performance-launch`,
-`v089-performance-preview`, `restart-dialog`, plus `v089-graph-upscale` when GUI-192 ships) and the
-preset table from GUI-189 rather than re-deriving them.
+**The v0.8.9 changelog records the performance release** - release-time, done.
 
-Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
-index and the release page agree on the linked version.
+Shipped: `docs/content/docs/changelog/v0.8.9.md` in the v0.8.8 page's exact shape (front matter
+`title: "v0.8.9 - 2026-12-08"` / `date: 2026-12-08`, no weight, compare link, Added/Changed/Fixed
+with `**Claim.** detail (ID).` bullets), linked from CHANGELOG.md, and the release blog post
+`docs/content/blog/v0.8.9/index.md` written beside it per RELEASING.md 6 so the preflight asset
+check has its page and its images. Coverage follows the record: the Performance section and its
+derived presets, the published per-preset cold/warm numbers (Quality 1227/806 MB, Balanced 1237/813
+MB, Memory saver 387/324 MB - BUILD-149's table, not re-derived), the renderer override and restart
+flow including the AppImage/`.app` launch target and the stripped engine args, the graph
+scale/preview/FSR numbers, low-processor mode and the unfocused cap with the wakeups-per-second
+arithmetic, the impact-tag vocabulary, the moved rows, the status-bar FPS toggle and the launch-flag
+diagnosis line, and the release-tooling gates. The five close-out captures (GUI-199) are the
+evidence images.
+
+Accepted: `scripts/docs-check` passes - the changelog directory and CHANGELOG.md are enforced as a
+bijection by it, which is the mechanical half of the "index and release page agree" clause (the
+roadmap release page itself carries no changelog link and no script checks one: the phrase is
+satisfied by the bijection, recorded here rather than implemented). `build-docs --check` and
+`build-wiki --check` pass on the rebuilt bundles.
+
+Commits: b9b6cec
 
 ## DOCS-60
 

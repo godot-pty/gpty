@@ -262,7 +262,8 @@ const STATES := {
 	# beside the scratch-graph preview that is the row's subject. The fixture
 	# map settles at construction, so the image repeats without a pin.
 	"v089-performance-preview": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
-		"tab": "Performance", "cwd": "/"},
+		"tab": "Performance", "cwd": "/",
+		"settings": {"cfg_graph_scale": 75, "cfg_graph_upscale": "fsr"}},
 	# The Motion section at the bottom of Appearance: the master switch, the
 	# create/close/swap pickers and the selected animation's generated property
 	# rows (rows *Panes animate when they are created, destroyed or swapped* and
@@ -740,7 +741,7 @@ const STATES := {
 		"tab": "Performance", "scroll_to": "VsyncOpt", "cwd": "/"},
 	# GUI-191's frame: the power block whole - low-processor master, sleep
 	# child and hint, the unfocused cap row and the status-bar switch.
-	"v089-performance-power": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+	"v089-performance-power": {"size": Vector2i(1280, 720), "panes": 1, "open": "settings",
 		"tab": "Performance", "scroll_to": "UnfocusedFpsOpt", "cwd": "/"},
 	"v088-badge-contrast": {
 		"size": Vector2i(1280, 420),
