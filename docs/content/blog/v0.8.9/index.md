@@ -23,7 +23,7 @@ spells them out - and the Preset row never stores anything: it reads Quality, Ba
 saver when your settings match the table, and Custom the moment they do not, so experimenting with
 a single row cannot silently orphan you from the preset you think you are on.
 
-![The power rows: low-processor mode, the sleep arithmetic, the unfocused cap](/images/v0.8.9_2.png)
+![The power rows: low-processor mode, the sleep arithmetic, the unfocused cap](/images/v0.8.9_3.png)
 
 **Every preset now has a published price.** The README's cost table moved to per-preset
 measurements: cold first launch and warm idle, median of three - Quality 1227 / 806 MB, Balanced
@@ -44,9 +44,9 @@ and the preview column in Settings - a static eight-note fixture graph that answ
 upscale, MSAA and fog rows without ever opening a vault - is where you can see the difference
 before committing to it.
 
-![The Performance section with its scratch-graph preview at 75 % and FSR](/images/v0.8.9_4.png)
+![The Performance section with its scratch-graph preview at 75 % and FSR](/images/v0.8.9_5.png)
 
-![The Planetary map at 75 % with the FSR upscale](/images/v0.8.9_3.png)
+![The Planetary map at 75 % with the FSR upscale](/images/v0.8.9_4.png)
 
 **Restart applies startup-only changes in place.** Changing the renderer writes a pending state
 and the Restart button appears beside "Restart to apply": a consent card names your busy panes,
@@ -55,7 +55,7 @@ quits - AppImage or executable on Linux, `open -n -a` on macOS, `start` on Windo
 waits for the predecessor to actually exit before reading the stores, which closes a Windows race
 that could catch a vault database mid-write.
 
-![The restart consent card over a busy pane](/images/v0.8.9_5.png)
+![The restart consent card over a busy pane](/images/v0.8.9_6.png)
 
 **Chrome takes readable ink over your colour.** The title-bar colour is yours to choose, and the
 app takes it seriously now: the `gPTY` wordmark, every pane's title and the window and pane bar

@@ -4847,19 +4847,21 @@ FPS - there is no memory readout - the `workspace.stage_restart_dialog()` captur
 `_pin_preview` for the scratch map).
 
 What shipped: the bump commit moved the tree to 0.8.9 first, so every frame's status bar reads the
-shipping version - the exact miss that made the v0.8.8 set read v0.8.7 (BUILD-171). The five images
-were recaptured and renamed to the convention `v0.8.9_<n>.png` (the suffixed
-`v0.8.9_1_performance.png` set predated `release-preflight`'s exact-name requirement), the
-Screenshots page refs and captions moved with them, and the old files were removed. Two states were
-re-framed because the shipped card made three of the five frames pixel-identical at 1080p (the
-section fits whole, so `scroll_to` was a no-op): `v089-performance-power` stages at 1280x720 and
+shipping version - the exact miss that made the v0.8.8 set read v0.8.7 (BUILD-171). The release set
+is now six numbered images under the convention `v0.8.9_<n>.png`: `_1` is the
+`scripts/screenshot-gpty` window grab of the fresh launch on the built 0.8.9 app (its IPC-version
+check refuses a stale build), and `_2`.._6` are the five staged states, recaptured and renamed off
+the suffixed `v0.8.9_1_performance.png` set that predated `release-preflight`'s exact-name
+requirement; the Screenshots page and the blog refs moved with them. Two states were re-framed
+because the shipped card made three of the five frames pixel-identical at 1080p (the section fits
+whole, so `scroll_to` was a no-op): `v089-performance-power` stages at 1280x720 and
 `v089-performance-preview` stages the 75 % render scale with the FSR upscale, so the preview column
 answers those rows and the derived preset reads Custom in the same frame.
 
 Measured: `ui-capture-check` PASS (112 states); `--audit-focus settings-performance`
 `unaccounted=0`; `--audit-accessibility v089-performance-preview` `unnamed=0`; `--audit-labels
-settings-performance` `slivers=0` (the GUI-229 gate, in-harness, on this very state); no SCRIPT
-ERROR; the five PNGs pairwise distinct and vision-read. DOCS-59 consumes the captures.
+settings-performance` `slivers=0`; the launch grab's status bar reads v0.8.9 and all six images are
+pairwise distinct and vision-read; no SCRIPT ERROR. DOCS-59 and the blog consume the set.
 
 Commits: b834085
 
