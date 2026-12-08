@@ -513,3 +513,20 @@ has it stripped on restore; an unknown game id in the store is ignored.
 a reattached window restores the pane at the game's start screen (not mid-game), and only scores
 persist. State it in AGENTS.md beside the pane-type rules. Tests: a `game` tile restores through
 layout restore and through reattach without a PTY and without error.
+
+## CORE-32
+
+**`vaults.db` still reads `NotADatabase` mid-run on the Windows smoke** - found while fixing TERM-66
+(2026-12-08, run 47966375260, head `45fbee0`): the primary's engine log carried `vault index
+...vaults.db is unreadable (file is not a database); moving it aside to ...vaults.db.corrupt`
+(`gpty_core::store::open_with_recovery`) *after* GUI-231 gave the restart child its own store dirs.
+TERM-66's stall turned out to be the unanswered shutdown dialog, logged before any teardown stage,
+so this warning is not the shutdown path re-opening the index - something corrupts the header
+mid-run. The data cost is nil (the index is a cache and the next pass rebuilds it, CORE-15), which
+is why this is robustness, not correctness. Fix direction: make the signal observable first - the
+windows smoke's teardown already dumps the primary's engine log on failure; add a step after the
+vault section that fails when the log contains `moving it aside` at all, then bisect the writer
+candidates: the GUI-thread `vault_index` reindex racing the blocking-pool `vaultSearch` pass on
+Windows file-lock semantics, or a `journal_mode=WAL` switch under a same-process second connection.
+Quarantine tests (`store.rs`, `vault.rs`) all pass on Windows; only a real run produces the garbage
+header.
