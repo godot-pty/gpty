@@ -8,8 +8,9 @@ description: "Close a gpty session cleanly: push the branch, open the PR with th
 `skill://commit` owns the mechanics of commit, push and CI triage; this page is the
 session's last mile: the PR as the session's delivery contract, the remote gate, the
 handoff to approval, and the local reset so the next session starts on a current,
-clean `main`. Run it after `skill://gpty-feature-wrap-up` (and, when the session was
-long, `skill://gpty-session-retro` may already be running its findings into rows).
+clean `main`. Run it after `skill://gpty-feature-wrap-up`; when the session was long,
+`skill://gpty-session-retro` finishes *before* this page deletes the plan doc - the
+plan and its contingencies are the retro's inputs, and they exist nowhere else.
 
 ## 1. Pre-push state
 
@@ -27,7 +28,7 @@ long, `skill://gpty-session-retro` may already be running its findings into rows
   `./scripts/roadmap close <ID>` reads the trailers. `scripts/docs-check` and
   `./scripts/roadmap audit` pass.
 - The plan doc is deleted (its content now lives in the commits, the ledger and this
-  reply).
+  reply) - but only once `skill://gpty-session-retro` has read it, if it is running.
 
 ## 2. Push and open
 
