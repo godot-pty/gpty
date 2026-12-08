@@ -4,6 +4,7 @@ Log all notable changes to the project. The format is based on [Keep a Changelog
 
 ## Releases
 
+- [0.8.9 - 2026-12-08](docs/content/docs/changelog/v0.8.9.md)
 - [0.8.8 - 2026-12-03](docs/content/docs/changelog/v0.8.8.md)
 - [0.8.7 - 2026-11-29](docs/content/docs/changelog/v0.8.7.md)
 - [0.8.6 - 2026-11-23](docs/content/docs/changelog/v0.8.6.md)
