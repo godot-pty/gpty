@@ -5748,3 +5748,27 @@ control-endpoint sentence, serving window untouched); wrapper take-over re-prove
 clean. Windows proof lands with the CI jobs on this PR (smoke + GUT).
 
 Commits: 797e31a
+
+## GUI-232
+
+**Wayland logs `Index p_screen = 0 is out of bounds` from every display-rate read before an output registers** - fixed
+2026-12-08 (user-reported in a live session: the screen-watch poll's backtrace named
+`Workspace._check_display_change` -> `DisplayRate.current_rate` -> `screen_get_refresh_rate
+(platform/linuxbsd/wayland/display_server_wayland.cpp:755)` every tick while `screen_count = 0`).
+
+The root was the seam, not the caller: `DisplayRate.screen_hz` read any index
+`window_get_current_screen()` answered, and Wayland errors on an index its screen list does not hold
+while X11 answers 0 quietly. The guard is one bounds check in the seam itself - out-of-range
+(including negative) answers 0.0 with no engine call - because every rate reader in the app already
+treats 0 as "no rate": the screen watch keeps its last resolution (`_check_display_change`'s
+unknown-rate rule), `follow_hz()` falls back to 60 Hz, and `RendererInfo.report` prints "refresh
+unknown". In-range reads are untouched, so X11's documented quiet-0 behaviour and the engine's own
+failed-query line stay exactly as GUI-191 shipped them.
+
+Tests: `godot/tests/unit/test_display_rate.gd` (+ its `.uid`) - `rate_for(99)`/`rate_for(-1)` answer
+0.0 through the shipped seam, `follow_hz` uses the fallback on an unknown answer, and
+one-past-the-live-count is out of bounds by definition; `settings_performance` (25) and
+`workspace_settings` (51) re-green unchanged. Headless-safe: the guard reads `get_screen_count()`,
+which the dummy driver answers like Wayland does.
+
+Commits: 8a3dc8b
