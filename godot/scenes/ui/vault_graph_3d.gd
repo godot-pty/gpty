@@ -218,6 +218,13 @@ func _ready() -> void:
 		set_process(false)
 		set_physics_process(false)
 
+func _exit_tree() -> void:
+	# GUI-230: a window close saves settings after the 3D bodies have already
+	# left the tree (children exit first); a still-connected handler would read
+	# their global transforms then - one ERROR per note, and the half-freed
+	# body sequence that segfaulted once in five capture runs.
+	SettingsManager.settings_changed.disconnect(_on_perf_settings_changed)
+
 ## Live graph quality (GUI-189): the MSAA level and render scale move on the
 ## existing SubViewport, and glow/fog ride `_apply_style` - so an open graph
 ## updates without a scene rebuild. `_request_render` is the settled view's

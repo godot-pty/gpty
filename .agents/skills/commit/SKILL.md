@@ -122,7 +122,10 @@ Commit is the half you can check locally. When the project validates on a remote
 3. **Identify the run for the pushed SHA and watch it**:
 
 ```bash
-./scripts/pr push                # the split push; or git push origin HEAD with your key
+./scripts/pr push                # the split push - never a raw `git push` on an
+                                 # open-PR branch: it records you as the last pusher
+                                 # and blocks your approval; the pre-push guard
+                                 # refuses it (BUILD-177), `--reclaim` undoes it
 ./scripts/pr checks <pr>         # run id, job class (ran/skipped), required summary; --json
 ./scripts/pr checks <pr> --wait  # block until the required set settles; prints only on change,
                                  # and names a wedged run (all jobs recorded, still in_progress)

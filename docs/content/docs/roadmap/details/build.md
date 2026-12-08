@@ -3576,3 +3576,31 @@ the exact `/bin/sh -c 'sleep 1; exec "$@"' sh <exe> --headless --gpty-restart` a
 with `daemon stop`, and assert both the socket take-over and the child's `[renderer]` method line
 from the closed run's log. Headless works (the existing case proves the renderer override boots
 there); wire it into the Linux and Windows CI steps through the existing dispatch.
+
+Commits: 3ab7741
+
+## BUILD-177
+
+**A raw `git push` of an open-PR branch records the maintainer as the last pusher and blocks their approval** - measured
+2026-12-08 on PR #134: the session pushed with plain `git push` twice (initial branch push and the
+ledger commit) before `scripts/pr open` ran, and GitHub's rule reported "New changes require
+approval from someone other than 1nv1n because they were the last pusher". `scripts/pr push
+--reclaim` (the BUILD-161 remedy) unblocked it in one step, which proves the tooling is right and
+the *path* is unguarded. This is the third recurrence: BUILD-161 added `--reclaim`, BUILD-175 fixed
+`push_bot` answering with the maintainer's key when a host credential helper is configured; every
+one of them documented "push through `scripts/pr push`" in prose the agent may never load, and
+nothing mechanically refuses the raw push.
+
+Three gaps, all measurable:
+- `githooks/pre-push` gates signatures and CI but not the credential, so a raw push to a branch that has (or will have) an open PR passes every local check and still strands the approval.
+- `scripts/pr open` creates the PR against whatever the remote head is, even when the remote was last written by a hand push; it never reclaims.
+- The advice text is contradictory: `.agents/skills/commit/SKILL.md` line 125 offers "or git push origin HEAD with your key" as the alternative to `scripts/pr push` - exactly the wrong instruction under the last-push ruleset.
+
+Fix direction: `scripts/pr guard-push BRANCH` (pure `guard_plan` decision + gh probe) called from
+`githooks/pre-push` - refuse a raw push when the branch has an open bot PR, naming `scripts/pr
+push`/`--reclaim` as the way through; `scripts/pr push` marks its own child pushes so the guard
+cannot refuse the split. `scripts/pr open` runs the reclaim step when the remote head equals a
+locally-untouched branch head pushed by hand. Correct the skill line. A `pr selftest` case pins the
+guard plan (refuse/allow) without a remote.
+
+Commits: 2fdaecc
