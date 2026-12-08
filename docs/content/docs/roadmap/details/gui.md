@@ -4863,7 +4863,7 @@ Measured: `ui-capture-check` PASS (112 states); `--audit-focus settings-performa
 settings-performance` `slivers=0`; the launch grab's status bar reads v0.8.9 and all six images are
 pairwise distinct and vision-read; no SCRIPT ERROR. DOCS-59 and the blog consume the set.
 
-Commits: b834085
+Commits: b834085, 055672a
 
 ## GUI-200
 
