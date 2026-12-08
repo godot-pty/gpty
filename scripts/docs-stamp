@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# docs-stamp: rebuild the shipped docs bundles when a staged commit can stale them.
+#
+# BUILD-170: the gate only *checks* bundle freshness (scripts/ci-check's
+# knowledge-bundle step runs `build-wiki --check` / `build-docs --check`), so a
+# docs session that forgot the rebuild lands doc-drift on the remote or a late
+# follow-up commit. The pre-commit hook calls this first: when any staged path
+# matches DOCS_PATTERNS (scripts/ci-classes.env — one source, never a copy),
+# regenerate godot/docs.json and godot/knowledge.json and fold them into the
+# index for the commit that needs them. A builder failure exits non-zero and
+# blocks the commit; the --check pair stays the remote assertion.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+usage() {
+    cat <<'EOF'
+docs-stamp: rebuild godot/docs.json and godot/knowledge.json when the staged
+set touches a docs path, and fold them into the index.
+
+Usage:
+    scripts/docs-stamp          # called by githooks/pre-commit; no arguments
+    scripts/docs-stamp --help
+
+Exits 0 silently when nothing staged is a docs path.
+EOF
+}
+
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+    "") ;;
+    *)
+        printf 'docs-stamp: unknown option %s\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+# shellcheck source=scripts/ci-classes.env
+source "$ROOT/scripts/ci-classes.env"
+
+# Mirror of ci-check's docs_class_path; the patterns' owner is ci-classes.env,
+# so a new docs path needs no edit here.
+docs_path() {
+    local path=$1 pat
+    for pat in "${DOCS_PATTERNS[@]}"; do
+        case "$path" in $pat) return 0 ;; esac
+    done
+    return 1
+}
+
+staged="$(git -C "$ROOT" diff --cached --name-only)"
+[ -n "$staged" ] || exit 0
+
+hit=0
+while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if docs_path "$path"; then
+        hit=1
+        break
+    fi
+done <<<"$staged"
+[ "$hit" -eq 1 ] || exit 0
+
+python3 "$ROOT/scripts/build-docs"
+python3 "$ROOT/scripts/build-wiki"
+git -C "$ROOT" add godot/docs.json godot/knowledge.json
+printf 'docs-stamp: rebuilt godot/docs.json and godot/knowledge.json into the index\n'

@@ -13,6 +13,13 @@ case "$branch" in
         ;;
 esac
 
+# BUILD-170: fold fresh docs bundles into a commit that stages docs content,
+# so `build-docs --check` / `build-wiki --check` cannot go stale by habit.
+DOCS_STAMP="$REPO_ROOT/scripts/docs-stamp"
+if [[ -x "$DOCS_STAMP" ]]; then
+    "$DOCS_STAMP" || exit 1
+fi
+
 if [[ -x "$CI_CHECK" ]]; then
     exec "$CI_CHECK" --fast
 else
