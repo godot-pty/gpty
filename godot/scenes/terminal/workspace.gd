@@ -1219,43 +1219,66 @@ func _restart_now() -> void:
 		return
 	quit_action.call()
 
+## The restart's wait preamble (GUI-231): the child must not boot while the
+## predecessor is alive - an early boot restores (and quarantines) stores the
+## running parent still owns, which CI caught on Windows. The one-second
+## floor stays for the store-write path; the pid poll ends the overlap
+## itself, bounded at ~10 s so a wedged predecessor cannot strand the restart
+## forever - past the cap the child boots anyway and `serve_retrying`'s own
+## window turns the still-live refusal into today's clean exit. The test
+## matrix and the smoke case's mirror pin this exact string.
+static func _wait_preamble() -> String:
+	return ("sleep 1; i=0; while kill -0 \"$1\" 2>/dev/null; do "
+		+ "i=$((i+1)); if [ \"$i\" -gt 100 ]; then break; fi; sleep 0.1; done; "
+		+ "shift; exec \"$@\"")
+
 ## The relaunch command for this platform: `[program, args]`. Only what came
 ## after `--` is forwarded (never `OS.get_cmdline_args()`), so a launch-time
 ## `--rendering-method` or `--rendering-driver` cannot silently undo the
-## Settings choice the restart exists to apply. The one-second delay lets
-## this process finish its store writes; the new window's `serve_retrying`
-## closes whatever gap remains. Pure so the unit matrix needs no OS.
+## Settings choice the restart exists to apply. The wrapper waits for `pid`
+## (this process) to disappear - bounded, see `_wait_preamble()` - then execs
+## the app; `serve_retrying` remains the belt-and-braces window for a crash
+## that left a stale socket. Pure so the unit matrix needs no OS.
 static func _restart_command_for(os_name: String, exe: String, appimage: String,
-		user_args: Array) -> Array:
+		user_args: Array, pid: String) -> Array:
 	if os_name == "Windows":
-		var quoted: Array[String] = []
+		# PowerShell owns the pid wait: cmd cannot test a live process without
+		# spawning a poller per tick, and `start` detaches the child anyway.
+		var arg_list := ""
 		for arg in user_args:
-			quoted.append('"%s"' % str(arg))
-		quoted.append('"--gpty-restart"')
-		return ["cmd.exe", ["/c",
-			'timeout /t 1 /nobreak >nul & start "" "%s" %s'
-			% [exe, " ".join(quoted)]]]
+			arg_list = "%s'%s'," % [arg_list, str(arg).replace("'", "''")]
+		arg_list += "'--gpty-restart'"
+		var line := (
+			"Start-Sleep -Milliseconds 1000; "
+			+ "$n = 0; while ((Get-Process -Id %s -ErrorAction SilentlyContinue) "
+			+ "-and ($n -lt 100)) { Start-Sleep -Milliseconds 100; $n++ }; "
+			+ "Start-Process -FilePath '%s' -ArgumentList %s"
+		) % [pid, exe.replace("'", "''"), arg_list]
+		return ["powershell.exe",
+			["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", line]]
+	var program_args: Array
 	if os_name == "macOS" and exe.contains(".app/Contents/MacOS/"):
 		# A bundled app is asked through LaunchServices, the path through the
-		# first `.app`; a loose binary falls back to the Unix form.
+		# first `.app`; the wait preamble wraps `open` like any target.
 		var bundle := exe.substr(0, exe.find(".app") + 4)
-		var open_args: Array = ["-n", "-a", bundle, "--args"]
-		open_args.append_array(user_args)
-		open_args.append("--gpty-restart")
-		return ["/usr/bin/open", open_args]
-	var target := exe
-	if os_name == "Linux" and appimage != "":
-		# An AppImage's own executable path points inside the temporary
-		# /tmp/.mount_* directory that disappears when it exits.
-		target = appimage
-	var sh_args: Array = ["-c", "sleep 1; exec \"$@\"", "sh", target]
-	sh_args.append_array(user_args)
-	sh_args.append("--gpty-restart")
+		program_args = ["/usr/bin/open", "-n", "-a", bundle, "--args"]
+	else:
+		var target := exe
+		if os_name == "Linux" and appimage != "":
+			# An AppImage's own executable path points inside the temporary
+			# /tmp/.mount_* directory that disappears when it exits.
+			target = appimage
+		program_args = [target]
+	program_args.append_array(user_args)
+	program_args.append("--gpty-restart")
+	var sh_args: Array = ["-c", _wait_preamble(), "sh", pid]
+	sh_args.append_array(program_args)
 	return ["/bin/sh", sh_args]
 
 func _restart_command() -> Array:
 	return _restart_command_for(OS.get_name(), OS.get_executable_path(),
-		OS.get_environment("APPIMAGE"), OS.get_cmdline_user_args())
+		OS.get_environment("APPIMAGE"), OS.get_cmdline_user_args(),
+		str(OS.get_process_id()))
 
 ## Capture-only seam (GUI-199): stage the real restart consent card without
 ## `request_restart`'s spawn-and-quit behind it. The walk's next and declined

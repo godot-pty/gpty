@@ -979,41 +979,91 @@ class Smoke:
                 second.kill()
                 second.wait(timeout=10)
 
-    def restart_hands_the_socket_over(self) -> None:
-        """GUI-190: a `--gpty-restart` window waits for the predecessor's socket.
+    # Mirror of `Workspace._wait_preamble()`
+    # (godot/scenes/terminal/workspace.gd) and the `WAIT` literal in
+    # `godot/tests/unit/test_workspace_restart.gd` - the builder shape this
+    # case launches must stay the shape that ships.
+    RESTART_WAIT = (
+        'sleep 1; i=0; while kill -0 "$1" 2>/dev/null; do '
+        'i=$((i+1)); if [ "$i" -gt 100 ]; then break; fi; sleep 0.1; done; '
+        'shift; exec "$@"'
+    )
 
-        The defect this pins: the restart flow spawns the new process while the
-        old one is still finishing `_exit_tree` and its store writes, so the
-        new window's bind races the old listener and is refused - and the
-        refusal quits the only GUI left. `serve_retrying` covers exactly that
-        window: a launch carrying `--gpty-restart` retries the live-socket
-        refusal for ten seconds, then binds once the predecessor is gone; past
-        the window it still refuses, so two running windows cannot orphan each
-        other. This is the last case: it tears the primary down.
+    def restart_hands_the_socket_over(self) -> None:
+        """GUI-190/GUI-231: a restart wrapper waits for its predecessor, then takes the socket.
+
+        The shape this pins is the shipped one: `_restart_command_for` wraps
+        the relaunch in a wait on the predecessor pid, because a child that
+        boots while the parent is still up restores - and quarantines - the
+        parent's live stores (run 47958295558: the Windows child moved the
+        parent's `vaults.db` aside mid-write). After the wait, the child's
+        `serve_retrying` still covers the socket window itself: a
+        `--gpty-restart` launch retries the live-endpoint refusal for ten
+        seconds, binds once the predecessor is gone, and past the window
+        refuses so two running windows cannot orphan each other. The child
+        gets its own store dirs (the parent's are not its business); the
+        socket stays shared - that is the point. This is the last case: it
+        tears the primary down.
         """
         self.enter("restart handoff")
 
-        def launch_restart(label: str) -> tuple[subprocess.Popen, Path]:
-            """Start a GUI the way `_restart_now` does: same env, user args appended."""
+        def pw_quote(value: str) -> str:
+            return value.replace("'", "''")
+
+        def launch_restart(label: str, wait_pid: int) -> tuple[subprocess.Popen, Path]:
+            """Start a GUI wrapped exactly like `_restart_now` spawns it: same
+            socket env, dedicated store dirs, predecessor-pid wait first."""
             log = self.tmp / f"godot-{label}.log"
             engine_log = self.tmp / f"godot-{label}-engine.log"
-            with log.open("w") as out:
-                proc = subprocess.Popen(
-                    [
-                        self.godot,
-                        "--headless",
-                        "--log-file",
-                        str(engine_log),
-                        "--path",
-                        "godot",
-                        "--",
-                        "--gpty-restart",
-                    ],
-                    cwd=ROOT,
-                    stdout=out,
-                    stderr=subprocess.STDOUT,
-                    env=self.env,
+            child_env = dict(self.env)
+            for key, sub in (
+                ("GPTY_TEST_USER_DIR", "user"),
+                ("XDG_DATA_HOME", "data"),
+                ("LOCALAPPDATA", "localappdata"),
+            ):
+                if key in child_env or sub == "user":
+                    d = self.tmp / f"{label}-{sub}"
+                    d.mkdir(parents=True, exist_ok=True)
+                    child_env[key] = str(d)
+            app_args = [
+                self.godot,
+                "--headless",
+                "--log-file",
+                str(engine_log),
+                "--path",
+                "godot",
+                "--",
+                "--gpty-restart",
+            ]
+            if sys.platform == "win32":
+                argument_list = ",".join(
+                    "'%s'" % pw_quote(arg) for arg in app_args[1:]
                 )
+                line = (
+                    "Start-Sleep -Milliseconds 1000; "
+                    "$n = 0; "
+                    f"while ((Get-Process -Id {wait_pid} -ErrorAction SilentlyContinue) "
+                    "-and ($n -lt 100)) { Start-Sleep -Milliseconds 100; $n++ }; "
+                    f"Start-Process -FilePath '{pw_quote(app_args[0])}' "
+                    f"-ArgumentList {argument_list} "
+                    f"-RedirectStandardOutput '{pw_quote(str(log))}'"
+                )
+                argv = [
+                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-Command", line,
+                ]
+                with open(os.devnull, "w") as sink:
+                    proc = subprocess.Popen(
+                        argv, cwd=ROOT, stdout=sink, stderr=subprocess.STDOUT,
+                        env=child_env,
+                    )
+            else:
+                argv = ["/bin/sh", "-c", self.RESTART_WAIT, "sh", str(wait_pid)] + app_args
+                with log.open("w") as out:
+                    proc = subprocess.Popen(
+                        argv, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT,
+                        env=child_env,
+                    )
             return proc, log
 
         def tail(path: Path) -> str:
@@ -1022,25 +1072,31 @@ class Smoke:
             except OSError:
                 return "<no log>"
 
-        restart, restart_log = launch_restart("restart")
+        restart, restart_log = launch_restart("restart", self.gui.pid)
         adopted = False
         try:
-            # (a) The predecessor still listens: the restart must WAIT for it,
-            # not record the refusal and exit.
+            # (a) The predecessor still listens: the wrapper must WAIT on its
+            # pid, and the socket window must not be refused early.
             time.sleep(2.0)
             self.require(
                 restart.poll() is None,
-                "a restart window must wait for the socket instead of refusing it "
+                "a restart window must wait for the predecessor instead of refusing it "
                 f"(its log tail: {tail(restart_log)!r})",
             )
 
             # (b) The predecessor goes; the restart binds inside its window.
+            # Windows ConPTY teardown is slower than the old 15 s guess; the
+            # exit is polled, not assumed.
             self.cli("--no-daemon", "daemon", "stop", "--json", check=False)
-            try:
-                self.gui.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                self.fail("the primary GUI must exit after daemon stop")
-            deadline = time.monotonic() + 15
+            exited = False
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if self.gui.poll() is not None:
+                    exited = True
+                    break
+                time.sleep(0.5)
+            self.require(exited, "the primary GUI must exit after daemon stop")
+            deadline = time.monotonic() + 20
             payload: dict = {}
             while time.monotonic() < deadline:
                 payload = self.cli("--no-daemon", "list-panes", "--json", check=False)
@@ -1052,33 +1108,56 @@ class Smoke:
                 "the restart window must take over the socket inside its window "
                 f"(its log tail: {tail(restart_log)!r})",
             )
-            self.require(
-                restart.poll() is None,
-                "the restarted window must still be running after it took over",
-            )
+            if sys.platform != "win32":
+                # Unix `exec` keeps the wrapper's pid as the GUI; PowerShell
+                # `Start-Process` detaches, where the answer above is the
+                # liveness proof.
+                self.require(
+                    restart.poll() is None,
+                    "the restarted window must still be running after it took over",
+                )
             # Teardown tracks the live process; the old Popen is already gone.
             self.gui = restart
             adopted = True
 
-            # (c) A restart while the new window lives is refused past the
-            # window, leaving the serving window reachable.
-            third, third_log = launch_restart("restart-refused")
+            # (c) A restart whose predecessor outlives the wait cap reaches
+            # serve_retrying's window and is refused past it, leaving the
+            # serving window reachable. The events-socket backoff line shares
+            # the refusal sentence, so the assertion names the control
+            # endpoint specifically.
+            control = self.env.get("GPTY_SOCKET", "")
+            third, third_log = launch_restart("restart-refused", restart.pid)
             try:
-                deadline = time.monotonic() + 60
-                while time.monotonic() < deadline and third.poll() is None:
-                    time.sleep(0.25)
+                deadline = time.monotonic() + 90
+                text = ""
+                needle = f"listening on {control};"
+                while time.monotonic() < deadline:
+                    try:
+                        text = third_log.read_text(errors="replace")
+                    except OSError:
+                        text = ""
+                    if needle in text:
+                        break
+                    time.sleep(0.5)
                 self.require(
-                    third.poll() is not None,
-                    "a restart window must exit when its predecessor stays past the window "
-                    f"(its log tail: {tail(third_log)!r})",
-                )
-                text = third_log.read_text(errors="replace")
-                self.require(
-                    "refusing to replace its" in text,
-                    "the refused restart must name the control-endpoint refusal in its log "
-                    "(not just an event-socket backoff line)",
+                    needle in text,
+                    "the refused restart must name the CONTROL endpoint it was "
+                    "refused on in its log (the events-socket backoff does not count)",
                     text[-600:],
                 )
+                if sys.platform != "win32":
+                    exited = False
+                    deadline = time.monotonic() + 30
+                    while time.monotonic() < deadline:
+                        if third.poll() is not None:
+                            exited = True
+                            break
+                        time.sleep(0.5)
+                    self.require(
+                        exited,
+                        "a refused unix restart must exit "
+                        f"(its log tail: {tail(third_log)!r})",
+                    )
                 payload = self.cli("--no-daemon", "list-panes", "--json", check=False)
                 self.require(
                     payload.get("result", {}).get("panes") is not None,

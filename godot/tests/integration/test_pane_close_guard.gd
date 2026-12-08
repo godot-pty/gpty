@@ -390,11 +390,16 @@ func test_restarting_a_clean_workspace_spawns_and_quits_without_a_dialog():
 		return 4242
 	_ws.request_restart()
 	assert_eq(spawned.size(), 1, "a workspace with nothing running restarts at once")
-	assert_eq(str(spawned[0][0]), "/bin/sh",
-		"the handoff goes through the delayed exec shell form (this test host is Unix)")
-	var args: Array = spawned[0][1]
-	assert_eq(str(args[args.size() - 1]), "--gpty-restart",
-		"the child carries the marker that arms serve_retrying")
+	var expected: Array = _ws._restart_command()
+	assert_eq(str(spawned[0][0]), str(expected[0]),
+		"the handoff spawns this host's builder shape (the matrix pins each form)")
+	var joined := ""
+	for a in (spawned[0][1] as Array):
+		joined += str(a) + " "
+	assert_true(joined.contains("--gpty-restart"),
+		"the marker arms serve_retrying: " + joined)
+	assert_true(joined.contains(str(OS.get_process_id())),
+		"the wait names this pid, so the child boots only after this window is gone (GUI-231)")
 	assert_true(_quit_called, "the old window quits once the child is started")
 
 func test_a_failed_spawn_keeps_the_only_window_up():
