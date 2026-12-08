@@ -4475,63 +4475,70 @@ Commits: 2660dc2, 1a073c8
 
 ## GUI-190
 
-**A restart applies pending startup settings in place** - found 2026-11-28 while planning GUI-189.
-The Performance section labels renderer changes "Restart to apply"; a game menu offers Later and
-Restart now at that point, and gPTY should too. The obvious implementation - `OS.create_process`
-followed by `get_tree().quit()` - races the single-instance socket: the IPC server refuses a second
-GUI while the first listens (`crates/gpty-ipc/src/server.rs:417`, `SocketState::Live`), so a fast
-child can refuse the live name and exit, leaving no GUI at all.
+**A restart applies pending startup settings in place** - shipped.
 
-**Button and consent.** `RestartBtn` is not inline beside `RendererOpt`: it joins the Performance
-section's sticky header (`_add_section_reset`'s `reset_host` HBox, outside the scroll, left of
-Reset), is visible only while a startup setting is pending, reads "Restart now", and its tooltip is
-"Close every pane and start gPTY again with the pending settings". `Workspace.request_restart()`
-guards on `_quit_asking`, then calls `_ask_running_then(_all_pane_bodies(), func(): _restart_now(),
-Callable(), "Restarting", true, "Restart anyway")`. `_ask_running_then` gains a trailing
-`ok_text := "Close anyway"` parameter; it sets `dialog.ok_button_text = ok_text` and replaces the
-hardcoded "Close anyway?" sentence in the body with "<ok_text>?", so existing callers are unchanged
-and the restart's dialog names the panes and running commands (the GUI-62 grammar) under a "Restart
-anyway" answer. A clean workspace skips the dialog, exactly as a close does. Every pane's shell is
-closed; the layout restores, the processes do not, so Restart now is not the default.
+Button and consent. `RestartBtn` lives in the Performance section's sticky header
+(`_add_section_reset`'s `reset_host`, index 0, left of Reset, outside the scroll), appears exactly
+while `RendererInfo.pending_text` begins "Restart to apply" (hidden for a matching renderer and for
+the engine-fallback line, which a restart cannot fix), and calls `Workspace.request_restart()`. That
+guards on `_quit_asking` and runs the existing running-process walk with a trailing `ok_text :=
+"Close anyway"` parameter added to `_ask_running_then`: the restart passes "Restarting"/"Restart
+anyway", so the card names the busy panes (GUI-62 grammar) and no existing caller changed. A clean
+workspace skips the dialog, exactly as a close does.
 
-**Save, then spawn.** On consent `_restart_now()` calls `SettingsManager.save_settings()` (which
-writes the override file) and `_save()` (the workspace store), then spawns the detached process and
-quits with `get_tree().quit()`; `_exit_tree()` still runs and its duplicate save is harmless. If
-`OS.create_process` returns a PID `<= 0`, show "gPTY could not start a new process. Close this
-window and launch gPTY again." and do not quit.
+Save, then spawn. `_restart_now` runs `SettingsManager.save_settings()` (the override file) and
+`_save()` (the workspace store), spawns through the `_spawn_process` seam and quits via
+`quit_action`; a PID `<= 0` shows "gPTY could not start a new process. Close this window and launch
+gPTY again." and does not quit.
 
-**Launch target and arguments.** Linux relaunches `OS.get_environment("APPIMAGE")` when it is
-non-empty, else `OS.get_executable_path()`: an AppImage's executable path points inside the
-temporary `/tmp/.mount_*` directory that disappears on exit. macOS relaunches the bundle with
-`/usr/bin/open -n -a <bundle> --args ...` when the executable path contains `.app/Contents/MacOS/`
-(the path through the first `.app`), else the Unix form. Windows and the Unix fallback use the
-executable path. Forward only `OS.get_cmdline_user_args()` (the args after `--`) plus
-`--gpty-restart`; never forward `OS.get_cmdline_args()`, so a launch-time `--rendering-method` or
-`--rendering-driver` cannot silently undo the Settings choice. gPTY has no app-specific
-engine-style args today; a future one joins this list explicitly. Exact Unix command:
-`OS.create_process("/bin/sh", ["-c", "sleep 1; exec \"$@\"", "sh", <exe>] +
-OS.get_cmdline_user_args() + ["--gpty-restart"])`. Exact Windows command: build
-`timeout /t 1 /nobreak >nul & start "" "<exe>"` plus each user arg and `"--gpty-restart"` quoted,
-and pass it as `cmd.exe /c <line>`.
+Launch target and arguments (`_restart_command_for`, pure so the unit matrix pins every branch):
+Linux relaunches `APPIMAGE` when set (the mount path disappears on exit) else the executable, as
+`/bin/sh -c 'sleep 1; exec "$@"' sh <exe> <user args…> --gpty-restart`; macOS routes a
+`.app/Contents/MacOS/` path through `/usr/bin/open -n -a <bundle through the first .app> --args …`,
+else the Unix form; Windows builds `timeout /t 1 /nobreak >nul & start "" "<exe>" …` for `cmd.exe
+/c`. Only `OS.get_cmdline_user_args()` is forwarded - never `OS.get_cmdline_args()` - so a
+launch-time `--rendering-method` cannot undo the Settings choice the restart exists to apply.
 
-**Deterministic handoff.** The one-second delay stays: it lets the old process finish `_exit_tree`
-and its store writes. The bounded retry is standard on every restart, not a fallback:
-`crates/gpty-ipc/src/server.rs` gains `pub async fn serve_retrying(&self, timeout: Duration) ->
-io::Result<()>`, which retries `serve()` only while the error kind is `AlreadyExists`, sleeping
-100 ms between attempts and returning the last error after `timeout`.
-`crates/gpty-gdext/src/ipc.rs` calls it with a 10-second wait when `std::env::args()` contains
-`--gpty-restart`, else `serve()`; the live-socket refusal and its "Another gPTY window is already
-running - this one will close." reason are unchanged after the window expires, so the refusal still
-keeps two listeners from orphaning each other.
+Deterministic handoff. `crates/gpty-ipc` gained `serve_retrying(timeout)` (retries only
+`AlreadyExists`, 100 ms apart, returns the last error when the window expires - the live-socket
+refusal and its sentence are unchanged); `crates/gpty-gdext/src/ipc.rs` takes that path with a 10 s
+window when argv contains `--gpty-restart`.
 
-**Tests and acceptance.** `crates/gpty-ipc` gains a bounded-refusal test: with a live socket,
-`serve_retrying(300 ms)` returns `AlreadyExists` after at least the wait and under 2 s.
-`scripts/smoke_pane_api.py` gains a two-instance case: B launched with `--gpty-restart` while A
-listens waits; when A exits inside the window B serves the socket, and with A alive past the window
-B records the live-socket refusal and exits. Acceptance: a relaunch on Linux under X11 and Wayland
-from both a plain binary and an AppImage, the Windows `windows` job smoke, and a manual macOS `.app`
-launch; the panes restore; no orphaned second listener exists; and the new process's `[renderer]`
-startup line names the chosen method. Depends on GUI-189. No `Commits:` line until the work lands.
+Tests: `test_workspace_restart.gd` (6: plain Linux, AppImage target, user-args-only forwarding,
+`.app` bundle, loose macOS binary, Windows quoting); `test_pane_close_guard.gd` +4 (clean restart
+spawns+quits without a dialog, failed spawn keeps the window, restart grammar names "Restart anyway"
+in the card and answer, the asking guard holds during a walk); `test_settings_performance.gd`
+extends the renderer-row test with the button's visibility, header position and tooltip;
+`serve_retrying_refuses_a_live_socket_until_the_window_expires` +
+`serve_retrying_binds_immediately_when_the_socket_is_free` in `gpty-ipc`;
+`scripts/smoke_pane_api.py` gained `restart_hands_the_socket_over` (B waits while A listens; B takes
+over within the window after `daemon stop`; C is refused and exits while B lives, B still answering)
+- full local smoke PASS. The `restart-dialog` capture state stages through the capture-only
+`stage_restart_dialog` seam (no spawn, no quit); `ui-capture-check` repeats it pixel-identically and
+the focus audit is clean.
+
+Coverage, measured 2026-12-07: Linux/Wayland e2e on `dist/gpty` - run1 boots Forward+ with the
+store's `gl_compatibility` pending, writes `override.cfg` into the engine user directory; the
+restart-form child waits while the parent listens, takes the socket when it exits, and its
+`[renderer]` line reads `opengl3 (gl_compatibility)`: the pending startup setting applies in place
+with no orphaned listener - the socket file itself is deliberately left at shutdown (the fail-closed
+rule never unlinks blindly) and the next bind classifies and replaces it as stale, which the
+take-over exercised. X11 and Windows legs run in the CI smokes; a macOS box is not on this
+workstation, so the `.app` branch is pinned by the builder matrix only. The AppImage branch is
+proven by unit matrix plus the env-seam form; no AppImage artifact exists in this repository to
+launch yet.
+
+Screenshot: *The restart consent card over a busy pane*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+CI correction (2026-12-08, GUI-231): the "sleep 1; exec" Unix command and the Windows `timeout /t 1
+& start` line named above were replaced after the Windows smoke caught the overlap - the child must
+wait on the predecessor pid, not on a second. `_restart_command_for` now takes `pid` and wraps the
+relaunch in the bounded wait preamble (`_wait_preamble()`); the marker/args-forwarding contract, the
+consent grammar, and the save-then-spawn order are unchanged. See that row's record for the race and
+its tests.
+
+Commits: 14bfabe
 
 ## GUI-191
 
@@ -4585,35 +4592,85 @@ Commits: 97c0f2e
 
 ## GUI-192
 
-**The vault graph's render scale can upscale with FSR where Forward+ supports it** - GUI-189
-hardcodes `Viewport.SCALING_3D_MODE_BILINEAR` for the 75 % and 50 % graph scales
-(`godot/scenes/ui/vault_graph_3d.gd`, the `_ensure_scene` apply), because Bilinear is the one mode
-both renderers accept. Godot 4.7 exposes `Viewport.SCALING_3D_MODE_FSR` on Forward+ only, and the
-orbital rings and link edges are the thin geometry a downscaled buffer softens first.
+**The vault graph's render scale can upscale with FSR where Forward+ supports it** - shipped after
+the capture gate.
 
-Scheduled for v0.8.9: capture the 75 % and 50 % presets on Forward+ first. If the rings or edges are
-not visibly softer than 100 % at the same size, close 🚫 and add no setting. If they are, add a
-Performance row `GraphUpscaleOpt` (Bilinear/FSR) that the presets do not set, keep Compatibility on
-Bilinear with the renderer named as the disabled reason, and record the FSR frame-time delta on the
-same scene.
+Gate (2026-12-07, RTX 5070 Ti, Forward+): the new states `v089-graph-scale-75`/`-50` and
+`v089-graph-planetary-75`/`-50` captured the orbital map at the Performance presets' downscales
+against the 100 % references (`wiki-graph-orbital`, `wiki-graph-planetary`) at identical
+coordinates. At 75 % and 50 % the Bilinear upscale visibly softens the planet rings, sphere rims and
+one-pixel link edges - the row's premise holds. FSR restores the ring ellipses and rim edges; the
+thinnest far links read slightly dashed at 300 % crops, which is exactly why Bilinear stays the
+default, preset-unwritten, and FSR is the opt-in row.
+
+Store: `cfg_graph_upscale` ("bilinear"/"fsr", `GRAPH_UPSCALE_IDS`, validated on load like
+`cfg_renderer`, JSON key `graph_upscale`); default Bilinear. `PERF_PRESETS` untouched - no preset
+writes it; the Performance reset restores it.
+
+Renderer gate: `RendererInfo.supports_fsr(method)` - Forward+ only, beside `supports_glow`.
+`VaultGraph3D._upscale_mode(method)` resolves the stored choice and is the single writer in
+`_ensure_scene` and `_on_perf_settings_changed`, so a live row change moves the open `SubViewport`
+without a rebuild. The mode is `Viewport.SCALING_3D_MODE_FSR` (FSR 1.0, spatial); FSR2 was rejected
+- temporal, needs jitter, and the orbit camera moves.
+
+Settings: `GraphUpscaleOpt` (Bilinear/FSR) after the render-scale row, `GPU` impact tag; disabled on
+the other renderers with "FSR needs the Forward+ renderer; this window runs <label>." - the Glow
+row's grammar.
+
+Frame-time delta on the same scene (the row's requirement): windowed 240-frame render loop at 75 %
+with the buffer on `UPDATE_ALWAYS` and a held drag (TEMP probe, since `graph_bench`'s settle-phase
+medians are simulation-dominated - 0.3-36 ms, never agreeing twice): Bilinear medians 1.71/1.77/1.77
+ms, FSR medians 1.73/1.78/1.81 ms. FSR costs <= 0.07 ms/frame on this GPU at this scale - inside run
+noise; the sharpness is essentially free.
+
+Tests: `test_settings_performance.gd` gained the upscale round-trip/preset-independence test, the
+unknown-value fallback in `test_unknown_store_values_fall_back`, the reset assertion in
+`test_performance_reset_restores_every_default_the_section_owns`, the `GraphUpscaleOpt` badge entry,
+and `test_the_upscale_row_gates_on_the_renderer_and_writes_its_ids`; `test_vault_graph_3d.gd` gained
+`test_upscale_mode_gates_on_the_renderer` (mode matrix per method + a live `settings_changed`
+reaching the open viewport). The existing `test_viewport_quality_follows_the_performance_store`
+stays valid unchanged - the default is still Bilinear. `scripts/ui-capture-check` proves the five
+new states repeat pixel-identically. Wiki Settings Performance table gained the Graph upscale row
+(bundle rebuilt).
+
+Screenshot: *The Planetary map at 75 % with the FSR upscale*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: b70dab9
 
 ## GUI-193
 
-**The Settings preview can show the vault graph at the chosen render scale** - the right-hand sample
-column is Appearance-only (`SettingsPanel.PREVIEW_SECTIONS` holds `appearance`), so the Performance
-section's Graph MSAA and Graph scale rows are tuned without a picture of what they change. A live
-orbital sample would close that gap the way the transition and effect samples close theirs.
+**The Settings preview can show the vault graph at the chosen render scale** - shipped.
 
-Two constraints make it non-trivial. The sample must render a fixed scratch graph, never the user's
-vault: opening a vault from a settings preview would put note content and file IO behind a tab
-switch, which the preview's current samples deliberately avoid. And it must settle inside the
-capture harness's budget, because GUI-189's `settings-performance` capture would otherwise wait on a
-3D scene that is still moving.
+The Performance section now owns a live sample: the preview column's stage hosts a real
+`VaultGraph3D` fed a fixed eight-note fixture (`SettingsPreview.GRAPH_FIXTURE`), so no vault content
+or file IO sits behind a tab switch. The view gains an `embedded` mode (GUI-193): no chrome, pointer
+(`MOUSE_FILTER_IGNORE`), key input (`_gui_input` returns first) or focus stop, and the overlay draws
+no note labels - a 232 px column collides them at any fitted zoom and the text is not what the
+quality rows preview. `accessibility_name` carries the caption (`"Graph: 8 notes · scale 75 % · MSAA
+4×"`), and `_describe()` names the sample a still picture, not a surface, for readers.
 
-Scheduled for v0.8.9: reuse `SettingsPreview`'s one-column slot and a `VaultGraph3D` with a fixture
-note set, hidden and paused on every section but Performance; never open the user's vault. The
-sample must settle inside the capture harness's budget; capture `v089-performance-preview` and add
-no per-frame cost while Settings is closed.
+Determinism and cost are structural, not pinned: a fresh view settles at construction (`show_graph`
+takes `_settle_now()`), so the SubViewport renders once (`UPDATE_ONCE`) and `set_process(false)`;
+leaving the section hides the sample and the existing visibility pause (`_pause_for_hidden`) takes
+over - zero per-frame cost while Settings is closed, none while it is open on any other section.
+`PREVIEW_SECTIONS` is now `["appearance", "performance"]`; `_render_section` shows the sample on
+entry, `_refresh_preview` keeps only the caption current on settings saves (the view subscribes to
+`settings_changed` itself, GUI-189's live path).
+
+Tests: `test_settings_preview.gd` gained `test_graph_sample_shows_a_static_fixture_graph`,
+`test_graph_caption_follows_the_store`, `test_refresh_hides_the_graph_and_pauses_it`;
+`test_settings_panel.gd` gained `test_the_performance_section_offers_the_graph_sample`;
+`test_vault_graph_3d.gd` gained `test_embedded_view_is_a_picture_not_a_surface`. The capture state
+`v089-performance-preview` repeats pixel-identically under `scripts/ui-capture-check` (2 states run,
+perturbation local), `--audit-focus` reports `unaccounted=0` and `--audit-accessibility` `unnamed=0`
+with the caption as the sample's name. Wiki Settings gained the preview paragraph and the Graph
+upscale row (bundles rebuilt).
+
+Screenshot: *The Performance section with its scratch-graph preview*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 143e6b0
 
 ## GUI-194
 
@@ -5628,3 +5685,90 @@ outside the deliberate ellipsis vocabulary - rail rows, pane titles, `apply_labe
 Run it as part of the settings capture states. Acceptance: the audit names the badge sliver when
 replayed against the pre-`0f21856` code, stays clean on the shipped tree, and
 `scripts/ui-capture-check`'s state list is unchanged.
+
+## GUI-230
+
+**A window close with an open orbital graph prints a per-note `get_global_transform` error** - measured
+2026-12-07 on e6dd344: every `scripts/ui-capture wiki-graph-orbital` run ends with a backtrace block
+`ERROR: Condition "!is_inside_tree()" is true. Returning: Transform3D()` at `get_global_transform
+(scene/3d/node_3d.cpp:649)`, once per note. `workspace.gd`'s `_exit_tree` runs
+`SettingsManager.save_settings()`, whose `settings_changed` reaches every live
+`VaultGraph3D._on_perf_settings_changed` -> `_apply_style` -> `_update_node_transforms` ->
+`_set_note_transform` reading `body.global_position` while the graph's 3D tree is already being
+taken down. (The ALSA `init_output_device` line beside it is sandbox noise, not this defect.) Pixels
+are unaffected - the captures repeat pixel-identically - but the spam pollutes every shutdown log
+and buries real teardown errors.
+
+Fix direction: the view disconnects `SettingsManager.settings_changed` in its own `_exit_tree` (or
+`_on_perf_settings_changed` guards on `is_inside_tree()`), matching the signal-hygiene rule in
+`gdscript.md`; a teardown test closes a workspace holding a settled 3D graph and asserts no
+`get_global_transform` error lines in the run's stderr.
+
+The same teardown race segfaulted once in five `v089-graph-planetary-50` runs (2026-12-07, e6dd344,
+`scripts/ui-capture` line 242: `Segmentation fault`, PNG never written; two re-runs completed with
+the error spam). So the defect is not only log noise: the `!is_inside_tree()` reads on half-freed
+bodies are the same sequence that, timed differently, crashes the closing process. Re-rank priority
+accordingly: a flaky shutdown crash with a known trigger sequence.
+
+## GUI-231
+
+**A waiting restart instance restores stores the live predecessor still owns** - fixed same session
+(CI run 47958295558, windows job).
+
+The defect: GUI-190's handoff delayed the child by a flat `sleep 1`, but a Windows headless GUI
+boots inside that second while the parent is still up. The child's restore then reads stores the
+parent owns mid-write - the run log shows `vault index ...vaults.db is unreadable (file is not a
+database); moving it aside to ...vaults.db.corrupt` (`gpty_core::store::quarantine_unreadable`)
+against the live parent's file, and the parent did not exit for 15 s after `daemon stop`. Cause
+class `race`: two processes treated one store directory as their own because the spawn contract
+waited on time, not on the predecessor.
+
+The fix: `_restart_command_for` now takes the predecessor `pid` (from `OS.get_process_id()`, passed
+by `_restart_command`) and wraps the relaunch in a bounded wait that execs/starts the app only after
+that pid is gone - the Unix preamble polls `kill -0` at 100 ms (`_wait_preamble()`, `sleep 1` kept
+as the store-write floor), the Windows form runs `Get-Process`/`Start-Sleep` inside a PowerShell
+`Start-Process` line. Both are capped at ~10 s to match `serve_retrying`'s window: a wedged
+predecessor cannot strand the restart, and a child that boots past the cap still ends through the
+existing live-endpoint refusal, unchanged. `serve_retrying` remains the belt-and-braces path for a
+crash that left a stale socket.
+
+Tests: `test_workspace_restart.gd` matrix re-pinned to the bounded-wait shape on every branch (the
+exact preamble string is asserted verbatim, so the shipped form, the matrix, and the smoke case's
+mirror cannot drift apart silently); `test_pane_close_guard.gd`'s restart test is now host-neutral
+(compares against `_restart_command()`, asserts the wait names this pid) and green on the Windows
+GUT job; `scripts/smoke_pane_api.py`'s handoff case launches the child through the same wrapper
+(mirrored preamble + PowerShell form, its own store directories so the child never reads the
+parent's), waits for the primary's exit by polling (45 s - the old 15 s guess was the Windows
+timeout), and the refusal assertion now names the control endpoint (`listening on <GPTY_SOCKET>;`)
+so the events-socket backoff line cannot satisfy it.
+
+Proof: full Linux smoke PASS (handoff takes over, refusal past the window exits with the
+control-endpoint sentence, serving window untouched); wrapper take-over re-proven on `dist/gpty`
+(the child answers `list-panes` after the parent exits); GUT matrices green; `check-test-guards`
+clean. Windows proof lands with the CI jobs on this PR (smoke + GUT).
+
+Commits: 797e31a
+
+## GUI-232
+
+**Wayland logs `Index p_screen = 0 is out of bounds` from every display-rate read before an output registers** - fixed
+2026-12-08 (user-reported in a live session: the screen-watch poll's backtrace named
+`Workspace._check_display_change` -> `DisplayRate.current_rate` -> `screen_get_refresh_rate
+(platform/linuxbsd/wayland/display_server_wayland.cpp:755)` every tick while `screen_count = 0`).
+
+The root was the seam, not the caller: `DisplayRate.screen_hz` read any index
+`window_get_current_screen()` answered, and Wayland errors on an index its screen list does not hold
+while X11 answers 0 quietly. The guard is one bounds check in the seam itself - out-of-range
+(including negative) answers 0.0 with no engine call - because every rate reader in the app already
+treats 0 as "no rate": the screen watch keeps its last resolution (`_check_display_change`'s
+unknown-rate rule), `follow_hz()` falls back to 60 Hz, and `RendererInfo.report` prints "refresh
+unknown". In-range reads are untouched, so X11's documented quiet-0 behaviour and the engine's own
+failed-query line stay exactly as GUI-191 shipped them.
+
+Tests: `godot/tests/unit/test_display_rate.gd` (+ its `.uid`) - `rate_for(99)`/`rate_for(-1)` answer
+0.0 through the shipped seam, `follow_hz` uses the fallback on an unknown answer, and
+one-past-the-live-count is out of bounds by definition; `settings_performance` (25) and
+`workspace_settings` (51) re-green unchanged. Headless-safe: the guard reads `get_screen_count()`,
+which the dummy driver answers like Wayland does.
+
+Commits: 8a3dc8b

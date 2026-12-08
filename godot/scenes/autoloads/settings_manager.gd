@@ -78,6 +78,11 @@ const PERF_PRESETS := {
 		"graph_glow": false, "graph_fog": false, "low_processor": true},
 }
 const GRAPH_SCALE_CHOICES := [100, 75, 50]
+## How the downscaled graph buffer is enlarged again (GUI-192). Bilinear is
+## the one mode every renderer accepts; FSR is the sharper upscale for the
+## thin rings and link edges, but it is a Forward+ feature. Outside the
+## preset table: no quality preset overrides the upscale choice.
+const GRAPH_UPSCALE_IDS := ["bilinear", "fsr"]
 ## The unfocused frame-cap picker's steps (GUI-191). A value outside the set -
 ## a hand-edited file - falls back to 30, never to itself: the picker must be
 ## able to show what is stored. `0` means Unchanged (keep the focused cap).
@@ -115,6 +120,7 @@ var cfg_max_fps := 0
 var cfg_renderer := RENDERER_DEFAULT
 var cfg_graph_msaa := 1
 var cfg_graph_scale := 100
+var cfg_graph_upscale := "bilinear"
 var cfg_graph_glow := true
 var cfg_graph_fog := true
 var cfg_low_processor := false
@@ -428,6 +434,9 @@ func load_settings():
 	cfg_graph_scale = _as_int(d, "graph_scale", 100)
 	if not GRAPH_SCALE_CHOICES.has(cfg_graph_scale):
 		cfg_graph_scale = 100
+	cfg_graph_upscale = _as_string(d, "graph_upscale", "bilinear")
+	if not GRAPH_UPSCALE_IDS.has(cfg_graph_upscale):
+		cfg_graph_upscale = "bilinear"
 	cfg_graph_glow = _as_bool(d, "graph_glow", true)
 	cfg_graph_fog = _as_bool(d, "graph_fog", true)
 	cfg_low_processor = _as_bool(d, "low_processor", false)
@@ -526,6 +535,7 @@ func _save_settings_file():
 	d["renderer"] = cfg_renderer
 	d["graph_msaa"] = cfg_graph_msaa
 	d["graph_scale"] = cfg_graph_scale
+	d["graph_upscale"] = cfg_graph_upscale
 	d["graph_glow"] = cfg_graph_glow
 	d["graph_fog"] = cfg_graph_fog
 	d["low_processor"] = cfg_low_processor

@@ -253,6 +253,11 @@ const STATES := {
 		"tab": "Performance", "scroll_to": "LowProcessorCb", "cwd": "/"},
 	"settings-performance-150": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Performance", "scroll_to": "LowProcessorCb", "ui_scale": 150, "cwd": "/"},
+	# The Performance section at its top (GUI-193): the graph quality rows
+	# beside the scratch-graph preview that is the row's subject. The fixture
+	# map settles at construction, so the image repeats without a pin.
+	"v089-performance-preview": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
+		"tab": "Performance", "cwd": "/"},
 	# The Motion section at the bottom of Appearance: the master switch, the
 	# create/close/swap pickers and the selected animation's generated property
 	# rows (rows *Panes animate when they are created, destroyed or swapped* and
@@ -534,6 +539,41 @@ const STATES := {
 		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
 		"graph_mode": "3d", "orbit": true, "settings": {"cfg_motion": 0},
 	},
+	# The GUI-192 render-scale gate: the same orbital map at the Performance
+	# section's 75 % and 50 % graph-scale presets. Compared with
+	# `wiki-graph-orbital` (the 100 % reference) at identical coordinates, these
+	# crops decide whether Bilinear visibly softens the thin rings and link
+	# edges enough to justify an FSR upscale row.
+	"v089-graph-scale-75": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 75},
+	},
+	"v089-graph-scale-50": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 50},
+	},
+	# The same gate on the Planetary theme: lit spheres with planet rings are
+	# the thin geometry the row names. The crops compare against
+	# `wiki-graph-planetary` at 100 %.
+	"v089-graph-planetary-75": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "graph_theme": "planetary", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 75},
+	},
+	"v089-graph-planetary-50": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "graph_theme": "planetary", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 50},
+	},
+	# The shipped GUI-192 choice: the Planetary map at 75 % with the FSR
+	# upscale, the sibling of `v089-graph-planetary-75` for the row's capture.
+	"v089-graph-upscale": {
+		"size": DEFAULT_SIZE, "tiles": [WIKI_GRAPH_TILE], "open": "wiki-graph",
+		"graph_mode": "3d", "graph_theme": "planetary", "orbit": true,
+		"settings": {"cfg_motion": 0, "cfg_graph_scale": 75, "cfg_graph_upscale": "fsr"},
+	},
 	# The perspective dolly: an orbit plus two depth steps so the near layers are
 	# visibly larger than the far ones. Motion off repeats the dust.
 	"wiki-graph-depth": {
@@ -640,6 +680,12 @@ const STATES := {
 		{"col": 30, "row": 30, "cspan": 30, "rspan": 30,
 			"settings": {"type": "terminal", "attachment_id": "capture-work-4"}},
 	]},
+	# The restart consent card (GUI-190): one busy pane staged through the
+	# capture-only seam `stage_restart_dialog` - the real `_ask_running_then`
+	# grammar answering "Restart anyway", with nothing spawned or quit behind
+	# it. The row's capture; GUI-199 recaptures it at the release build.
+	"restart-dialog": {"size": DEFAULT_SIZE, "panes": 1, "open": "restart-dialog",
+		"cwd": "/"},
 	# The four visible agent states side by side. The point of the state is the
 	# glyph: `failed` (an X-circle) and `needs-attention` (a warning triangle)
 	# differ in shape, so the distinction survives a protan/deutan view, a
@@ -1552,6 +1598,36 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			await _wait_frames(4)
 			if _dialog_titled(_workspace, "Stop running processes?") == null:
 				_fail("closing a workspace of busy panes did not raise the running-work confirm")
+				return false
+		"restart-dialog":
+			# GUI-190 through the real input path: without a reported
+			# foreground job the walk would skip the dialog for a clean
+			# workspace, exactly the grammar the running-work branch proves.
+			var restart_body = _workspace._tm._find_body(_workspace._tm.tiles[0].wrapper)
+			if restart_body == null:
+				_fail("the restart-dialog pane has no body")
+				return false
+			var restart_child_deadline := Time.get_ticks_msec() + 5000
+			while Time.get_ticks_msec() < restart_child_deadline:
+				if restart_body._terminal != null:
+					break
+				await process_frame
+			if restart_body._terminal == null:
+				_fail("the restart-dialog pane never started its shell")
+				return false
+			restart_body._terminal.send_line("sleep 600")
+			var restart_deadline := Time.get_ticks_msec() + 5000
+			while Time.get_ticks_msec() < restart_deadline:
+				if restart_body.has_running_work():
+					break
+				await process_frame
+			if not restart_body.has_running_work():
+				_fail("the restart-dialog pane never reported a foreground job")
+				return false
+			_workspace.stage_restart_dialog()
+			await _wait_frames(4)
+			if _dialog_titled(_workspace, "Stop running processes?") == null:
+				_fail("the restart consent card did not open")
 				return false
 		"scrollback-return":
 			var scroll_body = _workspace._tm._find_body(_workspace._tm.tiles[0].wrapper)

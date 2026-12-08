@@ -197,3 +197,40 @@ func test_pause_finishes_transitions_and_freezes_the_effect_clock():
 	assert_eq(_preview._transitions.playing(), 0, "pause snaps every tween")
 	if clock != null:
 		assert_true(clock.is_stopped(), "pause freezes the effect clock")
+
+# ── Graph sample (GUI-193) ─────────────────────────────────────────────
+
+func test_graph_sample_shows_a_static_fixture_graph():
+	_preview.show_graph_sample()
+	await wait_frames(3)
+	var graph := _preview._graph
+	assert_not_null(graph, "the Performance preview builds the real graph view")
+	assert_true(graph.visible, "the fixture map fills the stage")
+	assert_false(_preview._sample_a.visible, "the Appearance mocks yield the slot")
+	assert_true(graph.is_settled(),
+		"a fresh map settles at build: no simulation loop, so captures repeat")
+	assert_true(_preview.caption_text().contains("scale 100 %"), _preview.caption_text())
+	assert_eq(str(graph.accessibility_name), _preview.caption_text(),
+		"the sample's accessible name is the caption the reader announces")
+
+func test_graph_caption_follows_the_store():
+	_preview.show_graph_sample()
+	SettingsManager.cfg_graph_scale = 75
+	SettingsManager.cfg_graph_msaa = 2
+	_preview.refresh_graph_caption()
+	var text := _preview.caption_text()
+	assert_true(text.contains("75 %"), text)
+	assert_true(text.contains("4×"), text)
+	SettingsManager.cfg_graph_scale = 100
+	SettingsManager.cfg_graph_msaa = 1
+
+func test_refresh_hides_the_graph_and_pauses_it():
+	_preview.show_graph_sample()
+	await wait_frames(1)
+	var graph := _preview._graph
+	_preview.refresh()
+	await wait_frames(2)
+	assert_false(graph.visible, "returning to Appearance hides the map")
+	assert_true(_preview._sample_a.visible, "and puts the mock back in the slot")
+	assert_true(graph._hidden_paused,
+		"the visibility pause takes over: a closed section pays nothing per frame")

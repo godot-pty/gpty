@@ -68,9 +68,14 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
   an edited row cannot leave the label lying. The picker follows `_add_fps_control`'s house shape
   (a trailing Custom entry only when none matches); values outside the picker's set never live in
   the store - the loader maps them to the default
-- A live setting another surface reads on its own (the graph's MSAA/scale/glow/fog) connects
+- A live setting another surface reads on its own (the graph's MSAA/scale/upscale/glow/fog) connects
   `SettingsManager.settings_changed` in its own `_ready` (`VaultGraph3D._on_perf_settings_changed`)
   rather than waiting for a workspace walk; the handler guards "before the scene exists"
+- A startup-pending setting gets its action in the section's sticky header, not inline: GUI-190's
+  `RestartBtn` sits in `_add_section_reset`'s `reset_host` at index 0 (left of Reset, outside the
+  scroll), visible exactly while `RendererInfo.pending_text` begins "Restart to apply", and defers
+  to `Workspace.request_restart()` - the consent walk and the spawn live in `workspace.gd`, never
+  in the panel
 - A launch-time engine flag is invisible to scripts - `OS.get_cmdline_args()` has already lost
   the consumed ones (pitfalls-platform-ci): a row that must know one recorded the *effect* in
   `_on_init()` before anything could move it (`_startup_renderer_requested`,

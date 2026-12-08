@@ -22,9 +22,10 @@ const SECTION_TITLES := {
 	"reasoning": "Reasoning", "concepts": "Concepts", "commands": "Commands",
 	"shortcuts": "Shortcuts", "about": "About",
 }
-## The sections that show the live sample. The sample is hidden and paused on
+## The sections that show the live sample: the Appearance mocks and the
+## Performance scratch graph (GUI-193). The sample is hidden and paused on
 ## every other section.
-const PREVIEW_SECTIONS := ["appearance"]
+const PREVIEW_SECTIONS := ["appearance", "performance"]
 ## The rail takes only the width its labels need, clamped; the icon mode is the
 ## sidebar's 48 px column. `RAIL_ICONS_WIDTH` must equal `Sidebar.ICONS_WIDTH`.
 const RAIL_MIN_WIDTH := 96.0
@@ -130,6 +131,7 @@ var _perf_renderer_running: Label = null
 var _perf_renderer_pending: Label = null
 var _perf_msaa_opt: OptionButton = null
 var _perf_scale_opt: OptionButton = null
+var _perf_upscale_opt: OptionButton = null
 var _perf_glow_cb: CheckButton = null
 var _perf_fog_cb: CheckButton = null
 var _perf_fps_opt: OptionButton = null
@@ -140,6 +142,7 @@ var _perf_sleep_spin: SpinBox = null
 var _perf_sleep_hint: Label = null
 var _perf_unfocused_opt: OptionButton = null
 var _perf_show_fps_cb: CheckButton = null
+var _perf_restart_btn: Button = null
 ## The scrollback cost hint under the Terminal history row (GUI-189).
 var _history_memory_hint: Label = null
 var _command_list: ItemList = null
@@ -482,6 +485,10 @@ func _render_section(id: String) -> void:
 		# and engine state that move while the card stays open (a deep link,
 		# the capture harness, an external save): make them current on entry.
 		_sync_performance_rows()
+		if _preview != null:
+			# The scratch graph (GUI-193) is what the quality rows change;
+			# it reads the store live by itself, so showing it is enough.
+			_preview.show_graph_sample()
 
 func _go_back() -> void:
 	if not _history.can_back():
@@ -533,9 +540,16 @@ func _on_rail_gui_input(event: InputEvent, _id: String) -> void:
 func _refresh_preview() -> void:
 	if _preview == null:
 		return
-	if not visible or _current_section != "appearance":
+	if not visible:
 		return
-	_preview.refresh()
+	if _current_section == "appearance":
+		_preview.refresh()
+	elif _current_section == "performance":
+		# The graph sample reads the store itself; only the caption (and its
+		# accessible name) is the panel's to keep current (GUI-193).
+		_preview.refresh_graph_caption()
+	else:
+		return
 	_apply_preview_visibility()
 
 func _on_settings_changed() -> void:
@@ -1927,9 +1941,9 @@ func _add_performance_section(v: SettingBands) -> void:
 	_perf_renderer_opt.name = "RendererOpt"
 	for id in SettingsManager.RENDERER_IDS:
 		_perf_renderer_opt.add_item(str(SettingsManager.RENDERER_LABELS[id]))
-	_perf_renderer_opt.tooltip_text = "Which GPU pipeline the window starts with; applying it takes a restart. Measured 0.8.5 warm, one pane: Forward+ 667 MB, Mobile 592 MB, Compatibility 310 MB (BUILD-149 replaces these figures). Compatibility and Mobile lose the vault graph's glow and 3D anti-aliasing."
+	_perf_renderer_opt.tooltip_text = "Which GPU pipeline the window starts with; applying it takes a restart. Measured 0.8.9 (2026-12-07) warm, one pane: Forward+ 806 MB, Mobile 733 MB, Compatibility 324 MB; cold 1227 / 1027 / 387 MB. Compatibility and Mobile lose the vault graph's glow and 3D anti-aliasing."
 	_perf_renderer_opt.set_item_tooltip(SettingsManager.RENDERER_IDS.find("mobile"),
-		"a lighter GPU/VRAM pipeline for integrated and Apple-silicon GPUs; no glow. 592 MB warm with one pane (0.8.5 bake-off; BUILD-149 replaces these figures).")
+		"a lighter GPU/VRAM pipeline for integrated and Apple-silicon GPUs; no glow. Measured 0.8.9: 733 MB warm with one pane, 324 for Compatibility - Mobile sits much closer to Forward+ than to Compatibility on a discrete GPU.")
 	_perf_renderer_opt.item_selected.connect(func(idx: int):
 		SettingsManager.cfg_renderer = str(SettingsManager.RENDERER_IDS[idx])
 		SettingsManager.save_settings()
@@ -1958,6 +1972,15 @@ func _add_performance_section(v: SettingBands) -> void:
 		_sync_performance_rows()
 	)
 	v.field("Graph render scale:", _perf_scale_opt, false, "GPU")
+	_perf_upscale_opt = UiWidgets.option(["Bilinear", "FSR"], 0)
+	_perf_upscale_opt.name = "GraphUpscaleOpt"
+	_perf_upscale_opt.tooltip_text = "How the downscaled 3D buffer is enlarged. FSR keeps thin rings and link edges sharper than Bilinear at 75 % and 50 %; it is a Forward+ feature."
+	_perf_upscale_opt.item_selected.connect(func(idx: int):
+		SettingsManager.cfg_graph_upscale = str(SettingsManager.GRAPH_UPSCALE_IDS[idx])
+		SettingsManager.save_settings()
+		_sync_performance_rows()
+	)
+	v.field("Graph upscale:", _perf_upscale_opt, false, "GPU")
 	_perf_glow_cb = UiWidgets.toggle("", SettingsManager.cfg_graph_glow)
 	_perf_glow_cb.name = "GlowCb"
 	_perf_glow_cb.toggled.connect(func(on: bool):
@@ -2049,6 +2072,7 @@ func _add_performance_section(v: SettingBands) -> void:
 		SettingsManager.cfg_renderer = SettingsManager.RENDERER_DEFAULT
 		SettingsManager.cfg_graph_msaa = 1
 		SettingsManager.cfg_graph_scale = 100
+		SettingsManager.cfg_graph_upscale = "bilinear"
 		SettingsManager.cfg_graph_glow = true
 		SettingsManager.cfg_graph_fog = true
 		SettingsManager.cfg_low_processor = false
@@ -2060,6 +2084,19 @@ func _add_performance_section(v: SettingBands) -> void:
 		SettingsManager.save_settings()
 		_sync_performance_rows()
 	)
+
+	# Restart now (GUI-190): the sticky header's second control, left of
+	# Reset and outside the scroll, visible exactly while the pending line
+	# says a startup setting waits. Consent still happens in the workspace's
+	# running-process dialog, not here.
+	_perf_restart_btn = UiWidgets.button("Restart now")
+	_perf_restart_btn.name = "RestartBtn"
+	_perf_restart_btn.tooltip_text = "Close every pane and start gPTY again with the pending settings"
+	_perf_restart_btn.pressed.connect(func(): _workspace.request_restart())
+	_perf_restart_btn.visible = false
+	var restart_host := _sections["performance"]["reset_host"] as HBoxContainer
+	restart_host.add_child(_perf_restart_btn)
+	restart_host.move_child(_perf_restart_btn, 0)
 
 ## The passes the user pays for outside this section, named with their numbers
 ## so the preset is not the only cost on screen (GUI-189).
@@ -2138,10 +2175,22 @@ func _sync_performance_rows() -> void:
 		SettingsManager._startup_renderer_requested, launch)
 	_perf_renderer_pending.text = pending
 	_perf_renderer_pending.visible = pending != ""
+	# GUI-190: the button answers exactly the line's plain-restart state.
+	# The engine-fallback line ("Requested X; this machine runs Y") hides it -
+	# a restart cannot fix a fallback - and so does a matching renderer.
+	_perf_restart_btn.visible = pending.begins_with("Restart to apply")
 
 	_perf_msaa_opt.selected = SettingsManager.cfg_graph_msaa
 	_perf_scale_opt.selected = maxi(SettingsManager.GRAPH_SCALE_CHOICES.find(
 		SettingsManager.cfg_graph_scale), 0)
+	_perf_upscale_opt.selected = maxi(SettingsManager.GRAPH_UPSCALE_IDS.find(
+		SettingsManager.cfg_graph_upscale), 0)
+	var method := RenderingServer.get_current_rendering_method()
+	var fsr_ok := RendererInfo.supports_fsr(method)
+	_perf_upscale_opt.disabled = not fsr_ok
+	_perf_upscale_opt.tooltip_text = "" if fsr_ok \
+		else "FSR needs the Forward+ renderer; this window runs %s." % str(
+			SettingsManager.RENDERER_LABELS.get(method, method))
 	_perf_glow_cb.button_pressed = SettingsManager.cfg_graph_glow
 	var glow_ok := RendererInfo.supports_glow(RenderingServer.get_current_rendering_method())
 	_perf_glow_cb.disabled = not glow_ok

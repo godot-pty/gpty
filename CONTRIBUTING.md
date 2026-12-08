@@ -203,7 +203,10 @@ omp plugin link "$(pwd)/extensions/gpty-omp-events"
 # Fast checks only (fmt, workflow lint, clippy)
 ./scripts/ci-check --fast
 
-# Terminal renderer cost (needs a display; see the script header)
+# Terminal renderer cost (needs a display; see the script header).
+# BENCH_REPEAT=N runs the static modes N times and prints per-mode
+# min/median/max lines plus one machine-readable bench_json= line, so a
+# quoted figure names its statistic (BUILD-125).
 godot --path godot --disable-vsync -s res://tests/bench/draw_bench.gd
 
 # UI captures (need a display): list the committed states, save one, or prove

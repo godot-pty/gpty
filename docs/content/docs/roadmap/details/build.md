@@ -2663,12 +2663,28 @@ sidecar is the natural single source.
 
 ## BUILD-125
 
-**`draw_bench` prints one run, so a row's number is a hand-taken median** - the v0.8.7 backdrop row
-quotes `draw_us` 1432.1 flat / 1451.6 gradient as a median of three because one run moves by ±50 µs
-(measured 2026-11-24: five flat runs 1389-1436, three gradient runs 1419-1471 on the RTX 5070 Ti);
-the numbers only exist in the row text and the shell history. Fix: `BENCH_REPEAT=N` (or
-`--repeat N`) printing per-mode min/median/max and a machine-readable line, so a quoted figure names
-its statistic and a follow-up can re-take it.
+**`draw_bench` prints one run, so a row's number is a hand-taken median** - closed.
+
+`godot/tests/bench/draw_bench.gd` gained `BENCH_REPEAT=N` (default 1 keeps the single `grid=…
+draw_us=…` line byte-for-byte). With N > 1 the static path times the four modes N times and prints
+one line per mode, `mode=<idle|forced|row|overlay|draw> repeat=N min_us=… median_us=… max_us=…`,
+followed by one machine-readable `bench_json=` line (`JSON.stringify` over `{repeat, grid, cells,
+rows, modes:{mode:{min_us,median_us,max_us}}}`). The median is the sorted middle, an even count
+averaging the middle two - the same convention as `scripts/measure-cost`'s RSS sample. The stream
+modes stay single-run by design: they report frames and cadence, not a median (the header comment
+says so).
+
+Measured 2026-12-07 on the RTX 5070 Ti (90x30, `--disable-vsync`): `BENCH_REPEAT=3` printed idle
+281.9/282.3/301.0, forced 1657.4/1671.7/1673.5, row 335.5/347.8/349.5, overlay 293.3/297.1/301.3,
+draw 1370.7/1375.5/1391.2 (min/median/max, µs) - the 2026-11-24 ±50 µs spread is now inside the
+printed statistics instead of living in shell history, and a quoted figure names its statistic.
+`grep bench_json | jq -e` parses; min ≤ median ≤ max for every mode.
+
+Docs mirrors: `CONTRIBUTING.md`'s bench command block and
+`docs/content/docs/agents/gdscript-performance.md`'s harness bullet now name `BENCH_REPEAT=N` and
+the statistic lines. Rows that quote `draw_us` from here on cite the median and the repeat count.
+
+Commits: 29cba7a
 
 ## BUILD-126
 
@@ -3069,32 +3085,65 @@ Commits: 5fec2ae
 
 ## BUILD-149
 
-**Each performance preset has a measured cold and warm cost** - GUI-189's renderer hints quote the
-2026-11-22 bake-off on the 0.8.5 build (667 MB warm / 1083 MB cold on Forward+, 310/363 on
-Compatibility, 592 warm on Mobile with one pane). The current build is reported at ~1 GB cold and
-800-900 MB warm, and BUILD-73 records a ~130 MB growth in the v0.8.6 Forward+ baseline, so those
-hints may already be stale. A preset that ships with the wrong number is the failure this row
-closes.
+**Each performance preset has a measured cold and warm cost** - closed. The 0.8.5 bake-off figures
+are replaced with this build's numbers (2026-12-07, RTX 5070 Ti, NVIDIA 620.85.02, release build
+from `./scripts/build` after every scene change in this session; each figure is the median of three
+`scripts/measure-cost` launches, min-max in brackets).
 
-Extend `scripts/measure-cost` with a passthrough for the launch method (`--rendering-method
-<method>`) and a seeded low-processor setting in its per-run sandbox; the script already owns the
-private sandbox, the discarded warm-up launch, the steady-state sample and the median. Measure
-Quality (Forward+), Balanced (Forward+), Mobile (manual) and Memory saver (Compatibility) cold and
-warm, three runs each, and record the run with `--record` so `docs/data/cost-history.json` and the
-chart carry it. Update GUI-189's tooltip/detail with the measured numbers if they differ from the
-bake-off, including the Mobile hint. Add a 30-second idle-CPU sample per low-processor setting and a
-second one capped at 30 FPS (seeded `max_fps: 30` in the sandbox) with the same sandbox method,
-recorded in this detail; they are the numbers GUI-147 and GUI-191 use, so do not invent one. A cap
-of 30 costs the same whether it comes from focus or from the setting, so the bench does not manage
-window focus: the focus transition is the unit test's job. BUILD-72's budget table takes these
-figures and BUILD-73's diagnostic uses the Forward+ cold/warm pair. The edit touches
-`scripts/measure-cost`, a tooling-class script, so run the tooling gates the classifier names
-alongside the cost gates.
+Table 1 - MiB, median of 3 [min-max]:
 
-Acceptance: a cold/warm table per preset in the detail; `./scripts/measure-cost --check` and
-`scripts/render-cost-chart --check --require-current` pass; every number in the Performance section,
-including the Mobile hint and the low-processor/30 FPS idle figures, matches the table. Depends on
-GUI-189 and GUI-191.
+| Preset (renderer at boot) | Cold first launch | Warm, one pane, idle |
+|---|---|---|
+| Quality (vulkan forward_plus) | 1227 [1220-1233] | 806 [804-813] |
+| Balanced (vulkan forward_plus) | 1237 [1217-1253] | 813 [806-813] |
+| Mobile, manual (vulkan mobile) | 1027 [1024-1043] | 733 [732-733] |
+| Memory saver (opengl3 gl_compatibility) | 387 [386-387] | 324 [322-326] |
+
+Supporting medians: zero-pane 813 / 813 / 733 / 324; eight-pane 805 / 811 / 732 / 339; 30k-line
+scrollback delta +32 / +34 / +32 / +37; GL-warm arm 325 / 325 / 324 / 330. The renderer actually
+booted is proven per arm by the run's `[renderer]` line (Quality and Balanced `vulkan
+(forward_plus)`, Mobile `vulkan (mobile)`, Memory saver `opengl3 (gl_compatibility)`): a preset's
+`renderer` value in a seeded `settings.json` is inert at boot - the engine reads only
+`override.cfg`/flags before scripts - so the matrix drives the renderer through
+`--rendering-method`, the new passthrough. Mobile costs 733 MB warm on this discrete GPU - much
+closer to Forward+ than to Compatibility, unlike the 0.8.5 bake-off's 592-vs-310 gap; that is why
+the Mobile item's tooltip now says so.
+
+Table 2 - idle CPU, Forward+ default, median of three 30 s utime+stime samples (measure-cost
+`--idle-cpu`):
+
+| Seed | idle_cpu_pct [min-max] |
+|---|---|
+| `low_processor:false` | 0.57 [0.57-0.60] |
+| `low_processor:true` | 0.67 [0.67-0.67] |
+| `low_processor:false, max_fps:30` | 0.53 [0.53-0.60] |
+| `low_processor:true, max_fps:30` | 0.73 [0.70-0.73] |
+
+At this floor (~0.16 s of CPU per 30 s) the arms differ by one to three clock ticks: the cap lowers
+idle CPU slightly, and low-processor mode did not lower the measured figure on this machine (the
+sleep loop trades wakeup count, which this sample counts identically to work; the power claim is the
+row's GUI-147 half, and these are its numbers - not invented). No focus management: a 30 FPS cap
+costs the same from the setting as from focus, so the focus transition stays the unit test's job
+(GUI-191).
+
+Script changes (`scripts/measure-cost`, tooling-class): `--rendering-method M` validated and
+appended to every launch except the arms that already pass `--rendering-driver` (mobile + opengl3
+exits the engine); `--seed-settings JSON` validated with `python3 -m json` and written to the
+sandbox's `settings.json` before the first launch; `--idle-cpu` mode (one launch, settle, 30 s of
+`/proc/PID/stat` utime+stime over `CLK_TCK`); `MEASURE_KEEP_SANDBOX=1` keeps the sandbox and `stdbuf
+-oL`s launches so the `[renderer]` line survives a TERM stop (Godot block-buffers stdout). Flag
+validation exits 2 on bad input; `bash -n` and `scripts/tooling-smoke` pass.
+
+Ledger: `./scripts/measure-cost --record` replaced the v0.8.8 entry (2026-12-07: idle_forward 805,
+idle_opengl3 323, cold 1216) and `render-cost-chart` redrew the SVG; `--check` and
+`--require-current` pass unchanged - every README figure matched, including the scrollback delta:
+the default (unseeded) arm - the one the README table quotes - measures +51 MB with spread 0 over 5
+samples across three re-runs, so the published number stays; the +32/+34/+32/+37 deltas in Table 1's
+supporting row belong to the seeded preset arms. Surfaces updated to the table: the RendererOpt
+tooltip and Mobile item tooltip (`settings_panel.gd`), the wiki Settings cost sentence (bundle
+rebuilt).
+
+Commits: 434e11a
 
 ## BUILD-150
 
@@ -3510,3 +3559,20 @@ token can answer. Test: `scripts/pr selftest` exercises the reclaim push through
 (approval by the maintainer stops being refused).
 
 Commits: a4b8656
+
+## BUILD-176
+
+**The restart's boot leg is proven by a hand-typed probe, not by the smoke** - GUI-190's end-to-end
+proof ran 2026-12-07 as an ad-hoc two-process bash sequence in a `scripts/ui-sandbox`: seed
+`override.cfg` into the engine user directory (not `$GPTY_TEST_USER_DIR` - the split is now a
+pitfall line), launch the parent while the stored renderer is still pending, launch the child in
+exactly the `_restart_command_for` Unix form with `--gpty-restart`, stop the parent, then assert the
+child took the socket and its `[renderer]` line names `opengl3 (gl_compatibility)`. It needed a
+mid-flight fix - Godot block-buffers stdout under a pipe, so the assertion only works after the
+child's clean stop - which is exactly what should not be re-typed per release. Fix direction: extend
+`scripts/smoke_pane_api.py`'s `--renderer-smoke` dispatch with `renderer_restart_boot()`: seed via
+the same engine-directory path `renderer_override_launch()` already writes, spawn the child through
+the exact `/bin/sh -c 'sleep 1; exec "$@"' sh <exe> --headless --gpty-restart` argv, stop the parent
+with `daemon stop`, and assert both the socket take-over and the child's `[renderer]` method line
+from the closed run's log. Headless works (the existing case proves the renderer override boots
+there); wire it into the Linux and Windows CI steps through the existing dispatch.

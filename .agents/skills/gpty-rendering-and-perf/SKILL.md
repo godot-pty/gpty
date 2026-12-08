@@ -29,10 +29,13 @@ Gate unsupported options in the Settings UI (`settings_panel.gd`) instead of wri
 
 Standard AMD FSR scale presets (for `VaultGraph3D` / `SubViewport` scaling):
 - `ultra_quality`: `0.77` · `quality`: `0.67` · `balanced`: `0.59` · `performance`: `0.50` · `native`: `1.0` (`SCALING_3D_MODE_BILINEAR`).
-- On `forward_plus`, `Viewport.SCALING_3D_MODE_FSR2` is the sharper upscale; gPTY ships Bilinear on
-  every renderer today (`VaultGraph3D` sets `SCALING_3D_MODE_BILINEAR` + `scaling_3d_scale` from
-  `cfg_graph_scale`, GUI-189 - the 100/75/50 % row; FSR joining that row is GUI-192, capture-gated).
-  Do not write an unsupported mode to a `Viewport` (it logs warnings) - the Settings row gates it.
+- On `forward_plus`, `Viewport.SCALING_3D_MODE_FSR` is the sharper upscale; gPTY ships the choice
+  now (GUI-192): `VaultGraph3D._upscale_mode(method)` resolves `cfg_graph_upscale`
+  ("bilinear"/"fsr", the Settings row `GraphUpscaleOpt` beside the 100/75/50 % scale row) through
+  `RendererInfo.supports_fsr` - Bilinear on Mobile/Compatibility, FSR only on Forward+, default
+  Bilinear, and no `PERF_PRESETS` column writes it. FSR2 stays rejected: temporal, needs jitter,
+  and the orbit camera moves. Do not write an unsupported mode to a `Viewport` (it logs warnings) -
+  the Settings row gates it.
 - **Godot 4.7+:** `Viewport.SCALING_3D_MODE_NEAREST` supports crisp integer-divisor pixel scaling (`0.5`, `0.333`, `0.25`).
 
 ## 3. SubViewports & Idle Power / Frame Caps

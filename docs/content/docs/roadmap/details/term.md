@@ -1086,3 +1086,36 @@ partial-file refusal (never a truncated artifact), and honor the SEC-57 invarian
 workspace exports nothing, on the socket too. Logging stays hygiene-clean: paths and counts, never
 pane text. Tests: a scripted stream replays to the same final screen after a cast parse; the cap
 refuses cleanly; both surfaces refuse a sensitive workspace.
+
+## TERM-66
+
+**A Windows GUI running the full smoke state does not exit on `daemon stop`** - measured 2026-12-08
+on run 47963370349 (`windows` job, head `2541501`): the `restart_hands_the_socket_over` case sent
+`daemon stop` to the primary after the normal smoke body had left panes across every type (terminal,
+cli_view, wiki, media), and the process was still alive after 45 s of polling; the case now falls
+back to killing it (the same fallback `teardown` has always used, which is why the graceful path
+never showed up broken). Every prior Windows run hid this: `teardown` kills after 10 s, so the exit
+itself was never asserted.
+
+Why it matters beyond the test: the restart handoff (GUI-190) assumes the predecessor finishes its
+quit within roughly `sleep 1 + wait cap 10 s + child boot + serve_retrying 10 s`; a shutdown that
+stalls past that leaves the relaunched child at a still-live endpoint, refused, and it exits - the
+user is left with no window until they launch again.
+
+Repro direction: run `python scripts/smoke_pane_api.py` on a Windows runner with a print of
+`self.gui.poll()` + the engine-log tail at every 5 s of the post-stop window (the harness change in
+this case already dumps the primary's engine log on failure), and bisect which pane type's
+`request_close`/`_exit_tree` stage blocks (media's worker thread and ConPTY teardown are the first
+suspects; the IPC stop path is `ask_running=false`, so consent is not the stall). Fix the stall in
+the owning teardown stage; until then the smoke case treats a 20 s graceful window as the assertion
+and falls back to a kill, which is documented in the case comment.
+
+Reproduced on the rerun (run 47966375260 windows job, head `45fbee0`): the fallback note fired again
+- and the primary's own engine-log tail names a concrete stall site. The last line before the kill
+is the primary logging `[gpty_core::store] vault index ...vaults.db is unreadable (file is not a
+database); moving it aside to ...vaults.db.corrupt` at shutdown: no other process touches that file
+any more (the restart child now boots only after the predecessor is gone and uses its own store
+dirs), so the stall candidate is the primary re-opening its own vault index in the quit path,
+failing the open, and never completing the shutdown it started. Follow TERM-66 from there:
+instrument `Workspace._exit_tree`'s store writes and the vault-index open inside it on the Windows
+runner; the smoke fallback's log dump prints whatever the next repro leaves behind.

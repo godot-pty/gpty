@@ -1,17 +1,50 @@
 class_name SettingsPreview
 extends VBoxContainer
-## The Settings card's one live sample: a scratch pane mock that plays the
-## selected transition through `PaneTransitions` and the selected ambient effect
-## through `PaneEffects`, with a sidebar strip when the effect scope includes it.
+## The Settings card's one live sample: on Appearance, a scratch pane mock that
+## plays the selected transition through `PaneTransitions` and the selected
+## ambient effect through `PaneEffects`, with a sidebar strip when the effect
+## scope includes it; on Performance, the shipped `VaultGraph3D` shows a fixed
+## scratch map under the stored graph quality (GUI-193).
 ##
-## The sample is never a pane body. The transition runner and the effect host
-## are the shipped implementations, so "Pop" here is the Pop a pane spawn will
-## play, and "Film grain" is the shader a pane's ground will paint. The preview
-## is hidden and paused on every section but Appearance, and below the card
-## width that cannot hold its column.
+## The sample is never a pane body and never a vault: the transition runner,
+## the effect host and the graph view are the shipped implementations, so "Pop"
+## here is the Pop a pane spawn will play, "Film grain" is the shader a pane's
+## ground will paint, and the map is the fixture note set - no user content or
+## file IO behind a tab switch. The preview is hidden and paused on every
+## other section, and below the card width that cannot hold its column.
 
 const STAGE_HEIGHT := 170.0
 const SIDEBAR_STRIP_WIDTH := 40.0
+## The Performance section's sample (GUI-193): a fixed scratch note set fed
+## straight to `VaultGraph3D.show_graph` - the preview never opens a vault,
+## so no note content or file IO sits behind a tab switch. The layout is
+## deterministic and the fresh view settles at construction, which makes the
+## capture harness's pixel-repeat rule hold without a pin.
+const GRAPH_FIXTURE := {
+	"nodes": [
+		{"id": "overview.md", "label": "Overview", "ghost": false},
+		{"id": "setup.md", "label": "Setup", "ghost": false},
+		{"id": "cli.md", "label": "CLI", "ghost": false},
+		{"id": "ipc.md", "label": "IPC", "ghost": false},
+		{"id": "wiki.md", "label": "Wiki", "ghost": false},
+		{"id": "media.md", "label": "Media", "ghost": false},
+		{"id": "trust.md", "label": "Trust", "ghost": false},
+		{"id": "keys.md", "label": "Keys", "ghost": false},
+	],
+	"edges": [
+		{"a": "overview.md", "b": "setup.md", "ab": 2, "ba": 1, "count": 3, "ghost": false, "declared": 0, "weight": 3},
+		{"a": "overview.md", "b": "cli.md", "ab": 1, "ba": 0, "count": 1, "ghost": false, "declared": 0, "weight": 1},
+		{"a": "overview.md", "b": "wiki.md", "ab": 1, "ba": 0, "count": 1, "ghost": false, "declared": 0, "weight": 1},
+		{"a": "cli.md", "b": "ipc.md", "ab": 2, "ba": 2, "count": 4, "ghost": false, "declared": 0, "weight": 4},
+		{"a": "setup.md", "b": "trust.md", "ab": 1, "ba": 0, "count": 1, "ghost": false, "declared": 0, "weight": 1},
+		{"a": "wiki.md", "b": "media.md", "ab": 1, "ba": 0, "count": 1, "ghost": false, "declared": 0, "weight": 1},
+		{"a": "wiki.md", "b": "keys.md", "ab": 1, "ba": 0, "count": 1, "ghost": false, "declared": 0, "weight": 1},
+		{"a": "ipc.md", "b": "trust.md", "ab": 1, "ba": 0, "count": 1, "ghost": false, "declared": 0, "weight": 1},
+		{"a": "media.md", "b": "trust.md", "ab": 1, "ba": 0, "count": 1, "ghost": false, "declared": 0, "weight": 1},
+		{"a": "keys.md", "b": "setup.md", "ab": 1, "ba": 0, "count": 1, "ghost": false, "declared": 0, "weight": 1},
+	],
+	"truncated": false,
+}
 ## Room inside the stage for a slide entry to enter from; without it the
 ## runner clamps the offset to zero and a Slide preview would be a fade.
 const SLIDE_ROOM := 12.0
@@ -34,6 +67,7 @@ var _swap_layout := false
 var _swap_playing := false
 var _sample_ground := Color.BLACK
 var _sample_font_px := 12
+var _graph: VaultGraph3D = null
 
 func _ready() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -75,8 +109,15 @@ func _ready() -> void:
 ## Re-read the scheme, font, effect and scope. Called when the panel opens, on
 ## an appearance switch and on any settings save while Appearance is up.
 func refresh() -> void:
+	if _graph != null and is_instance_valid(_graph):
+		# Returning from the Performance section: hiding the sample pauses it
+		# through the view's own visibility notification (GUI-191's pause), so
+		# a closed section pays nothing per frame.
+		_graph.visible = false
+		_mode = ""
 	_ensure_samples()
 	_ensure_strip()
+	_sample_a.visible = true
 	_style_samples()
 	_style_strip()
 	_layout_stage()
@@ -202,7 +243,45 @@ func pin_effect(cue := "") -> void:
 func caption_text() -> String:
 	return _caption.text if _caption != null else ""
 
+## Show the Performance section's scratch graph (GUI-193). The fixture map
+## settles at construction and repaints once; the quality rows are read live
+## by the view's own `settings_changed` subscription, so this call happens
+## once per section visit, not per settings save.
+func show_graph_sample() -> void:
+	_mode = "graph"
+	_ensure_graph()
+	for sample in _samples():
+		if is_instance_valid(sample):
+			sample.visible = false
+	if _strip != null and is_instance_valid(_strip):
+		_strip.visible = false
+	_graph.visible = true
+	refresh_graph_caption()
+
+## Re-derive the caption (and the sample's accessible name) from the store.
+## Called on entry to the section and on every settings save while it is up.
+func refresh_graph_caption() -> void:
+	if _graph == null or not is_instance_valid(_graph):
+		return
+	var msaa: String = ["Off", "2×", "4×", "8×"][clampi(SettingsManager.cfg_graph_msaa, 0, 3)]
+	var text := "Graph: %d notes · scale %d %% · MSAA %s" % [
+		(GRAPH_FIXTURE["nodes"] as Array).size(), SettingsManager.cfg_graph_scale, msaa]
+	_set_caption(text)
+	_graph.accessibility_name = text
+
 # ── Build and layout ──────────────────────────────────────────────────
+
+func _ensure_graph() -> void:
+	if _graph != null and is_instance_valid(_graph):
+		return
+	_graph = VaultGraph3D.new()
+	_graph.name = "GraphSample"
+	_graph.embedded = true
+	_stage.add_child(_graph)
+	_graph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# duplicate(true): the const fixture stays a template - the view writes
+	# layout results onto the node dictionaries.
+	_graph.show_graph(GRAPH_FIXTURE.duplicate(true))
 
 func _ensure_samples() -> void:
 	if _sample_a == null or not is_instance_valid(_sample_a):

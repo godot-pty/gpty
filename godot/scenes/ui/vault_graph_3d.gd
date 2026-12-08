@@ -36,6 +36,9 @@ const SETTLE_TICKS := 10
 ## Off/2×/4×/8× order is literally this list.
 const MSAA_MODES := [Viewport.MSAA_DISABLED, Viewport.MSAA_2X,
 	Viewport.MSAA_4X, Viewport.MSAA_8X]
+## Settings-preview mode (GUI-193): a picture of the map, not a surface -
+## no chrome, no pointer or key input, no focus stop. Set before `add_child`.
+var embedded := false
 const MIN_REST_LENGTH := 1.0
 
 ## The orbital map is perspective: an orthographic view made depth travel
@@ -197,7 +200,15 @@ func _ready() -> void:
 	clip_contents = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_ensure_scene()
-	_build_chrome()
+	if embedded:
+		# The preview column cannot hold the chrome and must not add a focus
+		# stop for a sample the user cannot drive; the chrome readers all
+		# null-guard, so skipping the build is the whole contract.
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		focus_mode = Control.FOCUS_NONE
+		accessibility_name = "Graph preview"
+	else:
+		_build_chrome()
 	apply_graph_theme(graph_theme)
 	SettingsManager.settings_changed.connect(_on_perf_settings_changed)
 	focus_entered.connect(func(): _overlay.queue_redraw())
@@ -214,10 +225,21 @@ func _ready() -> void:
 func _on_perf_settings_changed() -> void:
 	if _viewport != null:
 		_viewport.msaa_3d = MSAA_MODES[clampi(SettingsManager.cfg_graph_msaa, 0, 3)]
+		_viewport.scaling_3d_mode = _upscale_mode(
+			RenderingServer.get_current_rendering_method())
 		_viewport.scaling_3d_scale = clampf(
 			float(SettingsManager.cfg_graph_scale) / 100.0, 0.5, 1.0)
-	_apply_style()
-	_request_render()
+		_apply_style()
+		_request_render()
+
+## The upscale the render-scale row's stored choice resolves to on `method`
+## (GUI-192): FSR sharpens the thin rings and link edges a Bilinear upscale
+## blurs first, but it is a Forward+ feature - the other renderers keep the
+## mode Bilinear they all support, and the Settings row says so.
+func _upscale_mode(method: String) -> int:
+	if SettingsManager.cfg_graph_upscale == "fsr" and RendererInfo.supports_fsr(method):
+		return Viewport.SCALING_3D_MODE_FSR
+	return Viewport.SCALING_3D_MODE_BILINEAR
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -367,10 +389,11 @@ func _ensure_scene() -> void:
 	_viewport.physics_object_picking = false
 	_viewport.transparent_bg = true
 	# The Performance section's graph quality (GUI-189): MSAA levels and a
-	# downscaled 3D buffer upscaled with Bilinear. Only the 3D buffer scales -
-	# the text overlay is a sibling Control and keeps full resolution.
+	# downscaled 3D buffer upscaled with Bilinear (or FSR on Forward+,
+	# GUI-192). Only the 3D buffer scales - the text overlay is a sibling
+	# Control and keeps full resolution.
 	_viewport.msaa_3d = MSAA_MODES[clampi(SettingsManager.cfg_graph_msaa, 0, 3)]
-	_viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	_viewport.scaling_3d_mode = _upscale_mode(RenderingServer.get_current_rendering_method())
 	_viewport.scaling_3d_scale = clampf(float(SettingsManager.cfg_graph_scale) / 100.0, 0.5, 1.0)
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_container.add_child(_viewport)
@@ -697,6 +720,11 @@ func _build_chrome() -> void:
 
 
 func _describe() -> String:
+	if embedded:
+		# The preview column shows a still: the gesture grammar that tells a
+		# screen-reader what the window's own map accepts is wrong here.
+		return "%d notes, %d links. Preview of the orbital map - a still picture, not a surface." % [
+			nodes.size(), edges.size()]
 	var notes := 0
 	var ghosts := 0
 	for node in nodes:
@@ -1200,6 +1228,8 @@ func _node_screen_radius(id: String) -> float:
 # ═══════════════════════════════════════════════════════════════════════
 
 func _gui_input(event: InputEvent) -> void:
+	if embedded:
+		return
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 			if event.shift_pressed:
@@ -1875,6 +1905,10 @@ func _draw_overlay(canvas: Control) -> void:
 		_draw_focus_frame(canvas)
 		return
 	if font == null:
+		return
+	if embedded:
+		# The preview column is 232 px wide: note labels would collide at
+		# any fitted zoom, and the text is not what the quality rows preview.
 		return
 	var screens := _screen_positions()
 	var base_edge: Color = style["edge"]

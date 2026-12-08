@@ -15,6 +15,14 @@ const FALLBACK_HZ := 60.0
 static var window_screen: Callable = func() -> int:
 	return DisplayServer.window_get_current_screen()
 static var screen_hz: Callable = func(screen: int) -> float:
+	# Wayland answers an index its screen list does not hold with an engine
+	# ERROR per read, backtrace included (GUI-232: measured 2026-12-08,
+	# `screen_get_refresh_rate ... (screen_count = 0)` from the screen-watch
+	# poll before any output registered). X11 answers 0 quietly. The index
+	# belongs to the platform's list, not to us, so an out-of-range screen
+	# simply answers no rate and every caller's unknown-rate path takes over.
+	if screen < 0 or screen >= DisplayServer.get_screen_count():
+		return 0.0
 	return DisplayServer.screen_get_refresh_rate(screen)
 
 ## The screen the window is on right now.

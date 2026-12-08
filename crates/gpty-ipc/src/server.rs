@@ -364,6 +364,33 @@ impl IpcServer {
         }
     }
 
+    /// Bind the socket, retrying a single-instance refusal for up to `timeout`.
+    ///
+    /// GUI-190's restart handoff: a window relaunched with `--gpty-restart`
+    /// starts while its predecessor is still finishing `_exit_tree` and its
+    /// store writes, so the predecessor's live listener can refuse this bind
+    /// for a moment. Only [`io::ErrorKind::AlreadyExists`] is retried - the one
+    /// kind every single-instance refusal in [`IpcServer::serve`] returns; any
+    /// other error is returned at once. Once the deadline passes the last
+    /// refusal is returned unchanged, so a still-live predecessor still
+    /// produces today's "already listening" sentence and the window closes
+    /// rather than orphaning it.
+    pub async fn serve_retrying(&self, timeout: std::time::Duration) -> io::Result<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            match self.serve().await {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     #[cfg(windows)]
     fn create_pipe_instance(&self) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
         use tokio::net::windows::named_pipe;
@@ -1082,6 +1109,101 @@ mod tests {
                 .await
                 .expect("the live server must still answer after a refused bind");
             assert_eq!(resp.result.unwrap(), serde_json::json!({"still": "here"}));
+        }
+
+        /// GUI-190's restart handoff: a relaunched window starts while its
+        /// predecessor is still finishing, so a live-socket refusal is retried
+        /// for the whole window and then returned exactly as `serve()` reports
+        /// it (the GUI still turns it into the "another window is running"
+        /// sentence and quits).
+        #[tokio::test]
+        async fn serve_retrying_refuses_a_live_socket_until_the_window_expires() {
+            let (_tmp, path) = temp_socket("retry-live");
+
+            let mut first = IpcServer::new(&path);
+            first.register(
+                "echo",
+                Arc::new(|params| Box::pin(async move { Ok(params) })),
+            );
+            tokio::spawn(async move {
+                let _ = first.serve().await;
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+            let second = IpcServer::new(&path);
+            let started = std::time::Instant::now();
+            let error = second
+                .serve_retrying(std::time::Duration::from_millis(300))
+                .await
+                .expect_err("a live socket must still be refused after the window");
+            let waited = started.elapsed();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert!(
+                error.to_string().contains("already listening"),
+                "the refusal must keep its sentence, got: {error}"
+            );
+            assert!(
+                waited >= std::time::Duration::from_millis(300),
+                "the retry must use its whole window, waited {waited:?}"
+            );
+            assert!(
+                waited < std::time::Duration::from_secs(2),
+                "the retry must stay bounded, waited {waited:?}"
+            );
+
+            // It only retried: the predecessor is still the live listener.
+            let req = Request {
+                jsonrpc: "2.0".into(),
+                id: Some(8),
+                method: "echo".into(),
+                params: Some(serde_json::json!({"still": "serving"})),
+                gpty_secret: None,
+            };
+            let resp = send_request(&path, &req)
+                .await
+                .expect("the first server must still answer after a refused retry window");
+            assert_eq!(
+                resp.result.unwrap(),
+                serde_json::json!({"still": "serving"})
+            );
+        }
+
+        /// The window only covers a predecessor that is still listening: with a
+        /// free path the retry binds on the first attempt and keeps serving.
+        #[tokio::test]
+        async fn serve_retrying_binds_immediately_when_the_socket_is_free() {
+            let (_tmp, path) = temp_socket("retry-free");
+
+            let mut server = IpcServer::new(&path);
+            server.register(
+                "echo",
+                Arc::new(|params| Box::pin(async move { Ok(params) })),
+            );
+            let service = tokio::spawn(async move {
+                let _ = server
+                    .serve_retrying(std::time::Duration::from_secs(10))
+                    .await;
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(
+                !service.is_finished(),
+                "a bound server keeps serving instead of returning"
+            );
+
+            let req = Request {
+                jsonrpc: "2.0".into(),
+                id: Some(9),
+                method: "echo".into(),
+                params: Some(serde_json::json!({"bound": true})),
+                gpty_secret: None,
+            };
+            let resp = send_request(&path, &req)
+                .await
+                .expect("a free socket must be bound without waiting out the window");
+            assert_eq!(resp.result.unwrap(), serde_json::json!({"bound": true}));
+
+            service.abort();
+            let _ = service.await;
         }
 
         /// A leftover from a crash must still be replaced, or a restart after

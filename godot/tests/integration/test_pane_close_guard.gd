@@ -381,6 +381,56 @@ func test_a_canceled_quit_can_be_asked_again():
 	_ws.request_quit()
 	assert_true(_quit_called, "the next quit is not blocked by the canceled one")
 
+# ── Restart (GUI-190: the same walk, the restart's grammar) ────────────
+
+func test_restarting_a_clean_workspace_spawns_and_quits_without_a_dialog():
+	var spawned: Array = []
+	_ws._spawn_process = func(exe: String, args: Array) -> int:
+		spawned.append([exe, args])
+		return 4242
+	_ws.request_restart()
+	assert_eq(spawned.size(), 1, "a workspace with nothing running restarts at once")
+	var expected: Array = _ws._restart_command()
+	assert_eq(str(spawned[0][0]), str(expected[0]),
+		"the handoff spawns this host's builder shape (the matrix pins each form)")
+	var joined := ""
+	for a in (spawned[0][1] as Array):
+		joined += str(a) + " "
+	assert_true(joined.contains("--gpty-restart"),
+		"the marker arms serve_retrying: " + joined)
+	assert_true(joined.contains(str(OS.get_process_id())),
+		"the wait names this pid, so the child boots only after this window is gone (GUI-231)")
+	assert_true(_quit_called, "the old window quits once the child is started")
+
+func test_a_failed_spawn_keeps_the_only_window_up():
+	_ws._spawn_process = func(_exe: String, _args: Array) -> int: return -1
+	_ws.request_restart()
+	assert_false(_quit_called, "a child that will not start must not cost the GUI")
+
+func test_restart_asks_under_the_restart_grammar():
+	var body := ScriptedPane.new()
+	body.running = true
+	var done := []
+	_ws._ask_running_then([body], func(): done.append(true), Callable(),
+		"Restarting", true, "Restart anyway")
+	var dialog := _expect_running_ask()
+	assert_eq(str(dialog.ok_button_text), "Restart anyway",
+		"the answer names the action, not a close")
+	assert_true(str(dialog.dialog_text).ends_with("Restart anyway?"), dialog.dialog_text)
+	assert_true(str(dialog.dialog_text).contains("Restarting will stop"),
+		dialog.dialog_text)
+	assert_eq(done, [], "nothing continues until consent")
+
+func test_restart_respects_the_asking_guard():
+	var spawned := []
+	_ws._spawn_process = func(_exe: String, _args: Array) -> int:
+		spawned.append(1)
+		return 1
+	_ws._quit_asking = true
+	_ws.request_restart()
+	assert_eq(spawned.size(), 0, "a second request during a walk is a no-op")
+	_ws._quit_asking = false
+
 # ── The destruction funnels ────────────────────────────────────────────
 
 func test_killing_a_dirty_pane_asks_first_and_a_refusal_keeps_it():
