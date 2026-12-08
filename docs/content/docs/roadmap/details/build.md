@@ -3613,3 +3613,5 @@ during the v0.8.9 wrap-up: `cmd_open` passed `--title` and no body, and non-inte
 in help text, and the branch was pushed with no PR. Fix: when `--title` is set and `--body-file` is
 not, append `--fill` too - measured: the explicit title stands and gh fills the body from the branch
 commits (verified on PR #135). `--body-file` and the no-title `--fill` paths are unchanged.
+
+Commits: 983f02a
