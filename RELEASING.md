@@ -319,8 +319,10 @@ Run the pre-tag contract first:
 It must end `N/N pass`. It runs the tree version check, `release-prepare
 --check`, the release chain's `roadmap release-check`, `docs-check`, `build-wiki
 --check`, `build-docs --check`, `measure-cost --stamp`, and checks the release
-screenshot and every image the release blog references. A failing gate prints
-its own output and the run exits 1.
+screenshot and every image the release blog references, plus the release image
+freshness gate: every committed `vX.Y.Z_*.png` must postdate the newest UI
+commit, bounded at the release's own tag (BUILD-171). A failing gate prints its
+own output and the run exits 1.
 
 All preparation ends here. Do **not** commit or tag yet. Present to the user:
 
@@ -623,8 +625,9 @@ for the zips. The audit verifies the build-provenance attestation by its
 **subject digest**, not by the exit code: `gh attestation verify <asset> --repo
 godot-pty/gpty --format json` can print nothing and exit 0 for a file with no
 matching attestation; the statement's subject digest must equal the downloaded
-file's SHA-256 and the certificate's workflow ref must name the tag's
-`release.yml`.
+file's SHA-256 and the certificate's signer-URI binding (`buildSignerURI`,
+mirrored in `subjectAlternativeName` - `githubWorkflowRef` alone carries only
+the ref name) must name the tag's `release.yml` run.
 
 For the macOS archive, verify the new deployment floor and the dylib layout:
 

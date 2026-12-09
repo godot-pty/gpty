@@ -24,9 +24,9 @@ Three traps are encoded here, all measured during the v0.8.8 release:
 - `gh attestation verify --format json` can exit 0 printing nothing for a file
   with no matching attestation, so the audit compares subject digests rather
   than trusting the exit code. The digest lives at
-  `.[].verificationResult.statement.subject[].digest.sha256` and the binding
-  workflow ref at
-  `.[].verificationResult.signature.certificate.githubWorkflowRef`.
+  `.[].verificationResult.statement.subject[].digest.sha256` and the workflow
+  binding at `.[].verificationResult.signature.certificate.buildSignerURI` (or
+  its `subjectAlternativeName`) - `githubWorkflowRef` holds only the ref name.
 """
 
 from __future__ import annotations
@@ -260,15 +260,25 @@ def cmd_approve(args: argparse.Namespace) -> int:
         return fail(f"the approval POST failed: {last_line(err or out)}")
     print(f"release-watch: approved environment ids {environment_ids}")
 
-    remaining, error = pending_deployments(name, args.run)
-    if error:
-        return fail(error)
+    # GitHub settles the approval asynchronously: an immediate readback can
+    # still list the environment it just approved (measured live on the
+    # v0.8.9 run - the jobs were already in_progress while the endpoint
+    # still showed them pending). Retry before refusing.
     approved = set(environment_ids)
-    still_pending = [
-        deployment
-        for deployment in remaining
-        if environment_id(deployment) in approved
-    ]
+    still_pending: list[dict] = []
+    remaining: list[dict] = []
+    for attempt in range(6):
+        remaining, error = pending_deployments(name, args.run)
+        if error:
+            return fail(error)
+        still_pending = [
+            deployment
+            for deployment in remaining
+            if environment_id(deployment) in approved
+        ]
+        if not still_pending:
+            break
+        time.sleep(2)
     if still_pending:
         for deployment in still_pending:
             environment = deployment.get("environment") or {}
@@ -360,7 +370,15 @@ def subject_digests(entry: dict) -> list[str]:
 def workflow_ref(entry: dict) -> str:
     signature = verification_result(entry).get("signature") or {}
     certificate = signature.get("certificate") or {}
-    return str(certificate.get("githubWorkflowRef") or "")
+    # The workflow binding is the signer URI, measured live on the v0.8.9
+    # release: `githubWorkflowRef` carries only `refs/tags/<tag>` - the repo
+    # and workflow name are in `buildSignerURI` (its SAN is the same string).
+    return str(
+        certificate.get("buildSignerURI")
+        or certificate.get("subjectAlternativeName")
+        or certificate.get("githubWorkflowRef")
+        or ""
+    )
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
@@ -472,7 +490,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         else:
             record(True, f"license {asset}: LICENSE and LICENSE-EXCEPTIONS.md")
 
-    expected_ref = f"{name}/.github/workflows/{WORKFLOW}@refs/tags/{tag}"
+    expected_ref = f"https://github.com/{name}/.github/workflows/{WORKFLOW}@refs/tags/{tag}"
     for asset in archives:
         path = target / asset
         if not path.is_file():

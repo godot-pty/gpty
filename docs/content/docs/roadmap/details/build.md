@@ -3559,6 +3559,18 @@ attestation list (FAIL). `release-watch` joined the python compile list, the hel
 contract and `TOOLING_PATTERNS`. RELEASING.md §9/§10 lead with the three commands and keep the
 by-hand forms under their own heading. The first live consumer is the v0.8.9 release run.
 
+Live correction (v0.8.9 release run 48163851377, same day): the audit compared
+`certificate.githubWorkflowRef` against the repo-prefixed workflow string the row evidence quoted,
+but GitHub puts only `refs/tags/<tag>` there and carries the binding in
+`buildSignerURI`/`subjectAlternativeName` - the first live run failed three correct archives (fixed
+in 7211e99; the re-run reads 13/13 checks pass against the published assets, including all four
+crates.io versions). `approve` read `pending_deployments` back immediately and refused both of its
+approvals while GitHub was still settling them - the POSTs had worked and the jobs were running
+(fixed in c745391 with a 12 s settle retry; the first approval was proven by hand at +20 s). The
+tooling-smoke stub certificate now carries the measured shape. Release tail: the AUR recipe bumped
+to 0.8.9-1 and validated with makepkg (2529c29); this machine has no aur.archlinux.org key, so it is
+validated, not claimed published.
+
 Commits: b0c411f
 
 ## BUILD-173
