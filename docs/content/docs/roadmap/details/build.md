@@ -3692,3 +3692,33 @@ not, append `--fill` too - measured: the explicit title stands and gh fills the 
 commits (verified on PR #135). `--body-file` and the no-title `--fill` paths are unchanged.
 
 Commits: 983f02a
+
+## BUILD-179
+
+**A release capture set can silently contain identical frames, and no gate compares them** - found
+2026-12-08 re-shooting the GUI-199 release set: `v089-performance` (scrolled to V-Sync),
+`v089-performance-power` (scrolled to Unfocused FPS) and `v089-performance-preview` (section top)
+rendered pixel-identical at 1080p because the shipped Performance section fits the card whole and
+`scroll_to` is a no-op at that height; the first recapture produced five images of which three were
+the same bytes, which would have shipped as three captions describing three surfaces.
+`ui-capture-check` proves determinism (two runs of one state) and locality (perturbing one changes
+exactly that one); nothing proves distinct named states are distinct frames, and the class was
+caught only because three PNG sizes matched and someone ran `md5sum`. This session's remedy was
+re-framing the two states (1280x720 power window, 75 %/FSR preview) rather than exempting anything.
+Fix direction: `scripts/ui-capture-check` gains a uniqueness leg - after the determinism and perturb
+legs, `ui-capture --compare` every pair of a named set (`--unique <state>...`, and by default the
+release-named states when invoked in a close-out) and fail with the offending pair named. Test: a
+fixture in which two state names stage the same frame must report the duplicate pair.
+
+## BUILD-180
+
+**`scripts/pr push` prints the `bot push` success line even when the underlying push failed** - found
+2026-12-08 landing the release-tail retro: `/tmp/pushe2.log` and `/tmp/pushe3.log` each show `error:
+failed to push some refs` (the pre-push gate blocked it, cargo-deny yanked serde) followed by `pr:
+bot push <sha>`, and `git ls-remote` proved the remote head had not moved while the script claimed
+it had. The same log shape earlier made a rebase-vs-merge diagnosis bounce: the branch looked
+pushed, GitHub still showed the old head, and the PR sat CONFLICTING against a history that had
+already been corrected locally. Fix direction: `cmd_push` must treat a non-zero push as fatal -
+print the bot-push line only after the ref update succeeds (verify with `git ls-remote` matching the
+pushed sha), and exit non-zero otherwise. Test: extend `scripts/pr selftest` with a failing-push
+case (stub that exits 1 after the ref step) asserting the refusal line and no success claim.

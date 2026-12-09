@@ -75,6 +75,13 @@ Shape (the v0.8.8 close-out plan is the reference):
   test for the combination rather than trusting the read (measured 2026-12-01: the
   centered action's keep-the-clip-as-is line left a zero-width label, and the
   verification capture - not the suite - caught it).
+- **Release close-out rows** - if the set contains a release's recapture or DOCS
+  changelog row, read `skill://release`'s Screenshots and Cost checkpoints while
+  planning the phases, not after: the `vX.Y.Z_1.png` launch grab, the per-preset
+  cost-ledger move and the review-pause payload belong to that runbook, and a plan
+  written from row text alone maps a staged state frame where the runbook wants a
+  window grab (measured 2026-12-08: the v0.8.9 set needed renumbering after PR C
+  was already open).
 - **Verification table** - phase, command, expected; run after that phase's last edit,
   never mid-edit.
 - **Assumptions & contingencies** - the fallbacks chosen now so the session does not
@@ -86,7 +93,11 @@ Commit strategy: one commit per row, Conventional scope, `Roadmap: <ID>` trailer
 belong to a row ride in that row's commit. Join: push with `scripts/pr push` and
 open with `scripts/pr open` - never a raw `git push`: the ruleset requires the bot
 as the last pusher of a PR branch, the pre-push guard refuses the hand push, and
-`scripts/pr push --reclaim` undoes one that got through (BUILD-177).
+`scripts/pr push --reclaim` undoes one that got through (BUILD-177). A branch with
+an **open** PR integrates `origin/main` by merge, not rebase: `scripts/pr` never
+force-pushes, so a rebased history cannot replace the remote head and the PR sits
+CONFLICTING until a merge commit lands (measured 2026-12-08: the planned rebase
+pushed-rejected after PR A merged); rebase freely only before the first push.
 
 ## 5. Thread rule
 
