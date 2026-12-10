@@ -261,6 +261,22 @@
       "mechanism": "`UiEffects.REACTIVE` is the closed cue table with one fixed palette tone per cue; the concept drain calls `_flash_concept`, and `PaneEffects` enforces 334 ms per pane, skips hidden panes and draws a tint, a border pulse or a fixed 48-particle burst from a pool allocated once",
       "evidence": "godot/scenes/terminal/pane_effects.gd",
       "row": "CONCEPT-13"
+    },
+    {
+      "id": "gui.tile.split-direction",
+      "statement": "the UI can choose split direction and target pane when adding a pane, and transpose the current layout",
+      "status": "planned",
+      "mechanism": "`_split_for` always halves the largest tile and UI spawns pass no side; planned target-pane splitting, Split Right/Down controls, and `transpose_layout()` reuse `adopt(w, side)` and `tiles_swapped`",
+      "evidence": "godot/scenes/terminal/terminal_manager.gd",
+      "row": "GUI-234"
+    },
+    {
+      "id": "gui.layout.arranger",
+      "statement": "live tiled panes can be cycled through N-pane arrangements or arranged visually in a Layout Manager overlay without restarting sessions",
+      "status": "planned",
+      "mechanism": "no N-pane partition generator or live-arrangement overlay exists today; planned `TileArrangements`, a Cycle Arrangement chord, and `LayoutManagerPanel` (`OverlayPanel`) rewrite live tile rects only, keeping Profiles and IPC separate",
+      "evidence": "godot/scenes/terminal/workspace.gd",
+      "row": "GUI-235"
     }
   ]
 }

@@ -486,6 +486,9 @@ the `pane-minimized` and `pane-floating` captures rather than re-deriving them. 
 covers scrollback older than the grid cap, deleting a double-clicked word, optional event sounds,
 and the Settings defaults tooltip/reset state.
 
+The pane-rearrangement changelog also covers directional splitting, focused-pane splitting, layout
+transpose, N-pane arrangement cycling, and the visual Layout Manager overlay (GUI-234, GUI-235).
+
 ## DOCS-32
 
 **Demo videos: one per workflow, not one hero GIF** - the README's 704 KB `demo-hero.gif` shows a
