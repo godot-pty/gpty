@@ -3722,3 +3722,29 @@ already been corrected locally. Fix direction: `cmd_push` must treat a non-zero 
 print the bot-push line only after the ref update succeeds (verify with `git ls-remote` matching the
 pushed sha), and exit non-zero otherwise. Test: extend `scripts/pr selftest` with a failing-push
 case (stub that exits 1 after the ref step) asserting the refusal line and no success claim.
+
+## BUILD-181
+
+**A docs PR pays the full matrix once its branch carries a sync merge** - found 2026-12-08 landing
+#142: the first push of the docs-only retro branch classified docs and ran the docs gates in
+seconds; after integrating main (merge commit `d848aa5`), the next push classified **code** and ran
+the full suite for 380 s - including the cargo legs - because the changed set is `@{u}..HEAD`, and a
+sync merge makes the range include the *other branch's* files. Worse, the same range made the gate
+run `cargo deny` against a lock the branch never edited (and it went red when serde was yanked
+mid-landing, blocking an innocent docs push twice). Fix direction: `scripts/ci-check`'s
+`changed_paths` (and `scripts/classify-changes`) should diff against `git merge-base origin/<base>
+HEAD` rather than the raw upstream range when a merge commit is in the range - GitHub's own
+base-head diff semantics. Test: the class-selection fixture grows a case whose branch carries a
+merge of main with code changes; a docs-only branch must still classify docs.
+
+## BUILD-182
+
+**`scripts/pr land --approve` waits indefinitely on a CONFLICTING PR** - found 2026-12-08 landing
+#142: after #141 landed, #142 went `mergeable=CONFLICTING` (both edited `details/build.md`); the
+land loop kept printing `state=OPEN queue=none` for ~40 minutes and only died on its timeout. A
+queue-blocked-on-conflict state is terminal until a human integrates the branch - the loop cannot
+resolve it. Fix direction: in land's wait loop, read `gh pr view --json mergeable,mergeStateStatus`
+alongside the queue state and exit non-zero immediately on `CONFLICTING`, naming the state and the
+integration command (`git merge origin/main` - never **Update branch**). Test: extend `scripts/pr
+selftest` with a stub `gh` whose `pr view` returns CONFLICTING; land must refuse with the conflict
+line.
