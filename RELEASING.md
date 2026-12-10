@@ -526,7 +526,9 @@ Review the `gpty-release-dist` artifact (three archives, the SBOM and
 `SHA256SUMS`) before approving the first environment; the same environment
 protects `publish-crates` and the chained `mcp-registry`, so expect three
 approvals. `./scripts/release-watch watch --tag vX.Y.Z` follows the tag's run
-and prints each job's conclusion; `./scripts/release-watch approve --run <id>`
+and prints each job's conclusion; when the run parks on a pending approval it
+exits 2 and names the `approve` command to run, so the wait never loops on a
+state that waiting cannot clear. `./scripts/release-watch approve --run <id>`
 lists the pending deployments, refuses to continue unless you type `approve`,
 POSTs integer `environment_ids` through a JSON file, and reads the deployments
 back to prove the approval landed. `gh run approve` is not a substitute: it

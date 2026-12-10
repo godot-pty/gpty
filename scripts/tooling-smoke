@@ -620,6 +620,41 @@ PY
 }
 check "release-watch approve fixture" check_release_watch_approve_fixture
 
+# The watch loop must not poll an approval-gated run: `waiting` with a
+# pending deployment exits 2 naming the approve command (the v0.8.9 run
+# sat in that state while watch looped "is waiting" for an hour).
+check_release_watch_watch_fixture() {
+    local bin="$tmp/release-watch-watch/bin" out rc=0
+    rm -rf "$tmp/release-watch-watch"
+    mkdir -p "$bin"
+    cat >"$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "run view")
+        printf '{"status":"waiting","conclusion":"","jobs":[{"name":"publish","status":"waiting","conclusion":""}]}\n' ;;
+    "api repos/fixture/repo/actions/runs/7/pending_deployments")
+        printf '[{"environment":{"name":"release","id":42}}]\n' ;;
+    *)
+        printf 'stub gh: unexpected args: %s\n' "$*" >&2
+        exit 1
+        ;;
+esac
+STUB
+    chmod +x "$bin/gh"
+    out="$(env PATH="$bin:$PATH" GH_REPO=fixture/repo \
+        "$PWD/scripts/release-watch" watch --tag v9.9.9 --run 7 --timeout 5 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] || {
+        printf 'watch exited %s, not 2, on a gated run:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'release-watch approve --run 7' <<<"$out" || {
+        printf 'watch did not name the approve command:\n%s\n' "$out"
+        return 1
+    }
+    return 0
+}
+check "release-watch watch gate fixture" check_release_watch_watch_fixture
+
 # BUILD-172: the asset audit compares provenance by subject digest, not by the
 # attestation command's exit code - a mismatched digest and an empty
 # attestation both fail, naming the asset.
