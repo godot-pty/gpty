@@ -92,12 +92,19 @@ records the checkpoints an agent must not skip, not a second runbook.
   before the first approval. `gh run approve` can exit 0 while the jobs stay
   `waiting`: approve by POSTing `/actions/runs/<run>/pending_deployments` with
   `--input` JSON (integer `environment_ids`; `-f` sends strings and 422s) and
-  read the endpoint back before moving on (BUILD-172).
+  read the endpoint back before moving on (BUILD-172) - `scripts/release-watch
+  approve` owns the POST and proves the settle retry, and `scripts/release-watch
+  audit` runs the sums, licence-in-archive, subject-digest, workflow-binding,
+  SBOM-predicate and crates.io checks mechanically (13/13 on the v0.8.9
+  assets); the manual residue is the `--version` from the linux binary,
+  `check-macos-minos`, and the `zipinfo` alias shape.
 - **Verification:** verify checksums, both license files in every archive, the
   attestation's subject digest by the asset's own SHA-256 (that command can
   print nothing and exit 0; with `--format json` the subjects are under
-  `.[].verificationResult.statement.subject[]` and the binding ref under
-  `.verificationResult.signature.certificate`, not `.attestation.statement`),
+  `.[].verificationResult.statement.subject[]` and the binding under
+  `.verificationResult.signature.certificate.buildSignerURI` - the
+  `githubWorkflowRef` field alone is only the bare ref name, measured on
+  the v0.8.9 assets), not `.attestation.statement`),
   probe crates.io with `-A <ua>` (a bare curl 403s and reads as MISSING), the
   macOS 10.13/11.0 dylib floor with
   `scripts/check-macos-minos`, and the macOS alias shape from the previous
