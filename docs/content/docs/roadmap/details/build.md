@@ -3571,7 +3571,7 @@ tooling-smoke stub certificate now carries the measured shape. Release tail: the
 to 0.8.9-1 and validated with makepkg (2529c29); this machine has no aur.archlinux.org key, so it is
 validated, not claimed published.
 
-Commits: b0c411f
+Commits: b0c411f, ccd5b60
 
 ## BUILD-173
 
