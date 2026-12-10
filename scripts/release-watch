@@ -7,7 +7,9 @@ Usage:
     scripts/release-watch audit --tag vX.Y.Z [--dir DIR] [--skip-crates]
 
 `watch` waits for the tag's release.yml run and prints one `job  conclusion`
-line per job; it exits 0 only for a successful run. `approve` lists the run's
+line per job; it exits 0 only for a successful run, and exits 2 - naming the
+actionable command - when the run parks on a `release` environment approval,
+because waiting is never how that state clears. `approve` lists the run's
 pending deployments, refuses to continue unless the operator types `approve`,
 POSTs the approval, and reads the deployments back to prove it landed. `audit`
 downloads the published assets and checks the sums, the GPLv3 licence copies in
@@ -176,7 +178,29 @@ def cmd_watch(args: argparse.Namespace) -> int:
                     print(f"release-watch: run {run_id} completed successfully")
                     return 0
                 return fail(f"run {run_id} completed with {conclusion or 'no conclusion'}")
-            print(f"release-watch: run {run_id} is {data.get('status') or 'unknown'}")
+            if data.get("status") == "waiting":
+                # The release environment's required reviewer parked the
+                # run: this state is terminal until a human approves, so
+                # polling it is never the answer (the v0.8.9 run sat here
+                # while watch looped "is waiting" for an hour). Name the
+                # actionable command and stop with a distinct code.
+                pending, error = pending_deployments(name, run_id)
+                if error:
+                    return fail(error)
+                if pending:
+                    names = ", ".join(
+                        str((p.get("environment") or {}).get("name", "?"))
+                        for p in pending
+                    )
+                    print(
+                        f"release-watch: run {run_id} is waiting on deployment "
+                        f"approval ({names}) - review gpty-release-dist, then run "
+                        f"release-watch approve --run {run_id}, then watch again"
+                    )
+                    return 2
+                print(f"release-watch: run {run_id} is waiting")
+            else:
+                print(f"release-watch: run {run_id} is {data.get('status') or 'unknown'}")
         if time.monotonic() >= deadline:
             return fail(f"timed out after {args.timeout}s waiting for run {run_id}")
         delay = min(args.interval, max(0.0, deadline - time.monotonic()))
