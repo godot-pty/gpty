@@ -5845,3 +5845,60 @@ Placement decision (2026-12-08, release review pause): moving to v0.8.10 rather 
 v0.8.9 tag. GUI-220 closed the title-bar half of the class; fixing the sidebar now would re-shoot
 every release capture (all five frames carry the sidebar) hours before the cut. Not declined - the
 ink walk (`UiWidgets.bar_ink`) and the grading pattern exist and the fix direction stands.
+
+## GUI-234
+
+**Split direction and target pane are chosen when adding a pane, plus one-step transpose** - `TerminalManager._split_for`
+(`godot/scenes/terminal/terminal_manager.gd`) always splits the largest tile (`cspan * rspan`) and
+UI callers (`Workspace._spawn_pane`, `Sidebar` Add Pane buttons, `CommandPalette`, spawn shortcuts)
+pass `side = ""`, so adding a second pane to a full-grid first tile always creates side-by-side
+columns (`cspan >= rspan`) with no UI path to stack top/bottom or split the focused pane
+(`last_body`). `TerminalManager.adopt(w, side)` already honours `PaneTypes.SPLIT_SIDES` (`left`,
+`right`, `top`, `bottom`).
+
+Fix direction: (1) extend `_split_for(w, side, target_body)` to split `target_body`'s tile when
+supplied (else the largest active tiled entry), honouring explicit `side` and falling back to aspect
+only when `MIN_TILE` refuses that axis (operating over `tiled_tiles()` once GUI-210 lands); (2) add
+a compact split-direction control (`Auto` / `Right` / `Down`) in `Sidebar`'s Add Pane header, `Split
+Right` / `Split Down` actions in `show_pane_actions_popup` relative to that pane, and palette
+entries in `PaletteModel` (decide at pickup whether keyboard/pane-menu spawns default to
+focused-pane or remain opt-in); (3) add `TerminalManager.transpose_layout()` to swap `col`/`row` and
+`cspan`/`rspan` across live tiled entries, emitting `tiles_resized` and `tiles_swapped(before)` so
+`PaneTransitions` animates the flip.
+
+Tests: unit tests in `godot/tests/unit/test_pane_layout_modes.gd` (or `test_terminal_manager.gd`)
+asserting 2-pane `bottom` split yields stacked rows, explicit `target_body` splits the focused tile
+rather than a larger sibling, `MIN_TILE` fallback preserves an exact partition, and
+`transpose_layout()` round-trips (`T(T(tiles)) == tiles`) without recreating bodies or changing
+`attachment_id`.
+
+## GUI-235
+
+**Live N-pane arrangement cycling and visual Layout Manager overlay** - even with directional splits
+(GUI-234), `GUI-160` (Move mode) and `GUI-161` (keyboard resize) rearrange panes one step at a time,
+and named Profiles (`ProfileManager`) replace the workspace through `Workspace Trust` instead of
+reflowing running panes. Per `AGENTS.md` ADE non-goals, this stays a GUI-only arrangement surface
+with no IPC/CLI/MCP `layout-apply-preset` verb: it mutates only `{col, row, cspan, rspan}` on live
+tiled wrappers (`tiled_tiles()` once GUI-210/GUI-211 land), preserving every PTY, `attachment_id`,
+scrollback, and minimized or floating pane.
+
+Fix direction: (1) pure static geometry helper `godot/scenes/terminal/tile_arrangements.gd`
+(`TileArrangements`) generating exact `PaneTypes.GRID` (60-unit) partitions for `N` live tiled panes
+with every span `>= PaneTypes.MIN_TILE` (Columns, Rows, Balanced Grid, Main Left + Stack Right, Main
+Top + Stack Bottom, Spiral/Dwindle, omitting shapes that violate `MIN_TILE`), plus
+`assign_order(tiles)` (preferring `terminal`/`code_viewer`/`wiki` in Main and
+`inspector`/`reasoning`/`cli_view` in stack slots), `rotate_order()`, and `transpose()`; (2)
+register a `Cycle Arrangement` chord in `ShortcutManager` and `PaletteModel` (default chord chosen
+at pickup against `ShortcutCatalog`) to step `tiled_tiles()` through `arrangements_for(N)` in place
+with `tiles_swapped` motion; (3) add `godot/scenes/ui/layout_manager_panel.gd` (`extends
+OverlayPanel`), reachable from `Sidebar`, shortcut, and Command Palette, with two `UiWidgets` tabs:
+*Live Arrangements* (custom `_draw()` `60x60` thumbnails labeled with live `pane_label`s and type
+glyphs/accents, arrow navigation, `Rotate`/`Cycle Main`, and click-to-swap thumbnail slots before
+Enter/click commit, avoiding hover-tick `SIGWINCH` bursts to real terminals) and *Saved
+Arrangements* (geometry-only presets stored independently of Profiles via `BasePersistenceManager`,
+never carrying commands, args, or env; confirm at pickup whether Profiles are also surfaced here).
+
+Tests & capture: unit tests for `TileArrangements` invariants across `N = 1..10` (full `60x60`
+coverage, zero overlap, every span `>= MIN_TILE`, deterministic rotation/transpose), integration
+tests verifying `OverlayPanel` focus/Escape behaviour and slot-swap commit keeping body identity and
+`attachment_id`, and a `scripts/ui-capture` check of the overlay over a multi-pane workspace.
