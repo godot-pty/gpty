@@ -67,9 +67,9 @@ void fragment() {
 	// Coherent gust: wind shared across the pane, so flakes sway together.
 	// Once per pixel - it depends on uv alone, not on the layer.
 	float gust = sin(UV.y * 7.0 - phase * 0.22) + 0.6 * sin(UV.x * 4.0 + phase * 0.15);
-	float cov = layer(UV, vec2(42.0, 27.0), 0.12, 0.32, 0.040, 0.070, 1.0, 0.60, gust)
-		+ layer(UV, vec2(27.0, 17.0), 0.16, 0.30, 0.050, 0.085, 7.0, 0.80, gust)
-		+ layer(UV, vec2(16.0, 10.0), 0.22, 0.24, 0.060, 0.100, 13.0, 1.0, gust);
+	float cov = layer(UV, vec2(42.0, 27.0), 0.12, 0.32, 0.032, 0.056, 1.0, 0.60, gust)
+		+ layer(UV, vec2(27.0, 17.0), 0.16, 0.30, 0.040, 0.068, 7.0, 0.80, gust)
+		+ layer(UV, vec2(16.0, 10.0), 0.22, 0.24, 0.048, 0.080, 13.0, 1.0, gust);
 	// Fade the wrap bands: flakes enter dim at the top, leave dim at the
 	// bottom, so the grid seam never pops.
 	cov *= smoothstep(0.0, 0.05, UV.y) * (1.0 - smoothstep(0.94, 1.0, UV.y));
