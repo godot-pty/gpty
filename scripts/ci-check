@@ -65,7 +65,7 @@ cd "$REPO_ROOT"
 # shellcheck source=scripts/ci-classes.env
 . "$REPO_ROOT/scripts/ci-classes.env"
 
-STEPS=(media fmt workflows docs capabilities secrets theme widgets guards ffi log lock clippy cost tooling cross tests gdext gut smoke audit deny)
+STEPS=(media fmt workflows docs capabilities secrets theme widgets guards ffi log markers lock clippy cost tooling cross tests gdext gut smoke audit deny)
 
 usage() {
     cat <<'EOF'
@@ -687,6 +687,22 @@ step_log() {
     fi
 }
 
+# ── Step 3.2a: Conflict markers ────────────────────────────────────────
+step_markers() {
+    # A committed conflict marker is invisible to every other gate: the file
+    # parses, the suite passes, and the generated bundles carry it - 59e051e
+    # put markers in ROADMAP.md and build-docs bundled them into
+    # godot/docs.json, and the bundle gate passed on consistent-but-broken
+    # content. Static, no build.
+    header "conflict markers"
+    if ./scripts/check-conflict-markers 2>&1; then
+        pass "conflict markers"
+    else
+        fail "conflict markers — a tracked file carries an unresolved conflict marker"
+        check_failed
+    fi
+}
+
 # ── Step 3.3: Theme tokens ─────────────────────────────────────────────
 step_theme() {
     # The light theme holds only because nothing caches a palette colour or pins one
@@ -1093,7 +1109,7 @@ elif [ -z "${CI_CHECK_FULL:-}" ] \
     && { [ -n "${CI_CHECK_RANGE_FROM:-}" ] || ! $CI_MODE; } \
     && docs_class_change; then
     printf "  %bDocs-class change%b — docs gates only; CI_CHECK_FULL=1 runs everything\n" "$BOLD" "$NC"
-    SELECTED=(workflows docs capabilities secrets cost)
+    SELECTED=(workflows docs capabilities secrets markers cost)
 elif [ -z "${CI_CHECK_FULL:-}" ] \
     && { [ -n "${CI_CHECK_RANGE_FROM:-}" ] || ! $CI_MODE; } \
     && tooling_class_change; then
@@ -1103,7 +1119,7 @@ elif $FAST; then
     if [ -z "${CI_CHECK_RANGE_FROM:-}" ] && [ -z "$(changed_paths)" ]; then
         printf "  %b--fast sees an empty index and runs the whole fast set. Stage first, or let the pre-commit hook run it.%b\n" "$BOLD" "$NC"
     fi
-    SELECTED=(media fmt workflows docs capabilities secrets theme widgets guards ffi log lock clippy cost tooling)
+    SELECTED=(media fmt workflows docs capabilities secrets theme widgets guards ffi log markers lock clippy cost tooling)
 else
     SELECTED=("${STEPS[@]}")
 fi
