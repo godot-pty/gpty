@@ -50,6 +50,25 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/gpty-pr.XXXXXX")
 cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT
 
+# gh coaches PR commands with an advisory `hint:` block on stderr (the
+# event-listen how-to); it is not actionable from here and drowns the
+# script's own output. Shadow gh so every call site filters it; the
+# `command gh` inside stays the real binary, so a selftest PATH stub still
+# answers. The filter drops a `hint:` line and the indented lines that
+# follow it; a non-indented stderr line ends the block. Pure, so `pr
+# selftest` pins it.
+filter_gh_hints() {
+    awk '
+        /^hint:/ { hint = 1; next }
+        hint && /^[ \t]/ { next }
+        { hint = 0; print }
+    '
+}
+
+gh() {
+    command gh "$@" 2> >(filter_gh_hints >&2)
+}
+
 usage() {
     cat <<'EOF'
 usage: scripts/pr <command> [options]
@@ -1222,7 +1241,12 @@ STUB
     [ "$(status_line OPEN "" "" "")" = 'state=OPEN review=none merge=unknown queue=none' ] \
         || die 'selftest: status_line did not name the empty fields'
 
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document)\n'
+    [ "$(printf 'hint: advice\n    gh event listen ...\n  - bullet\nreal stderr\n' | filter_gh_hints)" = 'real stderr' ] \
+        || die 'selftest: the hint filter leaked or ate a line'
+    [ "$(printf 'error: x\n  detail\n' | filter_gh_hints)" = "$(printf 'error: x\n  detail')" ] \
+        || die 'selftest: the hint filter ate non-hint output'
+
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document, hint filter)\n'
 }
 
 case "${1:-}" in
