@@ -30,7 +30,7 @@ Panes are never spawned by other panes. Every route above asks the workspace, wh
 
 ## What it shows and how it is driven
 
-The body paints the grid, the cursor (block, underline or beam, with configurable blink speed and colour), the selection highlight, and the scrollback indicator. Keyboard input goes to the child; mouse input is either used for local selection or reported to the child as terminal mouse events when the program has enabled mouse reporting.
+The body paints the grid, the cursor (block, underline or beam, with configurable blink speed and colour), the selection highlight, and the scrollback indicator. Keyboard input goes to the child; mouse input is either used for local selection or reported to the child as terminal mouse events when the program has enabled mouse reporting. While a program holds that reporting, its wheel and drag belong to it: the pane's own scrollback and selection wait for **Shift**, which bypasses reporting (xterm's convention), so wheel scrolling and text selection stay reachable inside a mouse-capturing TUI.
 
 Keys the pane recognises itself:
 
