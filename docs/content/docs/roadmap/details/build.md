@@ -3785,3 +3785,19 @@ alongside the queue state and exit non-zero immediately on `CONFLICTING`, naming
 integration command (`git merge origin/main` - never **Update branch**). Test: extend `scripts/pr
 selftest` with a stub `gh` whose `pr view` returns CONFLICTING; land must refuse with the conflict
 line.
+
+Fixed 2026-12-11. `wait_pr` - the loop `land` and `wait` share - now reads `mergeable` and
+`mergeStateStatus` alongside the queue state on every iteration: `CONFLICTING`, or `DIRTY` (the
+`mergeStateStatus` value for the same state, which also catches the window where `mergeable` is
+still null while GitHub computes it), exits 2 - the closed-PR code - naming the state and the
+integration (`git fetch origin && git merge origin/main`, resolve, `scripts/pr push`, re-run land)
+and why not GitHub's **Update branch**: the clicker becomes the last pusher and the ruleset blocks
+the approval. `read_pr` grew the `mergeable` field. Tests: `scripts/pr selftest` grows the row's
+stub `gh` (the BUILD-168 PATH pattern) - a CONFLICTING fixture must refuse at once with the state
+and `git merge origin/main` in the refusal and no timeout line, and a MERGEABLE/BLOCKED fixture
+keeps waiting, so the refusal is for conflicts only. Red before the fix ("the conflict wait ran to
+the timeout instead of refusing at once" - #142's shape), green after; the null-`mergeable` `DIRTY`
+probe refuses through `pr wait` too. Failure mode closed: a conflicting PR is refused at once with
+the integration command instead of being polled to the timeout.
+
+Commits: 45db0b1
