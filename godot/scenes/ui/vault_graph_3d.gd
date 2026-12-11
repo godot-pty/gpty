@@ -165,6 +165,9 @@ var _settled := true
 var _settle_ticks := 0
 var _ticks := 0
 var _hidden_paused := false
+## Capture seam (GUI-222): the settled view stays renderable even if the
+## application loses focus mid-shot; tree visibility still owns the pause.
+var _view_pinned := false
 ## True while the application is behind another window (GUI-191): the graph
 ## rides the same hidden-pause and a show must not resume it early.
 var _backgrounded := false
@@ -1036,8 +1039,7 @@ func _pause_for_hidden() -> void:
 		body.linear_velocity = Vector3.ZERO
 		body.angular_velocity = Vector3.ZERO
 	set_process(false)
-	if _viewport != null:
-		_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_request_render()
 
 
 func _resume_from_hidden() -> void:
@@ -2070,12 +2072,22 @@ func _fit_if_needed() -> void:
 func _request_render() -> void:
 	if _viewport == null:
 		return
-	if not is_visible_in_tree() or _hidden_paused:
+	if not is_visible_in_tree() or (_hidden_paused and not _view_pinned):
 		_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	elif _settled:
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	else:
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+
+
+## Capture seam (GUI-222): freeze the settled view and keep its one render
+## alive even if the application loses focus mid-shot. Tree visibility still
+## owns the hidden pause; only the application-focus path is overridden.
+func pin_view() -> void:
+	_view_pinned = true
+	if not _settled:
+		_settle_now()
+	_request_render()
 
 
 func _notification(what: int) -> void:

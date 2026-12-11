@@ -58,6 +58,9 @@ extends SceneTree
 ##     (user dir, XDG dirs, HOME, socket); refuse to run without one rather
 ##     than seed a developer's real profile.
 ##   - Cursor blink off, so the caret is not mid-blink.
+##   - Every GUI text field's caret is forced solid and displayed
+##     (`_pin_carets`): the palette's search `LineEdit` blinks on the engine
+##     clock, and the terminal cursor setting above does not reach it.
 ##   - A staged agent-state badge is pinned to its table glyph and its pane's
 ##     per-frame work is stopped (`_apply_agent_states`): the spinner cycles and
 ##     the attention pulse are wall-clock driven, so a live badge would never
@@ -81,6 +84,10 @@ extends SceneTree
 ##   - The capture waits for every terminal grid generation, every pane title
 ##     and the toast queue to stop changing, then parks the pointer so no
 ##     hover highlight depends on the desktop's mouse position.
+##   - A settled wiki graph view is pinned (`VaultGraph3D.pin_view`), so a
+##     desktop focus steal between its one render and the shot cannot leave its
+##     SubViewport stale; the shot then waits for two rendered frames so the
+##     last pin's redraw has landed before the image is read.
 ##   - Window size comes from the state table, not the WM: the root viewport
 ##     is resized and the capture is of that render target, so a desktop that
 ##     clamps windows cannot change the image.
@@ -941,6 +948,7 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	_pin_effects(state)
 	_pin_preview(state)
 	_pin_chrome(state)
+	_pin_carets()
 
 	if args.get("perturb", "") == state_name:
 		_perturb(state_name)
@@ -1120,6 +1128,21 @@ func _pin_chrome(state: Dictionary) -> void:
 		layer.pin_hover(0, float(state["divider_hover"]))
 	elif layer._hovered >= 0:
 		layer.pin_hover(layer._hovered, 1.0)
+
+
+## GUI-222: a text field's caret blinks on the engine clock, and the terminal
+## cursor pin (`cfg_cursor_blink`) does not reach a GUI field. Force every
+## field's caret solid and displayed so the shot does not depend on the blink
+## phase. `set` keeps the walk type-safe on this `-s` entry point.
+func _pin_carets() -> void:
+	var stack: Array = [_workspace]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if node is LineEdit or node is TextEdit:
+			node.set("caret_blink", false)
+			node.set("caret_force_displayed", true)
+		for child in node.get_children():
+			stack.append(child)
 
 
 ## Refuse a capture while a visible arrival is still moving. A short ramp that
@@ -1520,6 +1543,9 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 					graph._travel_depth(float(state["depth"]))
 				graph._rebuild_links()
 				await _wait_frames(2)
+				if graph.has_method("pin_view"):
+					graph.pin_view()
+					await _wait_frames(1)
 		"concept-editor":
 			await _click(_button_with_label(_workspace._sidebar, "Settings"))
 			await _wait_frames(3)
@@ -2480,6 +2506,7 @@ func _capture(state_name: String, out_dir: String) -> bool:
 	await process_frame
 	if not _assert_arrivals_settled():
 		return false
+	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var image: Image = root.get_texture().get_image()
 	if image == null:
