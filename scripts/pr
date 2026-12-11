@@ -79,6 +79,7 @@ commands:
   guard-push BRANCH
   wait   [PR] [--base BRANCH] [--timeout SEC] [--interval SEC]
   checks [PR] [--json|--wait [--timeout SEC] [--interval SEC]]
+  rerun-wedged RUN [--timeout SEC] [--interval SEC]
   status PR [--json] [--base BRANCH]
   land   PR [--approve] [--dry-run] [--base BRANCH] [--timeout SEC] [--interval SEC]
   prune  [--dry-run]
@@ -451,7 +452,7 @@ checks_report() {
       (if .ci == null then "pr: CI run none"
        else "pr: CI \(.ci.run) \(.ci.conclusion // .ci.status) - \(.ci.jobs.total) jobs: \(.ci.jobs.success) success, \(.ci.jobs.skipped) skipped, \(.ci.jobs.failed) failed, \(.ci.jobs.pending) pending" end),
       (if (.ci.idle // null) != null and .ci.idle >= (.wedge_minutes // 10)
-       then "pr: run \(.ci.run) looks wedged: all \(.ci.jobs.total) jobs recorded but the run is still in_progress for \(.ci.idle)m; `gh run cancel \(.ci.run)` then `gh run rerun \(.ci.run)`"
+       then "pr: run \(.ci.run) looks wedged: all \(.ci.jobs.total) jobs recorded but the run is still in_progress for \(.ci.idle)m; `scripts/pr rerun-wedged \(.ci.run)`"
        else empty end),
       (if ((.ci // {} | .jobs // {} | .skipped_names // []) | length) > 0
        then "pr: skipped \(.ci.jobs.skipped_names | join(", "))" else empty end),
@@ -490,7 +491,7 @@ checks_wait() {
             last_required=$required
         fi
         wedge=$(jq -r 'if (.ci.idle // null) != null and .ci.idle >= (.wedge_minutes // 10)
-                       then "run \(.ci.run) looks wedged: all \(.ci.jobs.total) jobs recorded but the run is still in_progress for \(.ci.idle)m; `gh run cancel \(.ci.run)` then `gh run rerun \(.ci.run)`"
+                       then "run \(.ci.run) looks wedged: all \(.ci.jobs.total) jobs recorded but the run is still in_progress for \(.ci.idle)m; `scripts/pr rerun-wedged \(.ci.run)`"
                        else empty end' <<<"$doc")
         if [ -n "$wedge" ] && [ "$wedge" != "$last_wedge" ]; then
             printf 'pr: %s\n' "$wedge"
@@ -851,6 +852,50 @@ cmd_open() {
         || { printf '%s\n' "$out" >&2; die "gh pr create printed no PR URL"; }
 }
 
+cmd_rerun_wedged() {
+    local run="" timeout=120 interval=5
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --timeout) [ $# -ge 2 ] || die "rerun-wedged: --timeout needs a value"; timeout=$2; shift 2 ;;
+            --interval) [ $# -ge 2 ] || die "rerun-wedged: --interval needs a value"; interval=$2; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "rerun-wedged: unknown option $1" ;;
+            *) [ -z "$run" ] || die "rerun-wedged: one run id only"; run=$1; shift ;;
+        esac
+    done
+    [ -n "$run" ] || die "rerun-wedged: run id required"
+    positive "$timeout" "rerun-wedged: --timeout"
+    positive "$interval" "rerun-wedged: --interval"
+    need_gh
+
+    # Cancel only while the run is still live; a completed run is not ours to cancel.
+    local status
+    status=$(gh run view "$run" --json status --jq '.status') || die "cannot read run $run"
+    if [ "$status" = "queued" ] || [ "$status" = "in_progress" ]; then
+        gh run cancel "$run" || die "cannot cancel run $run"
+        echo "pr: cancel submitted for run $run"
+    fi
+    # A rerun refuses while the cancel has not settled ("already running"):
+    # wait for the run to land as cancelled before asking for the rerun.
+    local deadline=$((SECONDS + timeout)) view
+    while :; do
+        view=$(gh run view "$run" --json status,conclusion --jq '"\(.status) \(.conclusion)"') || die "cannot read run $run"
+        status=${view%% *}
+        if [ "$status" = "completed" ]; then
+            if [ "${view##* }" = "cancelled" ]; then
+                break
+            fi
+            die "run $run finished as ${view##* }; not a wedge - triage and rerun by hand"
+        fi
+        if (( SECONDS >= deadline )); then
+            die "run $run still $status after ${timeout}s; the cancel did not settle"
+        fi
+        sleep "$interval"
+    done
+    gh run rerun "$run" || die "cannot rerun run $run"
+    echo "pr: run $run rerun queued"
+}
+
 cmd_wait() {
     local pr="" base=main timeout=1800 interval=15
     while [ $# -gt 0 ]; do
@@ -1075,8 +1120,8 @@ cmd_selftest() {
         out="$(checks_report "$doc" || true)"
         printf '%s\n' "$out" | grep -q 'looks wedged' \
             || die 'selftest: checks report did not name a wedged run'
-        printf '%s\n' "$out" | grep -q 'gh run cancel 77' \
-            || die 'selftest: the wedged line lost its recovery commands'
+        printf '%s\n' "$out" | grep -q 'rerun-wedged 77' \
+            || die 'selftest: the wedged line lost its recovery command'
         doc='{"pr":88,"head":{"ref":"docs/x","sha":"0123456789abcdef"},"wedge_minutes":10,"ci":{"run":77,"status":"in_progress","conclusion":"","idle":2,"jobs":{"total":14,"success":13,"skipped":0,"failed":0,"pending":1,"skipped_names":[],"failed_names":[]}},"required":[{"name":"ci-gate","state":"pending","bucket":"pending"}],"ok":false}'
         out="$(checks_report "$doc" || true)"
         if printf '%s\n' "$out" | grep -q 'wedged'; then
@@ -1265,6 +1310,7 @@ case "${1:-}" in
     guard-push) shift; cmd_guard_push "$@" ;;
     wait) shift; cmd_wait "$@" ;;
     checks) shift; cmd_checks "$@" ;;
+    rerun-wedged) shift; cmd_rerun_wedged "$@" ;;
     status) shift; cmd_status "$@" ;;
     land) shift; cmd_land "$@" ;;
     prune) shift; cmd_prune "$@" ;;
