@@ -112,6 +112,7 @@ path = [
   "godot/.gutconfig.json",
   "godot/concepts.default.json",
   "godot/profiles.default.json",
+  ".opencodereview/rule.json",
 ]
 SPDX-FileCopyrightText = "2026 Neil Pathare <https://github.com/godot-pty>"
 SPDX-License-Identifier = "Apache-2.0"
