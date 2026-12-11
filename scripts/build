@@ -127,20 +127,32 @@ ok "$LIB_DST"
 command -v "$GODOT_BIN" >/dev/null 2>&1 \
     || die "godot not found on PATH — set GODOT_BIN or install Godot"
 
-# Godot looks for export templates under <data>/godot/export_templates/<version>/
-# where <version> is the editor's own string (e.g. 4.7.2.stable). A near-miss
-# fails deep inside the export with "No export template found"; a symlinked
-# directory that points at another version exports with the wrong engine build.
+# Godot looks for export templates under its user data dir, which is
+# platform-specific: <xdg-data>/godot on Linux, ~/Library/Application Support/Godot
+# on macOS and %APPDATA%/Godot on Windows, each holding <version>/ (the
+# editor's own string, e.g. 4.7.2.stable). A near-miss fails deep inside the
+# export with "No export template found"; a symlinked directory that points at
+# another version exports with the wrong engine build.
 step "Export templates"
 GODOT_VERSION="$("$GODOT_BIN" --version 2>/dev/null | cut -d. -f1-4)"
 [ -n "$GODOT_VERSION" ] || die "could not read a version from $GODOT_BIN"
 
 case "$PLATFORM" in
-    linux)   TEMPLATE_FILE="linux_release.x86_64" ;;
-    macos)   TEMPLATE_FILE="macos.zip" ;;
-    windows) TEMPLATE_FILE="windows_release_x86_64.exe" ;;
+    linux)
+        TEMPLATE_FILE="linux_release.x86_64"
+        TEMPLATES_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates"
+        ;;
+    macos)
+        TEMPLATE_FILE="macos.zip"
+        TEMPLATES_DIR="$HOME/Library/Application Support/Godot/export_templates"
+        ;;
+    windows)
+        TEMPLATE_FILE="windows_release_x86_64.exe"
+        # %APPDATA% is set by Git Bash and MSYS2; the fallback is the same
+        # Roaming directory under the user profile for a shell that lacks it.
+        TEMPLATES_DIR="${APPDATA:-$HOME/AppData/Roaming}/Godot/export_templates"
+        ;;
 esac
-TEMPLATES_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates"
 if [ ! -f "$TEMPLATES_DIR/$GODOT_VERSION/$TEMPLATE_FILE" ]; then
     # Release tags hyphenate the channel: 4.7.2.stable -> 4.7.2-stable.
     GODOT_RELEASE="${GODOT_VERSION/.stable/-stable}"

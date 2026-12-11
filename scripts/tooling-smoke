@@ -125,7 +125,7 @@ for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/co
     scripts/measure-cost scripts/backfill-cost-history \
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
-    scripts/dev-linker scripts/export-check scripts/screenshot-gpty \
+    scripts/dev-linker scripts/export-check scripts/build scripts/screenshot-gpty \
     scripts/docs-stamp scripts/record-demo; do
     check "bash -n $f" bash -n "$f"
 done
@@ -275,6 +275,108 @@ check_export_gate_fixture() {
     fi
 }
 check "export gate fixture" check_export_gate_fixture
+
+# The build script's per-platform template directory (BUILD-183): Godot keeps
+# the export templates under a platform-specific data dir, and scripts/build
+# used to check the Linux one on every platform - a correct macOS or Windows
+# install aborted with a bogus "no export templates". The platform is stubbed
+# through uname, and cargo/godot/the wiki/docs bundles/the media bundler are
+# stubbed beside a copy of the script so the fixture never writes into the
+# repository. The clean env (a real /usr/bin/env -i) keeps the caller's shell
+# builtins - an agent session defines uname itself - out of the stub's way.
+check_build_template_dirs_fixture() {
+    local base="$tmp/build-dirs"
+    rm -rf "$base"
+    mkdir -p "$base"
+    local ver="4.7.2.stable"
+    local plat osname arch template_file rel_dir repo home_dir bin out stub
+    local -a clean_env
+    for plat in linux macos windows; do
+        case "$plat" in
+            linux)   osname="Linux"; arch="x86_64"; template_file="linux_release.x86_64"
+                     rel_dir=".local/share/godot/export_templates/$ver" ;;
+            macos)   osname="Darwin"; arch="arm64"; template_file="macos.zip"
+                     rel_dir="Library/Application Support/Godot/export_templates/$ver" ;;
+            windows) osname="MINGW64_NT-10.0"; arch="x86_64"; template_file="windows_release_x86_64.exe"
+                     rel_dir="AppData/Roaming/Godot/export_templates/$ver" ;;
+        esac
+        repo="$base/$plat-repo"; home_dir="$base/$plat-home"; bin="$base/$plat-bin"
+        mkdir -p "$repo/scripts" "$home_dir/$rel_dir" "$bin"
+        cp scripts/build "$repo/scripts/build"
+        for stub in build-wiki build-docs bundle-media; do
+            printf '#!/bin/sh\nexit 0\n' >"$repo/scripts/$stub"
+            chmod +x "$repo/scripts/$stub"
+        done
+        {
+            echo '#!/bin/sh'
+            echo 'case "$1" in'
+            echo "    -s) echo \"$osname\" ;;"
+            echo "    -m) echo \"$arch\" ;;"
+            echo '    *)  exec /usr/bin/uname "$@" ;;'
+            echo 'esac'
+        } >"$bin/uname"
+        {
+            echo '#!/bin/sh'
+            echo 'mkdir -p target/release'
+            echo ': > target/release/libgpty_gdext.so'
+            echo ': > target/release/libgpty_gdext.dylib'
+            echo ': > target/release/gpty_gdext.dll'
+        } >"$bin/cargo"
+        {
+            echo '#!/bin/sh'
+            echo "if [ \"\$1\" = \"--version\" ]; then echo \"$ver\"; exit 0; fi"
+            echo 'state=0'
+            echo 'for a in "$@"; do'
+            echo '    case $state in'
+            echo '        0) [ "$a" = "--export-release" ] && state=1 ;;'
+            echo '        1) state=2 ;;'
+            echo '        2) mkdir -p "$(dirname "$a")" && : > "$a"; state=0 ;;'
+            echo '    esac'
+            echo 'done'
+            echo 'exit 0'
+        } >"$bin/godot"
+        chmod +x "$bin/uname" "$bin/cargo" "$bin/godot"
+        clean_env=(-i HOME="$home_dir" PATH="$bin:/usr/bin:/bin")
+        if [ "$plat" = windows ]; then
+            clean_env+=(APPDATA="$home_dir/AppData/Roaming")
+        fi
+        # Templates installed where Godot on this platform keeps them: the
+        # build must pass the check and complete.
+        echo stub >"$home_dir/$rel_dir/$template_file"
+        if ! out="$(cd "$repo" && /usr/bin/env "${clean_env[@]}" bash scripts/build 2>&1)"; then
+            echo "$plat: a valid install at the $plat location was refused"
+            printf '%s\n' "$out" | tail -4
+            return 1
+        fi
+        case "$out" in
+            *"$template_file for $ver"*) ;;
+            *) echo "$plat: the build completed without the template line"
+               printf '%s\n' "$out" | tail -4
+               return 1 ;;
+        esac
+        # No templates at all: the refusal must name the platform's own
+        # directory - on macOS or Windows the Linux default is the bug.
+        rm -f "$home_dir/$rel_dir/$template_file"
+        if out="$(cd "$repo" && /usr/bin/env "${clean_env[@]}" bash scripts/build 2>&1)"; then
+            echo "$plat: a missing template file passed the check"
+            return 1
+        fi
+        case "$out" in
+            *"$rel_dir"*) ;;
+            *) echo "$plat: the refusal does not name the platform template directory"
+               return 1 ;;
+        esac
+        case "$plat" in
+            macos|windows)
+                case "$out" in
+                    *.local/share*) echo "$plat: the refusal still names the Linux directory"
+                                    return 1 ;;
+                esac
+                ;;
+        esac
+    done
+}
+check "build template dirs fixture" check_build_template_dirs_fixture
 
 # The evidence shape docs-check relies on: a fixture tree that passes, then two
 # trips - a detail line over the 768-byte cap and a screenshot page nothing
