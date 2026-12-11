@@ -890,6 +890,16 @@ cmd_land() {
 
     local json author decision
     json=$(read_pr "$pr") || die "cannot read PR #$pr"
+    # A stale chain step (land after the queue already merged the PR) is a
+    # no-op, not a poll: approval cannot register and merge cannot enqueue.
+    local state
+    state=$(jq -r '.state' <<<"$json")
+    if [ "$state" = "MERGED" ]; then
+        local merged_sha
+        merged_sha=$(jq -r '.mergeCommit.oid // ""' <<<"$json")
+        printf 'pr: #%s already merged as %s; nothing to land\n' "$pr" "${merged_sha:-unknown}"
+        return 0
+    fi
     author=$(jq -r '.author.login' <<<"$json")
     decision=$(jq -r '.reviewDecision // ""' <<<"$json")
     author_refusal "$author" || exit 2
