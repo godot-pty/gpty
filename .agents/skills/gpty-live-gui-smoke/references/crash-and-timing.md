@@ -34,6 +34,21 @@ Frames in `?? ()` at a `0x7fff…` address, on a thread named `tokio-rt-worker` 
 7. **Typing latency is the pane's refresh cadence, not the key path.** A key writes to the PTY on the UI thread; the echo is painted at the pane's next grid sync (`TerminalPane._process`, gated by `_sync_interval + _sync_backoff`). An env-gated coroutine pushing `InputEventKey` events needs `keycode` **and** `physical_keycode` **and** `unicode`, then counts `_last_grid_gen` changes per 300 ms. Print `_sync_backoff`, `_fetch_ms`, `_draw_ms`, and `Engine.get_frames_per_second()` beside the count.
 8. **Quit explicitly** (`get_tree().quit()`), or `timeout` kills the run and you get exit 124.
 
+## An Input-Death Report (wheel, drag or typing unresponsive)
+
+All input dead at once, then back, with nothing changed anywhere, is two mechanisms - tell them apart before theorising:
+
+1. **The foreground child holds the mouse.** A TUI with DECSET 1000/1002/1003 tracking owns wheel and drag (xterm semantics; gPTY forwards them, `terminal_pane.gd::_handle_mouse`). In-pane discriminator: **Shift+wheel / Shift+drag** - gPTY's bypass. Shift restores them while plain input does not → tracking, by design, not a defect. `strings` on the child binary for `[?1000h` confirms it enables tracking.
+2. **Input starvation** (Shift dead too): a main-thread stall or a shared-GPU/CPU burst. Continue below.
+
+Then, in this order:
+
+- **The reporter's effect settings first** (`settings.json` in their user dir): effect off ⇒ the effect path never ran, whatever the symptom.
+- **`ps`'s `%CPU` is a lifetime average.** A 6-minute-old process at 137 % can be fully idle now; it proves a past burst, not a current spin. Live spin is per-thread `/proc/<pid>/task/*/stat` utime+stime deltas (parse after the last `)` - comm contains spaces and parentheses), two samples seconds apart, summed.
+- **`yama ptrace_scope=1` blocks gdb/eu-stack attach** to any process that is not your child, and gPTY's own hardening clears `PR_SET_DUMPABLE` (`crates/gpty-core/src/hardening.rs`), so `/proc/<pid>/maps` is denied too. The `/proc` deltas and IPC are the observables, not a backtrace.
+- **IPC reads the live session** when ptrace cannot: `gpty list-panes`, `gpty pane-status` (panes, focus, foreground job, child pid). A stale installed CLI warns about version skew but still speaks to a newer GUI.
+- **Restarts leave a paper trail:** a new `godot<timestamp>.log` in the user dir means a restart; one old log means the same session carried the symptom.
+
 ## A Low-FPS / Idle-Power Report
 
 Read the `[renderer]` line first (`RendererInfo.report`, printed once after the window restores). If the adapter is a CPU rasterizer (`llvmpipe`, `softpipe`, `SwiftShader`, `Microsoft Basic Render Driver`, `Apple Software Renderer`) or the status bar reads `… FPS · software`, stop: the frame rate is the CPU's, and the fix is the driver, not gPTY. On Linux check `nvidia-smi` and `modinfo nvidia` against `uname -r`; a kernel/package upgrade with no reboot leaves `Failed to initialize NVML: Driver/library version mismatch`.
