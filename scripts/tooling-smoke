@@ -866,6 +866,67 @@ check_ci_selection_fixture() {
             return 1
         }
     done
+    # BUILD-181: a sync merge of main into a docs-only branch must not drag
+    # main's code files into the changed set - the range carries a merge, so
+    # the gate classifies the branch's own base-head diff (the merge-base with
+    # origin/main) instead of the raw range.
+    local sync="$tmp/ci-select-sync" a d1 e1
+    rm -rf "$sync"
+    mkdir -p "$sync/scripts"
+    cp scripts/ci-check scripts/ci-classes.env "$sync/scripts/"
+    git -C "$sync" init -q
+    printf 'fixture\n' >"$sync/README.md"
+    fixture_commit "$sync" base
+    a="$(git -C "$sync" rev-parse HEAD)"
+    git -C "$sync" checkout -q -B main
+    mkdir -p "$sync/crates/gpty-core/src"
+    printf 'fn main() {}\n' >"$sync/crates/gpty-core/src/lib.rs"
+    fixture_commit "$sync" main-code
+    git -C "$sync" update-ref refs/remotes/origin/main "$(git -C "$sync" rev-parse HEAD)"
+    git -C "$sync" checkout -q -b docs "$a"
+    mkdir -p "$sync/docs/content/docs"
+    printf 'fixture\n' >"$sync/docs/content/docs/note.md"
+    fixture_commit "$sync" docs
+    d1="$(git -C "$sync" rev-parse HEAD)"
+    git -C "$sync" -c user.name='Tooling fixture' -c user.email='fixture@example.invalid' \
+        -c commit.gpgsign=false merge -q --no-ff main -m 'merge main into docs'
+    out="$(env CI_CHECK_STAMP="$tmp/no-stamp" CI_CHECK_RANGE_FROM="$d1" \
+        bash "$sync/scripts/ci-check" --stamped --classify 2>&1)" || return 1
+    steps="$(sed -n 's/^  steps: //p' <<<"$out")"
+    for id in tests gut smoke; do
+        if grep -qw "$id" <<<"$steps"; then
+            echo "a sync merge dragged main's code into a docs range: $steps"
+            return 1
+        fi
+    done
+    grep -qw docs <<<"$steps" || {
+        echo "a sync-merge docs range lost the docs step: $steps"
+        return 1
+    }
+    # No merge in the range, so the raw range stands: the code commit is
+    # already on the remote and only the new docs file is this push's content.
+    # This is what keeps an already-gated push from re-paying on the next one.
+    git -C "$sync" checkout -q -b docs2 "$a"
+    mkdir -p "$sync/crates/gpty-core/src"
+    printf 'fn bridge() {}\n' >"$sync/crates/gpty-core/src/bridge.rs"
+    fixture_commit "$sync" pushed-code
+    e1="$(git -C "$sync" rev-parse HEAD)"
+    mkdir -p "$sync/docs/content/docs"
+    printf 'fixture\n' >"$sync/docs/content/docs/note2.md"
+    fixture_commit "$sync" new-docs
+    out="$(env CI_CHECK_STAMP="$tmp/no-stamp" CI_CHECK_RANGE_FROM="$e1" \
+        bash "$sync/scripts/ci-check" --stamped --classify 2>&1)" || return 1
+    steps="$(sed -n 's/^  steps: //p' <<<"$out")"
+    for id in tests gut smoke; do
+        if grep -qw "$id" <<<"$steps"; then
+            echo "a merge-free range re-classified already-pushed content: $steps"
+            return 1
+        fi
+    done
+    grep -qw docs <<<"$steps" || {
+        echo "a merge-free docs range lost the docs step: $steps"
+        return 1
+    }
 }
 
 check_ci_list_steps() {
