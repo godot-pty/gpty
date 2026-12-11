@@ -3835,6 +3835,20 @@ Verification: critical verified by direct code read. Consequence inferred, not r
 direction: repair as described; reproduce the failure mode first. Test: a case that fails before the
 fix; scripts/tooling-smoke is the natural home where the script is smoke-covered.
 
+Fixed 2026-12-11. `TEMPLATES_DIR` is derived per `$PLATFORM` in the same case that picks the
+template file: XDG data on Linux, `~/Library/Application Support/Godot/export_templates` on macOS,
+`%APPDATA%/Godot/export_templates` on Windows (`$HOME/AppData/Roaming` fallback - Git Bash and MSYS2
+set `%APPDATA%`). The refusal and its install instructions name the platform's own directory.
+Reproduced before the fix: a stubbed Darwin/arm64 host with templates correctly installed at the
+macOS location aborted with the bogus error (exit 1) naming `~/.local/share`. Test: `build template
+dirs fixture` in `scripts/tooling-smoke` - each platform completes with templates at its own
+location and refuses naming that directory (never the Linux default) when they are missing; red on
+macOS and Windows in both directions before the fix, Linux unchanged as the regression guard.
+`scripts/build` joins `TOOLING_PATTERNS` (the fixture is its promised `run_tooling_scripts`
+exercise). Failure mode closed: a valid macOS or Windows install no longer aborts on the Linux path.
+
+Commits: 4061293
+
 ## BUILD-184
 
 **The export archive is deleted before a subshell rebuild that can fail silently** - found
@@ -3852,6 +3866,20 @@ Verification: critical verified by direct code read [merged with scripts/bundle-
 macos-zip artifact handling]. Consequence inferred, not reproduced. Fix direction: repair as
 described; reproduce the failure mode first. Test: a case that fails before the fix;
 scripts/tooling-smoke is the natural home where the script is smoke-covered.
+
+Fixed 2026-12-11. `macos_zip` resolves the archive to an absolute path before anything else (the
+rebuild's `zip` runs in a subshell that has `cd`'d into the work tree, where a relative path wrote
+the archive inside it), rebuilds into `$zip.rebuild.$$` beside the original, verifies the result
+with `unzip -tq` and renames it over the original only on success; the exit trap reaps the temp
+file, so a failed rebuild leaves the previous artifact in place. Reproduced before the fix: a
+relative-path call exited 0 with the artifact gone from the caller's directory, and a failing `zip`
+left no artifact at all. Test: `bundle-media zip fixture` in `scripts/tooling-smoke` - the
+relative-path rebuild must land valid and carrying the injected runtime at the caller's location, a
+failing `zip` must leave the original byte-identical, and the absolute path still rebuilds in place;
+red on the first two before the fix. `scripts/bundle-media` joins `TOOLING_PATTERNS` (same promise).
+Failure mode closed: the release archive survives every rebuild failure.
+
+Commits: a48151c
 
 ## BUILD-185
 
