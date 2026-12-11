@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Keep unresolved merge-conflict markers out of tracked files.
+
+A conflict marker that survives a commit is invisible to every other gate:
+the file parses, the suite passes, and the generated bundles carry the
+markers into the knowledge base - 59e051e committed `<<<<<<<`/`=======`/
+`>>>>>>>` lines into ROADMAP.md, `build-docs` bundled them into
+`godot/docs.json`, and the docs-bundle gate passed because the bundle was
+consistent with the broken content. Consistency is not correctness; this
+tripwire is.
+
+It fails on a line-initial Git conflict marker in any tracked file (it reads
+the index, so staged-new files are covered):
+
+    <<<<<<<   >>>>>>>   |||||||   (the diff3 base marker)
+
+The bare `=======` line is deliberately not matched on its own: seven or
+more `=` at line start are a legal Markdown setext heading underline
+(`godot/addons/gut/LICENSE.md` has one). A conflict block always carries
+its `<<<<<<<` and `>>>>>>>` ends, so matching those two (plus the diff3
+base) catches every block without that false positive. Binary files (a NUL
+in the first 8 KiB) are skipped.
+
+A line that legitimately shows markers - a docs example inside a fence -
+says so on itself or on the line above it:
+
+    conflict-marker-ok: fenced example of a resolved conflict
+
+Like the `log-ok` marker, the escape is a claim a reviewer checks, and
+there is deliberately no path list: a path list goes stale the moment the
+file moves and the check quietly stops covering it.
+
+Exit codes: 0 clean, 1 markers found. Reads only; never writes.
+"""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MARKER = re.compile(r"^(<{7}|\|{7}|>{7})")
+ALLOW = "conflict-marker-ok:"
+
+
+def tracked_files() -> list[Path]:
+    out = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
+    ).stdout
+    return [ROOT / p.decode() for p in out.split(b"\0") if p]
+
+
+def is_binary(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return b"\0" in handle.read(8192)
+    except OSError:
+        return True
+
+
+def violations(path: Path):
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    for index, line in enumerate(lines):
+        if not MARKER.match(line):
+            continue
+        above = lines[index - 1] if index else ""
+        if ALLOW in line or ALLOW in above:
+            continue
+        yield index + 1, line
+
+
+def main() -> int:
+    problems: list[str] = []
+    files = 0
+    for path in sorted(tracked_files()):
+        if is_binary(path):
+            continue
+        files += 1
+        for line_no, line in violations(path):
+            problems.append(f"{path.relative_to(ROOT)}:{line_no}: {line[:60].rstrip()}")
+    if problems:
+        print("check-conflict-markers: tracked files carry unresolved conflict markers")
+        for problem in problems:
+            print(f"  {problem}")
+        print(
+            f"  {len(problems)} line(s): resolve the conflict and stage the result, "
+            f"or mark the line `{ALLOW} <why it is a legal example>`"
+        )
+        return 1
+    print(f"check-conflict-markers: no conflict markers in {files} tracked files")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

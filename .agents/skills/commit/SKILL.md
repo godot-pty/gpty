@@ -88,6 +88,7 @@ what you meant. Keep the selection edits and the `d.commit(...)` they feed in on
 cell, and re-verify the selection after any failed commit (measured 2026-12-01:
 two hook rejections and one parse error landed sixteen paths under a one-file
 message and cost a `git reset` to split).
+If `commit()` throws `Nothing selected; use take() first` right after `only()` had matched the path, do not retry the same selection: take a fresh draft and select with `drop("**")` + `take(path)` per file. (Measured once, 2026-12-10, and unreproduced since; the same session's edit tool mis-parsed two valid hashline patches, so read it as harness state, not selector semantics.)
 
 **In Python the selectors are coroutines too**: a bare `d.take(...)`, `d.drop(...)` or
 `d.only(...)` runs no selection at all - the cell parses, the call only warns, and the
