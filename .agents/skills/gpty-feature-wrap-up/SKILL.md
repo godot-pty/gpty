@@ -76,9 +76,11 @@ docs half of it.
 - Anything found but not fixed becomes a roadmap row in priority position
   (data-loss/correctness, then security, then features, then robustness, then polish).
   Not a comment, not folded into an unrelated row. A thread that a *closed* row's
-  evidence now contradicts (a guide still describing the old shape, a capture the fix
-  invalidated) is repaired here, in this branch - not queued, because it is this
-  feature's own fallout.
+  evidence now contradicts (a guide still describing the old shape, a capture the
+  fix invalidated) is repaired here, in this branch - not queued, because it is
+  this feature's own fallout. The same repair covers a capture a *later
+  same-branch change* invalidated: a frame pinned before a follow-up tweak is as
+  stale as one a fix broke, so re-pin it here before push, not at close.
 - `git status` clean: no scratch scripts, seeded stores, probes or screenshots. The
   only exception is an evidence image a row points at, named
   `issue-<build>-<slug>.png` under `docs/static/images/` and listed in the release's
