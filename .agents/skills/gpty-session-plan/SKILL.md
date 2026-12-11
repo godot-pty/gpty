@@ -34,10 +34,13 @@ git merge --ff-only origin/main
 git switch -c <type>/<slug>        # feat|fix|docs|chore + a kebab slug
 ```
 
-If `--ff-only` refuses, stop and report: local `main` holds work the remote lacks and
-nothing may be discarded. Never commit on `main` (the ruleset rejects the push anyway);
-a mistaken main commit moves with `git switch -c <branch> && git branch -f main
-origin/main`.
+If `--ff-only` refuses, diagnose first: local `main` holding commits the remote lacks is a
+stop-and-report (nothing may be discarded), but a dirty tree whose uncommitted edits overlap
+the incoming changes is not - `git stash push`, ff-merge, `git switch -c`, `git stash pop`,
+and resolve an overlap by hand keeping both sides (measured 2026-12-11: an incoming skill
+edit and a local Rules addition in the same file, disjoint hunks, popped clean). Never
+commit on `main` (the ruleset rejects the push anyway); a mistaken main commit moves with
+`git switch -c <branch> && git branch -f main origin/main`.
 
 Ad-hoc (non-roadmap) sessions: skip §2-3, keep §1's branch discipline, and write the
 plan (§4) with one phase per piece of the task instead of per row; §5's thread rule
