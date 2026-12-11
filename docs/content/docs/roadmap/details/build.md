@@ -3747,15 +3747,32 @@ Commits: f05dfda
 
 **A docs PR pays the full matrix once its branch carries a sync merge** - found 2026-12-08 landing
 #142: the first push of the docs-only retro branch classified docs and ran the docs gates in
-seconds; after integrating main (merge commit `d848aa5`), the next push classified **code** and ran
-the full suite for 380 s - including the cargo legs - because the changed set is `@{u}..HEAD`, and a
-sync merge makes the range include the *other branch's* files. Worse, the same range made the gate
-run `cargo deny` against a lock the branch never edited (and it went red when serde was yanked
-mid-landing, blocking an innocent docs push twice). Fix direction: `scripts/ci-check`'s
-`changed_paths` (and `scripts/classify-changes`) should diff against `git merge-base origin/<base>
-HEAD` rather than the raw upstream range when a merge commit is in the range - GitHub's own
-base-head diff semantics. Test: the class-selection fixture grows a case whose branch carries a
-merge of main with code changes; a docs-only branch must still classify docs.
+seconds; after integrating main (merge commit `d848aa5`, repeated by `91851b0`), the next push
+classified **code** and ran the full suite for 380 s - including the cargo legs - because the
+changed set is the raw `<remote-tip>..HEAD` range, and a sync merge makes it include the *other
+branch's* files. Worse, the same range made the gate run `cargo deny` against a lock the branch
+never edited (and it went red when serde was yanked mid-landing, blocking an innocent docs push
+twice).
+
+Fixed 2026-12-11. `scripts/ci-check`'s `range_changed_paths` detects a merge commit in the push
+range (`git rev-list --merges --max-count=1`) and, when the range carries one, classifies the
+branch's own base-head diff - `git diff "$(git merge-base origin/main HEAD)" HEAD` - the semantics
+GitHub's pull-request diff uses, so the merged-in side's files never decide the class. Both range
+paths share it: the pre-push hook's `CI_CHECK_RANGE_FROM` and the branch's own `@{u}`. Without a
+resolvable `origin/main` the raw range stands; a merge-free range keeps the raw range, so an
+already-gated push does not re-pay on the next one. The GitHub-side classifier needed no change:
+measured on #142's head (the sync merge `91851b0` itself), the `changes` job skipped every matrix
+job - the defect was the local pre-push gate only. Tests: the class-selection fixture
+(`scripts/tooling-smoke`, "ci-check selection fixture") grows two cases - a docs-only branch
+carrying a merge of main with code changes still classifies docs, and a merge-free range after an
+already-pushed code commit still classifies its own new content only. The first case fails on the
+unfixed gate ("a sync merge dragged main's code into a docs range": the full 21-step suite); the
+fixture passes after, `tooling-smoke` exit 0 over 119 checks. Measured on a scratch repo mirroring
+#142's shape: before, `code crates/gpty-core/src/lib.rs` -> the full 21 steps; after, `docs` ->
+the six docs steps, on both the `CI_CHECK_RANGE_FROM` and the `@{u}` path. Failure mode closed: a
+docs push that syncs main no longer runs the cargo legs or the full suite.
+
+Commits: a0db8d0
 
 ## BUILD-182
 
