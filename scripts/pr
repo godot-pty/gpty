@@ -313,6 +313,21 @@ wait_pr() {
                 ;;
         esac
 
+        # A conflict is terminal until a human integrates the branch: the queue
+        # cannot take the PR and this loop cannot resolve it (BUILD-182). #142
+        # polled one for ~40 minutes reading state=OPEN queue=none and died on
+        # the timeout. Refuse at once, naming the integration; never GitHub's
+        # "Update branch", which makes the clicker the last pusher.
+        local mergeable mergestate
+        mergeable=$(printf '%s' "$pr_json" | jq -r '.mergeable // ""')
+        mergestate=$(printf '%s' "$pr_json" | jq -r '.mergeStateStatus // ""')
+        if [ "$mergeable" = "CONFLICTING" ] || [ "$mergestate" = "DIRTY" ]; then
+            printf 'pr: #%s is CONFLICTING with %s - the loop cannot resolve a conflict and the queue cannot take it\n' \
+                "$pr" "$base" >&2
+            printf 'pr: integrate the branch: git fetch origin && git merge origin/main, resolve, scripts/pr push, then re-run land (never GitHub'"'"'s "Update branch" - it makes the clicker the last pusher and blocks the approval)\n' >&2
+            return 2
+        fi
+
         queue=$(queue_state "$pr" "$base" "$owner" "$name")
         line="state=$state queue=${queue:-none}"
         if [ "$line" != "$last" ]; then
@@ -348,10 +363,10 @@ read_pr() {
     local pr=$1 out i
     for i in 1 2 3; do
         if [ -n "$pr" ]; then
-            out=$(gh pr view "$pr" --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest,mergeStateStatus,url 2>/dev/null) \
+            out=$(gh pr view "$pr" --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest,mergeable,mergeStateStatus,url 2>/dev/null) \
                 || { sleep 2; continue; }
         else
-            out=$(gh pr view --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest,mergeStateStatus,url 2>/dev/null) \
+            out=$(gh pr view --json number,headRefName,headRefOid,author,reviewDecision,state,mergedAt,mergeCommit,autoMergeRequest,mergeable,mergeStateStatus,url 2>/dev/null) \
                 || { sleep 2; continue; }
         fi
         printf '%s' "$out"
@@ -1199,6 +1214,57 @@ STUB
             || die 'selftest: build_checks_doc forwarded UNKNOWN for a merged pull request'
         [ "$(jq -r '.ok' <<<"$stub_doc")" = true ] \
             || die 'selftest: build_checks_doc did not read the required set as pass'
+
+        # BUILD-182: a CONFLICTING PR is terminal until a human integrates the
+        # branch - the queue cannot take it and the loop cannot resolve it -
+        # so the wait must refuse at once with the integration command instead
+        # of polling it to the timeout (#142: ~40 minutes of state=OPEN
+        # queue=none). A mergeable-but-blocked PR keeps waiting: the refusal is
+        # for conflicts only.
+        local conflict_stub="$tmp/conflict-stub" conflict_log="$tmp/conflict.log" blocked_log="$tmp/conflict-blocked.log"
+        mkdir -p "$conflict_stub"
+        cat >"$conflict_stub/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    pr)
+        case "${2:-}" in
+            view|*[0-9]*) printf '%s\n' "$STUB_PR_JSON" ;;
+            *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
+        esac
+        ;;
+    repo)
+        [ "${2:-}" = view ] || { printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1; }
+        printf 'fixture/repo\n'
+        ;;
+    api) ;;
+    run)
+        [ "${2:-}" = list ] || { printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1; }
+        printf '[]\n'
+        ;;
+    *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
+esac
+STUB
+        chmod +x "$conflict_stub/gh"
+        local rc=0
+        ( export PATH="$conflict_stub:$PATH"
+          export STUB_PR_JSON='{"number":91,"state":"OPEN","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","reviewDecision":"APPROVED","author":{"login":"app/gpty-bot"},"autoMergeRequest":null,"url":"https://example.invalid/pull/91"}'
+          wait_pr 91 main 3 1 ) >"$conflict_log" 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || die 'selftest: a CONFLICTING pull request was waited on instead of refused'
+        if grep -q 'did not merge within' "$conflict_log"; then
+            die 'selftest: the conflict wait ran to the timeout instead of refusing at once'
+        fi
+        grep -q 'CONFLICTING' "$conflict_log" \
+            || die 'selftest: the conflict refusal did not name the state'
+        grep -q 'git merge origin/main' "$conflict_log" \
+            || die 'selftest: the conflict refusal did not name the integration command'
+        if ( export PATH="$conflict_stub:$PATH"
+             export STUB_PR_JSON='{"number":91,"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","reviewDecision":"APPROVED","author":{"login":"app/gpty-bot"},"autoMergeRequest":null,"url":"https://example.invalid/pull/91"}'
+             wait_pr 91 main 1 1 ) >"$blocked_log" 2>&1; then
+            die 'selftest: a blocked pull request merged within its timeout'
+        fi
+        if grep -q 'CONFLICTING' "$blocked_log"; then
+            die 'selftest: a mergeable but blocked pull request was refused as conflicting'
+        fi
     else
         printf 'pr: selftest: skip checks report (jq not installed)\n'
     fi
@@ -1343,7 +1409,7 @@ STUB
     [ "$(printf 'error: x\n  detail\n' | filter_gh_hints)" = "$(printf 'error: x\n  detail')" ] \
         || die 'selftest: the hint filter ate non-hint output'
 
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, refused bot push, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document, hint filter)\n'
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, refused bot push, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document, conflict refusal, hint filter)\n'
 }
 
 case "${1:-}" in
