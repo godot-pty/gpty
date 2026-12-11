@@ -5939,3 +5939,21 @@ broader. Audit every `render_target_update_mode` writer for the same focus gate 
 writers are `godot/scenes/ui/vault_graph_3d.gd` and `godot/scenes/terminal/pane_effects.gd`),
 starting with the vault graph's sibling views - the Settings preview reuses the shipped view in
 embedded mode (GUI-193).
+
+## GUI-237
+
+**Effect look capture harness** - visual tweaks to an ambient shader need a one-command look check:
+effect id plus a pinned phase list rendered to PNG on a dark ground, no full app. The committed
+harnesses answer other questions - `ui_capture` pins whole UI states (minutes, full window),
+`effect_bench` measures GPU frame cost (no pixels) - so every look round hand-builds a throwaway
+capture instead.
+
+Evidence (2026-12-11, effect-polish session): the multi-phase strip review was a throwaway `-s`
+script written and deleted, then the snow radius tweak rebuilt the same idea from scratch as a
+`/tmp` minimal project (two parse-error rounds on `SceneTree._process` and `Image.resize`
+signatures), and the final re-pin still went through `ui_capture`. A committed
+`godot/tests/bench/effect_look.gd` (`-s`, env-gated effect id and phases, one PNG per phase) or a
+`LOOK` mode on `effect_bench` would own the sequence; the throwaway scripts are the signal.
+
+Polish position: nothing breaks without it, but it is the verification seam every future shader
+tweak will rebuild by hand.
