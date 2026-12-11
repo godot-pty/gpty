@@ -168,3 +168,27 @@ not code. Evidence to start: a second maintainer willing to hold org/DNS/signing
 order - a committed .bestpractices.json filing the ~34 ready answers, one docs batch (threat model,
 continuity section, test policy, signing process), cargo-llvm-cov in CI with the measured number
 reported before any target, the coverage work, then the final silver save.
+
+## PROJECT-14
+
+**The silent-failure defect class has no mechanical control** - `defect-classes.md` pairs every
+class with the control that catches it, and silent-failure ("a failure or absence that reaches
+neither the user nor a gate") is one of the seven classes still prose-only. It is well past the
+review loop's threshold for a control row: 13 `Cause: silent-failure` fixes sit on `main` (ui 5, ci
+4, build/cli/core/ipc 1 each), three more on `feat/multi-session` (BUILD-180, BUILD-182, BUILD-184 -
+the last closed this session), and `scripts/fix-forensics` counts the class but has no control to
+point it at. The members share one mechanism - the code acts (reports success, keeps polling,
+deletes the artifact) without checking the result its action depends on, so the failure reaches
+neither user nor gate: BUILD-180's `pr push` claimed a refused push, BUILD-182's `pr land` polled a
+CONFLICTING PR to its timeout, BUILD-184's `bundle-media` deleted the export archive before an
+unverified rebuild.
+
+Fix direction: a check in the house shape - a docstring naming silent-failure as the defect it was
+born from, an `...-ok: <why>` marker for reviewed exceptions, registration in `scripts/ci-check` so
+editing it runs it, and a `tooling-smoke` fixture proving it red-before/green-after - scoped to the
+decidable, high-signal cluster: the shell scripts under `scripts/`, where the recent members
+concentrate and the pattern is statically checkable (an operation's exit status or output discarded
+before the script acts on it, or a destructive step running ahead of the verification that would
+catch its failure). A repo-wide "silent failure" lint is not the goal and would be a false-positive
+machine; the `ui`/`core`/`ipc` members are surfacing bugs whose control is a targeted test at the
+surface, not a generic gate, and the row should scope them out rather than chase them.
