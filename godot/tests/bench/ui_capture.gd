@@ -155,6 +155,14 @@ const STATES := {
 	# The workspace-directory picker: the app's own header over the engine's
 	# picker column (row *A FileDialog still wears Godot's stock grey frame*).
 	"file-dialog": {"size": DEFAULT_SIZE, "panes": 1, "open": "file-dialog"},
+	# The picker's page-side shadow over a non-black ground (row *A borderless
+	# embedded dialog cannot cast a page shadow*). The shadow token is black at
+	# 0.30, so like every floating surface it is only visible beside a ground that
+	# is not black; gruvbox-dark's #282828 terminal is the same ground the
+	# `elevation` state uses. The `file-dialog` state's own ground is the default
+	# black terminal, where no halo can show.
+	"dialog-shadow": {"size": DEFAULT_SIZE, "panes": 1, "open": "file-dialog",
+		"settings": {"cfg_scheme_dark": "res://schemes/gruvbox-dark.json"}},
 	"palette": {"size": DEFAULT_SIZE, "panes": 1, "open": "palette"},
 	"empty-workspace": {"size": DEFAULT_SIZE, "panes": 1, "close_all": true},
 	# The empty guide at the layout floor: the atlas must scroll inside the empty

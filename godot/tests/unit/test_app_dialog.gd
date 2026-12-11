@@ -236,3 +236,67 @@ func test_the_hidden_engine_label_cannot_widen_the_card():
 	assert_true(dialog.get_label().clip_text,
 		"the hidden label must be able to shrink, not set a minimum width")
 	dialog.queue_free()
+
+
+# ── The page-side shadow ──────────────────────────────────────────────
+# A borderless dialog is an embedded `Window`, so the panel's own contact shadow
+# is clipped at the window rect; the shadow is a sibling `Panel` that draws it in
+# the parent viewport behind the dialog. These pin the shadow's existence, its
+# place in the tree, that it tracks a move/resize, and that it hides and frees
+# with the dialog.
+
+func test_a_borderless_dialog_casts_a_shadow_on_the_page():
+	var dialog := AppDialog.confirm(_host, "T")
+	var shadow := _host.get_node_or_null(NodePath(AppDialog.SHADOW_NAME)) as Panel
+	assert_not_null(shadow, "the dialog casts a page-side shadow")
+	assert_eq(shadow.get_index(), dialog.get_index() - 1,
+		"the shadow sits directly before the dialog so it draws behind it")
+	assert_eq(shadow.theme_type_variation, UiTheme.FLOATING_PANEL,
+		"the shadow carries the one elevation rule")
+	assert_eq(shadow.mouse_filter, Control.MOUSE_FILTER_IGNORE,
+		"the shadow is never a pointer target")
+	assert_eq(shadow.focus_mode, Control.FOCUS_NONE,
+		"the shadow is not a focus stop")
+
+func test_the_picker_casts_the_same_shadow():
+	var dialog := AppDialog.picker(_host, "Font")
+	var shadow := _host.get_node_or_null(NodePath(AppDialog.SHADOW_NAME)) as Panel
+	assert_not_null(shadow, "the picker casts the same page-side shadow")
+	assert_eq(shadow.get_index(), dialog.get_index() - 1,
+		"the shadow sits directly before the picker")
+	assert_eq(shadow.theme_type_variation, UiTheme.FLOATING_PANEL)
+
+func test_the_shadow_tracks_a_move_and_a_resize():
+	var dialog := AppDialog.confirm(_host, "T")
+	dialog.popup_centered()
+	await wait_frames(3)
+	var shadow := _host.get_node_or_null(NodePath(AppDialog.SHADOW_NAME)) as Panel
+	assert_not_null(shadow)
+	dialog.position += Vector2i(48, 32)
+	await wait_frames(2)
+	assert_eq(shadow.position, Vector2(dialog.position),
+		"the shadow follows the dialog's position")
+	var want := dialog.size + Vector2i(24, 24)
+	dialog.size = want
+	await wait_frames(2)
+	assert_eq(shadow.size, Vector2(dialog.size),
+		"the shadow follows the dialog's size")
+	assert_eq(dialog.size, want, "the shadow never feeds back into the window")
+
+func test_the_shadow_hides_and_frees_with_the_dialog():
+	var dialog := AppDialog.confirm(_host, "T")
+	dialog.popup_centered()
+	await wait_frames(3)
+	var shadow := _host.get_node_or_null(NodePath(AppDialog.SHADOW_NAME)) as Panel
+	assert_not_null(shadow)
+	assert_true(shadow.visible, "the visible dialog casts a visible shadow")
+	dialog.hide()
+	await wait_frames(1)
+	assert_false(shadow.visible, "the shadow hides with the dialog")
+	dialog.show()
+	await wait_frames(1)
+	assert_true(shadow.visible, "the shadow returns with the dialog")
+	dialog.queue_free()
+	await wait_frames(2)
+	assert_false(is_instance_valid(shadow),
+		"the shadow is freed with the dialog")

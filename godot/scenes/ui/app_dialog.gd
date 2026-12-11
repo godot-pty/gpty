@@ -42,6 +42,8 @@ const TEXT_NAME := "BodyText"
 ## The picker's own header (see `picker`): the strip above the engine's column.
 const HEADER_NAME := "Header"
 const CLOSE_NAME := "DialogClose"
+## The page-side shadow a borderless dialog casts (see `PageShadow`).
+const SHADOW_NAME := "DialogShadow"
 
 ## The largest size a modal may take inside `available` (viewport pixels): a
 ## share of the window, less a margin on each edge. Pure, so the maths is
@@ -117,6 +119,7 @@ static func picker(parent: Node, title: String, file_mode := FileDialog.FILE_MOD
 	dialog.access = access
 	dialog.title = title
 	parent.add_child(dialog)
+	_attach_shadow(dialog)
 	dialog.borderless = true
 	# The engine's label is a second title that would sit in the content rect.
 	dialog.get_label().hide()
@@ -252,6 +255,7 @@ static func group_buttons(dialog: AcceptDialog) -> void:
 
 static func _adopt(parent: Node, dialog: AcceptDialog, title: String) -> void:
 	parent.add_child(dialog)
+	_attach_shadow(dialog)
 	# No engine frame: it would be painted from Godot's default theme and its
 	# title would sit in a band this module cannot colour.
 	dialog.borderless = true
@@ -279,3 +283,53 @@ static func _adopt(parent: Node, dialog: AcceptDialog, title: String) -> void:
 	# One hook rather than a call at every site: `add_button` runs after
 	# construction, and the grouping has to see that button.
 	dialog.about_to_popup.connect(func(): group_buttons(dialog))
+
+## A borderless dialog is an embedded `Window`, so the panel's own contact shadow
+## (the `AcceptDialog` stylebox's 8 px box) is painted inside the window's
+## sub-viewport and clipped at the window rect: the dialog reads as pasted on the
+## page while ordinary Controls cast the halo. This draws the shadow in the parent
+## viewport, behind the window, rather than enlarging the window with a transparent
+## margin. The shadow is a sibling `Panel` carrying the one `FLOATING_PANEL`
+## elevation, inserted directly before the dialog so it draws behind it.
+static func _attach_shadow(dialog: AcceptDialog) -> void:
+	var parent := dialog.get_parent()
+	var shadow := PageShadow.new()
+	shadow.name = SHADOW_NAME
+	shadow.dialog = dialog
+	parent.add_child(shadow)
+	# Directly before the dialog: the halo draws behind the embedded window.
+	parent.move_child(shadow, dialog.get_index())
+	# Mirror the dialog's initial state; dialogs are born hidden and the engine
+	# sets the position during `popup_centered`, so the first sync happens on show.
+	shadow.visible = dialog.visible
+	shadow.set_process(dialog.visible)
+	dialog.visibility_changed.connect(func():
+		shadow.visible = dialog.visible
+		shadow.set_process(dialog.visible)
+		if dialog.visible:
+			shadow.position = Vector2(dialog.position)
+			shadow.size = Vector2(dialog.size))
+	# The shadow never outlives its dialog.
+	dialog.tree_exiting.connect(shadow.queue_free)
+
+## The page-side half of the elevation rule: a `Panel` that copies its dialog's
+## embedder-space rect every frame while the dialog is visible. `Window` has no
+## `moved`/`resized` signal on 4.7 (only `Viewport.size_changed`), so a signal-only
+## tracker would miss a position write; the per-frame copy is gated on visibility
+## and assigns only on change - one node, one modal, no per-frame work when idle.
+class PageShadow:
+	extends Panel
+	var dialog: AcceptDialog
+	func _ready() -> void:
+		# A decoration: never a pointer target, never a focus stop.
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		focus_mode = Control.FOCUS_NONE
+		theme_type_variation = UiTheme.FLOATING_PANEL
+		set_process(false)
+	func _process(_delta: float) -> void:
+		var p := Vector2(dialog.position)
+		var s := Vector2(dialog.size)
+		if position != p:
+			position = p
+		if size != s:
+			size = s
