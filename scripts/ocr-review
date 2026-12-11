@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# scripts/ocr-review — pre-push code review through OpenCodeReview, run by the
+# local model endpoint (basalt's OpenAI-compatible server) by default.
+#
+# Advisory by design: findings never fail the push; the human triages them.
+# `--strict` flips the exit code when a HIGH or CRITICAL finding appears, for
+# runs that should gate. Exit non-zero only on tool failure (missing ocr,
+# unreachable endpoint, bad range) so the commit workflow never blocks on a
+# review it could not run.
+#
+# GDScript gets a second pass through a byte-identical `.py` mirror: ocr's
+# file selector refuses `.gd` (`unsupported_ext`) with no config lever
+# (measured v1.13.13 and v1.14.11), while the model reads Godot code fine and
+# the repo's own rules ride via --rule with the path patterns rewritten.
+#
+# Machine state lives outside the repo: the `basalt` custom provider in
+# ~/.opencodereview/config.json (url http://127.0.0.1:8080/v1, protocol
+# openai, see AGENTS.local.md). Override the target with GPTY_OCR_PROVIDER /
+# GPTY_OCR_MODEL, the probe URL with GPTY_OCR_URL, and the review base with
+# GPTY_OCR_BASE (default origin/main).
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+provider="${GPTY_OCR_PROVIDER:-basalt}"
+model="${GPTY_OCR_MODEL:-Qwen4-35B-A3B}"
+probe_url="${GPTY_OCR_URL:-}"
+base="${GPTY_OCR_BASE:-origin/main}"
+strict=0
+mode=range
+target="$base"
+head_ref="HEAD"
+passthrough=()
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--from) mode=range; target="$2"; shift 2 ;;
+		--to) head_ref="$2"; shift 2 ;;
+		--commit) mode=commit; target="$2"; head_ref="$2"; shift 2 ;;
+		--provider) provider="$2"; shift 2 ;;
+		--model) model="$2"; shift 2 ;;
+		--strict) strict=1; shift ;;
+		--help | -h) sed -n '2,21p' "$0"; exit 0 ;;
+		*) passthrough+=("$1"); shift ;;
+	esac
+done
+
+command -v ocr >/dev/null || {
+	echo "ocr-review: the ocr CLI is not installed (npm i -g @alibaba-group/open-code-review)" >&2
+	exit 2
+}
+
+if [[ -z "$probe_url" && -n "$provider" ]]; then
+	probe_url="$(jq -r --arg p "$provider" '.custom_providers[$p].url // empty' \
+		"$HOME/.opencodereview/config.json" 2>/dev/null || true)"
+fi
+if [[ -n "$probe_url" ]]; then
+	curl -fsS -m 5 "${probe_url%/}/models" >/dev/null || {
+		echo "ocr-review: no model endpoint at $probe_url - is basalt serve running?" >&2
+		exit 2
+	}
+fi
+
+branch="$(git branch --show-current | tr '/' '-')"
+ts="$(date +%Y%m%d-%H%M%S)"
+mkdir -p TEMP
+
+# The range for finding files: three-dot, matching ocr's merge-base semantics.
+if [[ "$mode" == commit ]]; then
+	diff_files() { git show --name-only --format= --diff-filter=d "$target"; }
+else
+	diff_files() { git diff --name-only --diff-filter=d "$target...$head_ref"; }
+fi
+
+range_args=(--from "$target")
+[[ "$mode" == commit ]] && range_args=(--commit "$target")
+
+out="TEMP/ocr-review-${branch}-${ts}.json"
+echo "ocr-review: ${range_args[*]} via $provider/$model -> $out"
+ocr review "${range_args[@]}" --provider "$provider" --model "$model" \
+	--audience agent --format json --output "$out" \
+	${passthrough[@]+"${passthrough[@]}"}
+
+STRICT_HIGH=0
+summarize() { # <json> <py-to-gd?>
+	local f="$1" rename="${2:-}" total high
+	total="$(jq '[.. | objects | select(has("severity"))] | length' "$f" 2>/dev/null || echo '?')"
+	high="$(jq '[.. | objects | select(has("severity")) | .severity | ascii_downcase
+		| select(. == "high" or . == "critical")] | length' "$f" 2>/dev/null || echo 0)"
+	echo "ocr-review: $f -> $total finding(s), $high high/critical"
+	if [[ "$total" != "?" && "$total" -gt 0 ]]; then
+		jq -r '[.. | objects | select(has("severity"))]
+			| sort_by(.severity | ascii_downcase | if . == "critical" then 0 elif . == "high" then 1 else 2 end)
+			| .[] | "  [\(.severity)] \(.path // .file // "?"):\(.start_line // .line // "?") \((.content // .title // .message // "") | gsub("[\n\t]"; " ") | .[0:110])"' "$f" 2>/dev/null |
+			{ [[ -n "$rename" ]] && sed 's/\.py:/.gd:/g' || cat; } || true
+	fi
+	STRICT_HIGH=$((STRICT_HIGH + ${high:-0}))
+}
+summarize "$out"
+
+# Second pass: GDScript mirror. Same bytes, same relative paths (line numbers
+# carry back), .gd renamed to .py so the selector admits it.
+mapfile -t gd_files < <(diff_files | grep -E '\.gd$' || true)
+if [[ ${#gd_files[@]} -gt 0 ]]; then
+	mirror="$(mktemp -d "${TMPDIR:-/tmp}/ocr-gd-XXXXXX")"
+	trap 'rm -rf "$mirror"' EXIT
+	if [[ "$mode" == commit ]]; then mirror_base="${target}^"; else mirror_base="$target"; fi
+	(
+		set -e
+		for f in "${gd_files[@]}"; do
+			mkdir -p "$mirror/$(dirname "${f%.gd}")"
+			git show "${mirror_base}:$f" > "$mirror/${f%.gd}.py" 2>/dev/null || : > "$mirror/${f%.gd}.py"
+		done
+		cd "$mirror" && git init -qb main && git add -A && git commit -qm base
+	) >/dev/null 2>&1 || {
+		echo "ocr-review: mirror build at $mirror_base failed (advisory; skipping GDScript pass)" >&2
+		gd_files=()
+	}
+	if [[ ${#gd_files[@]} -gt 0 ]]; then
+		for f in "${gd_files[@]}"; do
+			git show "${head_ref}:$f" > "$mirror/${f%.gd}.py"
+		done
+		( cd "$mirror" && git add -A && git commit -qm head ) >/dev/null
+		mirror_rule=""
+		if [[ -f .opencodereview/rule.json ]]; then
+			mirror_rule="$mirror/rule.json"
+			jq '{rules: [.rules[] | .path = (.path | sub("\\*\\.gd$"; "*.py"))]}' \
+				.opencodereview/rule.json > "$mirror_rule"
+		fi
+		mirror_out="TEMP/ocr-review-gdscript-${branch}-${ts}.json"
+		echo "ocr-review: ${#gd_files[@]} GDScript file(s) via mirror -> $mirror_out"
+		if ocr review --commit HEAD --repo "$mirror" ${mirror_rule:+--rule "$mirror_rule"} \
+			--provider "$provider" --model "$model" --audience agent \
+			--format json --output "$mirror_out"; then
+			summarize "$mirror_out" rename
+		else
+			echo "ocr-review: the GDScript mirror review failed (advisory; continuing)" >&2
+		fi
+	fi
+fi
+
+if [[ "$strict" == 1 && "$STRICT_HIGH" -gt 0 ]]; then
+	echo "ocr-review: strict mode and $STRICT_HIGH high/critical finding(s)" >&2
+	exit 1
+fi
+exit 0
