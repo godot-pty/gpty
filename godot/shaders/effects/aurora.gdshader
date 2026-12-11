@@ -15,7 +15,9 @@ uniform float phase = 0.0;
 uniform vec3 accent = vec3(0.10, 0.45, 0.55);
 
 void fragment() {
-	vec3 base = COLOR.rgb;
+	// The ground under the effect: the animated buffer carries the two pane
+	// backdrop stops as a texture on its TextureRect (GUI-186).
+	vec3 base = texture(TEXTURE, UV).rgb;
 	float a = sin(UV.x * 6.0 + phase * 2.0 + sin(UV.y * 3.0 + phase) * 0.8);
 	float b = sin(UV.x * 4.0 - phase * 1.3 + UV.y * 2.0);
 	float band = smoothstep(0.35, 1.0, (0.5 + 0.5 * a) * (0.5 + 0.5 * b));

@@ -389,6 +389,21 @@ const STATES := {
 			"shell_args": ["-c",
 				"printf '\\033[1;31mFAIL\\033[0m blueprint behind text\\n\\033[7m INVERSE \\033[0m \\033[4;32mUNDERLINE\\033[0m\\n'; seq -f 'line %g' 1 12; sleep 600"]}},
 	], "settings": {"cfg_effect": "blueprint", "cfg_effect_intensity": 2}},
+	# GUI-186's two entries: the gradient backdrop under a static and an
+	# animated effect - the same grid shell as `effect-crt`, so only the ground
+	# differs. Row *Dynamic Shaders*.
+	"effect-gradient-static": {"size": Vector2i(1280, 760), "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60, "settings": {
+			"type": "terminal", "attachment_id": "capture-effect-gradient-static",
+			"shell_args": ["-c",
+				"printf '\\033[1;31mFAIL\\033[0m scanlines over the gradient\\n\\033[7m INVERSE \\033[0m \\033[4;32mUNDERLINE\\033[0m\\n'; seq -f 'line %g' 1 12; sleep 600"]}},
+	], "settings": {"cfg_scheme_dark": "res://schemes/gruvbox-dark.json", "cfg_effect": "crt", "cfg_effect_intensity": 2, "cfg_backdrop": 1}},
+	"effect-gradient-animated": {"size": Vector2i(1280, 760), "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60, "settings": {
+			"type": "terminal", "attachment_id": "capture-effect-gradient-animated",
+			"shell_args": ["-c",
+				"printf '\\033[1;31mFAIL\\033[0m aurora over the gradient\\n\\033[7m INVERSE \\033[0m \\033[4;32mUNDERLINE\\033[0m\\n'; seq -f 'line %g' 1 12; sleep 600"]}},
+	], "settings": {"cfg_scheme_dark": "res://schemes/gruvbox-dark.json", "cfg_effect": "aurora", "cfg_effect_intensity": 2, "cfg_backdrop": 1}},
 	# A pinned reactive cue on the source pane (the tint at its peak), with no
 	# ambient effect, so the screenshot isolates the cue. Row *Reactive
 	# Environments*.

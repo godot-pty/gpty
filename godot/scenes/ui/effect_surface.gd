@@ -43,9 +43,11 @@ func configure(id: String, intensity: int) -> void:
 		else CanvasItem.TEXTURE_FILTER_LINEAR)
 	queue_redraw()
 
+## A non-pane ground is flat by design: the sidebar's ground and the Settings
+## sample both pass one colour, and the host's two stops get the same value.
 func set_ground(color: Color) -> void:
 	_ensure_effects()
-	_effects.set_ground(color)
+	_effects.set_ground(color, color)
 	queue_redraw()
 
 func set_cell_height(px: float) -> void:

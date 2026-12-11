@@ -985,8 +985,6 @@ func _apply_palette():
 	if _terminal == null or _terminal.get_rows() == 0:
 		_load_scheme()
 		_ground = SchemeLibrary.color(_scheme, "background", default_bg)
-		if _effects != null:
-			_effects.set_ground(_ground)
 		_repaint_all()
 		return
 	_load_scheme()
@@ -1001,8 +999,6 @@ func _apply_palette():
 			SchemeLibrary.color(_scheme, "foreground", default_fg),
 			SchemeLibrary.color(_scheme, "background", default_bg))
 	_ground = _terminal.get_background_color()
-	if _effects != null:
-		_effects.set_ground(_ground)
 	_repaint_all()
 
 ## Re-read the pane's own scheme from `PaneSchemeStore`. The workspace calls
@@ -1404,6 +1400,13 @@ func _sync_layers():
 ## sync; the material belongs to the layer alone (one draw command), which is
 ## why the effect cannot be a material on the grid's own canvas.
 func _sync_effect_layer():
+	# The one authoritative ground push: it runs from every full repaint, so a
+	# direct `backdrop` write (the capture driver, a test) reaches the host too.
+	if _effects == null and _gradient_backdrop():
+		_ensure_effects()
+	if _effects != null:
+		_effects.set_backdrop_gradient(_gradient_backdrop())
+		_effects.set_ground(_backdrop_top(), _ground)
 	var wanted := _effects != null and _effects.wants_backdrop()
 	if not wanted:
 		if _effect_layer != null:
@@ -1469,6 +1472,12 @@ func _backdrop_covers_background(bg: Color) -> bool:
 func _gradient_backdrop() -> bool:
 	return backdrop == SettingsManager.BACKDROP_GRADIENT
 
+## The gradient's upper stop: the scheme background moved toward white/black,
+## or the ground itself under Flat - what the effect host paints as the quad's
+## top edge and the buffer texture's first stop.
+func _backdrop_top() -> Color:
+	return UiTokens.backdrop_stop(_ground) if _gradient_backdrop() else _ground
+
 func _sync_effects() -> void:
 	if effect == "" or effect_intensity <= UiEffects.OFF:
 		if _effects != null:
@@ -1487,7 +1496,8 @@ func _ensure_effects() -> void:
 	_effects.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_effects.focus_mode = Control.FOCUS_NONE
 	_effects.backdrop_frame.connect(_repaint_effect)
-	_effects.set_ground(_ground)
+	_effects.set_ground(_backdrop_top(), _ground)
+	_effects.set_backdrop_gradient(_gradient_backdrop())
 	_effects.set_cell_height(_cell_h)
 
 func _new_layer(kind: int, row: int) -> Node2D:
@@ -1599,29 +1609,20 @@ func _draw():
 	var t0 = Time.get_ticks_usec()
 	# The pane's own canvas draws under every child, so it carries only the
 	# ground: one fill that changes with the pane's size or the palette, never
-	# with the grid's content. While an ambient effect is active its layer
-	# paints the ground (with the effect in it), so this fill is skipped - two
-	# alpha-bearing grounds would compound instead of the scheme's own alpha.
+	# with the grid's content. While an ambient effect or a Gradient backdrop
+	# is active its layer paints the ground (with the effect in it), so this
+	# fill is skipped - two alpha-bearing grounds would compound instead of
+	# the scheme's own alpha.
 	if not _cell_cache.is_empty() and int(_cell_cache.get("rows", 0)) > 0:
 		if not _effect_backdrop():
 			_draw_ground(self)
 	_draw_ms += float(Time.get_ticks_usec() - t0) / 1000.0
 
 
-## The pane's ground: one flat rect, or the two-stop gradient as one
-## per-vertex-coloured quad (the GPU interpolates it; no shader, no texture).
-## The stop is at the top and the exact background at the bottom. An ambient
-## effect paints the ground itself, so the gradient is drawn only while no
-## effect owns it.
+## The pane's own ground fill: one flat rect. A Gradient backdrop or an
+## ambient effect owns the ground through the effect layer (GUI-186), and
+## `_draw` skips this fill while one does.
 func _draw_ground(item: CanvasItem) -> void:
-	if _gradient_backdrop():
-		var top := UiTokens.backdrop_stop(_ground)
-		item.draw_polygon(
-			PackedVector2Array([
-				Vector2(0.0, 0.0), Vector2(size.x, 0.0),
-				Vector2(size.x, size.y), Vector2(0.0, size.y)]),
-			PackedColorArray([top, top, _ground, _ground]))
-		return
 	item.draw_rect(Rect2(Vector2.ZERO, size), _ground)
 
 

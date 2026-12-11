@@ -4370,6 +4370,7 @@ effect; the effect adds its tint above it." Tests: `test_pane_effects` asserts b
 reach the static quad and the buffer texture, and that an effect with Flat paints the exact flat
 background; captures `effect-gradient-static` (crt) and `effect-gradient-animated` (aurora),
 pinned.
+Screenshot: *The scanline comb and the aurora ribbons over the Gradient backdrop* ([captures](../screenshots/v0.8.md#screenshots)).
 
 ## GUI-187
 
