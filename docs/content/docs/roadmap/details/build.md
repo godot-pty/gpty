@@ -3710,6 +3710,23 @@ legs, `ui-capture --compare` every pair of a named set (`--unique <state>...`, a
 release-named states when invoked in a close-out) and fail with the offending pair named. Test: a
 fixture in which two state names stage the same frame must report the duplicate pair.
 
+Fixed 2026-12-11. `scripts/ui-capture-check` grows the uniqueness leg: after the perturb leg it
+pixel-compares every pair of a named set - `--unique <state>...`, by default the release-named
+`v<ver>-*` states of the staged list (14 of 115 today, so 91 pairs on a full close-out run) - and
+fails naming the offending pair; an `--unique` state outside the list is refused with exit 2 before
+the run spends its captures. The row's fixture is `--selftest`: a stub comparator (byte compare) and
+two state names staging the same frame must report the duplicate pair, and a distinct set must pass.
+It needs no display and rides `scripts/tooling-smoke` beside the pr selftest, so the control is
+mechanical from this commit. Red before: `--selftest` and `--unique` were unknown options (exit 2);
+the real-world before is this row's own evidence - three of five re-shot images byte-identical,
+caught only by matching PNG sizes and a human `md5sum`. Green after: `--selftest` passes, and a real
+display run on `settings` + the three `v089-performance*` states is green end to end - determinism,
+locality, 3 distinct pairs on real frames, and the arrival refusal, 65 s for 13 captures + 3
+compares. Failure mode closed: a capture set with two identical frames now fails the audit gate by
+name instead of shipping as two captions over one surface.
+
+Commits: 3db8b60
+
 ## BUILD-180
 
 **`scripts/pr push` prints the `bot push` success line even when the underlying push failed** - closed
