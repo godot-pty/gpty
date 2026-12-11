@@ -2997,7 +2997,7 @@ variation: an 8 px shadow at offset (2, 4), one light direction, plus a 1 px inn
 the variation; the toast variations keep their severity border and carry the same shadow, and
 `AcceptDialog`'s panel is the elevated box. A borderless embedded dialog draws its panel inside its
 own sub-viewport, so that halo is clipped at the window rect (the `file-dialog` image shows the
-surface and rim only; queued in `future.md`); the palette, cards and toasts are ordinary Controls
+surface and rim only; the page halo now ships - GUI-187, closed - casts it from a sibling panel, proven on the `dialog-shadow` capture ground); the palette, cards and toasts are ordinary Controls
 and cast it. No blur shader and no per-pixel work: a `StyleBoxFlat` shadow is one item. The contrast
 pairs are unchanged. Tests: `test_ui_theme.gd`'s `test_a_floating_panel_gets_the_elevation_box` and
 `test_the_toast_variations_carry_the_shadow_token`, the shadow assertions in
