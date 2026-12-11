@@ -6,16 +6,22 @@ shader_type canvas_item;
 // entry declares. `phase` is a uniform rather than a read of TIME: speed is
 // independent of the frame rate, and a capture can pin one deterministic frame.
 //
-// Three octaves of value noise drift sideways in opposite directions and pool
-// toward the bottom, where fog settles. The haze is added to the base colour,
-// so it lifts a black ground; the amplitude stays under 0.12 at Full so text
-// and non-default cells remain legible above it.
+// Three octaves of gradient noise drift sideways in opposite directions and
+// pool toward the bottom, where fog settles. The threshold is wide and
+// smoothed twice, so the haze edges are soft shoulders rather than hard
+// iso-contours; the haze is added to the base colour, so it lifts a black
+// ground, and the amplitude stays under 0.13 at Full so text and non-default
+// cells remain legible above it.
 
 uniform float strength : hint_range(0.0, 1.0) = 0.5;
 uniform float phase = 0.0;
 
+// Decorrelated avalanche hash: the classic sin-dot pair correlates
+// neighbouring lattice cells and the haze then steps into rectangles.
 float hash(vec2 p) {
-	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 
 // Gradient (Perlin-style) noise: quintic interpolation and directional
@@ -41,10 +47,13 @@ void fragment() {
 	// backdrop stops as a texture on its TextureRect (GUI-186).
 	vec3 base = texture(TEXTURE, UV).rgb;
 	float drift = phase * 0.06;
-	float n = gnoise(UV * vec2(5.0, 2.5) + vec2(drift, 0.0)) * 0.5
-		+ gnoise(UV * vec2(11.0, 5.0) + vec2(-drift * 1.3, 2.7)) * 0.3
-		+ gnoise(UV * vec2(23.0, 9.0) + vec2(drift * 1.9, 5.3)) * 0.2;
-	float band = smoothstep(0.50, 0.88, n);
+	float n = gnoise(UV * vec2(5.0, 2.5) + vec2(drift, 0.0)) * 0.55
+		+ gnoise(UV * vec2(11.0, 5.0) + vec2(-drift * 1.3, 2.7)) * 0.30
+		+ gnoise(UV * vec2(16.0, 7.0) + vec2(drift * 1.9, 5.3)) * 0.15;
+	// Wide threshold plus a second smoothstep: fog edges are soft shoulders,
+	// not iso-contours of a hard threshold.
+	float band = smoothstep(0.42, 0.92, n);
+	band = band * band * (3.0 - 2.0 * band);
 	float pool = 0.40 + 0.60 * UV.y;
 	vec3 haze = vec3(0.70, 0.75, 0.82);
 	COLOR = vec4(base + haze * band * pool * 0.13 * strength, COLOR.a);

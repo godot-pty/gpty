@@ -25,8 +25,13 @@ const STRENGTH := {SUBTLE: 0.5, FULL: 1.0}
 ## at 1920x1080 and 3840x2160 on both renderers, every delta was at or under the
 ## harness's ~0.2 ms floor (raw deltas 0-26 us; the run is recorded in
 ## docs/content/docs/agents/testing.md, "Effect frame cost"). 0.05 is therefore
-## the table's positive floor, not a claim the shader resolves below it. A
-## static effect declares 0: its layer is redrawn only when the pane changes,
+## the table's positive floor, not a claim the shader resolves below it.
+## The 2026-12-11 weather polish re-measured on the same card: ember's second
+## spark field put its 4K delta at 80 us against that floor, so its 4K budget
+## declares 0.1 - the smoke precedent, a measured conservative cost above the
+## floor re-declares the budget; above ~0.2 ms the shader simplifies instead.
+## Snow's gust field was hoisted out of the per-layer path, keeping it at 33 us.
+## A static effect declares 0: its layer is redrawn only when the pane changes,
 ## never per frame.
 const AMBIENT_IDS := ["crt", "grain", "vignette", "aurora", "smoke", "fog", "snow", "rain", "ember", "dither", "blueprint"]
 const DEFAULT_AMBIENT := "crt"
@@ -65,7 +70,7 @@ const AMBIENT := {
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
 		"budget_ms_4k": 0.05,
-		"hint": "Two slow ribbons of light in a half-resolution buffer at 30 Hz.",
+		"hint": "Slow green-and-violet curtains with drifting rays, in a half-resolution buffer at 30 Hz.",
 	},
 	"smoke": {
 		"label": "Atmospheric mist",
@@ -92,7 +97,7 @@ const AMBIENT := {
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
 		"budget_ms_4k": 0.05,
-		"hint": "Three parallax layers of fine jittered flakes falling with a sway in a half-resolution buffer at 30 Hz.",
+		"hint": "Three parallax layers of soft round flakes in mixed sizes, swaying on shared gusts, in a half-resolution buffer at 30 Hz.",
 	},
 	"rain": {
 		"label": "Rainfall",
@@ -101,7 +106,7 @@ const AMBIENT := {
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
 		"budget_ms_4k": 0.05,
-		"hint": "Thin streaks falling in sparse columns at varying speeds, in a half-resolution buffer at 30 Hz.",
+		"hint": "Hair-thin streaks with bright heads falling in sparse columns at varying speeds, in a half-resolution buffer at 30 Hz.",
 	},
 	"ember": {
 		"label": "Rising embers",
@@ -109,8 +114,8 @@ const AMBIENT := {
 		"animated": true,
 		"hz": 30,
 		"budget_ms_1080p": 0.05,
-		"budget_ms_4k": 0.05,
-		"hint": "Warm scattered sparks meandering up and flickering in a half-resolution buffer at 30 Hz.",
+		"budget_ms_4k": 0.1,
+		"hint": "Two fields of warm sparks in mixed sizes, flaring and cooling as they rise, in a half-resolution buffer at 30 Hz.",
 	},
 	"dither": {
 		"label": "Ordered dither",
