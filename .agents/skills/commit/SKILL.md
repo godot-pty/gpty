@@ -162,6 +162,10 @@ Do not guess, and do not re-run until it passes by luck.
 
 ## Rules
 
+- **Branch before the first commit**: `git branch --show-current` must name a feature
+  branch, never `main` - the ruleset rejects a direct push to `main`, and a mistaken
+  main commit moves with `git switch -c <branch> && git branch -f main origin/main`
+  (`skill://gpty-session-plan` §1).
 - NEVER commit files that are throwaway/test scripts, generated build artifacts, or editor temp files (`test_key.rs`, `*.tmp`, etc.)
 - In Godot 4 projects, `.uid` files MUST be committed — they are essential for stable resource referencing across renames. Always pair a new `.gd` file with its `.uid`. A selective commit contains only the paths you take, so after adding a `.gd` read `git status --porcelain` for its untracked `.uid` and take it in the same commit: the tree stays runnable without it, so nothing local fails, and the missing sidecar ships as a broken reference (v0.8.8 shipped one that way and needed a follow-up commit).
 - NEVER commit `.godot/` or `.import/` directories unless explicitly asked
@@ -178,6 +182,11 @@ Do not guess, and do not re-run until it passes by luck.
   - **Feature completion**: phase checklist item marked done → update root `README.md` implementation phases
   - **Architecture changes**: data flow, concept system, new pitfalls → update root `README.md` and/or `AGENTS.md`
 - **DCO**: every commit carries a `Signed-off-by` trailer (`git commit -s`); `githooks/commit-msg` refuses a commit without one. Existing commits are grandfathered.
+- **Signature, not just trailer**: `main` merges only cryptographically verified
+  commits (SSH key via `commit.gpgsign=true`); a `Signed-off-by` trailer is not one.
+  Never commit or amend with `commit.gpgsign=false` - `githooks/pre-push` refuses an
+  unsigned (`N`) tail before the gate runs (measured 2026-12-07:
+  `docs/content/docs/agents/pitfalls.md`, gate-lies).
 - **Roadmap trailer**: a commit that advances a roadmap row carries `Roadmap: <ID>` (e.g. `Roadmap: GUI-188`) in the body; `./scripts/roadmap close <ID>` reads it to fill the row's `Commits:` line. No ID for work that is not a roadmap row.
 - **Pre-commit gate**: the pre-commit hook is the fast gate; the pre-push hook runs `scripts/ci-check --stamped` (a clean-tree gate). A hand run with a range classifies the changed paths (docs / tooling / code); the pre-push `--stamped` hook classifies the pushed range like a hand run (docs → docs gates, tooling → tooling gates, code → the full suite) and skips only a repeated push of the same clean tree. The pre-commit hook runs `--fast` on the staged index and classifies it: a docs/tooling range runs the docs/tooling subset, a code range the full fast set. Stage first and let the hook run; a hand `--fast` before staging sees an empty index and runs the whole fast set (`ci-check` prints a note). The pre-push hook is the full run; do not run the full suite by hand first. Run the **full** suite up front only when the change edits a gate runner or an app driver (`scripts/ci-check`, `scripts/gut-check`, `scripts/smoke_pane_api.py`, `scripts/media-deps`, `scripts/lint-workflows`) or anything the classifier calls code: a gate is validated by run…
 - **Done means both halves**: local gate green *and* the PR's required checks green. A post-merge push to `main` does not re-run CI, so there is no separate main run to wait for. Never report a task complete while the PR's CI is red or never run.

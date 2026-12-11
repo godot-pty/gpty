@@ -1,6 +1,6 @@
 ---
 name: gpty-gdscript-review
-description: "Review GDScript changes in gPTY against Godot 4.7+ language traps, async/lambda lifecycle bugs, signal/node hygiene, and gPTY's enforced UI/FFI/persistence invariants. Use when reviewing GDScript PRs, auditing pane/UI scripts, or diagnosing subtle GDScript bugs."
+description: "Review GDScript changes in gPTY against Godot 4.7+ language traps, async/lambda lifecycle bugs, signal/node hygiene, and gPTY's enforced UI/FFI/persistence invariants. Use when reviewing GDScript PRs, auditing pane/UI scripts, diagnosing subtle GDScript bugs, or writing/changing GDScript under godot/."
 ---
 
 # GDScript Code Review in gPTY (Godot 4.7+)

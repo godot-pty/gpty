@@ -1,14 +1,16 @@
 ---
 name: gpty-session-retro
-description: "Run the end-of-session retrospective: grade how the session worked rather than what it shipped - missed opportunities outside the feature spec, tooling and automation enhancements, token-cost findings, and nice-to-haves - and land each as an implemented fix, a roadmap row, or an explicit decline. Use after feature wrap-up, before or while the PR's checks run."
+description: "Run the end-of-session retrospective: grade how the session worked rather than what it shipped - missed opportunities outside the feature spec, tooling and automation enhancements, token-cost findings, and nice-to-haves - and land each as an implemented fix, a roadmap row, or an explicit decline. Use after feature wrap-up, before `skill://gpty-session-close` opens the PR."
 ---
 
 # gpty session retro
 
-The feature work is wrapped (`skill://gpty-feature-wrap-up`); the PR is open or about
-to be (`skill://gpty-session-close`). This page asks the different question: not *is
-the code done* but *did the session work well*, and it ends with every finding acted
-on - implemented, queued, or declined in writing. Nothing may be left "noted".
+The feature work is wrapped (`skill://gpty-feature-wrap-up`); the PR is not yet open
+(`skill://gpty-session-close` opens it after this page - retro findings that are
+same-branch fixes must land before the push, and the PR body is written at open).
+This page asks the different question: not *is the code done* but *did the session
+work well*, and it ends with every finding acted on - implemented, queued, or
+declined in writing. Nothing may be left "noted".
 
 ## Inputs, read once
 
@@ -16,6 +18,8 @@ on - implemented, queued, or declined in writing. Nothing may be left "noted".
   pre-decided fallbacks fired, which proved wrong.
 - The todo list as it finished (what was added mid-flight = threads found) and the
   commit log of the branch (`git log origin/main..HEAD --format='%h %s%n%(trailers)'`).
+  Scan the trailers for a repeated `Cause:` class: a class's second member with no
+  mechanical control triggers `skill://gpty-defect-review`.
 - The failures that cost time: re-run gates, the first red CI, the wrong tool used,
   the file read twice, the probe loops. They are the evidence; memory of effort is not.
 - Cost, when the session was long: `skill://omp-session-cost-audit` for the API-side

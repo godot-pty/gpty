@@ -1,14 +1,14 @@
 ---
 name: gpty-feature-wrap-up
-description: "Wrap up the feature work itself before any PR exists: audit the documentation mirrors the work touched, verify the wiki and docs bundles, decide whether a skill or memory should capture a lesson (public vs. personal gitignored), and leave no loose thread. Use after the row commits are made and before skill://gpty-session-close."
+description: "Wrap up the feature work itself before any PR exists: audit the documentation mirrors the work touched, verify the wiki and docs bundles, decide whether a skill or memory should capture a lesson (public vs. personal gitignored), and leave no loose thread. Use after the work's commits are made and before skill://gpty-session-close."
 ---
 
 # gpty feature wrap-up
 
 `skill://gpty-roadmap-task` closes a *row*; `skill://commit` owns the commit and its
 gates. This page is the fan-out the change rippled into - the copies that now disagree,
-the evidence that must exist, the lessons worth keeping. Run it once the row commits
-are on the branch, before `skill://gpty-session-close` opens the PR. The session-level
+the evidence that must exist, the lessons worth keeping. Run it once the work's
+commits are on the branch, before `skill://gpty-session-close` opens the PR. The session-level
 parts that used to live here (CI verdicts, branch hygiene, the merge queue) moved to
 `skill://gpty-session-close`; the "how did the session work" grading moved to
 `skill://gpty-session-retro`.

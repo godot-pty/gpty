@@ -5,7 +5,7 @@ description: "Run multi-pass local-model code reviews over a large repo, verify 
 
 # Local-model multi-pass code review
 
-> **When NOT to load:** Reviewing a small single-file GDScript PR directly — use `gpty-gdscript-review` or `gpty-defect-review` instead. Keep personal local model rosters, endpoints, and benchmark timings in gitignored `.agents/skills/personal-*/SKILL.md` or `AGENTS.local.md`, never here.
+> **When NOT to load:** Reviewing a small single-file GDScript PR directly — use `gpty-gdscript-review` instead (PR diffs: `./scripts/ocr-review`, covered by the commit skill). Keep personal local model rosters, endpoints, and benchmark timings in gitignored `.agents/skills/personal-*/SKILL.md` or `AGENTS.local.md`, never here.
 
 Use when running free/offline review passes over a codebase and verifying low signal-to-noise findings with a stronger model or manual inspection.
 
