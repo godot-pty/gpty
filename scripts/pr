@@ -182,7 +182,11 @@ reclaim_hint() {
     printf 'pr: run scripts/pr push --reclaim --base %s to push a same-tree commit as the bot, then approve again\n' "$base" >&2
 }
 
-# Push `sha` to refs/heads/<branch> with the bot's token file `bt`.
+# Push `sha` to refs/heads/<branch> with the bot's token file `bt`, and return
+# the push's exit status. The stamp below used to be the function's last
+# command, so a refused push (blocked pre-push hook, yanked dependency) read
+# as success: both callers' `|| die` guards stayed dead and the success lines
+# printed anyway (BUILD-180).
 # `-c credential.helper=` empties the helper list for this push: a configured
 # host helper (e.g. `gh auth git-credential`) answers fill with the
 # maintainer's token before GIT_ASKPASS is ever consulted, and the push then
@@ -190,11 +194,16 @@ reclaim_hint() {
 # `require_last_push_approval` reclaim (BUILD-175). With no helper, the URL's
 # bare username forces the askpass, which returns only the bot token.
 push_bot() {
-    local sha=$1 branch=$2 bt=$3
+    local sha=$1 branch=$2 bt=$3 rc=0
     GIT_ASKPASS="$PWD/scripts/git-askpass-token" GIT_TERMINAL_PROMPT=0 \
         GPTY_GIT_TOKEN_FILE= GPTY_BOT_TOKEN_FILE="$bt" \
-        git -c credential.helper= push "https://x-access-token@github.com/$repo.git" "$sha:refs/heads/$branch"
-    bot_push_stamp "$branch" "$sha"
+        git -c credential.helper= push "https://x-access-token@github.com/$repo.git" "$sha:refs/heads/$branch" || rc=$?
+    # Stamp only what the remote accepted: `open` trusts the stamp instead of
+    # reclaiming (BUILD-177), so a stamp on a refused push is the same lie.
+    if [ "$rc" -eq 0 ]; then
+        bot_push_stamp "$branch" "$sha"
+    fi
+    return "$rc"
 }
 
 # Records that the bot pushed `sha` on `branch` (the push GitHub credits with
@@ -1290,6 +1299,39 @@ STUB
         die 'selftest: the stamp leaked across branches'
     fi
 
+    # BUILD-180: a refused push must stay refused. The stamp used to be
+    # push_bot's last command, so a failed push read as success: both
+    # `|| die` guards stayed dead and the success line printed anyway. The
+    # stub fails every push the way a blocked pre-push hook does; every
+    # other git command passes through to the real binary.
+    local push_stub="$tmp/push-fail-stub" push_log="$tmp/push-fail.log"
+    mkdir -p "$push_stub" "$dir/scripts"
+    cat >"$push_stub/git" <<STUB
+#!/usr/bin/env bash
+while [ \$# -gt 1 ] && [ "\$1" = -c ]; do shift 2; done
+if [ "\${1:-}" = push ]; then
+    printf 'error: failed to push some refs\n' >&2
+    exit 1
+fi
+exec $real_git_for_stub "\$@"
+STUB
+    chmod +x "$push_stub/git"
+    printf '#!/bin/sh\nprintf "selftest-bot-token\\n"\n' > "$dir/scripts/bot-token"
+    chmod +x "$dir/scripts/bot-token"
+    fixture_git update-ref refs/remotes/origin/feature "$wf"
+    fixture_git switch -qc pushfail "$h"
+    if ( clean_git_env; cd "$dir"; export PATH="$push_stub:$PATH"; cmd_push --base feature pushfail ) >"$push_log" 2>&1; then
+        die 'selftest: a refused bot push was reported as success'
+    fi
+    grep -q 'bot push failed' "$push_log" \
+        || die 'selftest: a refused bot push lost its refusal line'
+    if grep -q "pr: bot push $h" "$push_log"; then
+        die 'selftest: a refused bot push still claimed success'
+    fi
+    if ( clean_git_env; cd "$dir" && bot_push_stamped pushfail "$h" ); then
+        die 'selftest: a refused bot push still stamped the bot push'
+    fi
+
     [ "$(status_line OPEN REVIEW_REQUIRED BLOCKED QUEUED)" = \
         'state=OPEN review=REVIEW_REQUIRED merge=BLOCKED queue=QUEUED' ] \
         || die 'selftest: status_line lost a field'
@@ -1301,7 +1343,7 @@ STUB
     [ "$(printf 'error: x\n  detail\n' | filter_gh_hints)" = "$(printf 'error: x\n  detail')" ] \
         || die 'selftest: the hint filter ate non-hint output'
 
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document, hint filter)\n'
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, refused bot push, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document, hint filter)\n'
 }
 
 case "${1:-}" in
