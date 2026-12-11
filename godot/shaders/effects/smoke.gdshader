@@ -50,14 +50,14 @@ void fragment() {
 	// backdrop stops as a texture on its TextureRect (GUI-186).
 	vec3 base = texture(TEXTURE, UV).rgb;
 	vec2 p = UV * vec2(3.2, 2.2);
-	float rise = phase * 0.10;
+	float rise = phase * 0.062;
 	// One warp level: the offset field itself curls at two frequencies. A
 	// second nested level looked no different at ambient amplitude and cost
 	// three times the pixels (the 4K bench caught it).
 	vec2 q = vec2(
 		fbm2(p + vec2(0.0, rise)),
 		fbm2(p + vec2(5.2, 1.3) - vec2(rise * 0.2, rise * 0.6)));
-	float f = fbm2(p + 2.8 * q + vec2(sin(phase * 0.22) * 0.25, rise));
+	float f = fbm2(p + 2.8 * q + vec2(sin(phase * 0.14) * 0.25, rise));
 	float band = smoothstep(0.35, 0.95, clamp(f, 0.0, 1.0));
 	vec3 tint = mix(accent, vec3(0.75), 0.55);
 	COLOR = vec4(base + tint * band * 0.10 * strength, COLOR.a);

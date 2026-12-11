@@ -58,6 +58,7 @@ See [references/crash-and-timing.md](references/crash-and-timing.md) for:
 - Batch `gdb` backtraces (`tokio-rt-worker` `?? ()` unmapped-library symptom)
 - Windowed interaction timing (`switch_bench.gd` pitfalls, `InputEventKey` `unicode` requirement, attribution rules)
 - Low-FPS & idle-power triage (`[renderer]` software check, `Performance` monitors, `SubViewport` `UPDATE_DISABLED` verification — pair with `gpty-rendering-and-perf`)
+- Input-death triage (mouse-tracking vs starvation: the Shift discriminator, `/proc` thread deltas when ptrace is blocked, lifetime-average `%CPU` trap)
 
 ## Gotchas (Each Cost a Debugging Round)
 
