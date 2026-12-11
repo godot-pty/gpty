@@ -3712,16 +3712,36 @@ fixture in which two state names stage the same frame must report the duplicate 
 
 ## BUILD-180
 
-**`scripts/pr push` prints the `bot push` success line even when the underlying push failed** - found
-2026-12-08 landing the release-tail retro: `/tmp/pushe2.log` and `/tmp/pushe3.log` each show `error:
-failed to push some refs` (the pre-push gate blocked it, cargo-deny yanked serde) followed by `pr:
-bot push <sha>`, and `git ls-remote` proved the remote head had not moved while the script claimed
-it had. The same log shape earlier made a rebase-vs-merge diagnosis bounce: the branch looked
-pushed, GitHub still showed the old head, and the PR sat CONFLICTING against a history that had
-already been corrected locally. Fix direction: `cmd_push` must treat a non-zero push as fatal -
-print the bot-push line only after the ref update succeeds (verify with `git ls-remote` matching the
-pushed sha), and exit non-zero otherwise. Test: extend `scripts/pr selftest` with a failing-push
-case (stub that exits 1 after the ref step) asserting the refusal line and no success claim.
+**`scripts/pr push` prints the `bot push` success line even when the underlying push failed** - closed
+with BUILD-180.
+
+Root cause: `push_bot` ended with `bot_push_stamp` - added by BUILD-177's `2fdaecc` after the `||
+die "bot push failed"` guards already existed (`f56a76a`) - so the function's exit status was the
+stamp's, almost always 0, and under `set -e` the callers' `|| die` context suppressed the abort
+inside the function. The 2026-12-08 evidence (`/tmp/pushe2.log`, `/tmp/pushe3.log`: a pre-push gate
+blocking on a cargo-deny-yanked serde, then `pr: bot push <sha>` while `git ls-remote` proved the
+remote head had not moved) fell through to the stamp: both guards stayed dead and the success line -
+and the `--reclaim` leg's `pr: reclaimed: ...` - printed anyway.
+
+What shipped: `push_bot` captures the push's exit status, stamps only what the remote accepted
+(`open` trusts the stamp instead of reclaiming, so a stamp on a refused push is the same lie one
+step later), and returns it. The existing call-site guards and success lines come alive unchanged,
+on both the bot leg and the `--reclaim` leg. The row's fix direction suggested an `ls-remote` sha
+check before the success line; not shipped, decided with the maintainer 2026-12-11: `git push`
+exiting 0 already proves the ref is at the pushed sha (fast-forward or up-to-date; every other
+outcome exits non-zero), so a round-trip per push would re-verify what the exit code proves.
+
+Test: the selftest's failing-push case - a PATH `git` stub (the BUILD-161 reclaim-stub pattern)
+failing every push like a blocked pre-push hook, a fixture `bot-token` stub, and a `pushfail` branch
+through the bot leg only (no gh, no network). It asserts a non-zero exit, the `pr: bot push failed`
+refusal, no `pr: bot push <sha>` success line, and no stamp. Red before the fix ("a refused bot push
+was reported as success"), green after; the full selftest and `bash -n` pass.
+
+Failure mode now closed: a refused push can no longer produce a success claim or a stamp - the
+script exits non-zero naming the refusal, and `open` reclaims on the next run instead of trusting a
+phantom stamp.
+
+Commits: f05dfda
 
 ## BUILD-181
 
