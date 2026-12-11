@@ -37,7 +37,9 @@ float gnoise(vec2 p) {
 }
 
 void fragment() {
-	vec3 base = COLOR.rgb;
+	// The ground under the effect: the animated buffer carries the two pane
+	// backdrop stops as a texture on its TextureRect (GUI-186).
+	vec3 base = texture(TEXTURE, UV).rgb;
 	float drift = phase * 0.06;
 	float n = gnoise(UV * vec2(5.0, 2.5) + vec2(drift, 0.0)) * 0.5
 		+ gnoise(UV * vec2(11.0, 5.0) + vec2(-drift * 1.3, 2.7)) * 0.3

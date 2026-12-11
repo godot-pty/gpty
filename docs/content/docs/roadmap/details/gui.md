@@ -4370,6 +4370,9 @@ effect; the effect adds its tint above it." Tests: `test_pane_effects` asserts b
 reach the static quad and the buffer texture, and that an effect with Flat paints the exact flat
 background; captures `effect-gradient-static` (crt) and `effect-gradient-animated` (aurora),
 pinned.
+Screenshot: *The scanline comb and the aurora ribbons over the Gradient backdrop* ([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 74aadb3
 
 ## GUI-187
 
@@ -5589,17 +5592,30 @@ perturbs only the named state (`ui_capture.gd` applies `_perturb` only when `per
 state_name`), and a 14-state rerun kept leaking `wiki-graph-planetary` and `palette-commands`.
 Diffing the kept artifacts: `palette-commands` differs by 60 px in a ~20 px single-column strip at
 (692, 312)-(692, 331) - the text caret's blink phase; `wiki-graph-planetary` differs by 395,812 px
-spanning the graph viewport - the 3D scene's idle/breath phase. Both states pass the two-run
-determinism half when the launches are seconds apart and drift when the perturb pass runs minutes
-later, so the captures are wall-clock-dependent, not perturb-dependent; the 100-state run also lost
-one `concept-editor` Settings click to the live desktop. The same class bit earlier releases as the
-"perturbed" flake list. Fix direction: pin the phases in the capture driver - caret blink to a
-declared phase before every shot (the `UiMotion`/`pin_*` seam exists for tweens, not the terminal
-caret), the VaultGraph3D idle clock to a fixed phase when a state names it - and make the driver
-wait for a settled frame instead of a wall-clock one; a full `ui-capture-check` then repeats green
-twice back-to-back. Acceptance: two consecutive full-chain runs pass with no leak list; the two
-states' artifacts diff to zero pixels. Class candidates at fix time: `gate-lies` (a harness whose
-determinism claim fails under its own window) or `race`.
+spanning the graph viewport. Both states pass the two-run determinism half when the launches are
+seconds apart and drift when the perturb pass runs minutes later, so the captures are
+wall-clock-dependent, not perturb-dependent; the 100-state run also lost one `concept-editor`
+Settings click to the live desktop. The same class bit earlier releases as the "perturbed" flake
+list.
+
+Fixed 2026-12-10. The mechanism is two wall-clock paths, and the graph's is not an idle clock:
+Motion Off settles the graph (`_settle_now`), so the viewport-wide diff is a *stale* SubViewport.
+`NOTIFICATION_APPLICATION_FOCUS_OUT` routes through `_pause_for_hidden()`, and `_request_render()`
+then sets `render_target_update_mode = UPDATE_DISABLED` - so a desktop focus steal between the
+graph's one render and the shot leaves the capture reading a disabled viewport (a 395k-px
+viewport-wide diff is a stale frame, not subtle motion; the initial "idle clock" reading did not
+survive the code read). The palette's search `LineEdit` blinks its caret on the engine clock - the
+driver's `cfg_cursor_blink = false` is the *terminal* cursor only and never reaches a GUI field.
+The fix pins the phases in the capture driver: `_pin_carets` forces every `LineEdit`/`TextEdit`
+caret solid and displayed (`caret_force_displayed`, immune to focus loss), the settled graph view is
+pinned renderable against focus loss via the new `VaultGraph3D.pin_view()` seam (the `_view_pinned`
+flag defeats the `_hidden_paused` disable; tree visibility still owns the hidden pause), and
+`_capture` waits for two rendered frames so the last pin's redraw has landed. Acceptance met: two
+consecutive full-chain runs pass with no leak list (114 states x2) and the two states' artifacts
+diff to zero pixels. Class: `gate-lies` (a harness whose determinism claim fails under its own
+window).
+
+Commits: f0c57e4
 
 ## GUI-223
 

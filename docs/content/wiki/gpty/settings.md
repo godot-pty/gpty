@@ -86,7 +86,7 @@ The shell field is the program a new terminal runs. On Linux and macOS it defaul
 | Terminal padding | 4 px | 0–24 px per side — the space between a pane's edge and its grid |
 | UI scale | 100 % | 100 / 110 / 125 / 150 / 175 / 200 %. Scales the whole interface, terminals included: every panel, dialog and control grows together, so a dense display does not need a magnifier. Capped by the window — see below |
 | Color scheme | None | Two slots, dark and light; each lists the shipped and imported schemes, and the first item is the reset (built-in palette / same as dark) |
-| Terminal backdrop | Flat | Flat / Gradient — Gradient shifts the top stop of the scheme background 6 % toward white (dark ground) or black (light ground) and keeps the exact background at the bottom; an ambient effect paints its own ground instead |
+| Terminal backdrop | Flat | Flat / Gradient — Gradient shifts the top stop of the scheme background 6 % toward white (dark ground) or black (light ground) and keeps the exact background at the bottom; Gradient carries under an ambient effect, which adds its tint above it |
 | Show titlebar | On | Per-pane title bars |
 
 The UI scale is the window's content scale: text and every fixed size scale together, and the layout shrinks by the same factor, so no control is clipped. Font size is separate and only touches the terminal grid — use it when the terminal text should differ from the chrome. At 125 % on a 1920x1080 window the interface behaves like a 1536x864 one.
@@ -99,7 +99,7 @@ The chrome ships a complete dark and a complete light colour set (`godot/scenes/
 
 Floating cards share one elevation rule in both modes: the command palette, the Settings and Pane Settings cards, the concept graph, toasts and dialogs carry a soft contact shadow down-right plus a 1 px light top edge, so a card reads as above the page rather than drawn on it.
 
-**Terminal backdrop** is the grid's ground. `Flat` paints the scheme's background exactly. `Gradient` keeps that colour at the bottom and moves the top stop 6 % toward white on a dark ground or black on a light one, so the ground falls off without touching a cell: text, the selection, inverse cells and every non-default background still paint their own exact colours. While an ambient effect is on, it owns the ground and the gradient is not drawn.
+**Terminal backdrop** is the grid's ground. `Flat` paints the scheme's background exactly. `Gradient` keeps that colour at the bottom and moves the top stop 6 % toward white on a dark ground or black on a light one, so the ground falls off without touching a cell: text, the selection, inverse cells and every non-default background still paint their own exact colours. An ambient effect layers over the gradient: its tint reads above the two stops, and under Flat it paints the exact scheme background.
 
 **Window opacity** (default 100 %; 100, 95, 90, 85, 80, 75, 70, 60, 50, 40 %) draws the whole window at the chosen alpha. The row is always shown; where the display server cannot make the window transparent — the X11 driver on a Wayland desktop is the common case — the picker is disabled and says `unavailable on the <server> display server` beside it, with the Wayland way out in its tooltip. The app fades as one surface — the terminal, the chrome, the empty workspace and the overlays all take the same alpha — while engine dialogs, file pickers and popup menus are separate surfaces and stay opaque.
 

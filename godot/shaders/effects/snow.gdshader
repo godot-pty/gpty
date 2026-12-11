@@ -46,7 +46,9 @@ float layer(vec2 uv, vec2 grid, float fall, float presence, float r_lo, float r_
 }
 
 void fragment() {
-	vec3 base = COLOR.rgb;
+	// The ground under the effect: the animated buffer carries the two pane
+	// backdrop stops as a texture on its TextureRect (GUI-186).
+	vec3 base = texture(TEXTURE, UV).rgb;
 	float cov = layer(UV, vec2(42.0, 27.0), 0.12, 0.32, 0.06, 0.10, 1.0, 0.60)
 		+ layer(UV, vec2(27.0, 17.0), 0.16, 0.30, 0.07, 0.12, 7.0, 0.80)
 		+ layer(UV, vec2(16.0, 10.0), 0.22, 0.24, 0.08, 0.15, 13.0, 1.0);

@@ -46,7 +46,9 @@ float fbm2(vec2 p) {
 }
 
 void fragment() {
-	vec3 base = COLOR.rgb;
+	// The ground under the effect: the animated buffer carries the two pane
+	// backdrop stops as a texture on its TextureRect (GUI-186).
+	vec3 base = texture(TEXTURE, UV).rgb;
 	vec2 p = UV * vec2(3.2, 2.2);
 	float rise = phase * 0.10;
 	// One warp level: the offset field itself curls at two frequencies. A

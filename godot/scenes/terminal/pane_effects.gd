@@ -6,8 +6,11 @@ extends Control
 ## The terminal paints one full-pane rect from its own `Layer.EFFECT` and asks
 ## this node how: a static effect carries a `ShaderMaterial` on that layer, and
 ## an animated one renders in a half-resolution `SubViewport` at its table's
-## rate, which the layer draws as a texture. `UiEffects` owns the closed table;
-## this class owns the nodes and the clock.
+## rate, which the layer draws as a texture. The ground under the effect is the
+## pane's two backdrop stops: the static path draws them as one
+## per-vertex-coloured quad (the shaders read `COLOR`), the animated path
+## carries them as the buffer's ground texture (GUI-186). `UiEffects` owns the
+## closed table; this class owns the nodes and the clock.
 ##
 ## A Control rather than a RefCounted because the reactive cue draws above the
 ## text bands: this node is the pane's last child and its `_draw` carries the
@@ -43,11 +46,13 @@ signal backdrop_frame
 var _ambient_id := ""
 var _intensity := 0
 var _ground: Color = Color(0, 0, 0)
+var _ground_top: Color = Color(0, 0, 0)
+var _gradient_backdrop := false
 var _cell_height: float = 0.0
 var _static_material: ShaderMaterial = null
 var _animated_material: ShaderMaterial = null
 var _buffer: SubViewport = null
-var _buffer_rect: ColorRect = null
+var _buffer_rect: TextureRect = null
 var _timer: Timer = null
 ## True while the application is behind another window (GUI-191): the animated
 ## clock earns no wakeups, and a settings change cannot restart it.
@@ -97,7 +102,7 @@ func configure(id: String, intensity: int) -> void:
 	_sync_clock()
 
 func wants_backdrop() -> bool:
-	return _ambient_id != ""
+	return _ambient_id != "" or _gradient_backdrop
 
 func uses_buffer() -> bool:
 	return _animated_material != null
@@ -118,10 +123,21 @@ func active_shader() -> Shader:
 		return _static_material.shader
 	return null
 
-func set_ground(color: Color) -> void:
-	_ground = color
+func set_backdrop_gradient(enabled: bool) -> void:
+	_gradient_backdrop = enabled
+
+## The ground's two stops: `top` the gradient's upper stop (the scheme
+## background itself under Flat), `bottom` the exact background. A repeated
+## call with the same pair is free; the buffer's gradient texture follows.
+func set_ground(top: Color, bottom: Color) -> void:
+	if top == _ground_top and bottom == _ground:
+		return
+	_ground_top = top
+	_ground = bottom
 	if _buffer_rect != null:
-		_buffer_rect.color = color
+		var gradient: Gradient = _buffer_rect.texture.gradient
+		gradient.set_color(0, top)
+		gradient.set_color(1, bottom)
 
 func set_cell_height(height: float) -> void:
 	_cell_height = height
@@ -131,6 +147,8 @@ func set_cell_height(height: float) -> void:
 ## itself would run per band and per glyph run).
 func paint(item: CanvasItem, pane_size: Vector2) -> void:
 	if _ambient_id == "":
+		if _gradient_backdrop:
+			_paint_ground(item, pane_size)
 		return
 	if _animated_material != null:
 		_sync_buffer_size(pane_size)
@@ -149,7 +167,20 @@ func paint(item: CanvasItem, pane_size: Vector2) -> void:
 	# the next draw without a reconfigure (GUI-200).
 	_static_material.set_shader_parameter("accent", UiEffects.accent_color())
 	_static_material.set_shader_parameter("cell_px", maxf(6.0, _cell_height))
-	item.draw_rect(Rect2(Vector2.ZERO, pane_size), _ground)
+	_paint_ground(item, pane_size)
+
+## The ground quad: the exact background when the two stops match (Flat under
+## an effect), otherwise one per-vertex-coloured quad the GPU interpolates -
+## the same vertex order and colours the pane's gradient used to draw.
+func _paint_ground(item: CanvasItem, pane_size: Vector2) -> void:
+	if _ground_top == _ground:
+		item.draw_rect(Rect2(Vector2.ZERO, pane_size), _ground)
+		return
+	item.draw_polygon(
+		PackedVector2Array([
+			Vector2(0.0, 0.0), Vector2(pane_size.x, 0.0),
+			pane_size, Vector2(0.0, pane_size.y)]),
+		PackedColorArray([_ground_top, _ground_top, _ground, _ground]))
 
 ## The cue layer: a tint wash and a border pulse above the grid. Both colours
 ## are read at draw time, so an appearance switch reaches the next flash.
@@ -254,9 +285,12 @@ func _build_buffer(shader: Shader, hz: int) -> void:
 	_buffer.transparent_bg = false
 	_buffer.render_target_update_mode = SubViewport.UPDATE_ONCE
 	add_child(_buffer)
-	_buffer_rect = ColorRect.new()
+	_buffer_rect = TextureRect.new()
 	_buffer_rect.name = "Ground"
-	_buffer_rect.color = _ground
+	_buffer_rect.texture = _ground_texture()
+	_buffer_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_buffer_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_buffer_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	_buffer_rect.material = material
 	_buffer.add_child(_buffer_rect)
 	_timer = Timer.new()
@@ -403,4 +437,18 @@ func _spark_texture() -> GradientTexture2D:
 	texture.fill = GradientTexture2D.FILL_RADIAL
 	texture.fill_from = Vector2(0.5, 0.5)
 	texture.fill_to = Vector2(1.0, 0.5)
+	return texture
+
+## The buffer's ground: a one-column gradient of the pane's two stops, 256 px
+## tall so the interpolated ramp is smooth at the buffer's half resolution.
+func _ground_texture() -> GradientTexture2D:
+	var gradient := Gradient.new()
+	gradient.set_color(0, _ground_top)
+	gradient.set_color(1, _ground)
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.width = 1
+	texture.height = 256
+	texture.fill_from = Vector2(0.5, 0.0)
+	texture.fill_to = Vector2(0.5, 1.0)
 	return texture

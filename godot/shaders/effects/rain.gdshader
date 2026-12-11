@@ -47,7 +47,9 @@ float layer(vec2 uv, float cols, float slant, float fall, float len_lo, float le
 }
 
 void fragment() {
-	vec3 base = COLOR.rgb;
+	// The ground under the effect: the animated buffer carries the two pane
+	// backdrop stops as a texture on its TextureRect (GUI-186).
+	vec3 base = texture(TEXTURE, UV).rgb;
 	float cov = layer(UV, 150.0, 0.08, 0.035, 0.025, 0.055, 7.31, 0.45)
 		+ layer(UV, 90.0, 0.11, 0.055, 0.05, 0.12, 2.17, 1.0);
 	cov *= smoothstep(0.0, 0.05, UV.y) * (1.0 - smoothstep(0.95, 1.0, UV.y));

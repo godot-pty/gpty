@@ -28,7 +28,9 @@ vec2 hash22(vec2 p) {
 }
 
 void fragment() {
-	vec3 base = COLOR.rgb;
+	// The ground under the effect: the animated buffer carries the two pane
+	// backdrop stops as a texture on its TextureRect (GUI-186).
+	vec3 base = texture(TEXTURE, UV).rgb;
 	vec2 sp = UV * vec2(34.0, 24.0);
 	sp.y += phase * 0.30; // content rises; the screen-space fades hide the seam
 	vec2 c = floor(sp);

@@ -164,6 +164,58 @@ func test_every_animated_entry_renders_into_the_half_res_buffer():
 				"%s renders at half resolution" % id)
 		_apply(id, UiEffects.OFF)
 
+
+# ── The gradient backdrop under an effect (GUI-186) ────────────────────
+
+## The pane's two stops are the ground the host paints. Under Flat both stops
+## are the exact background; under Gradient the top is the scheme background
+## moved 6 % toward white (dark) or black (light). The push runs from every
+## full repaint, so a direct `backdrop` write reaches the host like a settings
+## broadcast does - the capture driver's `_pin_backdrops` relies on that.
+func test_gradient_stops_reach_the_static_ground():
+	_seed_cache(2, 4)
+	_apply("crt", UiEffects.FULL)
+	_probe.apply_settings({"backdrop": SettingsManager.BACKDROP_GRADIENT})
+	assert_eq(_probe._effects._ground, _probe._ground,
+		"the exact background stays the bottom stop")
+	assert_eq(_probe._effects._ground_top, UiTokens.backdrop_stop(_probe._ground),
+		"the top stop is the scheme background moved toward white/black")
+	assert_not_null(_probe._effect_layer, "the gradient owns a ground layer")
+	assert_true(_probe._effects.wants_backdrop(), "and claims the backdrop")
+
+func test_gradient_stops_reach_the_buffer_texture():
+	_seed_cache(2, 4)
+	_apply("aurora", UiEffects.FULL)
+	_probe.apply_settings({"backdrop": SettingsManager.BACKDROP_GRADIENT})
+	var rect := _probe._effects._buffer_rect
+	var tex := rect.texture as GradientTexture2D
+	assert_not_null(tex, "the animated buffer's ground is a gradient texture")
+	assert_eq(tex.gradient.get_color(0), UiTokens.backdrop_stop(_probe._ground),
+		"the first stop is the gradient's top")
+	assert_eq(tex.gradient.get_color(1), _probe._ground,
+		"the second stop is the exact background")
+	assert_eq(tex.width, 1, "one column, stretched by the rect")
+	assert_eq(tex.height, 256, "256 rows of ramp at half resolution")
+
+func test_flat_under_an_effect_paints_the_exact_background():
+	_seed_cache(2, 4)
+	_apply("crt", UiEffects.FULL)
+	assert_eq(_probe._effects._ground_top, _probe._effects._ground,
+		"under Flat both stops are the background")
+	assert_eq(_probe._effects._ground, _probe._ground,
+		"and it is the pane's exact ground")
+
+func test_gradient_alone_owns_the_ground_layer():
+	_seed_cache(2, 4)
+	_probe.apply_settings({"backdrop": SettingsManager.BACKDROP_GRADIENT})
+	assert_not_null(_probe._effect_layer, "the gradient alone owns a layer")
+	assert_null(_probe._effect_layer.material,
+		"with no effect the layer carries no material")
+	assert_true(_probe._effects.wants_backdrop(), "the backdrop is claimed")
+	_probe.apply_settings({"backdrop": SettingsManager.BACKDROP_FLAT})
+	assert_null(_probe._effect_layer, "back to Flat the layer is freed")
+	assert_false(_probe._effects.wants_backdrop(), "and nothing claims the ground")
+
 ## Mount the probe so `is_visible_in_tree()` is true. Its size stays zero, so
 ## no shell is spawned for a cue test; the effect host anchors itself to it.
 func _mount_probe() -> void:

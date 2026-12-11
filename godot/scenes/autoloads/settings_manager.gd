@@ -21,7 +21,7 @@ const APPEARANCE_LABELS := ["Dark", "Light", "Follow system"]
 const BACKDROP_FLAT := 0
 const BACKDROP_GRADIENT := 1
 const BACKDROP_LABELS := ["Flat", "Gradient"]
-const BACKDROP_HINT := "Flat paints the scheme's background behind the grid. Gradient moves the top stop 6 % toward white (dark ground) or black (light ground) and falls back to the exact background at the bottom; an ambient effect paints its own ground instead. Text, selection and coloured cells keep their exact colours."
+const BACKDROP_HINT := "Flat paints the scheme's background behind the grid. Gradient moves the top stop 6 % toward white (dark ground) or black (light ground) and falls back to the exact background at the bottom; Gradient carries under an ambient effect, which adds its tint above it. Text, selection and coloured cells keep their exact colours."
 ## The chrome colour settings that default to a token, keyed by settings key.
 ## A stored value equal to either set's default has never been customised, so a
 ## palette switch carries it instead of pinning the surface it was saved from.

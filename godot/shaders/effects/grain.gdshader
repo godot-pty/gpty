@@ -18,7 +18,9 @@ float hash(vec2 p) {
 }
 
 void fragment() {
-	vec3 base = COLOR.rgb;
+	// The ground under the effect: the animated buffer carries the two pane
+	// backdrop stops as a texture on its TextureRect (GUI-186).
+	vec3 base = texture(TEXTURE, UV).rgb;
 	float n = hash(FRAGCOORD.xy + vec2(phase * 37.0, phase * 91.0));
 	COLOR = vec4(mix(base, vec3(n), 0.06 * strength), COLOR.a);
 }
