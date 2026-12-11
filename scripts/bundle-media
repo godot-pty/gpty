@@ -162,11 +162,20 @@ macos_libs() {
 macos_zip() {
     local zip="$1" universal="$2"
     [ -f "$zip" ] || die "no export archive at $zip"
+    # Resolve before the rebuild: the zip below runs in a subshell that has
+    # cd'd into the work tree, so a relative path would write the archive
+    # there instead of beside the original (BUILD-184).
+    zip="$(cd "$(dirname "$zip")" && pwd)/$(basename "$zip")"
     [ -d "$universal/lib" ] || die "no universal FFmpeg libraries at $universal"
     command -v unzip >/dev/null && command -v zip >/dev/null || die "zip/unzip are required"
-    local work app macos_dir
+    local work new_zip app macos_dir
     work="$(mktemp -d)"
-    trap 'rm -rf "${work:-}"' EXIT
+    # The rebuild stages a temporary archive beside the original and renames
+    # it over only once it is complete and passes its integrity check, so a
+    # failed rebuild leaves the previous artifact in place. The EXIT trap
+    # fires after the function's locals are out of scope, hence the guards.
+    new_zip="$zip.rebuild.$$"
+    trap '[ -n "${work:-}" ] && rm -rf "$work"; [ -n "${new_zip:-}" ] && rm -f "$new_zip"' EXIT
     unzip -q "$zip" -d "$work/bundle"
     app="$(find "$work/bundle" -maxdepth 1 -name '*.app' | head -1)"
     [ -n "$app" ] || die "the export archive has no .app bundle"
@@ -190,8 +199,9 @@ macos_zip() {
     fi
     # The export is unsigned today; when signing lands this injection must run
     # before the final codesign pass.
-    rm -f "$zip"
-    (cd "$work/bundle" && zip -qry "$zip" .)
+    (cd "$work/bundle" && zip -qry "$new_zip" .)
+    unzip -tq "$new_zip" >/dev/null || die "the rebuilt archive failed its integrity check"
+    mv -f "$new_zip" "$zip"
     step "FFmpeg runtime injected into $(basename "$zip")"
 }
 

@@ -125,7 +125,7 @@ for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/co
     scripts/measure-cost scripts/backfill-cost-history \
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
-    scripts/dev-linker scripts/export-check scripts/build scripts/screenshot-gpty \
+    scripts/dev-linker scripts/export-check scripts/build scripts/bundle-media scripts/screenshot-gpty \
     scripts/docs-stamp scripts/record-demo; do
     check "bash -n $f" bash -n "$f"
 done
@@ -377,6 +377,67 @@ check_build_template_dirs_fixture() {
     done
 }
 check "build template dirs fixture" check_build_template_dirs_fixture
+
+# bundle-media's macos-zip rebuild is artifact-safe (BUILD-184): the rebuild
+# used to delete the export archive first and zip from a subshell that had
+# cd'd into the work tree - a relative path wrote the archive inside the work
+# tree (the artifact vanished with exit 0), and a failing zip left no artifact
+# at all. The archive is resolved to an absolute path, rebuilt into a
+# temporary file beside it, integrity-checked and renamed over the original,
+# so the original survives every failure.
+check_bundle_media_zip_fixture() {
+    if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+        # The script requires both. The house rule for a missing tool: skip
+        # locally, fail under CI.
+        if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+            echo "zip/unzip are required to run this fixture"
+            return 1
+        fi
+        echo "zip/unzip unavailable - fixture skipped"
+        return 0
+    fi
+    local base="$tmp/bundle-zip" bm
+    bm="$(pwd)/scripts/bundle-media"
+    rm -rf "$base"
+    mkdir -p "$base/fake/gpty.app/Contents/MacOS" "$base/ffmpeg/lib" "$base/run"
+    echo fake >"$base/fake/gpty.app/Contents/MacOS/gpty"
+    echo dummy >"$base/ffmpeg/lib/libavcodec.63.63.100.dylib"
+    (cd "$base/fake" && zip -qry "$base/gpty-macos.zip" gpty.app)
+    cp "$base/gpty-macos.zip" "$base/run/gpty-macos.zip"
+    # 1. A relative path: the rebuilt archive must land at the caller's
+    #    location, valid and carrying the injected runtime.
+    if ! (cd "$base/run" && "$bm" macos-zip gpty-macos.zip "$base/ffmpeg" >"$base/case1.log" 2>&1); then
+        echo "the relative-path rebuild failed"
+        tail -4 "$base/case1.log"
+        return 1
+    fi
+    [ -f "$base/run/gpty-macos.zip" ] || { echo "the relative-path rebuild lost the artifact"; return 1; }
+    unzip -tq "$base/run/gpty-macos.zip" >/dev/null 2>&1 || { echo "the rebuilt archive is not a valid zip"; return 1; }
+    unzip -l "$base/run/gpty-macos.zip" 2>/dev/null | grep -q "libavcodec.63.63.100.dylib" \
+        || { echo "the rebuilt archive lacks the injected runtime"; return 1; }
+    # 2. A failing zip: the original must survive byte-identical.
+    cp "$base/gpty-macos.zip" "$base/case2.zip"
+    cp "$base/case2.zip" "$base/case2.orig"
+    mkdir -p "$base/failbin"
+    printf '#!/bin/sh\nexit 1\n' >"$base/failbin/zip"
+    chmod +x "$base/failbin/zip"
+    if PATH="$base/failbin:$PATH" "$bm" macos-zip "$base/case2.zip" "$base/ffmpeg" >"$base/case2.log" 2>&1; then
+        echo "a failing zip was accepted"
+        return 1
+    fi
+    cmp -s "$base/case2.zip" "$base/case2.orig" || { echo "the failing rebuild destroyed the original"; return 1; }
+    # 3. The absolute path still rebuilds in place (the pre-fix behavior).
+    cp "$base/gpty-macos.zip" "$base/case3.zip"
+    if ! "$bm" macos-zip "$base/case3.zip" "$base/ffmpeg" >"$base/case3.log" 2>&1; then
+        echo "the absolute-path rebuild failed"
+        tail -4 "$base/case3.log"
+        return 1
+    fi
+    unzip -tq "$base/case3.zip" >/dev/null 2>&1 || { echo "case 3: the rebuilt archive is not a valid zip"; return 1; }
+    unzip -l "$base/case3.zip" 2>/dev/null | grep -q "libavcodec.63.63.100.dylib" \
+        || { echo "case 3: the rebuilt archive lacks the injected runtime"; return 1; }
+}
+check "bundle-media zip fixture" check_bundle_media_zip_fixture
 
 # The evidence shape docs-check relies on: a fixture tree that passes, then two
 # trips - a detail line over the 768-byte cap and a screenshot page nothing
