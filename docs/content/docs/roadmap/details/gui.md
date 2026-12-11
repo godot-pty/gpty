@@ -4376,23 +4376,31 @@ Commits: 74aadb3
 
 ## GUI-187
 
-**A borderless embedded dialog cannot cast a page shadow** - found 2026-11-24 while shipping the
-v0.8.7 elevation rule: `AcceptDialog`'s panel is the elevated box (an 8 px shadow at (2, 4)), but a
-borderless dialog is an embedded `Window` and its panel is drawn inside that window's own
-sub-viewport, so the part of the shadow outside the panel rect is clipped; the `file-dialog` capture
-shows the dialog's surface and top rim and no halo on the page, while the palette, cards and toasts
-are ordinary Controls and do cast it. Evidence to start: a user or a screenshot review finds dialogs
-still reading as pasted on. Fix direction (chosen): draw the shadow in the parent viewport, behind
-the embedded window, rather than enlarging the window with a transparent margin.
-`AppDialog._adopt` and `AppDialog.picker` add a `Panel` `DialogShadow` to `dialog.get_parent()`,
-inserted directly before the dialog, carrying the one `FLOATING_PANEL` elevation (8 px shadow at
-(2, 4), 1 px top-rim override). It follows the embedded window's `position` and `size` (embedder
-coordinates) on `dialog.moved`, `dialog.resized` and `dialog.visibility_changed`, hides with the
-dialog and frees on `dialog.tree_exiting`; the engine's `FileDialog` column is neither wrapped nor
-reparented, and the window is not made transparent. Acceptance: the `file-dialog` capture shows the
-halo on the page outside the card, the dialog's content rect is unchanged, a move/resize keeps the
-shadow registered, and no new focus stop exists. Tests: `test_app_dialog` asserts the shadow
-exists, tracks a move and is freed with the dialog; `ui-capture-check` covers the file-dialog state.
+**A borderless embedded dialog cannot cast a page shadow** - fixed 2026-12-11: a borderless dialog
+is an embedded `Window`, so the `AcceptDialog` panel's 8 px contact shadow was painted inside the
+window's own sub-viewport and clipped at the window rect - the dialog read as pasted on the page
+while the palette, cards and toasts (ordinary Controls) cast the halo. `AppDialog._adopt` and
+`AppDialog.picker` now add a sibling `DialogShadow` `Panel` (the inner `PageShadow` class, carrying
+the `FLOATING_PANEL` variation) to `dialog.get_parent()`, inserted directly before the dialog so the
+halo draws behind the embedded window. It mirrors the dialog's embedder-space `position`/`size`,
+hides with it on `visibility_changed`, and frees on `dialog.tree_exiting`; it is never a pointer
+target (`MOUSE_FILTER_IGNORE`) nor a focus stop (`FOCUS_NONE`), and it carries the one elevation
+rule - no second shadow constant, no `UiPalette` read in the class body. The row's original
+direction named `dialog.moved` / `dialog.resized`; neither signal exists on `Window` in 4.7 (only
+`Viewport.size_changed`), so the shadow tracks the dialog with a visibility-gated `_process` copy
+that assigns only on change, plus an immediate sync on show. The shadow token is `#000000` at 0.30,
+so - like every floating surface - the halo reads only beside a ground that is not black: the
+unfixed `file-dialog` capture's halo band held zero non-black pixels outside the card rect on the
+default black terminal, and the new `dialog-shadow` capture state (the picker over gruvbox-dark's
+`#282828`) shows the 8 px shadow at offset (2, 4). The card's own content rect is pixel-identical
+before and after; `--audit-focus` reports `unaccounted=0`, and `ui-capture-check dialog-shadow` is
+pixel-identical twice with a local perturb and a refused unpinned arrival. Tests:
+`test_a_borderless_dialog_casts_a_shadow_on_the_page`, `test_the_picker_casts_the_same_shadow`,
+`test_the_shadow_tracks_a_move_and_a_resize`, `test_the_shadow_hides_and_frees_with_the_dialog`.
+Screenshot: *The picker's contact shadow on the page*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 8a6ef18
 
 ## GUI-188
 
