@@ -5918,3 +5918,16 @@ Tests & capture: unit tests for `TileArrangements` invariants across `N = 1..10`
 coverage, zero overlap, every span `>= MIN_TILE`, deterministic rotation/transpose), integration
 tests verifying `OverlayPanel` focus/Escape behaviour and slot-swap commit keeping body identity and
 `attachment_id`, and a `scripts/ui-capture` check of the overlay over a multi-pane workspace.
+
+## GUI-236
+
+**A SubViewport paused on focus loss can be photographed as a stale frame** - found fixing the
+GUI-222 capture pin. `VaultGraph3D._request_render` sets the graph SubViewport to `UPDATE_DISABLED`
+on `NOTIFICATION_APPLICATION_FOCUS_OUT` (routed through `_pause_for_hidden`), so a desktop focus
+steal landing between the settled render and the photo read leaves the capture reading a disabled
+viewport; the 395k-px viewport-wide diff recorded in the GUI-222 detail is exactly this stale frame,
+not subtle motion. The `pin_view` capture seam papers over it for the graph alone - the class is
+broader. Audit every `render_target_update_mode` writer for the same focus gate (the non-test
+writers are `godot/scenes/ui/vault_graph_3d.gd` and `godot/scenes/terminal/pane_effects.gd`),
+starting with the vault graph's sibling views - the Settings preview reuses the shipped view in
+embedded mode (GUI-193).
