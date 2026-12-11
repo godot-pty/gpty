@@ -90,6 +90,8 @@ two hook rejections and one parse error landed sixteen paths under a one-file
 message and cost a `git reset` to split).
 If `commit()` throws `Nothing selected; use take() first` right after `only()` had matched the path, do not retry the same selection: take a fresh draft and select with `drop("**")` + `take(path)` per file. (Measured once, 2026-12-10, and unreproduced since; the same session's edit tool mis-parsed two valid hashline patches, so read it as harness state, not selector semantics.)
 
+When a commit adds a file that staged docs then reference, `git add` that file into the real index first: `scripts/docs-check` strips `GIT_*` by design and resolves path references against the real index, not the synthetic index the namespace exports, so an unstaged new file fails the pre-commit hook (`path does not exist`) even though the commit carries it (measured 2026-12-10: `scripts/check-conflict-markers` and the `docs/content/docs/agents/testing.md` reference naming it).
+
 **In Python the selectors are coroutines too**: a bare `d.take(...)`, `d.drop(...)` or
 `d.only(...)` runs no selection at all - the cell parses, the call only warns, and the
 following `d.commit(...)` ships whatever the draft pre-selected (measured 2026-12-07: an
