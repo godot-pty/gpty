@@ -259,6 +259,7 @@ For focused troubleshooting and subsystem-specific constraints, consult the dedi
 - CLI `gpty version` is local-only: it prints the CLI's own crate version and exits without touching IPC. It cannot probe a running GUI. Use `gpty daemon status` or `list-panes` to test connectivity/auth.
 
 - SSH commit signing needs the key registered as a **Signing Key**, not only for authentication: with `user.signingkey` at `~/.ssh/id_ed25519.pub`, `gpg.format=ssh` and `commit.gpgsign=true`, a commit is signed locally (`git verify-commit` reports Good once `gpg.ssh.allowedSignersFile` names the key), but GitHub answers `commit.verification.reason = unknown_key` and the protected-branch signature rule is still bypassed. Add the same public key at Settings → SSH and GPG keys → New SSH key with **Key type: Signing Key**; the default `gh` token cannot do it (`admin:ssh_signing_key` is not in its scopes).
+- Committing or amending with `commit.gpgsign=false` produces a commit that fails `main`'s verified-commits rule: measured 2026-12-07, one such amend blocked the merge with no queue signal. Never disable signing to get a commit through; re-sign the tail instead (`git cherry-pick -S`, or `git rebase <base> --exec 'git commit --amend --no-edit -n -S'`).
 
 ### doc-drift
 
