@@ -14,6 +14,10 @@ plan and its contingencies are the retro's inputs, and they exist nowhere else.
 
 ## 1. Pre-push state
 
+- Handoff chain answered before any push: `skill://gpty-feature-wrap-up` has run
+  (mirrors walked, threads queued), and `skill://gpty-session-retro` has run or the
+  session was too short for one - say which in the end-state report (§6). A PR
+  opened first strands retro findings that belong on the branch.
 - `git status --porcelain` empty: no scratch scripts, probes, seeded stores, plan docs
   or screenshots left in the tree (`TEMP/` is gitignored - scratch belongs there or
   `/tmp`, never the repo root, where `reuse lint` fails the tree).
@@ -91,6 +95,9 @@ scripts/pr prune                   # deletes merged local branches, keeps releas
   branch, the merge has not landed on `main` yet - re-check `gh pr view <PR> --json
   mergedAt` rather than deleting with `-D`.
 - `release/*` branches are maintenance bases and never pruned.
+- A session that also opened a side branch (retro categories 2/5 recommend it for
+  tooling/skill edits) carries a second PR: `prune` never touches an open branch,
+  and the end-state report (§6) names it with its PR number.
 
 ## 6. End state to report
 

@@ -3,7 +3,7 @@ title: "Roadmap Workflow"
 weight: 12
 ---
 
-The roadmap is a prioritized queue. `ROADMAP.md` is the root index; each release chain is a page under `docs/content/docs/roadmap/` (`v0.1.md` … `v1.0.md`, `future.md`); each row's evidence is a section on `docs/content/docs/roadmap/details/<area>.md`. The stable ID is the join key: the capability catalogue, commit trailers and cross-references name a row by `AREA-N`, never by its title.
+The roadmap is a prioritized queue. `ROADMAP.md` is the root index; each release chain is a page under `docs/content/docs/roadmap/` (`v0.1.md` … `v1.0.md`, `future.md`); each row's evidence is a section on `docs/content/docs/roadmap/details/<area>.md`. The Hugo site renders the chain pages as children of the Roadmap section, and `docs/content/docs/roadmap/_index.md` renders `ROADMAP.md` as the section's front page. The stable ID is the join key: the capability catalogue, commit trailers and cross-references name a row by `AREA-N`, never by its title.
 
 `scripts/roadmap` is the reader and writer. Start a task with `./scripts/roadmap next`; read `./scripts/roadmap show <ID>` instead of the chain page - the page is the queue, the detail section is the record. The other commands are `next-id`, `add`, `move`, `record`, `close`, `rearea`, `stats`, `release-check` and `audit`.
 

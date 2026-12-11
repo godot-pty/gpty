@@ -41,6 +41,8 @@ records the checkpoints an agent must not skip, not a second runbook.
 
 - **Commit analysis:** run the range and `fix-forensics` once; classify each
   commit into the changelog/roadmap/blog table. Do not run a second analysis.
+  Control-planning is a different pass, not a second classification: a defect
+  class without a mechanical control goes to `skill://gpty-defect-review`.
 - **Cost table:** `./scripts/measure-cost --check` and `--record` need a Linux
   GPU session and a `./scripts/build` app. Run them when that hardware is
   available; the CI gate is `./scripts/measure-cost --stamp`, which requires the
