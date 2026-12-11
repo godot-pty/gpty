@@ -858,6 +858,9 @@ var _workspace: Control = null
 ## `Identifier not found: SettingsManager`), so they are resolved as nodes.
 var _settings: Node = null
 var _store: Node = null
+## The graph view a state pinned for its photo; cleared right after the image
+## read so no run leaves the capture pin latched (GUI-222).
+var _pinned_graph: Control = null
 
 
 func _initialize() -> void:
@@ -1543,9 +1546,9 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 					graph._travel_depth(float(state["depth"]))
 				graph._rebuild_links()
 				await _wait_frames(2)
-				if graph.has_method("pin_view"):
-					graph.pin_view()
-					await _wait_frames(1)
+				graph.pin_view()
+				await _wait_frames(2)
+				_pinned_graph = graph
 		"concept-editor":
 			await _click(_button_with_label(_workspace._sidebar, "Settings"))
 			await _wait_frames(3)
@@ -2507,8 +2510,10 @@ func _capture(state_name: String, out_dir: String) -> bool:
 	if not _assert_arrivals_settled():
 		return false
 	await RenderingServer.frame_post_draw
-	await RenderingServer.frame_post_draw
 	var image: Image = root.get_texture().get_image()
+	if _pinned_graph != null:
+		_pinned_graph.unpin_view()
+		_pinned_graph = null
 	if image == null:
 		_fail("the root viewport produced no image (a display driver is required)")
 		return false

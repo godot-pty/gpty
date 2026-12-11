@@ -2090,6 +2090,14 @@ func pin_view() -> void:
 	_request_render()
 
 
+## Capture seam (GUI-222): release the pin and hand the focus-out pause back
+## to production behavior - a graph behind another window returns to
+## UPDATE_DISABLED instead of holding its one render alive.
+func unpin_view() -> void:
+	_view_pinned = false
+	_request_render()
+
+
 func _notification(what: int) -> void:
 	match what:
 		NOTIFICATION_RESIZED:
