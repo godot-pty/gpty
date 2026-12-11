@@ -533,6 +533,11 @@ check "check-secrets fixture" check_secret_fixture
 # refusal and the land refusals. No gh, no network.
 check "pr selftest" ./scripts/pr selftest
 
+# BUILD-179: the capture check's uniqueness leg on a stub comparator - two
+# state names staging the same frame must be reported as a duplicate pair.
+# No display, no Godot.
+check "ui-capture-check selftest" ./scripts/ui-capture-check --selftest
+
 # BUILD-172: the approval must be POSTed as JSON with integer environment ids
 # (`gh run approve` exits 0 without approving) and read back as proof; a
 # refusal changes nothing.

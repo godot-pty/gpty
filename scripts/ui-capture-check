@@ -2,7 +2,7 @@
 # Prove the UI capture harness is deterministic and its diffs are local.
 #
 # Usage: scripts/ui-capture-check [--keep <dir>] [--perturb <state>]
-#        [--renderer <method>] [state...]
+#        [--renderer <method>] [--unique <state>...] [--selftest] [state...]
 #
 # `--renderer forward_plus|mobile|gl_compatibility` forces every capture's
 # rendering method (see scripts/ui-capture); without it the project's pinned
@@ -23,6 +23,15 @@
 # The state list comes from the harness (`scripts/ui-capture --list`), so a
 # new state is covered without a second list.
 #
+# The uniqueness leg (BUILD-179) is the other half of the diff story: the two
+# legs above prove one state's images agree or shift as expected, and nothing
+# proved two *different* states are different frames - the 2026-12-08 release
+# re-shoot produced five images of which three were byte-identical (a scroll
+# that was a no-op at that window height), caught only when the PNG sizes
+# matched and someone ran md5sum. After the perturb leg it pixel-compares
+# every pair of a named set (`--unique <state>...`; by default the release-
+# named `v<ver>-*` states of the staged list) and fails naming the pair.
+#
 # Every run also proves the arrival-pin gate: one capture is made with a
 # deliberately unpinned arrival (`--unpinned-arrival`), and it must fail with
 # the gate's own message. A passing capture here means the harness photographed
@@ -30,7 +39,10 @@
 #
 # Needs a display (see scripts/ui-capture). Not part of ci-check: CI has no
 # display, and a capture is not a unit test — this is the audit gate in
-# docs/content/docs/agents/testing.md.
+# docs/content/docs/agents/testing.md. `--selftest` is the exception: the
+# uniqueness leg's wiring pinned on a stub comparator and a fixture whose two
+# state names stage the same frame; no display, and it rides
+# scripts/tooling-smoke.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,6 +50,49 @@ CAPTURE="$ROOT/scripts/ui-capture"
 PERTURB=""
 KEEP=""
 RENDER_ARGS=()
+SELFTEST=false
+UNIQUE=()
+FAILED=0
+
+fail() {
+    echo "  FAIL $1"
+    FAILED=1
+}
+
+# uniqueness_leg <work-dir> <state...> - BUILD-179: every pair of the named
+# states must be a distinct frame. The determinism leg proved each state's
+# two runs identical, so the first/ captures are the set's frames; --compare
+# is ui-capture's pixel verdict (exit 0 = identical). A duplicate pair names
+# both states: a release set can otherwise ship two captions over one
+# identical surface (the 2026-12-08 re-shoot: three of five images).
+uniqueness_leg() {
+    local work="$1"
+    shift
+    local states=("$@") i j a b pairs=0 dupes=0
+    echo "== every pair of named states must be a distinct frame"
+    if [[ ${#states[@]} -lt 2 ]]; then
+        echo "  SKIP ${#states[@]} named state - no pair to compare"
+        return 0
+    fi
+    for ((i = 0; i < ${#states[@]}; i++)); do
+        for ((j = i + 1; j < ${#states[@]}; j++)); do
+            a="${states[$i]}"
+            b="${states[$j]}"
+            [[ -f "$work/first/$a.png" && -f "$work/first/$b.png" ]] || continue
+            pairs=$((pairs + 1))
+            if "$CAPTURE" --compare "$work/first/$a.png" "$work/first/$b.png" >/dev/null 2>&1; then
+                fail "states '$a' and '$b' stage identical frames"
+                dupes=$((dupes + 1))
+            fi
+        done
+    done
+    if ((pairs == 0)); then
+        echo "  SKIP no framed pair to compare"
+    elif ((dupes == 0)); then
+        echo "  PASS $pairs pairs compared, all distinct"
+    fi
+    return 0
+}
 
 usage() {
     sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
@@ -64,6 +119,19 @@ while [[ $# -gt 0 ]]; do
             RENDER_ARGS=(--renderer "$2")
             shift 2
             ;;
+        --unique)
+            shift
+            UNIQUE=()
+            while [[ $# -gt 0 && "$1" != -* ]]; do
+                UNIQUE+=("$1")
+                shift
+            done
+            [[ ${#UNIQUE[@]} -gt 0 ]] || { echo "ui-capture-check: --unique needs at least one state" >&2; exit 2; }
+            ;;
+        --selftest)
+            SELFTEST=true
+            shift
+            ;;
         -*)
             echo "ui-capture-check: unknown option $1" >&2
             exit 2
@@ -73,6 +141,46 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ $SELFTEST == true ]]; then
+    # BUILD-179 fixture: two state names staging the same frame must be
+    # reported as a duplicate pair, and a distinct set must pass. The stub
+    # stands in for the pixel comparator with a byte comparison: the fixture
+    # pins this leg's wiring, not ui-capture --compare's own verdict.
+    st_dir="$(mktemp -d)"
+    trap 'rm -rf "$st_dir"' EXIT
+    mkdir -p "$st_dir/first" "$st_dir/stub"
+    cat >"$st_dir/stub/ui-capture" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == --compare ]]; then
+    cmp -s "$2" "$3"
+    exit $?
+fi
+echo "stub: unexpected args: $*" >&2
+exit 2
+STUB
+    chmod +x "$st_dir/stub/ui-capture"
+    CAPTURE="$st_dir/stub/ui-capture"
+    st_die() { echo "ui-capture-check selftest: $1" >&2; exit 1; }
+    printf 'frame-one\n' > "$st_dir/first/dup-a.png"
+    cp "$st_dir/first/dup-a.png" "$st_dir/first/dup-b.png"
+    printf 'frame-two\n' > "$st_dir/first/distinct-c.png"
+    printf 'frame-three\n' > "$st_dir/first/distinct-d.png"
+    FAILED=0
+    st_out="$st_dir/dup.out"
+    uniqueness_leg "$st_dir" dup-a dup-b distinct-c distinct-d >"$st_out" 2>&1
+    grep -q "states 'dup-a' and 'dup-b' stage identical frames" "$st_out" \
+        || st_die "the duplicate pair was not reported: $(cat "$st_out")"
+    [[ $FAILED -eq 1 ]] || st_die "the duplicate pair did not fail the run: $(cat "$st_out")"
+    FAILED=0
+    st_out="$st_dir/distinct.out"
+    uniqueness_leg "$st_dir" distinct-c distinct-d >"$st_out" 2>&1
+    [[ $FAILED -eq 0 ]] || st_die "a distinct set was failed: $(cat "$st_out")"
+    grep -q 'PASS 1 pairs compared' "$st_out" \
+        || st_die "the distinct set lost its PASS line: $(cat "$st_out")"
+    echo "ui-capture-check selftest: PASS (duplicate pair reported, distinct set passed)"
+    exit 0
+fi
 
 if [[ $# -gt 0 ]]; then
     STATES=("$@")
@@ -100,6 +208,25 @@ for state in "${STATES[@]}"; do
 done
 $found || { echo "ui-capture-check: perturb state '$PERTURB' is not in the state list" >&2; exit 2; }
 
+# The uniqueness set (BUILD-179): `--unique` names it; otherwise the
+# release-named states (`v<ver>-*`) of the staged list are the close-out set.
+# An --unique state outside the list is refused here, before the run spends
+# its captures on it.
+if [[ ${#UNIQUE[@]} -gt 0 ]]; then
+    for u in "${UNIQUE[@]}"; do
+        found=false
+        for state in "${STATES[@]}"; do
+            [[ "$state" == "$u" ]] && found=true
+        done
+        $found || { echo "ui-capture-check: --unique state '$u' is not in the state list" >&2; exit 2; }
+    done
+else
+    UNIQUE=()
+    for state in "${STATES[@]}"; do
+        [[ "$state" == v[0-9]* ]] && UNIQUE+=("$state")
+    done
+fi
+
 case "$(uname -s)" in
     Linux)
         [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || {
@@ -117,12 +244,6 @@ else
     WORK="$(mktemp -d)"
     trap 'rm -rf "$WORK"' EXIT
 fi
-
-FAILED=0
-fail() {
-    echo "  FAIL $1"
-    FAILED=1
-}
 
 # capture <state> <out-dir> [--perturb <state>]
 capture() {
@@ -176,6 +297,8 @@ elif [[ ${#differing[@]} -eq 0 ]]; then
 else
     fail "expected only '$PERTURB' to change, but [${differing[*]}] did"
 fi
+
+uniqueness_leg "$WORK" "${UNIQUE[@]}"
 
 echo "== an unpinned arrival must fail the capture"
 UNPINNED_LOG="$WORK/unpinned.log"
