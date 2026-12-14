@@ -813,3 +813,15 @@ tokio#6369, a `ScheduledIo` use-after-free on named-pipe disconnect - was fixed 
 this tree is on mio 1.2.2; a dump says whether it is that shape, a cancellation race on the
 eagerly-scheduled read (mio schedules a read at registration; teardown cancels it and the completion
 is processed later), or something outside the client entirely.
+
+## IPC-45
+
+**Control surface has one machine-readable method manifest** - [ADR-0003](../../architecture/adr-0003.md)
+requires one manifest for every control method (params/result schema, capability class, handler
+location, timeout/deferred contract, CLI/MCP availability, stability). Today registration is split
+between a hard-coded `gdscript_methods` array in `crates/gpty-gdext/src/ipc.rs:279-341`, GDScript
+dispatch in `godot/scenes/terminal/ipc_handlers.gd` (111 handler keys), and clap-derived CLI/MCP
+lists (`crates/gpty-cli/src/commands/schema.rs:46-160`;
+`crates/gpty-cli/src/commands/mcp.rs:232-310`). Phase 1: add the manifest and a contract gate
+proving the Rust registrations, GDScript handlers and MCP/CLI lists agree; no behavior change. Later
+phases move validation to Rust (IPC-41) and enforce capability classes (ADR-0004).

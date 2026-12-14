@@ -530,3 +530,31 @@ candidates: the GUI-thread `vault_index` reindex racing the blocking-pool `vault
 Windows file-lock semantics, or a `journal_mode=WAL` switch under a same-process second connection.
 Quarantine tests (`store.rs`, `vault.rs`) all pass on Windows; only a real run produces the garbage
 header.
+
+## CORE-33
+
+**Core authority owns live workspace and pane state** - [ADR-0001](../../architecture/adr-0001.md)
+makes the Rust core the single authority for live workspace and pane state. Today the control
+surface queues 24 methods through GDScript and answers them on the Godot frame loop
+(`crates/gpty-gdext/src/ipc.rs:45-109,279-341`;
+`godot/scenes/terminal/workspace.gd:3190-3206,3523-3558`), live process state sits in GDExtension
+statics (`crates/gpty-gdext/src/lib.rs:67-80`), and PTY lifetime equals the Godot node lifetime
+(`crates/gpty-core/src/engine.rs:148-180`; `crates/gpty-core/src/pty.rs:441-466`). Fix: phase
+(i)-(ii) of ADR-0001 in-process first - define a core domain owning the pane/attachment/workspace
+registry and mutations with ordered change events; move control handlers, validation and policy from
+GDScript behind the FFI; dialog flows become server-to-client requests with deadlines. Gate:
+existing Rust and GUT IPC/workspace tests pass and a control request completes without the Godot
+frame loop.
+
+## CORE-34
+
+**Persisted stores have schemas, bounds and migrations** - [ADR-0005](../../architecture/adr-0005.md)
+requires explicit schema versions and migrations, bounded reads, and atomic no-symlink-follow writes
+across the 17 `user://` JSON stores and SQLite history/vault. Today `BasePersistenceManager` falls
+back to direct target writes after rename failure and parses unbounded JSON
+(`godot/scenes/autoloads/base_persistence_manager.gd:210-225,317-323,360-364`), schema/version
+handling is ad hoc per store, and the vault allowlist mirror only refreshes at load/write
+(`godot/scenes/autoloads/vault_registry.gd:86-96`). Fix: define the schema/migration layer and one
+Rust storage helper per ADR-0005; migrate existing files with a dual-read/upgrade path; add
+corruption, size and symlink fixtures plus migration tests. Depends on CORE-33 for ownership of
+session/domain state.

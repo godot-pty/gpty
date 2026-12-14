@@ -1283,3 +1283,28 @@ only, and SECURITY.md says so. Evidence to start: a measurement showing a client
 without the secret ever entering its initial environment (an inherited file descriptor or a broker
 handshake), because `unsetenv` only changes the `environ` array, not the initial block those APIs
 read. Without such a mechanism this stays a documented limitation rather than a task.
+
+## SEC-63
+
+**Event subscriptions are scoped to the authorized caller** - event-socket `subscribe` and
+`eventsPoll` have no capability or secret check
+(`crates/gpty-gdext/src/omp_events.rs:379-440,681-700`), and pane children receive the socket path
+(`crates/gpty-gdext/src/lib.rs:220-227`), so any same-UID process can read every terminal's
+observability events. Fix per [ADR-0004](../../architecture/adr-0004.md): require caller
+authorization on subscribe/poll; scope a pane-child subscription to its own pane (or an explicitly
+granted scope); keep the privileged control client's all-pane fan-out; keep existing bounded queues,
+idle release and sequence guard. Update the OMP event client extension and security docs; add tests
+for unauthenticated refusal and cross-pane isolation.
+
+## SEC-64
+
+**Store and text file IO is bounded, atomic and symlink-safe** - `BasePersistenceManager` writes
+directly through the target path after a rename failure
+(`godot/scenes/autoloads/base_persistence_manager.gd:317-323,360-364`) and reads JSON unbounded
+(`:210-225`); `TextRead.read_prefix` checks the path then opens it
+(`godot/scenes/panes/text_read.gd:29-46`), unlike the media descriptor gate
+(`crates/gpty-media/src/source.rs:47-110`). Fix per [ADR-0004](../../architecture/adr-0004.md) and
+[ADR-0005](../../architecture/adr-0005.md): fail closed on rename failure (no direct write-through),
+cap store reads, and move text reads to a descriptor-checked Rust helper with regular-file and size
+checks. Add GUT/Rust fixtures for symlink, FIFO and oversized-store cases; keep existing persistence
+tests passing.

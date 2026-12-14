@@ -5957,3 +5957,16 @@ signatures), and the final re-pin still went through `ui_capture`. A committed
 
 Polish position: nothing breaks without it, but it is the verification seam every future shader
 tweak will rebuild by hand.
+
+## GUI-238
+
+**One pane descriptor registry drives pane registration and settings** - pane types are registered
+in two independent tables (`godot/scenes/panes/pane_types.gd:4-16`;
+`godot/scenes/terminal/terminal_manager.gd:22-31`) plus the settings schema, `PaneBody` contract and
+per-pane stores, so adding a pane or setting touches four to five files
+(`godot/scenes/terminal/workspace.gd:221-288`). Phase 1 per
+[ADR-0006](../../architecture/adr-0006.md): one descriptor table carrying type id,
+label/icon/shortcut, script/class, settings schema reference and content/lifecycle/trust hooks,
+consumed by `PaneTypes`, `TerminalManager`, IPC schema, settings UI and restore; remove the
+duplicate script dictionary. Keep behavior unchanged; add a test that every descriptor is complete
+and all tables agree.
