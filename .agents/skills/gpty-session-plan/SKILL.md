@@ -96,9 +96,14 @@ Shape (the v0.8.8 close-out plan is the reference):
   cost-ledger move and the review-pause payload belong to that runbook, and a plan
   written from row text alone maps a staged state frame where the runbook wants a
   window grab (measured 2026-12-08: the v0.8.9 set needed renumbering after PR C
-  was already open).
+  was already open). Capture evidence with `scripts/ui-capture <state> --save
+  docs/static/images/<name>.png` (`skill://gpty-ui-review` owns `--save`) instead of
+  capturing to a scratch directory and copying.
 - **Verification table** - phase, command, expected; run after that phase's last edit,
-  never mid-edit.
+  never mid-edit. Do not put a hand-run `./scripts/ci-check` in it: the pre-push hook
+  of `scripts/pr push` is the full gate (`skill://commit` owns it), and a hand run
+  before the push makes the hook run it again (measured 2026-12-15: three full
+  `ci-check` runs in one session, ~5 minutes each).
 - **Assumptions & contingencies** - the fallbacks chosen now so the session does not
   re-litigate them at 3 a.m.
 
@@ -146,7 +151,8 @@ ledger is what stops the thread from dying with the session's context.
   the wrap-up table only after the push turns a one-line mirror into a second
   full-gate push.
 - Gate costs are planned: scoped gates per phase (`gut-check --select`,
-  `cargo test -p <crate>`, one audit command), the full suite only at the join.
+  `cargo test -p <crate>`, one audit command), and the full suite once in the
+  push's pre-push hook - not by hand at the join.
 
 ## 7. Delegation plan
 

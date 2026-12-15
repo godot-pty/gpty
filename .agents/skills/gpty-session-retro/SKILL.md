@@ -6,8 +6,9 @@ description: "Run the end-of-session retrospective: grade how the session worked
 # gpty session retro
 
 The feature work is wrapped (`skill://gpty-feature-wrap-up`); the PR is not yet open
-(`skill://gpty-session-close` opens it after this page - retro findings that are
-same-branch fixes must land before the push, and the PR body is written at open).
+(`skill://gpty-session-close` pushes any commit this page adds, opens it, and writes
+the PR body - the session-plan join may already have pushed the branch once, so
+same-branch fixes here land in a follow-up `scripts/pr push`).
 This page asks the different question: not *is the code done* but *did the session
 work well*, and it ends with every finding acted on - implemented, queued, or
 declined in writing. Nothing may be left "noted".
