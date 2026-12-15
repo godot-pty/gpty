@@ -3512,9 +3512,9 @@ func _flash_concept(body: Control, concept_name: String) -> void:
 		return
 	if not body.is_visible_in_tree():
 		return
-	var effect := UiEffects.reactive_for(concept_name)
-	if effect != "":
-		body.flash_effect(effect)
+	var rule := UiEffects.reactive_for(concept_name)
+	if not rule.is_empty():
+		body.flash_effect(str(rule["shape"]), str(rule["tone"]))
 
 # ═══════════════════════════════════════════════════════════════════════
 # IPC bridge — polls Rust IPC requests from _process

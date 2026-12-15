@@ -191,14 +191,19 @@ var cfg_backdrop := BACKDROP_FLAT
 ## The default theme for a wiki pane's link map, loaded through
 ## `GraphTheme.normalize`; a pane's own `graph_theme` choice wins over it.
 var cfg_wiki_graph_theme := "default"
-## Concept name -> reactive cue id (`UiEffects.REACTIVE`), empty by default.
-## `UiEffects.sanitize_reactive` owns the cap and the closed effect values.
+## Concept name -> `{"shape", "tone"}` rule (`UiEffects.REACTIVE`/`TONES`),
+## empty by default. `UiEffects.sanitize_reactive` owns the cap and the closed
+## values, normalizing legacy string values on load.
 var cfg_reactive_effects := {}
 ## Whether reactive cues fire at all. The Appearance tab's Reactive-effects
 ## master; ambient intensity is a separate decision, so one switch does not
 ## silence the other. True by default: a 0.8.7 store has no such key and cues
 ## always fired.
 var cfg_reactive_effects_enabled := true
+## Whether an agent-state aura breathes on the pane frame while a pane's badge
+## is working or needs attention. A display preference: off draws nothing and
+## Motion Off also silences it.
+var cfg_agent_aura := true
 
 ## The foldable sidebar sections, in the order the sidebar stacks them. These ids
 ## are the `sidebar_folded` vocabulary: a stored value that is not in this list is
@@ -489,6 +494,8 @@ func load_settings():
 		UiEffects.SCOPE_PANES, UiEffects.SCOPE_SIDEBAR)
 	cfg_reactive_effects = UiEffects.sanitize_reactive(_as_dict(d, "reactive_effects", {}))
 	cfg_reactive_effects_enabled = _as_bool(d, "reactive_effects_enabled", true)
+	var raw_agent_aura = d.get("agent_aura", true)
+	cfg_agent_aura = raw_agent_aura if raw_agent_aura is bool else true
 	cfg_backdrop = clampi(_as_int(d, "backdrop", BACKDROP_FLAT),
 		BACKDROP_FLAT, BACKDROP_GRADIENT)
 	cfg_wiki_graph_theme = GraphTheme.normalize(
@@ -530,6 +537,7 @@ func _save_settings_file():
 	d["effect_scope"] = cfg_effect_scope
 	d["reactive_effects"] = cfg_reactive_effects.duplicate()
 	d["reactive_effects_enabled"] = cfg_reactive_effects_enabled
+	d["agent_aura"] = cfg_agent_aura
 	d["backdrop"] = cfg_backdrop
 	d["wiki_graph_theme"] = cfg_wiki_graph_theme
 	d["renderer"] = cfg_renderer

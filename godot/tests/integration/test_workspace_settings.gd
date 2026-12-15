@@ -160,13 +160,19 @@ func test_a_mapped_concept_cues_its_source_pane():
 	await get_tree().process_frame
 	var body = ws._spawn_pane("terminal")
 	assert_not_null(body, "precondition: a terminal to cue")
-	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects = {
+		"cat_command": {"shape": "tint", "tone": "WARNING"}}
 
 	ws._flash_concept(body, "cat_command")
 	await get_tree().process_frame
 	assert_not_null(body._effects, "the cue created the effect host")
+	if body._effects == null:
+		return
 	assert_true(body._effects._last_flash_ms >= 0,
 		"the mapped concept started a cue")
+	assert_eq(body._effects._cue_shape, "tint")
+	assert_eq(body._effects._cue_tone, "WARNING",
+		"the rule's tone reaches the cue host")
 
 	body._effects._last_flash_ms = -1
 	ws._flash_concept(body, "git_log")

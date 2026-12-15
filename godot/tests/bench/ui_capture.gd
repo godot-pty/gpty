@@ -301,9 +301,8 @@ const STATES := {
 	# column*).
 	"settings-rail-icons": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "System", "settings": {"cfg_settings_rail": 1}},
-	# The top of Appearance: the four atmosphere presets, the app link-map
-	# theme row and the appearance mode (row *Appearance opens with four
-	# one-click atmosphere presets*).
+	# The top of Appearance: the three atmosphere presets, the app link-map
+	# theme row and the appearance mode (GUI-196; the Aurora preset was retired).
 	"settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Appearance"},
 	# The shared sample mid-Pop at 45 % (row *The Motion pickers name their
@@ -424,13 +423,32 @@ const STATES := {
 	# Environments*.
 	"effect-cue": {"size": Vector2i(1280, 760), "panes": 1,
 		"settings": {"cfg_effect_intensity": 0,
-			"cfg_reactive_effects": {"cat_command": "tint"}},
-		"effects_cue": "tint"},
-	# Pulse and particles are not still-capturable here: `PaneEffects.pin_cue`
-	# pins the tint wash and the pulse border, but a particle burst has no
-	# static frame, and the pulse border shares the accent with the focused
-	# pane's border. The v0.8.7 row *The Effects and Reactive rows never show
-	# what they play* owns a preview surface for both.
+			"cfg_reactive_effects": {"cat_command": {"shape": "tint", "tone": "DANGER"}}},
+		"effects_cue": {"shape": "tint", "tone": "DANGER"}},
+	# GUI-201's four pinned cue frames: one per shape/tone pair named by the
+	# row, with no ambient effect so only the cue reads.
+	"cue-tint-danger": {"size": Vector2i(1280, 760), "panes": 1,
+		"focus_sweep": 0.0,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "tint", "tone": "DANGER"}}},
+		"effects_cue": {"shape": "tint", "tone": "DANGER"}},
+	"cue-edge-sweep-accent": {"size": Vector2i(1280, 760), "panes": 1,
+		"focus_sweep": 0.0,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "edge_sweep", "tone": "ACCENT"}}},
+		"effects_cue": {"shape": "edge_sweep", "tone": "ACCENT"}},
+	"cue-smoke-puff-success": {"size": Vector2i(1280, 760), "panes": 1,
+		"focus_sweep": 0.0,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "smoke_puff", "tone": "SUCCESS"}}},
+		"effects_cue": {"shape": "smoke_puff", "tone": "SUCCESS"}},
+	"cue-corner-flare-warning": {"size": Vector2i(1280, 760), "panes": 1,
+		"focus_sweep": 0.0,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "corner_flare", "tone": "WARNING"}}},
+		"effects_cue": {"shape": "corner_flare", "tone": "WARNING"}},
+	# The v0.8.7 row *The Effects and Reactive rows never show what they play*
+	# owns the preview surface; `pin_cue` now pins every shape's final frame.
 	# The UI scale setting at its 125 % step, on the app's own first-launch
 	# workspace. The only visual proof that the setting scales the chrome and
 	# the terminal text together; GUI-198 recaptures it.
@@ -729,6 +747,7 @@ const STATES := {
 	"agent-badges": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
+		"settings": {"cfg_agent_aura": false},
 		"tiles": [
 			{"col": 0, "row": 0, "cspan": 15, "rspan": 60,
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-working"}},
@@ -776,7 +795,7 @@ const STATES := {
 	"v088-badge-contrast": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
-		"settings": {"cfg_title_bar_bg": Color("d6d7dd")},
+		"settings": {"cfg_title_bar_bg": Color("d6d7dd"), "cfg_agent_aura": false},
 		"tiles": [
 			{"col": 0, "row": 0, "cspan": 15, "rspan": 60,
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-working"}},
@@ -795,6 +814,14 @@ const STATES := {
 		"size": DEFAULT_SIZE, "panes": 4,
 		"settings": {"cfg_window_mode": 1, "cfg_title_bar_bg": Color("d6d7dd")},
 	},
+	# GUI-202's agent aura: a synthetic badge state and a pinned phase on one
+	# pane, with the focus border pinned off so only the aura owns the frame.
+	"agent-aura-working": {"size": Vector2i(1280, 760), "panes": 1,
+		"agent_states": ["working"], "agent_aura_phase": 0.5,
+		"settings": {"cfg_agent_aura": true}},
+	"agent-aura-attention": {"size": Vector2i(1280, 760), "panes": 1,
+		"agent_states": ["needs-attention"], "agent_aura_phase": 0.2083,
+		"settings": {"cfg_agent_aura": true}},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
 ## only need one line to grab, and each pane prints a line so the drag capture
@@ -1076,14 +1103,21 @@ func _pin_backdrops(state: Dictionary) -> void:
 ## `TerminalPane` pulls `PaneBody` -> `PaneCwdStore` in and the whole capture
 ## loads as bare Controls (see `_is_terminal`).
 func _pin_effects(state: Dictionary) -> void:
-	var cue := str(state.get("effects_cue", ""))
+	var cue = state.get("effects_cue", null)
+	if cue != null and not (cue is Dictionary):
+		_fail("effects_cue must be a {shape, tone} dictionary")
+		return
+	if cue is Dictionary and (str(cue.get("shape", "")) == ""
+			or str(cue.get("tone", "")) == ""):
+		_fail("effects_cue needs both shape and tone")
+		return
 	for tile in _workspace._tm.tiles:
 		var body = _workspace._tm._find_body(tile.wrapper)
 		if body == null or not body.has_method("pin_effects"):
 			continue
 		body.pin_effects()
-		if cue != "" and body.has_method("pin_effect_cue"):
-			body.pin_effect_cue(cue)
+		if cue is Dictionary and body.has_method("pin_effect_cue"):
+			body.pin_effect_cue(str(cue.get("shape", "")), str(cue.get("tone", "")))
 
 
 ## Freeze the Settings sample and/or the sidebar host for a reproducible state.
@@ -1328,6 +1362,9 @@ func _settle_window(size: Vector2i) -> void:
 func _apply_state(state_name: String, state: Dictionary) -> bool:
 	if state.has("agent_states"):
 		if not await _apply_agent_states(state["agent_states"]):
+			return false
+	if state.has("agent_aura_phase"):
+		if not _pin_agent_aura(float(state["agent_aura_phase"])):
 			return false
 	if state.has("fold"):
 		for raw in state["fold"]:
@@ -1821,11 +1858,35 @@ func _apply_agent_states(states: Array) -> bool:
 		# also stops its own frame work, because it animates on its own clock
 		# and stopping the pane no longer stops it.
 		var badge = tiles[i].wrapper.get_node_or_null("BodyVBox/TitleBar/StateBadge")
-		bodies[i]._apply_badge(str(states[i]))
+		bodies[i].on_agent_state_changed(str(states[i]))
 		if badge != null:
 			badge.set_process(false)
 		bodies[i].set_process(false)
 	return true
+
+## Freeze an agent-state aura frame: release the pane's focus, hide the focus
+## border and pin the aura phase through the pane's own capture seam. Untyped
+## `has_method` calls because this `-s` entry point compiles before autoloads.
+func _pin_agent_aura(phase: float) -> bool:
+	var pinned := false
+	for tile in _workspace._tm.tiles:
+		var body = _workspace._tm._find_body(tile.wrapper)
+		if body == null:
+			continue
+		if body.has_method("release_focus"):
+			body.release_focus()
+		if body.has_method("pin_focus_sweep"):
+			body.pin_focus_sweep(0.0)
+		if body.has_method("pin_agent_aura"):
+			var badge_state := str(body._badge_state)
+			if badge_state != "working" and badge_state != "needs-attention":
+				_fail("agent_aura_phase needs a working or needs-attention badge state")
+				return false
+			body.pin_agent_aura(phase)
+			pinned = true
+	if not pinned:
+		_fail("the agent_aura_phase state did not find a terminal body")
+	return pinned
 
 ## Shift the one control that only this state shows, so a diff is attributable.
 func _perturb(state_name: String) -> void:

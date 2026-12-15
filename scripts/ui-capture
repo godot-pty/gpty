@@ -187,6 +187,21 @@ if [[ "$MODE" == capture && -z "$OUT" ]]; then
     TEMP_OUT_DIR="$(mktemp -d)"
     OUT="$TEMP_OUT_DIR"
 fi
+# The caller's relative paths are resolved before the script cd's to the repo
+# root, so `state <dir>`, `--save <file>` and `--compare <a> <b>` all mean what
+# their usage reads from wherever the caller stands.
+if [[ "$MODE" == capture && -z "$TEMP_OUT_DIR" && "$OUT" != /* ]]; then
+    OUT="$PWD/$OUT"
+fi
+if [[ -n "$SAVE" && "$SAVE" != /* ]]; then
+    SAVE="$PWD/$SAVE"
+fi
+if [[ -n "$LEFT" && "$LEFT" != /* ]]; then
+    LEFT="$PWD/$LEFT"
+fi
+if [[ -n "$RIGHT" && "$RIGHT" != /* ]]; then
+    RIGHT="$PWD/$RIGHT"
+fi
 
 if [[ "$MODE" == capture || "$MODE" == audit || "$MODE" == audit_a11y || "$MODE" == audit_layout || "$MODE" == audit_labels ]]; then
     case "$(uname -s)" in

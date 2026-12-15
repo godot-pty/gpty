@@ -19,6 +19,8 @@ func before_each():
 	SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_reactive_effects = {}
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	_probe = ProbePane.new()
 
 func after_each():
@@ -30,6 +32,8 @@ func after_each():
 	SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_reactive_effects = {}
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	MockAutoloads.teardown()
 
 ## A synthetic packed cache: the layer order and the row-run decision do not
@@ -131,6 +135,17 @@ func test_a_pin_renders_one_buffer_frame_and_stops_the_clock():
 		"the pinned frame is still rendered once")
 	assert_true(_probe._effects._timer.is_stopped(), "the pinned clock does not tick")
 
+func test_pinning_the_effects_emits_a_backdrop_frame():
+	_seed_cache(2, 4)
+	_apply("grain", UiEffects.FULL)
+	await _mount_probe()
+	var emits := [0]
+	_probe._effects.backdrop_frame.connect(func(): emits[0] += 1)
+	_probe.pin_effects()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_gt(emits[0], 0, "pin() must emit the settle frame the other writers emit")
+
 func test_turning_the_effect_off_frees_the_layer_and_the_buffer():
 	_seed_cache(2, 4)
 	_apply("grain", UiEffects.FULL)
@@ -226,47 +241,242 @@ func test_a_cue_is_rate_limited_to_three_a_second():
 	await _mount_probe()
 	_probe._ensure_effects()
 	var effects = _probe._effects
-	assert_true(effects.flash_at("tint", 0), "the first start is accepted")
-	assert_false(effects.flash_at("tint", 100), "inside the 334 ms window")
-	assert_false(effects.flash_at("tint", 200), "still inside it")
-	assert_true(effects.flash_at("tint", 400), "the window has passed")
+	assert_true(effects.flash_at("tint", "DANGER", 0), "the first start is accepted")
+	assert_false(effects.flash_at("tint", "DANGER", 100), "inside the 334 ms window")
+	assert_false(effects.flash_at("tint", "DANGER", 200), "still inside it")
+	assert_true(effects.flash_at("tint", "DANGER", 400), "the window has passed")
 
 func test_a_hidden_pane_never_cues():
 	await _mount_probe()
 	_probe._ensure_effects()
 	_probe.hide()
-	assert_false(_probe._effects.flash_at("tint", 0), "a hidden pane draws nothing")
+	assert_false(_probe._effects.flash_at("tint", "DANGER", 0),
+		"a hidden pane draws nothing")
 	assert_eq(_probe._effects._last_flash_ms, -1,
 		"and consumes no part of the rate window")
 	_probe.show()
 
-func test_a_tint_cue_uses_the_danger_tone():
-	assert_eq(UiEffects.tone_color("tint"), UiPalette.active().DANGER)
-	assert_eq(UiEffects.tone_color("pulse"), UiPalette.active().ACCENT)
-	assert_eq(UiEffects.tone_color("particles"), UiPalette.active().SUCCESS)
-
-func test_pinning_a_cue_draws_its_final_frame():
+func test_an_unknown_cue_shape_or_tone_is_refused():
 	await _mount_probe()
 	_probe._ensure_effects()
-	_probe._effects.pin_cue("tint")
-	assert_eq(_probe._effects._cue_alpha, PaneEffects.TINT_PEAK_ALPHA)
-	assert_eq(_probe._effects._pulse_alpha, 0.0)
-	_probe._effects.pin_cue("pulse")
-	assert_eq(_probe._effects._pulse_alpha, PaneEffects.PULSE_PEAK_ALPHA)
-	assert_eq(_probe._effects._cue_alpha, 0.0)
+	assert_false(_probe._effects.flash_at("blur", "DANGER", 1000))
+	assert_false(_probe._effects.flash_at("tint", "PURPLE", 1000))
+	assert_eq(_probe._effects._last_flash_ms, -1,
+		"a refused cue consumes no part of the rate window")
+
+func test_tone_color_reads_each_palette_tone():
+	assert_eq(UiEffects.tone_color("DANGER"), UiPalette.active().DANGER)
+	assert_eq(UiEffects.tone_color("ACCENT"), UiPalette.active().ACCENT)
+	assert_eq(UiEffects.tone_color("SUCCESS"), UiPalette.active().SUCCESS)
+	assert_eq(UiEffects.tone_color("WARNING"), UiPalette.active().WARNING)
+	assert_eq(UiEffects.tone_color("PURPLE"), UiPalette.active().TEXT,
+		"an unknown tone falls back to the ink")
+
+func test_pinning_each_cue_shape_draws_its_final_frame():
+	await _mount_probe()
+	_probe._ensure_effects()
+	var effects = _probe._effects
+	effects.pin_cue("tint", "DANGER")
+	assert_eq(effects._cue_kind, "wash")
+	assert_eq(effects._cue_tone, "DANGER")
+	assert_almost_eq(effects._cue_alpha, PaneEffects.TINT_PEAK_ALPHA, 0.001)
+	assert_eq(effects._pulse_alpha, 0.0)
+	effects.pin_cue("pulse", "ACCENT")
+	assert_eq(effects._cue_kind, "pulse")
+	assert_almost_eq(effects._pulse_alpha, PaneEffects.PULSE_PEAK_ALPHA, 0.001)
+	assert_eq(effects._cue_alpha, 0.0)
+	effects.pin_cue("particles", "SUCCESS")
+	assert_eq(effects._cue_kind, "burst")
+	assert_not_null(effects._particles)
+	if effects._particles != null:
+		assert_eq(effects._particles.color, UiPalette.active().SUCCESS)
+	effects.pin_cue("edge_sweep", "ACCENT", 0.6)
+	assert_eq(effects._cue_kind, "sweep")
+	assert_true(effects._sweep_active)
+	assert_almost_eq(effects._sweep_phase, 0.6, 0.001)
+	effects.pin_cue("smoke_puff", "SUCCESS")
+	assert_eq(effects._cue_kind, "puff")
+	assert_not_null(effects._smoke_particles)
+	if effects._smoke_particles != null:
+		assert_eq(effects._smoke_particles.color, UiPalette.active().SUCCESS)
+	effects.pin_cue("corner_flare", "WARNING")
+	assert_eq(effects._cue_kind, "flare")
+	assert_not_null(effects._flare_texture)
+	assert_almost_eq(effects._flare_alpha, 0.65, 0.001,
+		"the default 0.35 phase fades the flare to 0.65")
 
 func test_particles_are_a_fixed_preallocated_burst():
 	await _mount_probe()
 	_probe._ensure_effects()
 	assert_null(_probe._effects._particles, "the pool is created on first use")
-	assert_true(_probe._effects.flash_at("particles", 1000))
+	assert_true(_probe._effects.flash_at("particles", "WARNING", 1000))
 	var pool: CPUParticles2D = _probe._effects._particles
 	assert_not_null(pool)
+	if pool == null:
+		return
 	assert_eq(pool.amount, PaneEffects.PARTICLES_AMOUNT, "the cap is the amount")
 	assert_true(pool.one_shot, "a burst, not a stream")
 	assert_true(pool.emitting, "the burst started")
+	assert_eq(pool.color, UiPalette.active().WARNING,
+		"the tone is applied at flash time, not pool creation")
 	assert_null(pool.material, "the default material is normal blend; nothing adds")
 
+func test_edge_sweep_turns_once_in_420_ms():
+	await _mount_probe()
+	_probe._ensure_effects()
+	assert_eq(PaneEffects.EDGE_SWEEP_MS, 420.0)
+	assert_true(_probe._effects.flash_at("edge_sweep", "ACCENT", 1000))
+	assert_eq(_probe._effects._cue_kind, "sweep")
+	assert_true(_probe._effects._sweep_active)
+	assert_not_null(_probe._effects._cue_tween)
+
+func test_smoke_puff_is_a_twelve_particle_upward_pool():
+	await _mount_probe()
+	_probe._ensure_effects()
+	assert_null(_probe._effects._smoke_particles, "the pool is created on first use")
+	assert_true(_probe._effects.flash_at("smoke_puff", "SUCCESS", 1000))
+	var pool: CPUParticles2D = _probe._effects._smoke_particles
+	assert_not_null(pool)
+	if pool == null:
+		return
+	assert_eq(pool.amount, 12)
+	assert_almost_eq(pool.lifetime, 1.2, 0.001)
+	assert_true(pool.one_shot)
+	assert_true(pool.direction.y < 0.0, "the puffs drift up")
+	assert_eq(pool.color, UiPalette.active().SUCCESS,
+		"the tone is applied at flash time")
+
+func test_pinning_a_cue_stops_the_live_particle_pools():
+	await _mount_probe()
+	_probe._ensure_effects()
+	var effects = _probe._effects
+	assert_true(effects.flash_at("particles", "SUCCESS", 1000))
+	effects.pin_cue("tint", "DANGER")
+	if effects._particles != null:
+		assert_false(effects._particles.emitting, "the pin stops the live spark pool")
+		assert_false(effects._particles.visible, "and hides it under the static frame")
+	assert_true(effects.flash_at("smoke_puff", "ACCENT", 2000))
+	effects.pin_cue("tint", "DANGER")
+	if effects._smoke_particles != null:
+		assert_false(effects._smoke_particles.emitting, "the pin stops the live smoke pool")
+		assert_false(effects._smoke_particles.visible)
+	assert_true(effects.flash_at("particles", "SUCCESS", 3000))
+	if effects._particles != null:
+		assert_true(effects._particles.visible, "a later live flash re-arms the pool")
+
+func test_corner_flare_is_a_48px_radial_bloom():
+	await _mount_probe()
+	_probe._ensure_effects()
+	_probe._effects.pin_cue("corner_flare", "WARNING", 0.0)
+	assert_eq(PaneEffects.CORNER_FLARE_SIZE, 48.0)
+	var texture: GradientTexture2D = _probe._effects._flare_texture
+	assert_not_null(texture, "the bloom texture is built for the frame")
+	if texture != null:
+		assert_eq(texture.width, 48)
+		assert_eq(texture.height, 48)
+		assert_eq(texture.fill, GradientTexture2D.FILL_RADIAL)
+	assert_almost_eq(_probe._effects._flare_alpha, 1.0, 0.001)
+
+
+# ── Agent aura (GUI-202) ───────────────────────────────────────────────
+
+func test_every_aura_gate_stops_the_clock():
+	assert_true(_probe._aura_gate(true, true, "working", true, false, true, false),
+		"all gates open allows the aura clock")
+	assert_false(_probe._aura_gate(false, true, "working", true, false, true, false),
+		"the setting off")
+	assert_false(_probe._aura_gate(true, false, "working", true, false, true, false),
+		"Motion off")
+	assert_false(_probe._aura_gate(true, true, "completed", true, false, true, false),
+		"an inactive badge state")
+	assert_false(_probe._aura_gate(true, true, "working", false, false, true, false),
+		"a hidden pane")
+	assert_false(_probe._aura_gate(true, true, "working", true, true, true, false),
+		"a focused pane")
+	assert_false(_probe._aura_gate(true, true, "working", true, false, false, false),
+		"an unfocused window")
+	assert_false(_probe._aura_gate(true, true, "working", true, false, true, true),
+		"a minimized window")
+	assert_true(_probe._aura_gate(true, true, "needs-attention", true, false, true, false))
+	_probe._aura_pinned = false
+	_probe._aura_phase = 0.5
+	_probe._aura_accum = 0.02
+	_probe._advance_aura(0.01, false)
+	assert_eq(_probe._aura_phase, 0.0, "a closed gate resets the phase")
+	assert_eq(_probe._aura_accum, 0.0, "and the accumulator")
+
+func test_aura_clock_accumulates_at_thirty_hz_and_resets():
+	_probe._aura_pinned = false
+	_probe._aura_phase = 0.0
+	_probe._aura_accum = 0.0
+	_probe._advance_aura(1.0 / 30.0, true)
+	assert_almost_eq(_probe._aura_phase, 1.0 / 30.0, 0.0001)
+	assert_almost_eq(_probe._aura_accum, 0.0, 0.0001,
+		"one period is consumed by the redraw")
+	_probe._advance_aura(1.0 / 60.0, true)
+	assert_almost_eq(_probe._aura_phase, 1.0 / 20.0, 0.0001)
+	assert_almost_eq(_probe._aura_accum, 1.0 / 60.0, 0.0001)
+	_probe._advance_aura(1.0 / 60.0, true)
+	assert_almost_eq(_probe._aura_accum, 0.0, 0.0001,
+		"two half-periods accumulate into one 30 Hz step")
+
+func test_aura_off_and_inactive_states_draw_nothing():
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_probe._badge_state = "working"
+	_probe.pin_agent_aura(0.5)
+	assert_true(_probe._aura_visible(), "an active pinned aura draws")
+	SettingsManager.cfg_agent_aura = false
+	assert_false(_probe._aura_visible(), "the setting Off draws nothing")
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.OFF
+	assert_false(_probe._aura_visible(), "Motion Off draws nothing")
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_probe._badge_state = "completed"
+	assert_false(_probe._aura_visible(), "a static badge state draws no aura")
+	_probe._badge_state = "idle"
+	assert_false(_probe._aura_visible(), "idle draws no aura")
+	_probe._badge_state = "needs-attention"
+	assert_true(_probe._aura_visible())
+
+func test_hiding_resets_the_aura_phase():
+	await _mount_probe()
+	_probe._aura_pinned = false
+	_probe._aura_phase = 0.5
+	_probe._aura_accum = 0.02
+	_probe.hide()
+	assert_eq(_probe._aura_phase, 0.0, "hiding resets the phase")
+	assert_eq(_probe._aura_accum, 0.0, "and the accumulator")
+	_probe.show()
+	_probe._badge_state = "working"
+	_probe.pin_agent_aura(0.5)
+	_probe.hide()
+	assert_almost_eq(_probe._aura_phase, 0.5, 0.0001,
+		"a pinned capture frame keeps its phase across visibility changes")
+	_probe.show()
+
+func test_pin_agent_aura_freezes_a_deterministic_phase():
+	_probe._badge_state = "working"
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_probe.pin_agent_aura(0.25)
+	assert_true(_probe._aura_pinned)
+	assert_almost_eq(_probe._aura_phase, 0.25, 0.0001)
+	assert_false(_probe._aura_allowed(), "a pinned aura stops the live clock")
+	_probe._advance_aura(0.1, true)
+	assert_almost_eq(_probe._aura_phase, 0.25, 0.0001, "the phase stays pinned")
+	assert_almost_eq(_probe._aura_border_alpha("working", 0.0), 0.18, 0.0001)
+	assert_almost_eq(_probe._aura_border_alpha("working", 0.5), 0.35, 0.0001)
+	assert_almost_eq(_probe._aura_border_alpha("needs-attention", 0.0), 0.45, 0.0001)
+	assert_almost_eq(_probe._aura_border_alpha("needs-attention", 1.0 / 4.8), 0.8, 0.0001)
+	_probe._badge_state = "needs-attention"
+	_probe.pin_agent_aura(0.2083)
+	assert_not_null(_probe._aura_flare_texture,
+		"attention pins the corner flare texture")
+	if _probe._aura_flare_texture != null:
+		assert_eq(_probe._aura_flare_texture.width, 24)
+		assert_eq(_probe._aura_flare_texture.height, 24)
+		assert_eq(_probe._aura_flare_texture.fill, GradientTexture2D.FILL_RADIAL)
 
 # ── The Motion setting ─────────────────────────────────────────────────
 
@@ -296,11 +506,12 @@ func test_a_cue_at_motion_off_is_a_still_border():
 	await _mount_probe()
 	_probe._ensure_effects()
 	SettingsManager.cfg_motion = UiMotion.OFF
-	assert_true(_probe._effects.flash_at("tint", 1000))
+	assert_true(_probe._effects.flash_at("tint", "WARNING", 1000))
 	assert_almost_eq(_probe._effects._still_alpha, PaneEffects.PULSE_PEAK_ALPHA, 0.001)
 	assert_eq(_probe._effects._cue_alpha, 0.0, "no tint fade")
-	assert_eq(_probe._effects._cue_effect, "tint", "the border wears the cue's tone")
-	assert_true(_probe._effects.flash_at("particles", 2000), "the rate window has passed")
+	assert_eq(_probe._effects._cue_tone, "WARNING", "the border wears the cue's tone")
+	assert_true(_probe._effects.flash_at("particles", "SUCCESS", 2000),
+		"the rate window has passed")
 	assert_null(_probe._effects._particles, "no burst at Off")
 	await wait_seconds(0.55)
 	assert_eq(_probe._effects._still_alpha, 0.0, "the still border clears after its hold")
@@ -310,9 +521,10 @@ func test_a_cue_at_motion_off_keeps_the_rate_limit():
 	await _mount_probe()
 	_probe._ensure_effects()
 	SettingsManager.cfg_motion = UiMotion.OFF
-	assert_true(_probe._effects.flash_at("pulse", 0))
-	assert_false(_probe._effects.flash_at("pulse", 100), "inside the 334 ms window")
-	assert_true(_probe._effects.flash_at("pulse", 400), "the window has passed")
+	assert_true(_probe._effects.flash_at("pulse", "ACCENT", 0))
+	assert_false(_probe._effects.flash_at("pulse", "ACCENT", 100),
+		"inside the 334 ms window")
+	assert_true(_probe._effects.flash_at("pulse", "ACCENT", 400), "the window has passed")
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 
 func test_application_focus_out_stops_the_clock_and_in_restarts_it():
