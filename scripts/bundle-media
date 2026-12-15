@@ -88,10 +88,10 @@ normalize_aliases() {
         [ -L "$canon" ] && continue
         base="$(basename "$canon")"
         stem="${base%.dylib}"
-        # A canonical name carries its version; an unversioned or major-only
-        # name is an alias and is (re)created below.
+        # A canonical name carries major.minor.patch; an unversioned or
+        # major-only name is an alias, not a canonical file to overwrite.
         case "$stem" in
-            *.*) ;;
+            *.*.*) ;;
             *) continue ;;
         esac
         major="${stem#*.}"
@@ -99,9 +99,13 @@ normalize_aliases() {
         # libgpty_gdext.macos.arm64.dylib is not an FFmpeg library.
         [[ "$major" =~ ^[0-9]+$ ]] || continue
         plain="${stem%%.*}"
-        rm -f "$dir/$plain.$major.dylib" "$dir/$plain.dylib"
-        ln -sfn "$base" "$dir/$plain.$major.dylib"
-        ln -sfn "$base" "$dir/$plain.dylib"
+        local alias
+        for alias in "$dir/$plain.$major.dylib" "$dir/$plain.dylib"; do
+            # Never delete or replace the canonical file itself.
+            [ "$alias" = "$dir/$base" ] && continue
+            rm -f "$alias"
+            ln -sfn "$base" "$alias"
+        done
     done
 }
 
