@@ -46,11 +46,13 @@ gpty/
 │   ├── demo-compose            # Studio compositor + MP4/WebM/GIF/poster encoder (Pillow + ffmpeg)
 │   ├── ui-capture              # Deterministic viewport capture + focus/a11y/layout audits
 │   ├── roadmap                 # Roadmap ledger: next, show, next-id, close, rearea, stats, release-check
+│   ├── ocr-review              # Advisory OpenCodeReview diff/commit/staged review via local Basalt, .gd mirror
+│   ├── ocr-triage              # Batch JSON triage through local Basalt (--input/--instructions/--output)
 │   ├── install-hooks           # Symlink githooks into .git/hooks/
 │   ├── install-cli             # Install a release bundle behind a stable PATH link
 │   └── build                   # Build standalone app for the host platform
 ├── githooks/                   # Git hook scripts
-│   ├── pre-commit              # Fast checks (fmt, workflow lint, clippy)
+│   ├── pre-commit              # Fast checks, docs bundle stamp and advisory staged OCR review
 │   ├── pre-push                # Full CI suite before push
 │   └── commit-msg              # Conventional Commits enforcement
 ├── crates/
