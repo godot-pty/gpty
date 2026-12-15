@@ -207,6 +207,10 @@ func _paint_ground(item: CanvasItem, pane_size: Vector2) -> void:
 ## and the Motion-Off still border. The tone is read at draw time, so an
 ## appearance switch reaches the next flash.
 func _draw() -> void:
+	var pinned_pool := _cue_pinned and (_cue_kind == "burst" or _cue_kind == "puff")
+	if _cue_alpha <= 0.0 and _pulse_alpha <= 0.0 and not _sweep_active \
+			and _flare_alpha <= 0.0 and _still_alpha <= 0.0 and not pinned_pool:
+		return
 	var tone: Color = UiEffects.tone_color(_cue_tone)
 	if _cue_alpha > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(tone, _cue_alpha))
@@ -228,16 +232,17 @@ func _draw() -> void:
 
 ## One point on the pane border at `phase` (0-1 around the perimeter).
 func _border_point(phase: float) -> Vector2:
-	var w := maxf(1.0, size.x)
-	var h := maxf(1.0, size.y)
+	var inset := EDGE_SWEEP_WIDTH * 0.5
+	var w := maxf(1.0, size.x - EDGE_SWEEP_WIDTH)
+	var h := maxf(1.0, size.y - EDGE_SWEEP_WIDTH)
 	var p := fposmod(phase, 1.0)
 	if p < 0.25:
-		return Vector2(w * p / 0.25, 0.0)
+		return Vector2(inset + w * p / 0.25, inset)
 	if p < 0.5:
-		return Vector2(w, h * (p - 0.25) / 0.25)
+		return Vector2(inset + w, inset + h * (p - 0.25) / 0.25)
 	if p < 0.75:
-		return Vector2(w * (1.0 - (p - 0.5) / 0.25), h)
-	return Vector2(0.0, h * (1.0 - (p - 0.75) / 0.25))
+		return Vector2(inset + w * (1.0 - (p - 0.5) / 0.25), inset + h)
+	return Vector2(inset, inset + h * (1.0 - (p - 0.75) / 0.25))
 
 func _draw_edge_sweep(tone: Color) -> void:
 	if _sweep_points.size() != 9:
@@ -267,7 +272,7 @@ func _draw_pinned_burst(tone: Color) -> void:
 		var radius := 16.0 + 72.0 * float(i) / float(PARTICLES_AMOUNT)
 		var pos := origin + Vector2(
 			cos(angle) * radius * 0.8,
-			-sin(angle) * radius * 0.45 - 40.0 * t)
+			-absf(sin(angle)) * radius * 0.45 - 40.0 * t)
 		draw_texture_rect(_particles.texture,
 			Rect2(pos - Vector2(3, 3), Vector2(6, 6)), false, Color(tone, 0.85))
 
