@@ -346,6 +346,24 @@ func test_smoke_puff_is_a_twelve_particle_upward_pool():
 	assert_eq(pool.color, UiPalette.active().SUCCESS,
 		"the tone is applied at flash time")
 
+func test_pinning_a_cue_stops_the_live_particle_pools():
+	await _mount_probe()
+	_probe._ensure_effects()
+	var effects = _probe._effects
+	assert_true(effects.flash_at("particles", "SUCCESS", 1000))
+	effects.pin_cue("tint", "DANGER")
+	if effects._particles != null:
+		assert_false(effects._particles.emitting, "the pin stops the live spark pool")
+		assert_false(effects._particles.visible, "and hides it under the static frame")
+	assert_true(effects.flash_at("smoke_puff", "ACCENT", 2000))
+	effects.pin_cue("tint", "DANGER")
+	if effects._smoke_particles != null:
+		assert_false(effects._smoke_particles.emitting, "the pin stops the live smoke pool")
+		assert_false(effects._smoke_particles.visible)
+	assert_true(effects.flash_at("particles", "SUCCESS", 3000))
+	if effects._particles != null:
+		assert_true(effects._particles.visible, "a later live flash re-arms the pool")
+
 func test_corner_flare_is_a_48px_radial_bloom():
 	await _mount_probe()
 	_probe._ensure_effects()

@@ -747,6 +747,7 @@ const STATES := {
 	"agent-badges": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
+		"settings": {"cfg_agent_aura": false},
 		"tiles": [
 			{"col": 0, "row": 0, "cspan": 15, "rspan": 60,
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-working"}},
@@ -794,7 +795,7 @@ const STATES := {
 	"v088-badge-contrast": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
-		"settings": {"cfg_title_bar_bg": Color("d6d7dd")},
+		"settings": {"cfg_title_bar_bg": Color("d6d7dd"), "cfg_agent_aura": false},
 		"tiles": [
 			{"col": 0, "row": 0, "cspan": 15, "rspan": 60,
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-working"}},

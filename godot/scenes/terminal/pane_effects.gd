@@ -447,6 +447,14 @@ func pin_cue(shape: String, tone: String, phase := 0.35) -> void:
 	_sweep_active = false
 	_sweep_phase = 0.0
 	_flare_alpha = 0.0
+	# A pinned frame owns the cue look: stop the live pools so they cannot
+	# animate over or below the static fallback.
+	if _particles != null:
+		_particles.emitting = false
+		_particles.visible = false
+	if _smoke_particles != null:
+		_smoke_particles.emitting = false
+		_smoke_particles.visible = false
 	match _cue_kind:
 		"wash":
 			_cue_alpha = TINT_PEAK_ALPHA
@@ -508,6 +516,7 @@ func _start_cue(shape: String, tone: String) -> void:
 		"burst":
 			_ensure_particles()
 			if _particles != null:
+				_particles.visible = true
 				_particles.color = UiEffects.tone_color(tone)
 				_particles.restart()
 		"sweep":
@@ -519,6 +528,7 @@ func _start_cue(shape: String, tone: String) -> void:
 		"puff":
 			_ensure_smoke_particles()
 			if _smoke_particles != null:
+				_smoke_particles.visible = true
 				_smoke_particles.color = UiEffects.tone_color(tone)
 				_smoke_particles.restart()
 		"flare":
