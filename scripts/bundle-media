@@ -135,13 +135,24 @@ macos_libs() {
         install_name_tool -id "@rpath/$base" "$out/lib/$base"
         install_name_tool -add_rpath "@loader_path" "$out/lib/$base" 2>/dev/null || true
         # Rewrite any absolute build-prefix dependency to the @rpath form.
-        otool -L "$out/lib/$base" | tail -n +2 | awk '{print $1}' | while read -r dep; do
-            local dep_base
+        # Keep the loop in this shell (a pipeline runs it in a subshell, where
+        # set -e cannot fail the script) and preserve the full path rather
+        # than splitting on whitespace.
+        local deps dep dep_base
+        deps="$(otool -L "$out/lib/$base" | tail -n +2 | awk '
+            {
+                sub(/^[ \t]+/, "")
+                i = index($0, " (compatibility version")
+                if (i > 0) $0 = substr($0, 1, i - 1)
+                if ($0 != "") print
+            }')"
+        while IFS= read -r dep; do
+            [ -n "$dep" ] || continue
             dep_base="$(basename "$dep")"
             case "$dep_base" in
                 libav*|libsw*) install_name_tool -change "$dep" "@rpath/$dep_base" "$out/lib/$base" ;;
             esac
-        done
+        done <<< "$deps"
         # install_name_tool invalidates the ad-hoc signature; re-sign so an
         # arm64 loader accepts it.
         codesign --force --sign - "$out/lib/$base" >/dev/null

@@ -439,6 +439,183 @@ check_bundle_media_zip_fixture() {
 }
 check "bundle-media zip fixture" check_bundle_media_zip_fixture
 
+# bundle-media's alias normalization keeps one real versioned file and derives
+# the aliases from it (BUILD-185): a major-only real file used to be treated as
+# canonical, deleting itself and leaving a self-referential symlink.
+check_bundle_media_alias_fixture() {
+    if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+        if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+            echo "zip/unzip are required to run this fixture"
+            return 1
+        fi
+        echo "zip/unzip unavailable - fixture skipped"
+        return 0
+    fi
+    local base="$tmp/bundle-alias" bm f
+    bm="$(pwd)/scripts/bundle-media"
+    rm -rf "$base"
+    mkdir -p "$base/fake/gpty.app/Contents/MacOS" "$base/run" "$base/only/lib" "$base/both/lib"
+    echo fake > "$base/fake/gpty.app/Contents/MacOS/gpty"
+    (cd "$base/fake" && zip -qry "$base/empty.zip" gpty.app)
+    # 1. A major-only real file is the only library: preserve it as a real file.
+    echo major-only > "$base/only/lib/libavcodec.61.dylib"
+    cp "$base/empty.zip" "$base/only.zip"
+    if ! "$bm" macos-zip "$base/only.zip" "$base/only" >"$base/only.log" 2>&1; then
+        echo "the major-only-only rebuild failed"
+        tail -4 "$base/only.log"
+        return 1
+    fi
+    mkdir -p "$base/out1"
+    unzip -q "$base/only.zip" -d "$base/out1"
+    f="$base/out1/gpty.app/Contents/MacOS/libavcodec.61.dylib"
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "the major-only library is not a real file"; ls -l "$f" 2>&1; return 1; }
+    [ "$(cat "$f")" = "major-only" ] || { echo "the major-only library content changed"; return 1; }
+    # 2. A full canonical name plus a differently-versioned major-only real file:
+    # canonical stays canonical and owns the aliases; the other file survives.
+    echo canonical > "$base/both/lib/libavcodec.63.63.100.dylib"
+    echo stale-major > "$base/both/lib/libavcodec.64.dylib"
+    cp "$base/empty.zip" "$base/both.zip"
+    if ! "$bm" macos-zip "$base/both.zip" "$base/both" >"$base/both.log" 2>&1; then
+        echo "the canonical+major-only rebuild failed"
+        tail -4 "$base/both.log"
+        return 1
+    fi
+    mkdir -p "$base/out2"
+    unzip -q "$base/both.zip" -d "$base/out2"
+    f="$base/out2/gpty.app/Contents/MacOS"
+    [ -f "$f/libavcodec.63.63.100.dylib" ] && [ ! -L "$f/libavcodec.63.63.100.dylib" ] \
+        || { echo "the canonical library did not survive as a real file"; return 1; }
+    [ -L "$f/libavcodec.63.dylib" ] && [ "$(readlink "$f/libavcodec.63.dylib")" = "libavcodec.63.63.100.dylib" ] \
+        || { echo "the major alias does not point at the canonical library"; return 1; }
+    [ -L "$f/libavcodec.dylib" ] && [ "$(readlink "$f/libavcodec.dylib")" = "libavcodec.63.63.100.dylib" ] \
+        || { echo "the unversioned alias does not point at the canonical library"; return 1; }
+    [ -f "$f/libavcodec.64.dylib" ] && [ ! -L "$f/libavcodec.64.dylib" ] \
+        && [ "$(cat "$f/libavcodec.64.dylib")" = "stale-major" ] \
+        || { echo "the major-only real file was deleted or replaced"; return 1; }
+}
+check "bundle-media alias fixture" check_bundle_media_alias_fixture
+
+# Stub macOS toolchain for the macos-libs fixtures (lipo/otool/install_name_tool/
+# codesign) plus check-macos-minos inside a throwaway repo.
+make_bundle_media_macos_stubs() {
+    local base="$1" bin="$1/bin" repo="$1/repo"
+    mkdir -p "$bin" "$repo/scripts"
+    cp scripts/bundle-media "$repo/scripts/bundle-media"
+    printf '#!/bin/sh\nexit 0\n' > "$repo/scripts/check-macos-minos"
+    chmod +x "$repo/scripts/check-macos-minos"
+    cat > "$bin/lipo" <<'SH'
+#!/bin/sh
+out=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -output) shift; out="$1" ;;
+    esac
+    shift
+done
+[ -n "$out" ] || exit 2
+mkdir -p "$(dirname "$out")"
+: > "$out"
+SH
+    cat > "$bin/install_name_tool" <<'SH'
+#!/bin/sh
+if [ -n "${FAKE_INSTALL_LOG:-}" ]; then
+    printf '%s\n' "$*" >> "$FAKE_INSTALL_LOG"
+fi
+if [ -n "${FAKE_INSTALL_FAIL:-}" ]; then
+    case " $* " in
+        *" -change "*) exit 1 ;;
+    esac
+fi
+exit 0
+SH
+    cat > "$bin/otool" <<'SH'
+#!/bin/sh
+file="${2:-}"
+printf '%s:\n' "$file"
+case "$file" in
+    *gpty_gdext*)
+        printf '\t@rpath/libavcodec.63.dylib (compatibility version 63.0.0, current version 63.0.0)\n'
+        ;;
+    *)
+        printf '\t/opt/build prefix/lib/libavcodec.63.dylib (compatibility version 63.0.0, current version 63.0.0)\n'
+        printf '\t/opt/build prefix/lib/libswscale.9.dylib (compatibility version 9.0.0, current version 9.0.0)\n'
+        printf '\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n'
+        ;;
+esac
+SH
+    printf '#!/bin/sh\nexit 0\n' > "$bin/codesign"
+    chmod +x "$bin/lipo" "$bin/install_name_tool" "$bin/otool" "$bin/codesign"
+}
+
+# macos-libs refuses a bundle with no GDExtension beside the arm64 prefix
+# (BUILD-193): the safety loops used to skip silently when both globs missed.
+check_bundle_media_extension_fixture() {
+    local base="$tmp/bundle-ext" repo arm x86 out log
+    rm -rf "$base"
+    make_bundle_media_macos_stubs "$base"
+    repo="$base/repo"
+    arm="$base/artifacts/arm/ffmpeg"
+    x86="$base/artifacts/x86/ffmpeg"
+    out="$base/release/ffmpeg"
+    mkdir -p "$arm/lib" "$x86/lib"
+    echo lib > "$arm/lib/libavcodec.63.63.100.dylib"
+    echo lib > "$x86/lib/libavcodec.63.63.100.dylib"
+    log="$base/run.log"
+    if PATH="$base/bin:$PATH" "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
+        echo "macos-libs accepted a bundle with no GDExtension library"
+        tail -4 "$log"
+        return 1
+    fi
+    grep -qi 'no GDExtension' "$log" || { echo "the refusal did not name the missing extension"; tail -4 "$log"; return 1; }
+    mkdir -p "$base/artifacts/arm"
+    echo ext > "$base/artifacts/arm/libgpty_gdext.macos.arm64.dylib"
+    if ! PATH="$base/bin:$PATH" "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
+        echo "macos-libs refused a valid bundle with a GDExtension library"
+        tail -4 "$log"
+        return 1
+    fi
+}
+check "bundle-media extension fixture" check_bundle_media_extension_fixture
+
+# macos-libs rewrites absolute FFmpeg dependency paths with spaces intact and
+# propagates install_name_tool failures (BUILD-194): the old pipeline ran the
+# rewrite in a subshell and parsed only the first whitespace field.
+check_bundle_media_deps_fixture() {
+    local base="$tmp/bundle-deps" repo arm x86 out log install_log
+    rm -rf "$base"
+    make_bundle_media_macos_stubs "$base"
+    repo="$base/repo"
+    arm="$base/artifacts/arm/ffmpeg"
+    x86="$base/artifacts/x86/ffmpeg"
+    out="$base/release/ffmpeg"
+    mkdir -p "$arm/lib" "$x86/lib" "$base/artifacts/arm"
+    echo lib > "$arm/lib/libavcodec.63.63.100.dylib"
+    echo lib > "$x86/lib/libavcodec.63.63.100.dylib"
+    echo ext > "$base/artifacts/arm/libgpty_gdext.macos.arm64.dylib"
+    log="$base/run.log"
+    install_log="$base/install.log"
+    if ! FAKE_INSTALL_LOG="$install_log" PATH="$base/bin:$PATH" \
+        "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
+        echo "macos-libs failed a valid dependency rewrite"
+        tail -4 "$log"
+        return 1
+    fi
+    grep -Fq -- '-change /opt/build prefix/lib/libavcodec.63.dylib @rpath/libavcodec.63.dylib' "$install_log" \
+        || { echo "a spaced FFmpeg dependency was not rewritten intact"; cat "$install_log"; return 1; }
+    grep -Fq -- '-change /opt/build prefix/lib/libswscale.9.dylib @rpath/libswscale.9.dylib' "$install_log" \
+        || { echo "a second spaced dependency was not rewritten"; cat "$install_log"; return 1; }
+    if grep -Fq 'libSystem.B.dylib' "$install_log"; then
+        echo "a non-FFmpeg dependency was rewritten"
+        return 1
+    fi
+    if FAKE_INSTALL_FAIL=1 PATH="$base/bin:$PATH" \
+        "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
+        echo "macos-libs swallowed an install_name_tool -change failure"
+        return 1
+    fi
+}
+check "bundle-media deps fixture" check_bundle_media_deps_fixture
+
 # The evidence shape docs-check relies on: a fixture tree that passes, then two
 # trips - a detail line over the 768-byte cap and a screenshot page nothing
 # links. DOCS_ROOT points the gate at the copy, the same seam the roadmap's
