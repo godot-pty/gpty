@@ -325,3 +325,14 @@ and every CLI call literal), `./scripts/gut-check` (115 scripts / 1422 tests), `
 socket.
 
 Commits: b4703be, a2bfbb3
+
+## CLI-13
+
+**Enforce spec.possible enum values in coerce** - schema.rs:163-165 publishes spec.possible as the
+property's "enum" (populated from clap get_possible_values, e.g. split's
+["left","right","top","bottom"]), but coerce (wire.rs:196-239) only type-checks and never reads
+spec.possible, so any string such as split: "sideways" or an unknown pane_type is forwarded verbatim
+to the handler — the silent wrong-behaviour class this module exists to refuse. Validate coerced
+text, and integer strings against the possible set, before forwarding and return an Err naming the
+allowed values. Gate with a unit test on coerce using possible=["left","right","top","bottom"] and
+value "sideways", which today yields Ok("sideways"); this is a test recipe, not an executed repro.

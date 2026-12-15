@@ -255,3 +255,24 @@ identity is the trigger's name: one trigger = one rule, and a shared condition o
 compile two entries under one name. Fan-in/fan-out needs OR'd triggers (`triggers: [regex…]`) and a
 rule id independent of the trigger name in the vocabulary. Deferred from v0.5.4 - revisit with
 demand evidence, not before.
+
+## CONCEPT-15
+
+**Stop the observer migration from reverting concept toggles** - toggle_concept writes a {name,
+enabled: true} overlay and returns true (godot/scenes/autoloads/concept_manager.gd:322,335), but
+_merge_concepts runs _migrate_actions_target on every merge (:137-140), which forces enabled=false
+for observer-target actions (:583-589), and save_concepts -> _sanitize_concepts persists that false
+again. Either refuse the toggle for entries the migration disables (return false) or perform the
+migration as an explicit one-time rewrite that drops or rewrites the observer action so the stored
+flag is the one the merge honours. Add a regression test that toggles an observer-target concept on,
+reloads, and asserts the reported state matches the persisted state.
+
+## CONCEPT-16
+
+**Save edited concepts by index rather than new name** - _save_concept never reads its idx parameter
+and locates the existing entry only by the possibly renamed entry["name"]
+(godot/scenes/ui/settings_panel.gd:2743-2785), so renaming an existing concept leaves replaced false
+and appends a new entry while the old concept stays active in the store. Replace by the original
+index, falling back to name matching only for genuine inserts, so a rename is an in-place update.
+Add a unit test that seeds one concept named 'A', calls _save_concept(0, entry named 'B'), and
+asserts the store length is 1 and contains 'B'.

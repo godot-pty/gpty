@@ -5970,3 +5970,76 @@ label/icon/shortcut, script/class, settings schema reference and content/lifecyc
 consumed by `PaneTypes`, `TerminalManager`, IPC schema, settings UI and restore; remove the
 duplicate script dictionary. Keep behavior unchanged; add a test that every descriptor is complete
 and all tables agree.
+
+## GUI-239
+
+**Rank only visible panes for Alt+Arrow focus** - _shift_focus collects get_nodes_in_group("panes")
+tree-wide with no visibility or workspace filter (godot/scenes/autoloads/focus_manager.gd:19-21),
+while hidden-workspace panes stay in that group (pane_body.gd:58) and Workspace only toggles
+grid.visible and process_mode (workspace.gd:1933-1934). A hidden pane can win best, where
+grab_focus() is a no-op or raises an engine error — the same failure worked around at
+workspace.py:1947-1949 — and its never-laid-out zero-sized get_global_rect() puts its centre at
+(0,0), skewing the distance ranking. Filter candidates to panes that are visible in the tree within
+the active workspace before ranking. Add a headless test with two workspaces asserting Alt+Arrow
+lands on a pane in the active workspace.
+
+## GUI-240
+
+**Emit backdrop_frame after pinning terminal effects** - pin() sets render_target_update_mode =
+UPDATE_ONCE and zeroes _phase but never emits backdrop_frame
+(godot/scenes/terminal/pane_effects.gd:201-208), unlike _tick (:274-280) and _on_settings_changed
+(:264-272); the Layer.EFFECT is only re-issued via _repaint_effect, which is connected to
+backdrop_frame (terminal_pane.gd:1431-1433), so after a pin the effect layer keeps displaying the
+last blitted texture. Emit the frame from pin() the way the other two writers do so the pinned state
+has a defined settle path. Add a unit test that awaits a frame, connects to backdrop_frame, calls
+pin_effects(), awaits two frames, and asserts at least one emit.
+
+## GUI-241
+
+**Reset graph node modulate to neutral white** - _update_error_display resets non-error nodes with
+self_modulate = UiPalette.active().TEXT (godot/scenes/ui/concept_graph_editor.gd:615-618), but TEXT
+is label ink (#e6e8ec dark, #1b1e24 light per ui_palette.gd), not white; because self_modulate
+multiplies the rendered colour, every clean node is permanently tinted — slightly dim in dark mode,
+almost black in light mode. Use Color(1,1,1,1) or a named neutral constant for the reset. Add a
+headless assertion that after a rebuild with no errors every node's self_modulate equals
+Color(1,1,1,1) under both palettes.
+
+## GUI-242
+
+**Rebuild preview samples freed by finish_all before replay** - play_motion() calls
+_transitions.finish_all(), whose _snap() 'close' branch queue_frees _sample_a
+(pane_transitions.gd:447-448), and is_instance_valid() stays true until the frame-end deletion pass,
+so _ensure_samples() skips rebuilding while settings_preview.gd:131-134 styles and tweens a node
+already pending deletion; the tween dies with the node and the stage stays blank until an unrelated
+refresh. Check whether the runner owns that free here and rebuild the sample before starting a new
+motion. Add a headless test that plays close then create in the same frame and asserts _sample_a is
+valid with a running tween after one frame.
+
+## GUI-243
+
+**ui_motion: instant hide at Off skips ARRIVAL_META, latching alpha 0 on later arrive** - Follow-up
+to GUI-132 (closed). GUI-132 shipped the dismiss/arrive contract that a node's settled alpha is kept
+in ARRIVAL_META so a later arrive brings it back to full rather than to whatever the fade left; that
+claim is incomplete because the record write is gated on a record already existing. In
+ui_motion.gd:155-163 the Off-mode instant hide only writes the meta `if not previous.is_empty()`, so
+a first dismiss at Off sets node.modulate.a = 0.0 and visible = false with no ARRIVAL_META. A later
+arrive (after switching to Subtle/Full) sees previous = {}, so settled is read from the alpha-0
+modulate and the record becomes {'rgb': settled, 'to': 0.0}: the ramp fades 0 -> 0, the surface is
+visible but permanently transparent, and the alpha-0 rgb is latched so every later arrival keeps
+targeting 0. arrive's short-circuit branch has the same empty-previous gap. Fix: always persist the
+settled colour in the instant-hide path (write a fresh dict when there is no previous record) and
+avoid seeding a record from an alpha-0 modulate.
+
+## GUI-244
+
+**Check double_click before pressed in the window chrome mouse handler** - In
+godot/scenes/ui/window_chrome.gd:358-362 the drag branch tests `pressed` and `button_index ==
+MOUSE_BUTTON_LEFT` first, so Godot's second press of a double click (which carries `double_click ==
+true` and `pressed == true`) matches it and only starts a window drag; the `elif` that calls
+`toggle_fullscreen()` is unreachable, and the drag also kicks in on the first press, which is what
+makes the gesture feel broken. Reorder the handler to test `event.double_click` before `pressed`,
+and suppress drag start while the press is part of a double click. Gate with a unit test that feeds
+`InputEventMouseButton{pressed=true, button_index=MOUSE_BUTTON_LEFT, double_click=true}` and asserts
+`toggle_fullscreen()` fires and no drag begins; note the recipe is written but not yet executed, and
+Godot only sets `double_click` on the second press (godotengine/godot#88872, still open), so the
+test must model that.

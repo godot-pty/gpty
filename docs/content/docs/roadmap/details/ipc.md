@@ -825,3 +825,55 @@ lists (`crates/gpty-cli/src/commands/schema.rs:46-160`;
 `crates/gpty-cli/src/commands/mcp.rs:232-310`). Phase 1: add the manifest and a contract gate
 proving the Rust registrations, GDScript handlers and MCP/CLI lists agree; no behavior change. Later
 phases move validation to Rust (IPC-41) and enforce capability classes (ADR-0004).
+
+## IPC-46
+
+**Insert the response sender before publishing the IPC request** - make_gdscript_handler
+(crates/gpty-gdext/src/ipc.rs:176-179) pushes the IpcRequest into PENDING_REQUESTS in one lock scope
+and only then inserts the sender into PENDING_RESPONSES in a second scope, while drain_requests and
+complete_response run on the Godot main thread (bridge_api.rs:25/:197). A drain landing in that gap
+finds no responder, logs `respond_ipc: no pending request for id`, and the answer is lost, so the
+client waits out the full fallback (up to 300 s for pluginInstall) before reporting a timeout.
+Insert the sender first, then publish the request, so any drained request always has a live
+responder. Add a race harness that parks the handler between the two inserts and asserts the
+response still arrives, and keep it in the IPC concurrency test set.
+
+## IPC-47
+
+**Return the canonical vault root spelling from the registration gate** - vault_root
+(crates/gpty-gdext/src/vault_ipc.rs:119-123) returns the raw path string while the gate
+vault_root_registered canonicalizes (vault_api.rs:52) and the test
+a_registered_root_is_matched_by_canonical_spelling proves a `/./..` detour spelling passes.
+Downstream, index_vault_limited keys every row by `vault_id: root.to_string()` and search_user_text
+queries by the same raw string, so a detour spelling passes the gate and re-indexes the whole vault
+under a duplicate vault_id, duplicating rows and FTS content in the shared vaults.db. Return the
+canonical spelling already computed inside the gate so the gate and the vault_id agree on one entry
+per vault, which also narrows the check-then-use window. Add a test that registers `/vault` and
+asserts vault_root(`/vault/./notes/..`) yields `/vault` and that a second index pass is a no-op.
+
+## IPC-48
+
+**cli_view_pane: missing GptyCliView extension reports success with empty _start_error** - Follow-up
+to IPC-28 (closed). IPC-28 closed on the claim that cli_view start failures are surfaced through
+_start_error so the IPC spawn handler can detect failure; that claim is incomplete because the
+missing-extension branch still bypasses it. _ready (cli_view_pane.gd:47-55) calls _start() whenever
+command != "" even when ClassDB.instantiate("GptyCliView") returned null, and _start (:107-109)
+returns on `_cli == null` without setting _start_error, leaving it "". The newPane handler
+(ipc_handlers.gd:452-457) then reads that "" as success and returns the pane document, so the API
+believes the pane started while only a status label says "GptyCliView unavailable" — violating
+_start_error's own contract that a pane the API was told it created must not be a silent failure.
+Fix: split the guard so the `_cli == null` path records a distinct start error before returning,
+instead of sharing the early return with the empty-command path.
+
+## IPC-49
+
+**Validate the parent directory when the control socket file is missing** - validate_socket_path
+(crates/gpty-ipc/src/transport.rs:320-323) returns Ok(()) when metadata fails, and client.rs:117
+validates before connect at :120 with no re-check, so an absent socket file is treated as trusted.
+An attacker who knows the predictable fallback `/tmp/gpty-<uid>.sock` (transport.rs:285) can bind
+that name after validation but before connect and receive every command plus GPTY_SECRET,
+contradicting the doc comment that squatting is denial of service rather than a way in. When the
+socket file is absent, validate the containing directory instead (owned by uid, not group- or
+other-writable, i.e. the is_secure_runtime_dir rule) and refuse otherwise. Add a unit test pointing
+at a path in a world-writable directory with no socket file and assert Err, plus a stat-then-bind
+case if the harness allows.

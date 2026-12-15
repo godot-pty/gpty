@@ -1137,3 +1137,16 @@ this cheap), answer the dialog through the pane API, or gate the CLI response on
 finishing. Until then the data-loss guard is intact and only headless-with-dirty-buffer stalls -
 same defect class as TERM-66 (`platform-parity` of answerability), recorded as its own thread by the
 wrap-up audit.
+
+## TERM-68
+
+**Read cursor position independently of SHOW_CURSOR** - cursor_position() (term.rs:578) returns None
+whenever SHOW_CURSOR is cleared, but resize()'s surgery block (term.rs:488-491) feeds \x1b[H plus
+\x1b[{growth}M unconditionally and gates only the B/G restore on if let Some(cursor), so with a
+hidden cursor the app's cursor is left at (0,0) after the top rows are deleted. Read
+content.cursor.point via point_to_viewport without the SHOW_CURSOR gate, or skip the surgery
+entirely when coordinates cannot be obtained; note also that the injected CUP/CUD/DL are
+margin-relative, so an active DECSTBM region clamps \x1b[H to the top margin and the DL/CUD hit
+margin rows rather than the viewport rows this surgery assumes. Add a headless test feeding
+\x1b[?25l\x1b[5;10H then shrinking the grid so growth > 0 and asserting the cursor returns to row 4,
+col 9; recipe only, not run.
