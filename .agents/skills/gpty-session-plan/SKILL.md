@@ -102,11 +102,16 @@ Shape (the v0.8.8 close-out plan is the reference):
 Commit strategy (roadmap sessions): one commit per row, Conventional scope, `Roadmap: <ID>` trailer,
 `Signed-off-by:` last (DCO hook), `Cause: <class>` for fixes; the ledger closes via
 `./scripts/roadmap close <ID>` after each row's code commit. Docs and captures that
-belong to a row ride in that row's commit. Join: push with `scripts/pr push` and
-open with `scripts/pr open` - never a raw `git push`: the ruleset requires the bot
-as the last pusher of a PR branch, the pre-push guard refuses the hand push, and
-`scripts/pr push --reclaim` undoes one that got through (BUILD-177). A branch with
-an **open** PR integrates `origin/main` by merge, not rebase: `scripts/pr` never
+belong to a row ride in that row's commit. Join: push with `scripts/pr push` -
+never a raw `git push`: the ruleset requires the bot as the last pusher of a PR
+branch, the pre-push guard refuses the hand push, and `scripts/pr push --reclaim`
+undoes one that got through (BUILD-177). Stop at the pushed branch: run
+`skill://gpty-feature-wrap-up` and `skill://gpty-session-retro` first, and let
+`skill://gpty-session-close` open the PR and watch its checks - opening the PR in
+the plan's last phase runs the lifecycle backwards and puts a wrap-up commit on an
+already-open branch (measured 2026-12-15: PR #162 was opened with the plan's last
+phase, then the wrap-up commit needed a second bot push). A branch with an
+**open** PR integrates `origin/main` by merge, not rebase: `scripts/pr` never
 force-pushes, so a rebased history cannot replace the remote head and the PR sits
 CONFLICTING until a merge commit lands (measured 2026-12-08: the planned rebase
 pushed-rejected after PR A merged); rebase freely only before the first push.
@@ -138,7 +143,12 @@ Independent subsystems split to concurrent agents; shared files stay with one ow
 (the integration owner applies cross-cutting edits). Agent tasks carry full slice
 requirements (files, APIs, edge cases, acceptance) - agents start blank and inherit
 no conversation. Sequenced dependencies run inline; a child that needs a sibling's
-answer asks it directly rather than guessing.
+answer asks it directly rather than guessing. When a delegated slice runs
+throwaway tests or probes, have the agent archive the exact files under TEMP
+alongside its result before deleting them - the join re-runs each
+evidence-producing command (measured 2026-12-15: three reproduction agents
+deleted their temp tests per contract, and two had to recover them from their
+transcripts before the join could re-run).
 
 ## 8. Acceptance for this skill
 

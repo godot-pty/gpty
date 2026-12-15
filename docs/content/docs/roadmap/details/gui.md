@@ -5978,7 +5978,7 @@ tree-wide with no visibility or workspace filter (godot/scenes/autoloads/focus_m
 while hidden-workspace panes stay in that group (pane_body.gd:58) and Workspace only toggles
 grid.visible and process_mode (workspace.gd:1933-1934). A hidden pane can win best, where
 grab_focus() is a no-op or raises an engine error — the same failure worked around at
-workspace.py:1947-1949 — and its never-laid-out zero-sized get_global_rect() puts its centre at
+workspace.gd:1947-1949 — and its never-laid-out zero-sized get_global_rect() puts its centre at
 (0,0), skewing the distance ranking. Filter candidates to panes that are visible in the tree within
 the active workspace before ranking. Add a headless test with two workspaces asserting Alt+Arrow
 lands on a pane in the active workspace.

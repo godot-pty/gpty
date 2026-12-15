@@ -3893,3 +3893,17 @@ header, above the headless/display note). Keeping two copies means edits to the 
 to be made twice; drop this second copy. Verified 2026-12-15: Lines 16 and 25 are verbatim
 duplicates of the BENCH_KIB usage paragraph in the same header block; the second copy is redundant
 and must be edited in tandem with the first. Consequence inferred, not reproduced.
+
+## BUILD-193
+
+**Resume a long ocr-triage run instead of losing completed batches** - `scripts/ocr-triage` sends
+batches sequentially, validates returned ids, retries a failed batch once at temperature 0 and then
+dies (`scripts/ocr-triage:183`), while results stay in memory and the merged array is written only
+at the end (`scripts/ocr-triage:188-191`). A 419-item medium/low triage at `--batch 10` is 42 calls
+(~40 minutes on the local Basalt server), so one transient failure late in the run discards every
+completed batch; the 2026-12-15 session carried a manual split-and-merge contingency for that
+reason. Fix: checkpoint each completed batch to the output path (or add `--resume` that loads
+existing results by id and skips completed items) so a crash or timeout resumes from the first
+missing id, keeping the id-validation contract; extend the `scripts/tooling-smoke` fixture that
+already runs `ocr-triage --help` to cover resume. Found 2026-12-15 during the OCR medium/low triage
+session.
