@@ -279,8 +279,12 @@ func receive_agent_event(envelope: Dictionary, source_id: String):
 				_append_live_text(text)
 				_status.text = "Reasoning…"
 		"tool.call":
+			if _session_ended:
+				_bind_session(incoming, _event_ms(event))
 			_record_tool_call(event, _event_ms(event))
 		"tool.finished":
+			if _session_ended:
+				_bind_session(incoming, _event_ms(event))
 			_record_tool_finished(event)
 		"agent.settled":
 			var had_live := (
@@ -535,14 +539,15 @@ func _add_fold(rec: Dictionary):
 	var card := UiWidgets.turn_card(_fold_title(rec))
 	card.name = "Card"
 	var content := UiWidgets.card_content(card)
-
+	# `turn_card` always builds its Content body; a null content is a broken
+	# builder contract and the next add_child fails loudly instead of silently
+	# dropping the chips or the view.
 	var chips := HFlowContainer.new()
 	chips.name = "ToolChips"
 	chips.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	chips.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	chips.visible = false
-	if content != null:
-		content.add_child(chips)
+	content.add_child(chips)
 
 	var view := MarkdownView.new()
 	view.name = "Display"
@@ -559,10 +564,7 @@ func _add_fold(rec: Dictionary):
 	view.resized.connect(_queue_layout_refresh)
 	view.add_theme_font_size_override("normal_font_size", font_size)
 	view.add_theme_font_size_override("mono_font_size", font_size)
-	if content != null:
-		content.add_child(view)
-	else:
-		card.add_child(view)
+	content.add_child(view)
 	fold.add_child(card)
 
 	_turn_list.add_child(fold)
@@ -590,12 +592,15 @@ func _record_tool_call(event: Dictionary, event_ms: int):
 	var id := str(event.get("tool_call_id", ""))
 	var tool_name := str(event.get("tool_name", ""))
 	var tools: Array[Dictionary] = rec["tools"]
-	for i in tools.size():
-		if str(tools[i].get("id", "")) == id:
-			tools[i]["name"] = tool_name
-			tools[i]["state"] = "running"
-			_render_tool_chips(rec)
-			return
+	# An id-less event has no identity to dedupe on: append it rather than
+	# overwriting whichever earlier id-less chip happens to sit at index 0.
+	if id != "":
+		for i in tools.size():
+			if str(tools[i].get("id", "")) == id:
+				tools[i]["name"] = tool_name
+				tools[i]["state"] = "running"
+				_render_tool_chips(rec)
+				return
 	tools.append({"id": id, "name": tool_name, "state": "running"})
 	rec["tools"] = tools
 	_render_tool_chips(rec)
@@ -604,6 +609,9 @@ func _record_tool_call(event: Dictionary, event_ms: int):
 ## chip's state; it never touches the Markdown text or re-renders a view.
 func _record_tool_finished(event: Dictionary):
 	var id := str(event.get("tool_call_id", ""))
+	if id == "":
+		# No id means no chip can be matched safely; leave every chip alone.
+		return
 	var state := "error" if bool(event.get("is_error", false)) else "done"
 	var event_name := str(event.get("tool_name", ""))
 	for idx in range(_turns.size() - 1, -1, -1):

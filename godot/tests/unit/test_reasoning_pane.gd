@@ -489,6 +489,31 @@ func test_tool_calls_stay_out_of_markdown_and_never_rerender_a_completed_turn():
 	assert_eq(_pane._turns[1]["text"], "", "tool metadata is not turn text")
 	assert_false(str(_pane._view_at(1).get_parsed_text()).contains("grep"))
 
+func test_idless_tool_calls_append_distinct_chips_and_ignore_idless_finishes():
+	_pane.receive_agent_event(_event("agent.started"), "agent-terminal")
+	_pane.receive_agent_event(_event("tool.call", {"tool_name": "bash"}), "agent-terminal")
+	_pane.receive_agent_event(_event("tool.call", {"tool_name": "read"}), "agent-terminal")
+	assert_eq(_pane._turns[0]["tools"].size(), 2,
+		"without a tool_call_id each call is its own chip")
+	assert_eq(_chips_at(0).size(), 2)
+	_pane.receive_agent_event(
+		_event("tool.finished", {"tool_name": "bash", "is_error": true}),
+		"agent-terminal")
+	assert_eq(_pane._turns[0]["tools"][0]["state"], "running",
+		"an id-less finish must not flip an unrelated chip")
+	assert_eq(_pane._turns[0]["tools"][1]["state"], "running")
+
+func test_a_tool_call_after_shutdown_rebinds_the_session_status():
+	_pane.receive_agent_event(_event("session.bound"), "agent-terminal")
+	_pane.receive_agent_event(_event("session.shutdown"), "agent-terminal")
+	assert_eq(_pane._status.text, "Agent session ended")
+	_pane.receive_agent_event(
+		_event("tool.call", {"tool_call_id": "late", "tool_name": "bash"}),
+		"agent-terminal")
+	assert_eq(_pane._status.text, "Attached to agent session",
+		"a post-shutdown tool event rebinds instead of contradicting the ended status")
+	assert_false(_pane._session_ended)
+
 func test_eight_tool_chips_are_shown_plus_an_overflow_label():
 	_pane.receive_agent_event(_event("agent.started"), "agent-terminal")
 	for i in 9:

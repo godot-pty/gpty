@@ -826,6 +826,7 @@ const STATES := {
 	# eight chips + "+1"), a live turn card pinned mid-arrival, and the
 	# Inspector's Thinking card over a real mock turn.
 	"reasoning-tools": {"size": Vector2i(1280, 760),
+		"settings": {"cfg_motion": 1},
 		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
 			"settings": {"type": "reasoning", "attachment_id": "capture-reasoning-tools"}}],
 		"reasoning_events": [
@@ -847,6 +848,7 @@ const STATES := {
 		],
 		"reasoning_arrival": 1.0},
 	"reasoning-turn-live": {"size": Vector2i(1280, 760),
+		"settings": {"cfg_motion": 1},
 		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
 			"settings": {"type": "reasoning", "attachment_id": "capture-reasoning-turn-live"}}],
 		"reasoning_events": [
@@ -856,6 +858,7 @@ const STATES := {
 		],
 		"reasoning_arrival": 0.5},
 	"inspector-thinking": {"size": Vector2i(1280, 760),
+		"settings": {"cfg_motion": 1},
 		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
 			"settings": {"type": "inspector", "attachment_id": "capture-inspector-thinking",
 				"backend": "mock"}}],
@@ -876,6 +879,7 @@ const STATES := {
 				"settings": {"type": "terminal", "attachment_id": "capture-workspace-two",
 					"shell_args": ["-c", "printf 'workspace two\\n'; sleep 600"]}}]},
 		],
+		"workspace_arrival": 0.5,
 		"open": "workspace-arrival"},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
@@ -1027,7 +1031,8 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	# A seeded layout restores its panes unfocused; pin the active pane so the
 	# status bar and the sidebar accent cannot depend on restore order. The
 	# first-launch state keeps the app's own focus — that behaviour is audited.
-	if int(state.get("panes", 0)) > 0 or not state.get("tiles", []).is_empty():
+	if int(state.get("panes", 0)) > 0 or not state.get("tiles", []).is_empty() \
+			or not state.get("workspaces", []).is_empty():
 		var bodies: Array = _workspace._pane_bodies(_workspace._active_workspace())
 		if not bodies.is_empty():
 			_workspace.activate_pane(bodies[0])
@@ -1194,14 +1199,9 @@ func _stage_reasoning_state(state: Dictionary) -> bool:
 		if not (entry is Dictionary):
 			_fail("reasoning_events entries must be dictionaries")
 			return false
-		var raw: Dictionary = (entry as Dictionary).duplicate(true)
-		var event_name := str(raw.get("name", ""))
-		raw.erase("name")
-		var event := {"name": event_name}
-		event.merge(raw)
 		body.receive_agent_event({
 			"omp_session_id": "capture",
-			"event": event,
+			"event": (entry as Dictionary).duplicate(true),
 		}, str(body.source_attachment_id))
 	var view = null
 	var fold = null
@@ -1856,7 +1856,7 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			if motion == null:
 				_fail("cannot load UiMotion to pin the workspace arrival")
 				return false
-			motion.pin_arrival(grid, 0.5)
+			motion.pin_arrival(grid, float(state["workspace_arrival"]))
 		"workspace-trust":
 			# The restore gate asks before it builds anything, so the dialog is
 			# the whole state. Missing means the untrusted tile never tripped it.
