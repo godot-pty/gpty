@@ -81,6 +81,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] \
+              && [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "::warning::nightly builds main's head; dispatching from ${GITHUB_REF} still builds main (cache saves stay off for non-main refs)"
+          fi
           head="$(git rev-parse HEAD)"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
           version="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/gpty-cli/Cargo.toml | head -1)"

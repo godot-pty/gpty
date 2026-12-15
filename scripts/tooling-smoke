@@ -2474,6 +2474,15 @@ else:
 
 mod.godot_script = lambda smoke, source: (0, valid_out)
 mod.probe_paste_early_close()
+
+mod.godot_script = lambda smoke, source: (0, "")
+try:
+    mod.probe_paste_early_close()
+except mod.SmokeFailure as exc:
+    if "PROBE_BRACKETED_HEX" not in str(exc):
+        raise SystemExit("the missing-hex failure did not name PROBE_BRACKETED_HEX")
+else:
+    raise SystemExit("a missing hex output was accepted")
 PY
 }
 check "audit-probes paste fixture" check_audit_probes_paste_fixture

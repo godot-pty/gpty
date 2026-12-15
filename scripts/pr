@@ -324,7 +324,7 @@ wait_pr() {
         if [ "$mergeable" = "CONFLICTING" ] || [ "$mergestate" = "DIRTY" ]; then
             printf 'pr: #%s is CONFLICTING with %s - the loop cannot resolve a conflict and the queue cannot take it\n' \
                 "$pr" "$base" >&2
-            printf 'pr: integrate the branch: git fetch origin && git merge origin/main, resolve, scripts/pr push, then re-run land (never GitHub'"'"'s "Update branch" - it makes the clicker the last pusher and blocks the approval)\n' >&2
+            printf 'pr: integrate the branch: git fetch origin && git merge origin/%s, resolve, scripts/pr push, then re-run land (never GitHub'"'"'s "Update branch" - it makes the clicker the last pusher and blocks the approval)\n' "$base" >&2
             return 2
         fi
 
@@ -892,27 +892,32 @@ cmd_rerun_wedged() {
     positive "$interval" "rerun-wedged: --interval"
     need_gh
 
-    # Cancel only while the run is still live; a completed run is not ours to cancel.
+    # Cancel only while the run is still live; a completed run is not ours to
+    # cancel. `requested` and `waiting` are live too - cancelling only
+    # queued/in_progress left them looping until the timeout with no cancel sent.
     local status
     status=$(gh run view "$run" --json status --jq '.status') || die "cannot read run $run"
-    if [ "$status" = "queued" ] || [ "$status" = "in_progress" ]; then
+    if [ "$status" != "completed" ]; then
         gh run cancel "$run" || die "cannot cancel run $run"
         echo "pr: cancel submitted for run $run"
     fi
     # A rerun refuses while the cancel has not settled ("already running"):
     # wait for the run to land as cancelled before asking for the rerun.
-    local deadline=$((SECONDS + timeout)) view
+    local deadline=$((SECONDS + timeout)) view state conclusion
     while :; do
-        view=$(gh run view "$run" --json status,conclusion --jq '"\(.status) \(.conclusion)"') || die "cannot read run $run"
-        status=${view%% *}
-        if [ "$status" = "completed" ]; then
-            if [ "${view##* }" = "cancelled" ]; then
+        view=$(gh run view "$run" --json status,conclusion --jq '"\(.status) \(.conclusion // "")"') || die "cannot read run $run"
+        state=${view%% *}
+        conclusion=${view#* }
+        if [ "$state" = "completed" ]; then
+            if [ "$conclusion" = "cancelled" ]; then
                 break
             fi
-            die "run $run finished as ${view##* }; not a wedge - triage and rerun by hand"
+            if [ -n "$conclusion" ]; then
+                die "run $run finished as $conclusion; not a wedge - triage and rerun by hand"
+            fi
         fi
         if (( SECONDS >= deadline )); then
-            die "run $run still $status after ${timeout}s; the cancel did not settle"
+            die "run $run still $state after ${timeout}s; the cancel did not settle - wait for it to finish, then run 'gh run rerun $run'"
         fi
         sleep "$interval"
     done
@@ -1398,6 +1403,72 @@ STUB
         die 'selftest: a refused bot push still stamped the bot push'
     fi
 
+    # Rerun-wedged: live statuses (including requested/waiting) get cancelled,
+    # then waited to cancelled and rerun; completed runs are refused.
+    local rerun_stub="$tmp/rerun-stub" rerun_log="$tmp/rerun.log" rerun_state="$tmp/rerun.state" rerun_out="$tmp/rerun.out"
+    mkdir -p "$rerun_stub"
+    cat > "$rerun_stub/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = "run" ] || exit 1
+case "$2" in
+    view)
+        if [[ "$*" == *"--json status --jq .status"* ]]; then
+            cat "$STUB_RERUN_STATE.initial"
+        else
+            cat "$STUB_RERUN_STATE.loop"
+        fi
+        ;;
+    cancel)
+        printf 'cancel %s\n' "$3" >> "$STUB_RERUN_LOG"
+        cp "$STUB_RERUN_STATE.after_cancel" "$STUB_RERUN_STATE.loop"
+        ;;
+    rerun)
+        printf 'rerun %s\n' "$3" >> "$STUB_RERUN_LOG"
+        ;;
+    *) exit 1 ;;
+esac
+STUB
+    chmod +x "$rerun_stub/gh"
+    rerun_case() { # <initial> <loop> <after-cancel>
+        printf '%s\n' "$1" > "$rerun_state.initial"
+        printf '%s\n' "$2" > "$rerun_state.loop"
+        printf '%s\n' "$3" > "$rerun_state.after_cancel"
+        : > "$rerun_log"
+    }
+    rerun_case in_progress "completed cancelled" "completed cancelled"
+    if ! ( clean_git_env; cd "$dir"; export PATH="$rerun_stub:$PATH" STUB_RERUN_STATE="$rerun_state" STUB_RERUN_LOG="$rerun_log"; cmd_rerun_wedged 42 --timeout 2 --interval 1 ) >"$rerun_out" 2>&1; then
+        die "selftest: a live wedged run was not rerun"
+    fi
+    grep -qx 'cancel 42' "$rerun_log" || die 'selftest: a live wedged run was not cancelled'
+    grep -qx 'rerun 42' "$rerun_log" || die 'selftest: a cancelled wedged run was not rerun'
+
+    # requested/waiting are live too: cancel them instead of waiting forever for
+    # a cancel the command never sent.
+    rerun_case requested "completed cancelled" "completed cancelled"
+    if ! ( clean_git_env; cd "$dir"; export PATH="$rerun_stub:$PATH" STUB_RERUN_STATE="$rerun_state" STUB_RERUN_LOG="$rerun_log"; cmd_rerun_wedged 43 --timeout 2 --interval 1 ) >"$rerun_out" 2>&1; then
+        die "selftest: a requested wedged run was not rerun"
+    fi
+    grep -qx 'cancel 43' "$rerun_log" || die 'selftest: a requested run was not cancelled'
+    grep -qx 'rerun 43' "$rerun_log" || die 'selftest: a requested run was not rerun'
+
+    # A completed non-cancelled run is refused, not cancelled/rerun.
+    rerun_case completed "completed failure" "completed failure"
+    if ( clean_git_env; cd "$dir"; export PATH="$rerun_stub:$PATH" STUB_RERUN_STATE="$rerun_state" STUB_RERUN_LOG="$rerun_log"; cmd_rerun_wedged 44 --timeout 2 --interval 1 ) >"$rerun_out" 2>&1; then
+        die "selftest: a completed failed run was rerun as wedged"
+    fi
+    grep -q 'finished as failure' "$rerun_out" || die 'selftest: the completed-run refusal lost its conclusion'
+    if [ -s "$rerun_log" ]; then
+        die 'selftest: a completed failed run was cancelled or rerun'
+    fi
+
+    # A cancel that does not settle names the recovery command.
+    rerun_case in_progress "in_progress " "in_progress "
+    if ( clean_git_env; cd "$dir"; export PATH="$rerun_stub:$PATH" STUB_RERUN_STATE="$rerun_state" STUB_RERUN_LOG="$rerun_log"; cmd_rerun_wedged 45 --timeout 1 --interval 1 ) >"$rerun_out" 2>&1; then
+        die "selftest: an unsettled cancel was accepted"
+    fi
+    grep -q 'gh run rerun 45' "$rerun_out" || die 'selftest: the timeout lost the recovery command'
+
     [ "$(status_line OPEN REVIEW_REQUIRED BLOCKED QUEUED)" = \
         'state=OPEN review=REVIEW_REQUIRED merge=BLOCKED queue=QUEUED' ] \
         || die 'selftest: status_line lost a field'
@@ -1409,7 +1480,7 @@ STUB
     [ "$(printf 'error: x\n  detail\n' | filter_gh_hints)" = "$(printf 'error: x\n  detail')" ] \
         || die 'selftest: the hint filter ate non-hint output'
 
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, refused bot push, status line, land refusals, checks report, wedged run, merged merge state, gh-stub document, conflict refusal, hint filter)\n'
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, refused bot push, status line, land refusals, checks report, wedged run, rerun-wedged, merged merge state, gh-stub document, conflict refusal, hint filter)\n'
 }
 
 case "${1:-}" in

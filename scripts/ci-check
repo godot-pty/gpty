@@ -324,14 +324,40 @@ changed_paths() {
 # HEAD but not from <from>, so a docs branch that merged main counts main's
 # code files and pays the full matrix (BUILD-181). When the range carries a
 # merge commit the changed set becomes the branch's own base-head diff -
-# merge-base(origin/main, HEAD) to HEAD - the semantics GitHub's pull-request
-# diff uses; a repo without a resolvable origin/main keeps the raw range.
+# merge-base(base, HEAD) to HEAD - the semantics GitHub's pull-request diff
+# uses. The base resolves from CI_CHECK_BASE, origin/HEAD, or origin/main; a
+# repo with none of those keeps the raw range (with a note on stderr).
+resolve_base_ref() {
+    local base=""
+    if [ -n "${CI_CHECK_BASE:-}" ]; then
+        printf '%s\n' "$CI_CHECK_BASE"
+        return 0
+    fi
+    base="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+    if [ -n "$base" ]; then
+        printf '%s\n' "$base"
+        return 0
+    fi
+    if git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null 2>&1; then
+        printf '%s\n' origin/main
+        return 0
+    fi
+    return 1
+}
+
 range_changed_paths() {
-    local from=$1 base
+    local from=$1 base_ref base
     if [ -n "$(git rev-list --merges --max-count=1 "${from}..HEAD" 2>/dev/null || true)" ]; then
-        base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
-        if [ -n "$base" ]; then
-            from=$base
+        base_ref="$(resolve_base_ref || true)"
+        if [ -z "$base_ref" ]; then
+            echo "ci-check: range carries a merge but no base branch is resolvable; classifying the raw range" >&2
+        else
+            base="$(git merge-base "$base_ref" HEAD 2>/dev/null || true)"
+            if [ -n "$base" ]; then
+                from=$base
+            else
+                echo "ci-check: range carries a merge but has no merge-base with $base_ref; classifying the raw range" >&2
+            fi
         fi
     fi
     git diff --name-only "${from}..HEAD" 2>/dev/null || true
