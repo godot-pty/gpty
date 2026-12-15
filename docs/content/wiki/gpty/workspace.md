@@ -14,7 +14,7 @@ Rows show the workspace's name and, when one is set, its directory; hovering exp
 
 A new workspace starts blank: gPTY does not auto-spawn a terminal, so you decide what fills it. It inherits the current workspace's default directory, the way a new terminal tab usually starts where you are, and you can point it elsewhere afterwards.
 
-Switching keeps every pane in the previous workspace running. Only the visible grid is processed, so hidden terminals do not redraw, but their shells and programs continue. The workspace set is saved to disk on each switch, so a crash loses at most the current tab's latest change.
+Switching keeps every pane in the previous workspace running. Only the visible grid is processed, so hidden terminals do not redraw, but their shells and programs continue. The incoming grid fades in over 90 ms after the layout instead of cutting, with the outgoing grid hidden in the same frame (no crossfade); Motion Off switches in one frame, and a second switch mid-fade settles the previous tween before starting the next. The workspace set is saved to disk on each switch, so a crash loses at most the current tab's latest change.
 
 A restored workspace is live before you visit it: after the launch frame gPTY lays out each saved workspace's tiles and starts their programs, one workspace per frame, so the first switch into one is the same view change as every later switch. A saved pane whose program cannot start says so at launch and the tile closes, exactly as it would on a visible workspace.
 

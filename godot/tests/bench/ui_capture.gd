@@ -861,6 +861,22 @@ const STATES := {
 				"backend": "mock"}}],
 		"inspector_prompt": "error: connection refused at port 4430, retry count 3",
 		"inspector_arrival": 1.0},
+	# GUI-205: a workspace switch captured mid-arrival (Subtle motion, incoming
+	# grid pinned at 50 %). Two workspaces make the switch a real view change,
+	# each with a terminal printing its own line.
+	"workspace-arrival": {"size": Vector2i(1280, 760),
+		"settings": {"cfg_motion": 1},
+		"workspaces": [
+			{"name": "Workspace 1", "tiles": [{"col": 0, "row": 0,
+				"cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+				"settings": {"type": "terminal", "attachment_id": "capture-workspace-one",
+					"shell_args": ["-c", "printf 'workspace one\\n'; sleep 600"]}}]},
+			{"name": "Workspace 2", "tiles": [{"col": 0, "row": 0,
+				"cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+				"settings": {"type": "terminal", "attachment_id": "capture-workspace-two",
+					"shell_args": ["-c", "printf 'workspace two\\n'; sleep 600"]}}]},
+		],
+		"open": "workspace-arrival"},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
 ## only need one line to grab, and each pane prints a line so the drag capture
@@ -1382,6 +1398,24 @@ func _seed_workspace(state: Dictionary) -> void:
 		for entry in state["commands"]:
 			commands.add(str(entry.get("name", "")), str(entry.get("command", "")),
 				bool(entry.get("run", false)))
+	if state.has("workspaces"):
+		var seeded: Array[Dictionary] = []
+		var seeded_tiles: Array = []
+		for raw_ws in state["workspaces"]:
+			if not (raw_ws is Dictionary):
+				continue
+			var ws_tiles: Array = _resolve_seed_tiles(raw_ws.get("tiles", []))
+			seeded.append({
+				"name": str(raw_ws.get("name", "Workspace")),
+				"cwd": str(raw_ws.get("cwd", state.get("cwd", ""))),
+				"layout": ws_tiles,
+			})
+			seeded_tiles.append_array(ws_tiles)
+		if seeded.is_empty():
+			return
+		_store.save(0, seeded)
+		_approve_seed_plans(seeded_tiles, state)
+		return
 	var tiles: Array = []
 	if state.has("tiles"):
 		# A surface state names its exact tiles: the pane type and the settings
@@ -1408,46 +1442,46 @@ func _seed_workspace(state: Dictionary) -> void:
 					index += 1
 	if tiles.is_empty():
 		return
-	# A tile that names the Markdown fixture gets the path it was just written
-	# to; the copy keeps the const state free of a path that depends on the
-	# sandbox.
-	var resolved: Array = []
-	for tile in tiles:
-		var copy: Dictionary = (tile as Dictionary).duplicate(true)
-		var tile_settings: Dictionary = copy.get("settings", {})
-		if str(tile_settings.get("file_path", "")) == VIEWER_FIXTURE:
-			tile_settings["file_path"] = _write_viewer_fixture()
-			copy["settings"] = tile_settings
-		resolved.append(copy)
+	var resolved: Array = _resolve_seed_tiles(tiles)
 	# A saved layout carries its panes' public ids; naming them here keeps the
 	# Pane Settings capture free of a random `pane-…` handle.
 	var workspaces: Array[Dictionary] = [
 		{"name": "Workspace 1", "cwd": str(state.get("cwd", "")), "layout": resolved},
 	]
 	_store.save(0, workspaces)
-	# A state may seed a tile that starts something other than the default
-	# shell (this one prints its own PTY size). The restore gate asks before
-	# spawning such a tile, and a trust dialog is not the state being captured,
-	# so the plans this state itself seeds are recorded as approved under a
-	# capture-owned name.
-	#
-	# `"approve_seeded_plans": false` opts a state out, because for the
-	# workspace-trust state the dialog *is* the capture: approving its plan
-	# first is exactly what silenced it (measured on the 0.8.0+ tree - the
-	# state asked for the "the untrusted tile did not raise the Workspace Trust
-	# dialog" failure on every run, including a pristine `git archive HEAD`
-	# checkout, because this block approved the very plan the state exists to
-	# have reviewed).
-	if state.get("approve_seeded_plans", true) == true:
-		var plans: Array = []
-		for td in tiles:
-			if td is Dictionary:
-				var key := PaneTypes.tile_plan_key(td)
-				if key != "":
-					plans.append(key)
-		if not plans.is_empty():
-			var trusted: Node = root.get_node("TrustedStore")
-			trusted.approve_builtin("ui-capture", GptyTerminal.get_app_version(), plans)
+	_approve_seed_plans(tiles, state)
+
+## Resolve a seeded tile list's sandbox-local paths (the Markdown viewer
+## fixture) without mutating the const state table.
+func _resolve_seed_tiles(tiles: Array) -> Array:
+	var resolved: Array = []
+	for tile in tiles:
+		if not (tile is Dictionary):
+			continue
+		var copy: Dictionary = (tile as Dictionary).duplicate(true)
+		var tile_settings: Dictionary = copy.get("settings", {})
+		if str(tile_settings.get("file_path", "")) == VIEWER_FIXTURE:
+			tile_settings["file_path"] = _write_viewer_fixture()
+			copy["settings"] = tile_settings
+		resolved.append(copy)
+	return resolved
+
+## Approve the seeded tiles' spawn plans under a capture-owned name. A state may
+## seed a tile that starts something other than the default shell (one prints
+## its own PTY size); a trust dialog is not the state being captured unless
+## `"approve_seeded_plans": false` opts out (workspace-trust).
+func _approve_seed_plans(tiles: Array, state: Dictionary) -> void:
+	if state.get("approve_seeded_plans", true) != true:
+		return
+	var plans: Array = []
+	for td in tiles:
+		if td is Dictionary:
+			var key := PaneTypes.tile_plan_key(td)
+			if key != "":
+				plans.append(key)
+	if not plans.is_empty():
+		var trusted: Node = root.get_node("TrustedStore")
+		trusted.approve_builtin("ui-capture", GptyTerminal.get_app_version(), plans)
 
 func _tile(index: int, col: int, row: int, cspan: int, rspan: int) -> Dictionary:
 	return {
@@ -1806,6 +1840,23 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			if _dialog_titled(_workspace, "Plugin Install Review") == null:
 				_fail("the plugin install review did not open")
 				return false
+		"workspace-arrival":
+			if _workspace._workspaces.size() < 2:
+				_fail("the workspace-arrival state needs two seeded workspaces")
+				return false
+			_workspace._switch_workspace(1)
+			if _workspace._active != 1:
+				_fail("the workspace switch did not activate the second workspace")
+				return false
+			var grid: Control = _workspace._grid
+			if grid == null or not grid.has_meta("gpty_arrival"):
+				_fail("the switched workspace grid has no arrival to pin")
+				return false
+			var motion = load("res://scenes/ui/ui_motion.gd")
+			if motion == null:
+				_fail("cannot load UiMotion to pin the workspace arrival")
+				return false
+			motion.pin_arrival(grid, 0.5)
 		"workspace-trust":
 			# The restore gate asks before it builds anything, so the dialog is
 			# the whole state. Missing means the untrusted tile never tripped it.
