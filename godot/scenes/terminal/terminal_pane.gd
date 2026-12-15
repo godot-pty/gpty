@@ -871,6 +871,7 @@ func _notification(what):
 			if not is_visible_in_tree():
 				_aura_phase = 0.0
 				_aura_accum = 0.0
+				_repaint_overlay()
 		# The engine accepts `update_set_role`/`update_set_value` only while it
 		# is updating this element, so the queued value is written here, not at
 		# the call site (`A11y.set_text`).

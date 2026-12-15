@@ -421,6 +421,16 @@ func test_aura_off_and_inactive_states_draw_nothing():
 	_probe._badge_state = "needs-attention"
 	assert_true(_probe._aura_visible())
 
+func test_hiding_resets_the_aura_phase():
+	await _mount_probe()
+	_probe._aura_pinned = false
+	_probe._aura_phase = 0.5
+	_probe._aura_accum = 0.02
+	_probe.hide()
+	assert_eq(_probe._aura_phase, 0.0, "hiding resets the phase")
+	assert_eq(_probe._aura_accum, 0.0, "and the accumulator")
+	_probe.show()
+
 func test_pin_agent_aura_freezes_a_deterministic_phase():
 	_probe._badge_state = "working"
 	SettingsManager.cfg_agent_aura = true
