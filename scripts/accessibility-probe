@@ -155,16 +155,6 @@ if ! grep -q 'adapter created' "$LOG"; then
     tail -n 20 "$LOG" >&2 || true
     exit 1
 fi
-# The registry learns about a new application through its own bus; give the
-# adapter a moment to publish the tree before the walk.
-sleep 3
-
-# Make the pane say something only it can say: the grid's published text must
-# carry it. A refused inject is this probe's own failure, not a warning to
-# swallow — the sandbox trap cleans the app up either way.
-"$CLI" inject --text "echo A11Y_PROBE_MARKER" T1 >/dev/null
-sleep 2
-
 # The sandbox moved XDG_RUNTIME_DIR, so the session bus is not discoverable
 # through dbus-python's defaults. Ask busctl (which still reaches the user bus)
 # for the at-spi bus address and hand the walk an explicit one.
@@ -198,6 +188,7 @@ export A11Y_CLI="$CLI"
 
 A11Y_PYTHON_OUT="$(python3 <<'PY'
 import os
+import subprocess
 import sys
 import time
 
@@ -340,19 +331,46 @@ def children_of(dest, path):
 
 
 # The registry lists every application on the session (panels, tray, other
-# windows); print them so a run that cannot find the app says why.
+# windows). Poll until gpty registers instead of sleeping a fixed guess; print
+# the list once found (or on timeout) so a run that cannot find it says why.
 apps = []
-for app_dest, app_path in children_of(REG_DEST, REG_PATH):
-    apps.append((name_of(app_dest, app_path), app_dest, app_path))
+selected = []
+while not selected:
+    apps = []
+    for app_dest, app_path in children_of(REG_DEST, REG_PATH):
+        apps.append((name_of(app_dest, app_path), app_dest, app_path))
+    selected = [app for app in apps if app[0] == "gpty"]
+    if not selected:
+        pause()
 for app_name, _, _ in apps:
     print("a11y-app: %s" % app_name[:80])
-selected = [app for app in apps if app[0] == "gpty"]
-if not selected:
+
+# Make the pane say something only it can say: the grid's published text must
+# carry it. A refused inject is this probe's own failure, not a warning to
+# swallow — the sandbox trap cleans the app up either way. The repaint is
+# polled by the walk below rather than waited for with a fixed sleep.
+cli = os.environ.get("A11Y_CLI", "")
+if not cli:
+    print("a11y-fail: no gpty CLI to inject the probe marker with")
+    sys.exit(1)
+try:
+    inject = subprocess.run(
+        [cli, "inject", "--text", "echo A11Y_PROBE_MARKER", "T1"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+except OSError as error:
+    print("a11y-fail: the gpty CLI could not run (%s)" % error)
+    sys.exit(1)
+if inject.returncode != 0:
+    detail = (inject.stderr or inject.stdout or "").strip()
     print(
-        "a11y-fail: gpty's application node is not in the registry (%d applications; "
-        "if the adapter loaded, the app did not publish a tree)" % len(apps)
+        "a11y-fail: the gpty CLI could not inject the probe marker%s"
+        % (": %s" % detail if detail else "")
     )
     sys.exit(1)
+
 
 def walk_tree():
     """One bounded sweep of the app's tree: names, interface answers, role names."""
@@ -436,5 +454,6 @@ print("a11y-probe: asserted %d nodes after %d sweep(s)" % (len(names), attempt))
 PY
 )" || { echo "$A11Y_PYTHON_OUT"; exit 1; }
 echo "$A11Y_PYTHON_OUT"
+check_accessibility_log
 
 echo "accessibility-probe: ok"
