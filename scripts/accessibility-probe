@@ -110,6 +110,8 @@ restore() {
     gpty_sandbox_cleanup
 }
 trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 OLD_ENABLED="$(busctl --user get-property org.a11y.Bus /org/a11y/bus \
     org.a11y.Status IsEnabled 2>/dev/null | awk '{print $2}')" || true
