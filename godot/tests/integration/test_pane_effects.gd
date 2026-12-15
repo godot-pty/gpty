@@ -135,6 +135,17 @@ func test_a_pin_renders_one_buffer_frame_and_stops_the_clock():
 		"the pinned frame is still rendered once")
 	assert_true(_probe._effects._timer.is_stopped(), "the pinned clock does not tick")
 
+func test_pinning_the_effects_emits_a_backdrop_frame():
+	_seed_cache(2, 4)
+	_apply("grain", UiEffects.FULL)
+	await _mount_probe()
+	var emits := [0]
+	_probe._effects.backdrop_frame.connect(func(): emits[0] += 1)
+	_probe.pin_effects()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_gt(emits[0], 0, "pin() must emit the settle frame the other writers emit")
+
 func test_turning_the_effect_off_frees_the_layer_and_the_buffer():
 	_seed_cache(2, 4)
 	_apply("grain", UiEffects.FULL)

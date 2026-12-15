@@ -294,6 +294,7 @@ func pin(pinned: bool) -> void:
 	if _buffer != null:
 		_buffer.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_sync_clock()
+	backdrop_frame.emit()
 
 func _strength() -> float:
 	return float(UiEffects.STRENGTH.get(_intensity, 0.0))
