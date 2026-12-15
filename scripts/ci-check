@@ -996,7 +996,7 @@ prepare_godot_runtime() {
     GODOT_READY=1
     media_ready
     header "GDExtension runtime"
-    GODOT="$(command -v godot 2>/dev/null || echo "")"
+    GODOT="${GODOT:-$(command -v godot 2>/dev/null || echo "")}"
     if [[ -z "$GODOT" ]]; then
         skip_gate "godot not found — skipping the Godot tests"
         return 0

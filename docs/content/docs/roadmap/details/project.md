@@ -175,12 +175,12 @@ reported before any target, the coverage work, then the final silver save.
 class with the control that catches it, and silent-failure ("a failure or absence that reaches
 neither the user nor a gate") is one of the seven classes still prose-only. It is well past the
 review loop's threshold for a control row: 13 `Cause: silent-failure` fixes sit on `main` (ui 5, ci
-4, build/cli/core/ipc 1 each), three more on `feat/multi-session` (BUILD-180, BUILD-182, BUILD-184 -
+4, build/cli/core/ipc 1 each), three more on `feat/multi-session` (BUILD-180, BUILD-182, BUILD-293 -
 the last closed this session), and `scripts/fix-forensics` counts the class but has no control to
 point it at. The members share one mechanism - the code acts (reports success, keeps polling,
 deletes the artifact) without checking the result its action depends on, so the failure reaches
 neither user nor gate: BUILD-180's `pr push` claimed a refused push, BUILD-182's `pr land` polled a
-CONFLICTING PR to its timeout, BUILD-184's `bundle-media` deleted the export archive before an
+CONFLICTING PR to its timeout, BUILD-293's `bundle-media` deleted the export archive before an
 unverified rebuild.
 
 Fix direction: a check in the house shape - a docstring naming silent-failure as the defect it was

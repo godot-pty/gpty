@@ -479,6 +479,10 @@ action that writes past the cap yields a bounded log and the typed notice, `plug
 last N lines of an oversized file without loading it, and `take_startup_output` keeps the tail of an
 oversized capture.
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: two `plugin run` invocations for one action within
+the same second share <action>-<unix_secs>.log; the second run's stdout printed the first run's
+lines too (`[run1 run2|]`).
+
 ## PLUGIN-17
 
 **The plugin registry's floor is below the profiles feature** - `godot-pty/gpty-plugins` and the
@@ -510,3 +514,80 @@ Workspace` 3-tile arrangement (`agy-ws-terminal`, `agy-ws-inspector`, `agy-ws-re
 coexists cleanly with `agent-*` and `omp-ws-*` ids), and optional AGY workflow concepts. Validate
 with `gpty plugin validate .`, pin CI validation to a `godot-pty/gpty` commit SHA (`PLUGIN-10`), and
 register the plugin in `godot-pty/gpty-plugins` and `docs/assets/registry.json`.
+
+## PLUGIN-20
+
+**Hold a lock across plugin store read-modify-write** - upsert, remove and set_enabled each load the
+whole store via records(), mutate in memory, and rename it back
+(crates/gpty-plugin/src/store.rs:237-300), and the module contains no flock/LockFileEx usage; the
+atomic rename only prevents a torn file, so two concurrent gpty processes can read the same base and
+the second rename silently discards the first writer's entire update. Hold a sibling lockfile (flock
+on POSIX, LockFileEx on Windows) across the full read-modify-write, or explicitly document
+concurrent writers as unsupported. Add a test that races upsert on one key against
+set_enabled/remove on another from two processes and asserts both records survive; gate CI on it.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: iteration 1: LOST UPDATE — ocr/a=rev-0000000,
+ocr/b=rev-0000001, expected both rev-0000001 iterations=1000 losses=999 writer_errors=0. Command:
+`cargo test -p gpty-plugin --test ocr_repro_29 -- --nocapture`.
+
+## PLUGIN-21
+
+**Measure concept name and trigger caps in the same unit everywhere** - `crates/gpty-plugin/src/schema.rs:14`
+The doc claims the validator, the store reader, and the engine all judge a name/trigger "by the same
+numbers", but the *unit* is unspecified and the two sides disagree: `gpty_cli::plugin_manifest` and
+`gpty_plugin::store` bound these with `chars().count()`/`chars`, while
+`gpty_core::concept::concepts_from_json` checks `name.len() > 256` and `compile_pattern` checks
+`pattern.len() > MAX_TRIGGER_LEN` — i.e. UTF-8 *bytes*. A concept name of e.g. 100 CJK characters
+(300 bytes) passes validation and is stored, then the engine silently drops it at load time
+(`name.is_empty() || name.len() > 256 -> continue`). Either document that these caps are byte limits
+and have the validator/store compare `s.len()`, or make the engine count characters, so a manifest
+can never validate but fail to load. Verified 2026-12-15: gpty-plugin/store.rs:477-496 validates
+concept name/trigger by chars().count() against MAX_CONCEPT_NAME_LEN/TRIGGER_LEN (256/1024
+characters), while gpty-core/src/concept.rs:207/211 rejects name.len() > 256 and trigger.len() >
+MAX_TRIGGER_LEN (bytes). A 100 CJK-char name (300 bytes) passes validation/store but is silently
+dropped at engine load. Recipe: Store a concept with a 100 CJK-character name (valid under chars);
+concepts_from_json drops it (name.len() > 256 bytes). Consequence inferred, not reproduced.
+Follow-up of closed PLUGIN-1.
+
+## PLUGIN-22
+
+**Reject malformed tile settings.type instead of defaulting to terminal** - `crates/gpty-cli/src/plugin_manifest.rs:876`
+`settings.type` is defaulted with `and_then(as_str).unwrap_or("terminal")`, so a malformed
+non-string value (`type = 7`, `type = true`, `type = ["x"]`) is silently accepted as a terminal pane
+instead of being reported. This diverges from the sanitizer this function claims to mirror:
+`PaneTypes.sanitize_tile` (godot/scenes/panes/pane_types.gd:195-197) does `if not (type_name is
+String) or not ALL.has(type_name): return {}` — a non-string type is refused there, not defaulted.
+An authoring typo in the type key therefore ships a pane the author never asked for. Reconcile
+absent vs. present-but-wrong-typed here. Verified 2026-12-15: Lines 876-879 use `.and_then(|v|
+v.as_str()).unwrap_or("terminal")`, so `type = 7`/`true`/array is indistinguishable from an absent
+key and passes the `pane_types` check at 890 as a terminal, contradicting the mirrored sanitizer
+contract noted at 861-865. Recipe: Author a manifest tile with `settings.type = 7` (non-string) and
+run the manifest validator: it accepts the tile as a terminal pane instead of erroring. Consequence
+inferred, not reproduced. Follow-up of closed PLUGIN-1.
+
+## PLUGIN-23
+
+**Keep --json output on plugin install's already-installed path** - `crates/gpty-cli/src/commands/plugin.rs:278`
+This early-return path always prints human-readable text, even when `json == true` — `gpty plugin
+install --json` on an already-installed revision emits a non-JSON line, breaking scripted callers
+that parse stdout. Route this through `print_result` so the JSON envelope stays consistent with the
+success path. Verified 2026-12-15: install() takes `json` (241) and the success path routes output
+through print_result (314-329), but the already-installed early return prints unconditionally
+(278-282), so `--json` stdout is plain text and breaks scripted parsers. Recipe: Run `gpty plugin
+install <target> --json` for a revision already recorded in the store and observe the plain-text
+line at 278 instead of a JSON envelope. Consequence inferred, not reproduced.
+
+## PLUGIN-24
+
+**Correct the manifest shell_args cap comment** - `crates/gpty-cli/src/plugin_manifest.rs:64` The
+comment claims these are "the same caps the pane sanitizer applies", but
+`PaneTypes.sanitize_shell_args` (godot/scenes/panes/pane_types.gd:437-446) caps each entry at 4096
+chars and has no total-characters cap at all, and it *truncates/drops* instead of rejecting. The
+caps here are per-entry 1024 (`MAX_ARG_VALUE_LEN`) plus a 4096 total, with rejection — stricter, not
+identical. Please restate the comment so the drift is intentional and visible, and note that no seam
+test pins the two sides together. Verified 2026-12-15: plugin_manifest.rs:64-66 comment claims the
+argv caps are the same as PaneTypes.sanitize_shell_args (<=32 entries, <=4096 characters total, no
+U+FFFD); pane_types.gd:435-445 caps each entry at 4096 chars with no total limit, while manifest
+validation (plugin_manifest.rs:413-441) caps per entry at 1024 chars plus 4096 total. Comment
+misstates the shared caps. Recipe: Compare plugin_manifest.rs:64-68/413-441 with
+pane_types.gd:435-445. Consequence inferred, not reproduced. Follow-up of closed PLUGIN-1.

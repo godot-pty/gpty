@@ -77,7 +77,10 @@ Shape (the v0.8.8 close-out plan is the reference):
 
 - **Context** - what shipped, what remains, why these rows together, and the end state
   in one sentence ("every row ✅, one commit per row, release images from this build").
-- **Phase 0** - the branch commands.
+- **Phase 0** - the branch commands, plus the gate environment: check
+  `godot --version`; when the system binary is 4.8, set `GODOT` to the pinned
+  4.7.2 binary for every GUT/ci-check run (testing.md documents the two
+  4.8-only failures), so the join does not pay a red rerun.
 - **One phase per row** (ad-hoc sessions: per phase of the task) - edits named by file and function (signatures, not bodies -
   the reader has the repository), the tests by name, the acceptance command with its
   expected output, and pre-decided contingencies ("if the floor test names another
@@ -93,20 +96,34 @@ Shape (the v0.8.8 close-out plan is the reference):
   cost-ledger move and the review-pause payload belong to that runbook, and a plan
   written from row text alone maps a staged state frame where the runbook wants a
   window grab (measured 2026-12-08: the v0.8.9 set needed renumbering after PR C
-  was already open).
+  was already open). Capture evidence with `scripts/ui-capture <state> --save
+  docs/static/images/<name>.png` (`skill://gpty-ui-review` owns `--save`) instead of
+  capturing to a scratch directory and copying.
 - **Verification table** - phase, command, expected; run after that phase's last edit,
-  never mid-edit.
+  never mid-edit. Do not put a hand-run `./scripts/ci-check` in it: the pre-push hook
+  of `scripts/pr push` is the full gate (`skill://commit` owns it), and a hand run
+  before the push makes the hook run it again (measured 2026-12-15: three full
+  `ci-check` runs in one session, ~5 minutes each).
 - **Assumptions & contingencies** - the fallbacks chosen now so the session does not
   re-litigate them at 3 a.m.
 
 Commit strategy (roadmap sessions): one commit per row, Conventional scope, `Roadmap: <ID>` trailer,
 `Signed-off-by:` last (DCO hook), `Cause: <class>` for fixes; the ledger closes via
 `./scripts/roadmap close <ID>` after each row's code commit. Docs and captures that
-belong to a row ride in that row's commit. Join: push with `scripts/pr push` and
-open with `scripts/pr open` - never a raw `git push`: the ruleset requires the bot
-as the last pusher of a PR branch, the pre-push guard refuses the hand push, and
-`scripts/pr push --reclaim` undoes one that got through (BUILD-177). A branch with
-an **open** PR integrates `origin/main` by merge, not rebase: `scripts/pr` never
+belong to a row ride in that row's commit. Before the Join push run
+`./scripts/ocr-review --from origin/main` over the session diff and triage every
+HIGH/CRITICAL finding (fix it or record the concrete reason); if `ocr` or the local
+Basalt endpoint is unavailable, say so out loud rather than skipping silently - the
+pre-commit hook is staged-only and advisory. Join: push with `scripts/pr push` -
+never a raw `git push`: the ruleset requires the bot as the last pusher of a PR
+branch, the pre-push guard refuses the hand push, and `scripts/pr push --reclaim`
+undoes one that got through (BUILD-177). Stop at the pushed branch: run
+`skill://gpty-feature-wrap-up` and `skill://gpty-session-retro` first, and let
+`skill://gpty-session-close` open the PR and watch its checks - opening the PR in
+the plan's last phase runs the lifecycle backwards and puts a wrap-up commit on an
+already-open branch (measured 2026-12-15: PR #162 was opened with the plan's last
+phase, then the wrap-up commit needed a second bot push). A branch with an
+**open** PR integrates `origin/main` by merge, not rebase: `scripts/pr` never
 force-pushes, so a rebased history cannot replace the remote head and the PR sits
 CONFLICTING until a merge commit lands (measured 2026-12-08: the planned rebase
 pushed-rejected after PR A merged); rebase freely only before the first push.
@@ -128,9 +145,14 @@ ledger is what stops the thread from dying with the session's context.
 - A new public surface (IPC method, CLI command, MCP tool, GDExtension export) goes
   through `skill://gpty-public-surface` in the same phase, not a follow-up.
 - Each phase names the doc mirrors it will need (the wrap-up skill's table) so the
-  mirror edit lands in the same commit as the behavior.
+  mirror edit lands in the same commit as the behavior - including the owning
+  public skill(s) under `.agents/skills/` when a closed table or contract changes,
+  and every user-facing README/prose mention of a changed count or list. Skimming
+  the wrap-up table only after the push turns a one-line mirror into a second
+  full-gate push.
 - Gate costs are planned: scoped gates per phase (`gut-check --select`,
-  `cargo test -p <crate>`, one audit command), the full suite only at the join.
+  `cargo test -p <crate>`, one audit command), and the full suite once in the
+  push's pre-push hook - not by hand at the join.
 
 ## 7. Delegation plan
 
@@ -138,7 +160,12 @@ Independent subsystems split to concurrent agents; shared files stay with one ow
 (the integration owner applies cross-cutting edits). Agent tasks carry full slice
 requirements (files, APIs, edge cases, acceptance) - agents start blank and inherit
 no conversation. Sequenced dependencies run inline; a child that needs a sibling's
-answer asks it directly rather than guessing.
+answer asks it directly rather than guessing. When a delegated slice runs
+throwaway tests or probes, have the agent archive the exact files under TEMP
+alongside its result before deleting them - the join re-runs each
+evidence-producing command (measured 2026-12-15: three reproduction agents
+deleted their temp tests per contract, and two had to recover them from their
+transcripts before the join could re-run).
 
 ## 8. Acceptance for this skill
 

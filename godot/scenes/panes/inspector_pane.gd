@@ -22,6 +22,7 @@ var _display: MarkdownView
 var _status: Label
 var _prompt: LineEdit
 var _thinking_display: MarkdownView
+var _thinking_card: PanelContainer
 var _ai: Node
 ## The two scroll chevrons over the answer body.
 var _scroll_hints: ScrollHints
@@ -49,13 +50,21 @@ func _ready():
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root.add_child(_status)
 
+	_thinking_card = UiWidgets.turn_card("Thinking")
+	_thinking_card.name = "ThinkingCard"
+	_thinking_card.visible = false
+	_thinking_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_thinking_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_thinking_card.size_flags_stretch_ratio = 0.4
+	root.add_child(_thinking_card)
+
 	_thinking_display = MarkdownView.new()
 	_thinking_display.name = "ThinkingDisplay"
-	_thinking_display.visible = false
 	_thinking_display.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_thinking_display.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_thinking_display.size_flags_stretch_ratio = 0.4
-	root.add_child(_thinking_display)
+	var thinking_content := UiWidgets.card_content(_thinking_card)
+	if thinking_content != null:
+		thinking_content.add_child(_thinking_display)
 	_thinking_display.scroll_following = true
 
 	_display = MarkdownView.new()
@@ -150,7 +159,7 @@ func _handle_envelope(env: Dictionary):
 		"answer_started":
 			_status.text = "Answering…"
 			if _thinking_assembled == "":
-				_thinking_display.visible = false
+				_thinking_card.visible = false
 		"delta":
 			_assembled += str(event.get("text", ""))
 			_render_markdown(_prompt_quote + _assembled)
@@ -171,7 +180,7 @@ func _append_thinking(text: String):
 		return
 	_thinking_assembled += text
 	_thinking_display.set_markdown(_thinking_assembled)
-	_thinking_display.visible = true
+	_thinking_card.visible = true
 	_status.text = "Reasoning…"
 
 func _reset_stream_display():
@@ -180,7 +189,7 @@ func _reset_stream_display():
 	_thinking_assembled = ""
 	_display.clear_markdown()
 	_thinking_display.clear_markdown()
-	_thinking_display.visible = false
+	_thinking_card.visible = false
 
 func _finish_turn():
 	_busy = false
@@ -260,6 +269,7 @@ func _start_turn(text: String) -> bool:
 			_ai.session_cancel(JSON.stringify({"session_id": _session_id}))
 		return true
 	_reset_stream_display()
+	UiMotion.arrive(_display, UiMotion.ARRIVAL_MS, 0.0)
 	var raw = str(_ai.session_prompt(JSON.stringify({
 		"session_id": _session_id,
 		"capture": text,

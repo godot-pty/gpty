@@ -325,3 +325,61 @@ and every CLI call literal), `./scripts/gut-check` (115 scripts / 1422 tests), `
 socket.
 
 Commits: b4703be, a2bfbb3
+
+## CLI-13
+
+**Enforce spec.possible enum values in coerce** - schema.rs:163-165 publishes spec.possible as the
+property's "enum" (populated from clap get_possible_values, e.g. split's
+["left","right","top","bottom"]), but coerce (wire.rs:196-239) only type-checks and never reads
+spec.possible, so any string such as split: "sideways" or an unknown pane_type is forwarded verbatim
+to the handler — the silent wrong-behaviour class this module exists to refuse. Validate coerced
+text, and integer strings against the possible set, before forwarding and return an Err naming the
+allowed values. Gate with a unit test on coerce using possible=["left","right","top","bottom"] and
+value "sideways", which today yields Ok("sideways"); this is a test recipe, not an executed repro.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: coerce(split, "sideways") -> Ok(String("sideways"))
+(correct: Err naming left/right/top/bottom) wire_params(new-pane, {"split": "sideways"}) ->
+Ok(Object {"split": String("sideways")}). Command: `cargo test -p gpty ocr_repro_9 -- --nocapture`.
+
+## CLI-14
+
+**Sanitize and bound pane titles in list_panes output** - `crates/gpty-cli/src/commands/list_panes.rs:23`
+`title` is only left-padded, never truncated or sanitized. Window/pane titles come from terminal
+escape sequences set by user programs, so they can contain newlines, carriage returns or ANSI
+escapes, which will break the fixed-width table alignment and can emit control sequences to the
+user's terminal. Consider truncating to a fixed display width and stripping/replacing control
+characters before printing. Verified 2026-12-15: Line 23 takes the title verbatim and line 31 prints
+it with `{title:<20}`; no truncation or control-character stripping anywhere in the shown path, so
+an OSC-set title containing newlines/escapes breaks the fixed-width table and echoes control
+sequences. Recipe: Run a program in a pane that sets a title containing a newline or ANSI escape,
+then run `gpty list-panes` and observe the misaligned row and echoed escape output. Consequence
+inferred, not reproduced.
+
+## CLI-15
+
+**Clean up the spawned GUI on daemon start errors** - `crates/gpty-cli/src/commands/daemon.rs:260`
+Temp-file and child leak on the in-loop error paths. Once `spawn_gui` has run, the `Probe::Auth` /
+`Probe::Failed` arms bail without ever touching `startup_log`, so `gpty-gui-startup-*.log`
+(containing the GUI's stderr) is left behind in the temp dir forever, and the spawned `Child` is
+dropped without ever being reaped. Only the success path and the two end-of-loop paths remove the
+file. Wrap the log path in a small RAII guard (remove-on-drop, disarmed by the success path via
+`take_startup_output`) so every exit path cleans up. Verified 2026-12-15: Lines 260-261 bail without
+touching startup_log, unlike the Running arm (252-257) and the exit/timeout paths (276-288) which
+take/remove the file; a spawned GUI's log file is orphaned. Child detach is intentional per lines
+289-291. Recipe: Spawn a GUI, then make the socket answer with an auth failure so the loop reaches
+Probe::Auth; the gpty-gui-startup-*.log file stays in the temp dir. Consequence inferred, not
+reproduced.
+
+## CLI-16
+
+**Include the required list in build_args_schema output** - `crates/gpty-cli/src/commands/schema.rs:29`
+`build_args_schema` returns the required-argument list, but here it is destructured into `_required`
+and discarded. The JSON Schema variants therefore advertise every argument as optional (with
+`additionalProperties: false`), while the MCP manifest (via `build_tool`) does declare `required`.
+This is exactly the divergence the comment above claims to prevent: a client validating a config
+against the JSON Schema could omit `pane_id`/`text` on `inject` and the schema would say nothing.
+Emit `"required": _required` (when non-empty, or always) in the variant schema. Verified 2026-12-15:
+Line 29 discards the required list as _required and the sub_schema (lines 30-34) emits only
+properties plus additionalProperties:false, so the JSON Schema advertises no required args despite
+the shared-derivation comment at 25-28. Recipe: Run `gpty schema json-schema` and inspect an
+`inject` variant: no "required" key lists pane_id/text. Consequence inferred, not reproduced.

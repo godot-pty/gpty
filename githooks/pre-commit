@@ -21,9 +21,27 @@ if [[ -x "$DOCS_STAMP" ]]; then
 fi
 
 if [[ -x "$CI_CHECK" ]]; then
-    exec "$CI_CHECK" --fast
+    "$CI_CHECK" --fast || exit 1
 else
     echo "ERROR: scripts/ci-check not found or not executable" >&2
     echo "Run: ./scripts/install-hooks first" >&2
     exit 1
 fi
+
+# Advisory local OCR review of the staged diff. Raw local-model findings never
+# block a commit (measured high false-positive rate); fix/triage them via the
+# review report. Docs-only commits skip the model call; set GPTY_OCR_SKIP=1 to
+# skip explicitly.
+OCR_REVIEW="$REPO_ROOT/scripts/ocr-review"
+if [[ "${GPTY_OCR_SKIP:-0}" != "1" && -x "$OCR_REVIEW" ]]; then
+    staged_files="$(git -C "$REPO_ROOT" diff --cached --name-only --diff-filter=d 2>/dev/null || true)"
+    code_files="$(printf '%s\n' "$staged_files" \
+        | grep -Ev '^(docs/|.*\.md$|godot/(knowledge|docs)\.json$|TEMP/|LICENSES/|.*\.uid$)' \
+        | grep -v '^$' || true)"
+    if [[ -n "$code_files" ]]; then
+        if ! "$OCR_REVIEW" --staged; then
+            echo "pre-commit: ocr-review could not complete (advisory; continuing)" >&2
+        fi
+    fi
+fi
+exit 0

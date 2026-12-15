@@ -29,9 +29,9 @@ Saved layouts that predate the split of the old observer pane are migrated: an `
 
 ## What it shows and how it is driven
 
-The pane is a single column: a status line, an optional thinking area, the answer, and a prompt field. Type a question and press Enter.
+The pane is a single column: a status line, an optional **Thinking** card, the answer, and a prompt field. Type a question and press Enter. New turns arrive with a short alpha-only fade.
 
-While a turn runs, the status reads `Inspecting via <backend>…`. Reasoning text, when the backend emits it, streams into a separate area above the answer so the two do not interleave; the answer itself renders as Markdown through the shared sanitized view. Cancelling a turn stops it; closing the pane ends the session.
+While a turn runs, the status reads `Inspecting via <backend>…`. Reasoning text, when the backend emits it, streams into a raised card titled **Thinking** above the answer (hidden while empty) so the two do not interleave; the answer itself renders as Markdown through the shared sanitized view. Cancelling a turn stops it; closing the pane ends the session.
 
 Backends:
 

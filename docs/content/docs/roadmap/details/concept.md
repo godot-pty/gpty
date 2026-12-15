@@ -255,3 +255,77 @@ identity is the trigger's name: one trigger = one rule, and a shared condition o
 compile two entries under one name. Fan-in/fan-out needs OR'd triggers (`triggers: [regex…]`) and a
 rule id independent of the trigger name in the vocabulary. Deferred from v0.5.4 - revisit with
 demand evidence, not before.
+
+## CONCEPT-15
+
+**Stop the observer migration from reverting concept toggles** - toggle_concept writes a {name,
+enabled: true} overlay and returns true (godot/scenes/autoloads/concept_manager.gd:322,335), but
+_merge_concepts runs _migrate_actions_target on every merge (:137-140), which forces enabled=false
+for observer-target actions (:583-589), and save_concepts -> _sanitize_concepts persists that false
+again. Either refuse the toggle for entries the migration disables (return false) or perform the
+migration as an explicit one-time rewrite that drops or rewrites the observer action so the stored
+flag is the one the merge honours. Add a regression test that toggles an observer-target concept on,
+reloads, and asserts the reported state matches the persisted state.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_30.gd *
+test_toggle_reports_true_but_the_observer_rule_stays_disabled 1/1 passed.. Command:
+`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_30.gd`.
+
+## CONCEPT-16
+
+**Save edited concepts by index rather than new name** - _save_concept never reads its idx parameter
+and locates the existing entry only by the possibly renamed entry["name"]
+(godot/scenes/ui/settings_panel.gd:2743-2785), so renaming an existing concept leaves replaced false
+and appends a new entry while the old concept stays active in the store. Replace by the original
+index, falling back to name matching only for genuine inserts, so a rename is an in-place update.
+Add a unit test that seeds one concept named 'A', calls _save_concept(0, entry named 'B'), and
+asserts the store length is 1 and contains 'B'.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_46.gd *
+test_renaming_a_concept_duplicates_it_instead_of_replacing 1/1 passed.. Command:
+`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_46.gd`.
+
+## CONCEPT-17
+
+**Set position_offset before connecting position_offset_changed** - `godot/scenes/ui/concept_graph_editor.gd:430`
+Performance: the `position_offset_changed` handler is connected before `_create_nodes` assigns
+`gn.position_offset`, so during every `_rebuild_canvas_ui` each node whose position is not (0,0)
+fires this lambda synchronously — and each invocation runs a full `ConceptGraphModel.rule_order`
+recompute, `_rewrite_titles()` over all nodes, and `_update_status()`. That is O(n²) redundant work
+per rebuild (rebuilds happen on every connect/disconnect/delete/add), and it also sets `_dirty =
+true` from inside the rebuild. Set `position_offset` before connecting the signal (or guard the
+handler with a rebuilding flag) so the drag handler only runs for real user drags. Verified
+2026-12-15: The handler is connected at line 430 inside _make_graph_node, while position_offset is
+assigned later at line 405, so GraphNode's setter fires the lambda per node during every rebuild:
+redundant _refresh_ranks/_update_status work and a spurious _dirty = true (432). No rebuilding guard
+exists. Recipe: Open the concept graph editor with several nodes at non-zero positions and
+add/delete one node, observing every node's position_offset_changed handler run during the rebuild.
+Consequence inferred, not reproduced. Follow-up of closed CONCEPT-10.
+
+## CONCEPT-18
+
+**Remove the unreachable return in candidate collection** - `godot/scenes/ui/concept_graph_editor.gd:776`
+Dead code: the `while true:` loop can only exit via the `return candidate` inside it, so the
+trailing `return "rule_1"` is unreachable. Remove it (or restructure the loop to make the fallback
+reachable if that was the intent). Verified 2026-12-15: Lines 769-778: `while true` has no break;
+each iteration either returns candidate (777) or increments index (778), so the trailing `return
+"rule_1"` at 779 is unreachable dead code. Consequence inferred, not reproduced.
+
+## CONCEPT-19
+
+**Remove the unreachable return after the graph walk loop** - `godot/scenes/ui/concept_graph_model.gd:758`
+Dead code: the `while true` loop only exits via one of its three inner `return` statements (cycle /
+missing node / action reached / fan-out != 1), so this trailing return is unreachable. It misleads
+readers about the loop's exit conditions — remove it. Verified 2026-12-15: Every branch of the loop
+at 736 returns (738, 743, 746, 747, 753-757); line 758 only advances the cursor, so the trailing
+return at 759 is unreachable. Consequence inferred, not reproduced.
+
+## CONCEPT-20
+
+**Drop the unused invalid_paths collection from concept parsing** - `godot/scenes/ui/concept_graph_model.gd:394`
+Dead variable: `invalid_paths` is appended to (duplicate-name and MAX_RULES overflows) but never
+read, returned, or iterated anywhere in this file. Dropped rules are still recovered via the
+`claimed`/`_group_drafts` path, so nothing is lost by removing it — but as written it implies the
+list is consumed when it is not. Verified 2026-12-15: `invalid_paths` is appended at 397 and 403 but
+never read; the function returns at 423-428 without it, and dropped rules are recovered via
+`claimed`/`_group_drafts` (414-418). Write-only local. Consequence inferred, not reproduced.

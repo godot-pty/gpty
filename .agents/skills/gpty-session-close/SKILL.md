@@ -14,9 +14,10 @@ plan and its contingencies are the retro's inputs, and they exist nowhere else.
 
 ## 1. Pre-push state
 
-- Handoff chain answered before any push: `skill://gpty-feature-wrap-up` has run
-  (mirrors walked, threads queued), and `skill://gpty-session-retro` has run or the
-  session was too short for one - say which in the end-state report (§6). A PR
+- Handoff chain answered before the PR opens (the session-plan join may already have
+  pushed the branch; this page pushes any later commit): `skill://gpty-feature-wrap-up`
+  has run (mirrors walked, threads queued), and `skill://gpty-session-retro` has run
+  or the session was too short for one - say which in the end-state report (§6). A PR
   opened first strands retro findings that belong on the branch.
 - `git status --porcelain` empty: no scratch scripts, probes, seeded stores, plan docs
   or screenshots left in the tree (`TEMP/` is gitignored - scratch belongs there or
@@ -31,6 +32,14 @@ plan and its contingencies are the retro's inputs, and they exist nowhere else.
   ledger flips and `Landed:` records land as their own `docs(roadmap)` commit after
   `./scripts/roadmap close <ID>` reads the trailers. `scripts/docs-check` and
   `./scripts/roadmap audit` pass.
+- The session-diff OCR review has run before the push: `./scripts/ocr-review --from
+  origin/main` scans the branch (including the GDScript mirror) into
+  `TEMP/ocr-review-<branch>-<ts>.json`; triage every HIGH/CRITICAL finding (fix it on
+  the branch or record the concrete reason in the PR body) and report the total/high
+  counts. The pre-commit hook's staged review is advisory and its output is not a
+  session gate, so this branch review is the coverage; if `ocr` or the local Basalt
+  endpoint is unavailable, say so out loud in the end-state report - never a silent
+  pass.
 - The plan doc is deleted (its content now lives in the commits, the ledger and this
   reply) - but only once `skill://gpty-session-retro` has read it, if it is running.
 
@@ -48,6 +57,8 @@ The PR body is the session's contract, written from the plan:
 - Verification with real numbers: the full-suite counts, the capture check's verdict,
   the audits' `over=0`/`unaccounted=0`/`unnamed=0`, the docs gates - never "should
   work".
+- OCR review result: the report file, total/high/critical counts, and the triage of
+  each high/critical finding (or the skip reason when the endpoint/CLI was absent).
 - What is *not* in the PR and why (rows left queued, a display refused a capture).
 
 Never open the PR with the maintainer credential (a creator cannot approve its own

@@ -101,19 +101,54 @@ func test_the_scope_is_clamped():
 	SettingsManager.cfg_effect_scope = -4
 	assert_eq(UiEffects.scope(), UiEffects.SCOPE_PANES)
 
-func test_sanitize_reactive_keeps_known_effects_and_refuses_the_rest():
+func test_the_reactive_table_declares_shape_kind_and_default_tone():
+	assert_eq(UiEffects.TONES, ["ACCENT", "SUCCESS", "WARNING", "DANGER"])
+	assert_eq(UiEffects.REACTIVE_IDS,
+		["tint", "pulse", "particles", "edge_sweep", "smoke_puff", "corner_flare"],
+		"the picker order is the registry order")
+	assert_eq(UiEffects.REACTIVE_IDS.size(), UiEffects.REACTIVE.size(),
+		"every listed shape has one entry and no unlisted entry exists")
+	for id in UiEffects.REACTIVE_IDS:
+		var entry: Dictionary = UiEffects.REACTIVE[id]
+		for key in ["label", "kind", "default_tone", "hint"]:
+			assert_true(entry.has(key), "%s must declare %s" % [id, key])
+		assert_false(str(entry.get("label", "")).is_empty(), "%s needs a label" % id)
+		assert_false(str(entry.get("kind", "")).is_empty(), "%s needs a draw kind" % id)
+		assert_false(str(entry.get("hint", "")).is_empty(), "%s needs a hint" % id)
+		assert_true(UiEffects.TONES.has(str(entry.get("default_tone", ""))),
+			"%s's default tone is in the tone table" % id)
+	assert_eq(str(UiEffects.REACTIVE["tint"]["default_tone"]), "DANGER")
+	assert_eq(str(UiEffects.REACTIVE["pulse"]["default_tone"]), "ACCENT")
+	assert_eq(str(UiEffects.REACTIVE["particles"]["default_tone"]), "SUCCESS")
+	assert_eq(str(UiEffects.REACTIVE["edge_sweep"]["default_tone"]), "ACCENT")
+	assert_eq(str(UiEffects.REACTIVE["smoke_puff"]["default_tone"]), "ACCENT")
+	assert_eq(str(UiEffects.REACTIVE["corner_flare"]["default_tone"]), "WARNING")
+	for tone in UiEffects.TONES:
+		var label := str(UiEffects.TONE_LABELS.get(tone, ""))
+		assert_false(label.is_empty(), "%s must carry a display label" % tone)
+		assert_eq(label, label.capitalize(), "the tone label is title-case")
+
+func test_sanitize_reactive_accepts_legacy_strings_and_normalizes_dicts():
 	var clean := UiEffects.sanitize_reactive({
 		"cat_command": "tint",
 		"cargo_check": "particles",
+		"build": {"shape": "edge_sweep", "tone": "WARNING"},
 		"git_log": "blur",
+		"bad_tone": {"shape": "pulse", "tone": "PURPLE"},
+		"bad_shape": {"shape": "blur", "tone": "ACCENT"},
 		"": "pulse",
 		7: "pulse",
 		"bad\u0007name": "pulse",
 	})
-	assert_eq(clean.size(), 2, "only the two known effect ids survive")
-	assert_eq(clean.get("cat_command", ""), "tint")
-	assert_eq(clean.get("cargo_check", ""), "particles")
-	assert_false(clean.has("git_log"), "an id outside the table is not a cue")
+	assert_eq(clean.size(), 3, "only valid shapes/tones survive")
+	assert_eq(clean.get("cat_command", {}), {"shape": "tint", "tone": "DANGER"},
+		"a legacy string becomes the shape with its default tone")
+	assert_eq(clean.get("cargo_check", {}), {"shape": "particles", "tone": "SUCCESS"})
+	assert_eq(clean.get("build", {}), {"shape": "edge_sweep", "tone": "WARNING"},
+		"a dictionary keeps its shape and tone")
+	assert_false(clean.has("git_log"), "an unknown legacy shape is dropped")
+	assert_false(clean.has("bad_tone"), "an unknown tone is dropped")
+	assert_false(clean.has("bad_shape"), "an unknown shape is dropped")
 	assert_false(clean.has(""), "an empty concept name is not a rule")
 	assert_false(clean.has("bad\u0007name"), "a control character is not a concept name")
 	assert_eq(UiEffects.sanitize_reactive("nope"), {},
@@ -123,20 +158,35 @@ func test_sanitize_reactive_caps_the_table():
 	var raw := {}
 	for i in UiEffects.MAX_RULES + 4:
 		raw["concept_%d" % i] = "pulse"
-	assert_eq(UiEffects.sanitize_reactive(raw).size(), UiEffects.MAX_RULES)
+	var clean := UiEffects.sanitize_reactive(raw)
+	assert_eq(clean.size(), UiEffects.MAX_RULES)
+	assert_eq(clean.get("concept_0", {}), {"shape": "pulse", "tone": "ACCENT"})
 
-func test_reactive_for_reads_the_stored_mapping():
+func test_reactive_for_reads_the_stored_rule():
 	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
-	assert_eq(UiEffects.reactive_for("cat_command"), "tint")
-	assert_eq(UiEffects.reactive_for("git_log"), "", "an unmapped concept cues nothing")
-	assert_eq(UiEffects.reactive_for(""), "", "an empty name never looks up")
+	assert_eq(UiEffects.reactive_for("cat_command"), {"shape": "tint", "tone": "DANGER"},
+		"a legacy string normalizes on read")
+	SettingsManager.cfg_reactive_effects = {"cat_command": {"shape": "pulse", "tone": "WARNING"}}
+	assert_eq(UiEffects.reactive_for("cat_command"), {"shape": "pulse", "tone": "WARNING"})
+	assert_eq(UiEffects.reactive_for("git_log"), {}, "an unmapped concept cues nothing")
+	assert_eq(UiEffects.reactive_for(""), {}, "an empty name never looks up")
 	SettingsManager.cfg_reactive_effects = {"cat_command": "blur"}
-	assert_eq(UiEffects.reactive_for("cat_command"), "",
-		"a stored id outside the table never reaches a cue")
-	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	assert_eq(UiEffects.reactive_for("cat_command"), {},
+		"a stored shape outside the table never reaches a cue")
+	SettingsManager.cfg_reactive_effects = {"cat_command": {"shape": "tint", "tone": "PURPLE"}}
+	assert_eq(UiEffects.reactive_for("cat_command"), {},
+		"a stored tone outside the table never reaches a cue")
+	SettingsManager.cfg_reactive_effects = {"cat_command": {"shape": "tint", "tone": "DANGER"}}
 	SettingsManager.cfg_reactive_effects_enabled = false
-	assert_eq(UiEffects.reactive_for("cat_command"), "",
+	assert_eq(UiEffects.reactive_for("cat_command"), {},
 		"the reactive master Off gates every cue; the rule itself survives")
 	SettingsManager.cfg_reactive_effects_enabled = true
-	assert_eq(UiEffects.reactive_for("cat_command"), "tint",
+	assert_eq(UiEffects.reactive_for("cat_command"), {"shape": "tint", "tone": "DANGER"},
 		"on again fires without re-entering the rule")
+
+func test_tone_color_reads_the_active_palette_and_falls_back_to_ink():
+	for tone in UiEffects.TONES:
+		assert_eq(UiEffects.tone_color(tone), UiPalette.active().color(tone),
+			"%s reads the active palette token" % tone)
+	assert_eq(UiEffects.tone_color("PURPLE"), UiPalette.active().TEXT,
+		"an unknown tone paints no phantom colour")

@@ -4905,92 +4905,136 @@ Commits: bb21971
 
 ## GUI-201
 
-**A reactive rule picks a shape and a tone, and three shapes join the table** - the reactive table
-still fixes one tone per cue (`tint` is always red, `pulse` accent, `particles` green) and offers no
-shape that reads at the pane edge without a wash. Split shape from meaning: `UiEffects.TONES :=
-["ACCENT", "SUCCESS", "WARNING", "DANGER"]` with title-case `TONE_LABELS`; each `REACTIVE` entry
-becomes `{"label", "kind", "default_tone", "hint"}`: `tint` (DANGER), `pulse` (ACCENT), `particles`
-(SUCCESS), plus `edge_sweep` (ACCENT), `smoke_puff` (ACCENT) and `corner_flare` (WARNING).
-`REACTIVE_IDS` lists all six in that order.
+**A reactive rule picks a shape and a tone, and three shapes join the table** - shipped 2026-12-15.
+`UiEffects` now separates shape from tone: `TONES` is `["ACCENT", "SUCCESS", "WARNING", "DANGER"]`
+with title-case `TONE_LABELS`; `REACTIVE_IDS` lists six shapes in picker order - `tint` (kind
+`wash`, DANGER), `pulse` (`pulse`, ACCENT), `particles` (`burst`, SUCCESS), `edge_sweep` (`sweep`,
+ACCENT), `smoke_puff` (`puff`, ACCENT) and `corner_flare` (`flare`, WARNING) - each with `label`,
+`kind`, `default_tone` and `hint`.
 
-A stored rule becomes `{"shape": String, "tone": String}`. `sanitize_reactive` still accepts a
-legacy string (the shape with its `default_tone`) and normalizes both forms to the dictionary; an
-unknown shape or tone drops the rule; the 8-rule cap and control-character checks stay.
-`reactive_for(name) -> Dictionary` returns `{}` or `{"shape", "tone"}`; `tone_color(tone: String)`
-reads `UiPalette.active().color(tone)`.
+Stored rules are `{"shape", "tone"}`. `sanitize_reactive` and `reactive_for` normalize both
+dictionary rules and legacy string rules (the string shape with its `default_tone`), drop unknown
+shapes or tones, and keep the 8-rule cap and control-character checks. `tone_color(tone)` reads the
+active palette at call time. Callers migrated: `Workspace._flash_concept` passes `rule["shape"],
+rule["tone"]`; `TerminalPane.flash_effect(shape, tone)` / `pin_effect_cue(shape, tone)`;
+`PaneEffects.flash/flash_at/pin_cue/_start_cue(shape, tone)`; `SettingsPreview.play_cue(shape,
+tone)` / `pin_effect(cue_shape, cue_tone)`.
 
-Conforming callers: `Workspace._flash_concept` calls `body.flash_effect(rule["shape"],
-rule["tone"])`; `TerminalPane.flash_effect(shape, tone)`/`pin_effect_cue(shape, tone)`;
-`PaneEffects.flash(shape, tone)`, `flash_at(shape, tone, now_ms)`, `pin_cue(shape, tone, phase :=
-0.35)`, `_start_cue(shape, tone)`; `SettingsPreview.play_cue(shape, tone)` and
-`pin_effect(cue_shape, cue_tone)`. Draw: tint and the Motion-Off still border use the tone; pulse
-uses the tone; particles set `_particles.color` at flash time rather than at pool creation.
-`edge_sweep` is a 2 px border segment travelling a full turn in 420 ms; `smoke_puff` is the pooled
-`CPUParticles2D` pattern with 12 soft radial particles drifting up for 1.2 s; `corner_flare` is a
-48x48 radial `GradientTexture2D` bloom at the top-right fading out. Every shape is chrome-only,
-never text ink, and shares the existing 334 ms rate limit.
+Draw: tint wash and the Motion-Off still border use the rule's tone; pulse border uses its tone;
+particles read `_particles.color` at flash time; `edge_sweep` is a 2 px border segment making one
+420 ms turn; `smoke_puff` is a pooled 12-particle soft radial pool drifting up for 1.2 s;
+`corner_flare` is a 48x48 radial `GradientTexture2D` bloom at the top-right fading out. Every shape
+is chrome-only above the grid and shares the existing 334 ms per-pane rate limit. `pin_cue(shape,
+tone, phase := 0.35)` pins a deterministic frame for every shape (pools for burst/puff draw fixed
+`_draw` sprites while pinned). Shared `UiEffects.radial_texture()` supplies the particle and flare
+textures.
 
-Settings: each rule row gets a shape `OptionButton` and a tone `OptionButton`; Test plays the pair;
-Add seeds `{"shape": "pulse", "tone": "ACCENT"}`. `REACTIVE_HINT` becomes "Cue a pane when one of
-its concepts matches: choose a shape and a tone. A pane cues at most three times a second." Tests:
-`test_ui_effects` legacy/dict sanitize, unknown shape/tone, `reactive_for`; `test_pane_effects` pins
-each shape's final frame; `test_settings_panel` builds two pickers per row and Test passes the pair.
-Captures `cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success`,
-`cue-corner-flare-warning`.
+Settings: each reactive row has a shape `OptionButton` (Off plus six shapes) and a tone
+`OptionButton`; Test plays the pair; Add seeds `{"shape": "pulse", "tone": "ACCENT"}`;
+`REACTIVE_HINT` reads "Cue a pane when one of its concepts matches: choose a shape and a tone. A
+pane cues at most three times a second." `demo_director`, `ui_capture` and all tests use dictionary
+rules; legacy strings are accepted only by the sanitizer.
+
+Tests: `test_ui_effects` (`test_the_reactive_table_declares_shape_kind_and_default_tone`,
+`test_sanitize_reactive_accepts_legacy_strings_and_normalizes_dicts`,
+`test_reactive_for_reads_the_stored_rule`,
+`test_tone_color_reads_the_active_palette_and_falls_back_to_ink`); `integration/test_pane_effects`
+(rate limit, unknown shape/tone refusal, per-shape pinning, particles tone at flash time,
+12-particle smoke pool, 48 px flare, Motion-Off still border); `test_settings_panel`
+(`test_a_reactive_row_offers_shape_and_tone_and_test_plays_the_pair`); `test_settings_preview`,
+`test_settings_manager` and `test_workspace_settings` updated for shape/tone. Captures
+`cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success` and `cue-corner-flare-warning`
+added with the focus border pinned off; `ui-capture --check` loads 121 states. Commit: `c57c0215bb`.
+
+Screenshot: *The reactive cue shapes: tint, edge sweep, smoke puff and corner flare*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: c57c021
 
 ## GUI-202
 
-**Agent state breathes on the pane frame, not only in the 16 px badge** - in a six-pane grid the
-titlebar badge is a 16 px mark; a working turn or a waiting agent is invisible from the grid until
-the eye finds that mark. Add an optional pane-frame aura driven by the same `AgentBadge` state:
-`SettingsManager.cfg_agent_aura: bool = true`, key `"agent_aura"`, loaded as `var raw =
-d.get("agent_aura", true); cfg_agent_aura = raw if raw is bool else true`, saved beside it, and
-restored by the Appearance reset. Appearance > Effects gains a CheckButton "Agent aura" with the
-hint "A border breath while an agent works, and an amber pulse when it needs attention; off at
-Motion Off." The four atmosphere presets do not touch it.
+**Agent state breathes on the pane frame, not only in the 16 px badge** - shipped 2026-12-15.
+`SettingsManager.cfg_agent_aura: bool = true` persists as `"agent_aura"`; load reads `raw_agent_aura
+= d.get("agent_aura", true)` and keeps it only when `raw_agent_aura is bool`, otherwise true.
+Appearance > Effects gains the `AgentAuraCb` CheckButton "Agent aura" with the `AgentAuraHint` label
+"A border breath while an agent works, and an amber pulse when it needs attention; off at Motion
+Off." The toggle saves immediately, the Appearance reset turns it back on and syncs the checkbox,
+and the three-entry `ATMOSPHERE_PRESETS` table does not touch it.
 
-`TerminalPane` draws the aura in the existing `_overlay` `_draw` (the focus border at
-`terminal_pane.gd:1712`): `working` is a 1 px accent border with alpha `0.18 + 0.17 * sin(phase *
-TAU * 0.5)`; `needs-attention` is a 1 px warning border with alpha `0.45 + 0.35 * sin(phase * TAU *
-1.2)` plus a 24x24 warning corner flare at the top-right. It draws nothing while the pane has focus
-(the focus border owns the frame), at Motion Off, or when the setting is off. `_aura_allowed()`
-gates the phase: the setting, `UiMotion.enabled()`, `_badge_state in ["working",
-"needs-attention"]`, `is_visible_in_tree()`, `get_window().has_focus()`, and
-`DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MINIMIZED`; a 30 Hz accumulator queues
-one redraw while allowed and resets the phase to 0 when it stops. `pin_agent_aura(phase)` freezes
-the phase and repaints for a capture.
+`TerminalPane` draws the aura in the existing `_overlay` pass (beside the focus border): `working`
+is a 1 px ACCENT border with alpha `0.18 + 0.17 * sin(phase * TAU * 0.5)`; `needs-attention` is a 1
+px WARNING border with alpha `0.45 + 0.35 * sin(phase * TAU * 1.2)` plus a 24x24 WARNING radial
+`GradientTexture2D` corner flare at the top-right. Palette tokens are read at draw time; the aura
+never draws over text ink. `_aura_allowed()` gates the phase through `_aura_gate`: the setting,
+`UiMotion.enabled()`, `_badge_state` in `["working", "needs-attention"]`, `is_visible_in_tree()`,
+`not has_focus()` (the focus border owns a focused pane), `get_window().has_focus()` and
+`DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MINIMIZED`, plus not pinned. A 30 Hz
+accumulator (`AURA_PERIOD`) queues one overlay redraw while allowed and resets phase and accumulator
+to 0 when it stops; `NOTIFICATION_VISIBILITY_CHANGED` resets on hide. No Timer is created.
+`pin_agent_aura(phase)` freezes the phase and repaints a deterministic capture frame (it still obeys
+the switch, Motion and badge state).
 
-Tests: a terminal-pane test asserts each false gate stops the clock and the off state draws nothing,
-and `pin_agent_aura` is deterministic; captures `agent-aura-working` and `agent-aura-attention` with
-a synthetic badge state and a pinned phase. Acceptance: a six-pane grid shows the working breath
-without touching text, the aura stops when the window loses focus or minimizes, and no timer runs at
-Motion Off.
+Tests: `test_settings_manager` (`test_agent_aura_defaults_true_and_survives_a_restart`,
+`test_a_non_bool_agent_aura_loads_as_true`); `test_settings_panel`
+(`test_effects_offers_agent_aura_toggle_and_hint`,
+`test_atmosphere_presets_leave_agent_aura_untouched`, extended Appearance reset test);
+`integration/test_pane_effects` (`test_every_aura_gate_stops_the_clock`,
+`test_aura_clock_accumulates_at_thirty_hz_and_resets`,
+`test_aura_off_and_inactive_states_draw_nothing`,
+`test_pin_agent_aura_freezes_a_deterministic_phase`). Captures `agent-aura-working` (phase 0.5,
+alpha 0.35) and `agent-aura-attention` (phase 0.2083, alpha 0.8) use synthetic badge states and the
+pinned aura phase with focus pinned off; `ui-capture --check` loads 121 states. Commit:
+`a1df3b1695`.
+
+Screenshot: *The agent aura: working breath and attention pulse*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: a1df3b1
 
 ## GUI-203
 
-**Reasoning and Inspector turns read as cards, with tool chips and an arrival** - a turn is one flat
-`MarkdownView` inside a `FoldableContainer`; a `tool.call` is currently ignored by
-`ReasoningPane.receive_agent_event`, so the agent's tool use never reaches the GUI, and Inspector's
-thinking is a bare second `MarkdownView`. Add two shared builders to `UiWidgets`: `turn_card(title:
-String) -> PanelContainer` (the `RAISED_PANEL` surface, one title row, a content body) and
-`tool_chip(name: String, state: String) -> PanelContainer` (state "running"/"done"/"error" maps to
-ACCENT/SUCCESS/DANGER; accessible name "Tool <name>, <state>"; tooltip carries the call id).
+**Reasoning and Inspector turns read as cards, with tool chips and an arrival** - shipped
+2026-12-15. `UiWidgets.turn_card(title)` is the `RAISED_PANEL` surface with a `TitleRow` caption
+label (`FS_CAPTION`, muted role) and a `Content` body, read through `card_title`/`card_content`;
+`UiWidgets.tool_chip(name, state, call_id := "")` maps running/done/error to the
+`TOOL_CHIP_RUNNING`/`TOOL_CHIP_DONE`/`TOOL_CHIP_ERROR` theme variations (ACCENT/SUCCESS/DANGER
+border and a new `SUCCESS_LABEL` role), sets `accessibility_name = "Tool <name>, <state>"` and the
+call id as `tooltip_text`.
 
-Reasoning: the turn record gains `tools: Array[Dictionary]` (`id`, `name`, `state`).
-`receive_agent_event` handles `tool.call` (append or replace by `tool_call_id`, state "running") and
-`tool.finished` (match the id, state "error" or "done"); tool calls never join the Markdown text
-stream. The fold's content becomes a `turn_card` with a `HFlowContainer` of chips above the
-`MarkdownView`, capped at 8 chips plus a "+N" label; the live turn's card title carries the existing
-status. `_start_turn` calls `UiMotion.arrive(fold, UiMotion.ARRIVAL_MS, 0.0)` (alpha only; a
-position rise inside a `Container` would fight layout); captures pin it with `pin_arrival`.
+Reasoning turn records gain `tools: Array[Dictionary]` (`id`, `name`, `state`).
+`receive_agent_event` handles `tool.call` (append or replace by `tool_call_id`, state `running`,
+opening a live turn if absent) and `tool.finished` (newest-first id match, state `error` or `done`
+from `is_error`, ignored when unmatched); tool calls never join the Markdown stream. Each fold's
+content is a `turn_card` with a `ToolChips` `HFlowContainer` above the `MarkdownView`, capped at 8
+chips plus a muted `+N` (`MAX_TOOL_CHIPS`); rebuilding chips never touches the view. `_start_turn`
+calls `UiMotion.arrive(fold, UiMotion.ARRIVAL_MS, 0.0)`. `UiMotion._play_arrival` now writes
+`position.y` only when `rise > 0`, so pinning an alpha-only arrival inside a Container no longer
+snaps it to a stale `base_y` over its sibling (found by the Inspector capture; pinned by the motion
+test).
 
-Inspector: `_thinking_display` is wrapped in a `turn_card("Thinking")`, hidden when empty, and the
-answer's `MarkdownView` gets the same alpha-only arrival on `_start_turn`. Tests:
-`test_reasoning_pane` feeds `tool.call`/`tool.finished`/`agent.settled` envelopes and asserts chip
-text/state, the id match and the 8-chip cap; `test_inspector_pane` asserts the thinking card's
-visibility and title; captures `reasoning-tools`, `reasoning-turn-live`, `inspector-thinking`.
-Acceptance: a tool call appears as a chip while it runs and flips to its result without re-parsing
-the completed turns' Markdown.
+Inspector's `_thinking_display` lives inside `_thinking_card = turn_card("Thinking")`, hidden while
+empty (reset/empty `answer_started`) and shown on thinking text; `_start_turn` gives `_display` the
+same alpha-only arrival.
+
+Tests: `test_reasoning_pane` (`test_tool_calls_render_as_chips_and_flip_by_call_id`,
+`test_tool_calls_stay_out_of_markdown_and_never_rerender_a_completed_turn`,
+`test_eight_tool_chips_are_shown_plus_an_overflow_label`,
+`test_a_new_turn_card_arrives_alpha_only_and_pins`), `test_inspector_pane`
+(`test_thinking_is_a_titled_card_visible_only_while_thinking_exists`,
+`test_a_new_inspector_turn_arrives_alpha_only`), `test_ui_widgets`
+(`test_turn_card_is_the_raised_surface_with_a_title_and_body`,
+`test_tool_chip_maps_state_to_role_and_names_itself`), `test_ui_theme`
+(`test_tool_chip_variations_carry_the_role_border`) and `test_ui_motion`
+(`test_an_alpha_only_arrival_never_writes_a_container_position`). GUT: 29/29 reasoning, 15/15
+inspector, 27/27 ui_widgets, 27/27 ui_theme, 13/13 ui_motion. Captures `reasoning-tools` (9 calls ->
+8 chips + `+1`, arrival pinned 1.0), `reasoning-turn-live` (arrival pinned 0.5) and
+`inspector-thinking` (mock turn, arrival pinned 1.0) pass `ui-capture-check`; `ui-capture --list`
+loads 125 states. Full `ci-check --summary` passed. Commit: `347f657433`.
+
+Screenshot: *Reasoning and Inspector turns as cards, with tool chips and an arrival*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 347f657
 
 ## GUI-204
 
@@ -5015,21 +5059,27 @@ stopping redraws; capture `media-audio` uses `pin_peaks`, never a decode. Accept
 
 ## GUI-205
 
-**A workspace switch arrives instead of cutting** - `_switch_workspace` calls
-`_apply_active_workspace_view`, which shows the new grid and hides the old one in one frame; every
-other spatial change has a transition, but Ctrl+1..9 still hard-cuts. End `_switch_workspace(idx)`
-with `UiMotion.arrive(_grid, 90.0, 0.0)` when `UiMotion.enabled()`; the outgoing grid is hidden in
-the same frame (a true crossfade would render two live grids for 90 ms and double the switch's frame
-cost). At Motion Off the arrival is one frame. No transition on the first view (there is no previous
-grid), and the current guard/order stays: the arrival is a display-only tween after the layout.
+**A workspace switch arrives instead of cutting** - shipped 2026-12-15.
+`Workspace._switch_workspace(idx)` captures whether a previous workspace was active and the outgoing
+grid; when the outgoing grid carries `UiMotion.ARRIVAL_META` it settles it with
+`UiMotion.arrive(previous_grid, 0.0, 0.0)` so a switch mid-arrival kills the old tween and leaves
+alpha 1. After the existing `_apply_active_workspace_view()` (which hides the outgoing grid in the
+same frame and disables its process mode), a switch with a previous grid and `UiMotion.enabled()`
+calls `UiMotion.arrive(_grid, 90.0, 0.0)`: an alpha-only 90 ms fade on the incoming grid,
+display-only after the layout. Motion Off leaves the incoming grid at alpha 1 immediately; the first
+view (`_active < 0`) records no arrival; no crossfade.
 
-Pin: `UiMotion.pin_arrival(_grid, progress)`; capture `workspace-arrival` with two workspaces at
-0.5. `switch_bench` still measures the switch after the layout; the tween must not block it or keep
-the old grid processing. Tests: a workspace test asserts only the active grid is visible, the new
-grid carries the arrival meta, Motion Off leaves modulate 1 immediately, and a switch during an
-arrival kills the old tween. Acceptance: a Ctrl+1..9 switch fades the new grid in over 90 ms with
-the terminal text still; a second switch mid-arrival settles the previous tween before starting the
-next.
+Tests: `godot/tests/integration/test_workspace_switch_arrival.gd` (4 tests: arrival meta and
+duration 0.09/rise 0, Motion Off full alpha with no record, mid-arrival switch kills the outgoing
+tween and settles alpha 1, first view has no arrival); `test_workspace_settings` 51/51 and
+`test_startup_focus` 3/3 pass unchanged. Capture `workspace-arrival` (two workspaces, Subtle motion,
+incoming grid pinned at 0.5) passes `ui-capture-check`; `ui-capture --list` loads 125 states. Full
+`ci-check --summary` passed. Commit: `a4c41616ff`.
+
+Screenshot: *A workspace switch arrives instead of cutting*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: a4c4161
 
 ## GUI-206
 
@@ -5957,3 +6007,381 @@ signatures), and the final re-pin still went through `ui_capture`. A committed
 
 Polish position: nothing breaks without it, but it is the verification seam every future shader
 tweak will rebuild by hand.
+
+## GUI-238
+
+**One pane descriptor registry drives pane registration and settings** - pane types are registered
+in two independent tables (`godot/scenes/panes/pane_types.gd:4-16`;
+`godot/scenes/terminal/terminal_manager.gd:22-31`) plus the settings schema, `PaneBody` contract and
+per-pane stores, so adding a pane or setting touches four to five files
+(`godot/scenes/terminal/workspace.gd:221-288`). Phase 1 per
+[ADR-0006](../../architecture/adr-0006.md): one descriptor table carrying type id,
+label/icon/shortcut, script/class, settings schema reference and content/lifecycle/trust hooks,
+consumed by `PaneTypes`, `TerminalManager`, IPC schema, settings UI and restore; remove the
+duplicate script dictionary. Keep behavior unchanged; add a test that every descriptor is complete
+and all tables agree.
+
+## GUI-239
+
+**Rank only visible panes for Alt+Arrow focus** - _shift_focus collects get_nodes_in_group("panes")
+tree-wide with no visibility or workspace filter (godot/scenes/autoloads/focus_manager.gd:19-21),
+while hidden-workspace panes stay in that group (pane_body.gd:58) and Workspace only toggles
+grid.visible and process_mode (workspace.gd:1933-1934). A hidden pane can win best, where
+grab_focus() is a no-op or raises an engine error — the same failure worked around at
+workspace.gd:1947-1949 — and its never-laid-out zero-sized get_global_rect() puts its centre at
+(0,0), skewing the distance ranking. Filter candidates to panes that are visible in the tree within
+the active workspace before ranking. Add a headless test with two workspaces asserting Alt+Arrow
+lands on a pane in the active workspace.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: OCR31 owner after _shift_focus(RIGHT):
+HiddenPane:<Control#161732364327> OCR31 owner==hidden_pane: true OCR31 owner==visible_pane: false
+1/1 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_31.gd`.
+
+## GUI-240
+
+**Emit backdrop_frame after pinning terminal effects** - fixed 2026-12-15. `PaneEffects.pin()` now
+emits `backdrop_frame` after updating the buffer's `UPDATE_ONCE` mode and stopping the clock,
+matching `_tick()` and `_on_settings_changed()`; `TerminalPane`'s `backdrop_frame ->
+_repaint_effect` connection re-issues the effect layer so a pinned frame has a defined settle path
+instead of keeping the last blitted texture.
+
+Regression test:
+`godot/tests/integration/test_pane_effects.gd::test_pinning_the_effects_emits_a_backdrop_frame`
+connects to `backdrop_frame`, calls `pin_effects()` on a mounted probe with grain active, awaits two
+frames and asserts at least one emit. The test failed before the fix (0 emits) and passes after;
+`test_pane_effects.gd` 31/31 tests green. Commit: `d499c6d627`.
+
+Commits: d499c6d
+
+## GUI-241
+
+**Reset graph node modulate to neutral white** - _update_error_display resets non-error nodes with
+self_modulate = UiPalette.active().TEXT (godot/scenes/ui/concept_graph_editor.gd:615-618), but TEXT
+is label ink (#e6e8ec dark, #1b1e24 light per ui_palette.gd), not white; because self_modulate
+multiplies the rendered colour, every clean node is permanently tinted — slightly dim in dark mode,
+almost black in light mode. Use Color(1,1,1,1) or a named neutral constant for the reset. Add a
+headless assertion that after a rebuild with no errors every node's self_modulate equals
+Color(1,1,1,1) under both palettes.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_41.gd *
+test_clean_node_is_reset_to_ink_instead_of_white 1/1 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot
+./scripts/gut-check test_ocr_repro_41.gd`.
+
+## GUI-242
+
+**Rebuild preview samples freed by finish_all before replay** - play_motion() calls
+_transitions.finish_all(), whose _snap() 'close' branch queue_frees _sample_a
+(pane_transitions.gd:447-448), and is_instance_valid() stays true until the frame-end deletion pass,
+so _ensure_samples() skips rebuilding while settings_preview.gd:131-134 styles and tweens a node
+already pending deletion; the tween dies with the node and the stage stays blank until an unrelated
+refresh. Check whether the runner owns that free here and rebuild the sample before starting a new
+motion. Add a headless test that plays close then create in the same frame and asserts _sample_a is
+valid with a running tween after one frame.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_48.gd *
+test_close_then_create_in_one_frame_destroys_the_sample * test_create_alone_keeps_a_valid_sample 2/2
+passed.. Command: `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_48.gd`.
+
+## GUI-243
+
+**ui_motion: instant hide at Off skips ARRIVAL_META, latching alpha 0 on later arrive** - Follow-up
+to GUI-132 (closed). GUI-132 shipped the dismiss/arrive contract that a node's settled alpha is kept
+in ARRIVAL_META so a later arrive brings it back to full rather than to whatever the fade left; that
+claim is incomplete because the record write is gated on a record already existing. In
+ui_motion.gd:155-163 the Off-mode instant hide only writes the meta `if not previous.is_empty()`, so
+a first dismiss at Off sets node.modulate.a = 0.0 and visible = false with no ARRIVAL_META. A later
+arrive (after switching to Subtle/Full) sees previous = {}, so settled is read from the alpha-0
+modulate and the record becomes {'rgb': settled, 'to': 0.0}: the ramp fades 0 -> 0, the surface is
+visible but permanently transparent, and the alpha-0 rgb is latched so every later arrival keeps
+targeting 0. arrive's short-circuit branch has the same empty-previous gap. Fix: always persist the
+settled colour in the instant-hide path (write a fresh dict when there is no previous record) and
+avoid seeding a record from an alpha-0 modulate.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_50.gd *
+test_first_off_dismiss_latches_permanent_invisibility 1/1 passed.. Command:
+`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_50.gd`.
+
+## GUI-244
+
+**Check double_click before pressed in the window chrome mouse handler** - In
+godot/scenes/ui/window_chrome.gd:358-362 the drag branch tests `pressed` and `button_index ==
+MOUSE_BUTTON_LEFT` first, so Godot's second press of a double click (which carries `double_click ==
+true` and `pressed == true`) matches it and only starts a window drag; the `elif` that calls
+`toggle_fullscreen()` is unreachable, and the drag also kicks in on the first press, which is what
+makes the gesture feel broken. Reorder the handler to test `event.double_click` before `pressed`,
+and suppress drag start while the press is part of a double click. Gate with a unit test that feeds
+`InputEventMouseButton{pressed=true, button_index=MOUSE_BUTTON_LEFT, double_click=true}` and asserts
+`toggle_fullscreen()` fires and no drag begins; note the recipe is written but not yet executed, and
+Godot only sets `double_click` on the second press (godotengine/godot#88872, still open), so the
+test must model that.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_53.gd *
+test_second_press_of_a_double_click_never_reaches_the_toggle_branch 1/1 passed.. Command:
+`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_53.gd`.
+
+## GUI-245
+
+**Pass shortcut matcher flags in the right parameter order** - `godot/scenes/autoloads/shortcut_manager.gd:98`
+Both shortcut-matching call sites misuse the positional parameters of `InputEvent`, and both are
+labelled `# exact match` while actually enabling echo instead of exact matching. `is_action(action,
+allow_echo, exact_match)` vs `is_action_pressed(action, exact_match, allow_echo)` have opposite
+orders, so `event.is_action(action, true)` sets `allow_echo = true` with `exact_match = false`, and
+`event.is_action_pressed(action, false, true)` sets `exact_match = false, allow_echo = true`.
+Consequences: held-key repeats fire shortcuts, and an action bound to e.g. `Ctrl+P` also answers
+true for `Ctrl+Shift+P` / `Ctrl+Alt+P` variants; the two call sites also use inconsistent semantics,
+so the terminal gate and the dispatcher can disagree about the same key. Pass `true` as the second
+argument to `is_action_pressed` (and `false`/`true` in the correct slot for `is_action`) if exact
+matching is intended, or use named/keyword-style clarity to avoid the ordering trap. Verified
+2026-12-15: Godot signatures are `is_action(action, allow_echo, exact_match)` and
+`is_action_pressed(action, exact_match, allow_echo)`; line 98 and line 105 both pass echo=true with
+exact_match=false, so the '# exact match' comments are wrong and modifier variants (Ctrl+Shift+P for
+Ctrl+P) plus key repeats fire actions. Recipe: Bind an action to "Ctrl+P" and press Ctrl+Shift+P (or
+hold P): line 105's is_action_pressed with exact_match=false fires the action. Consequence inferred,
+not reproduced.
+
+## GUI-246
+
+**Preserve the code viewer's scroll position on settings refreshes** - `godot/scenes/panes/code_viewer.gd:197`
+`_refresh_view()` unconditionally resets the rendered view's scroll. Because `apply_settings()`
+routes an unrelated debounced edit (pane name, language, view radio) through `_refresh_view()`
+whenever `file_path` is unchanged, a reader who has scrolled a long `.md` document and then edits
+the pane name is thrown back to the top — even though `_content`/`_source` did not change and the
+body was not rebuilt. This also defeats the guard `MarkdownView._apply_pending()` deliberately
+implements (`godot/scenes/ui/markdown_view.gd:262`: an identical render is skipped "and a
+replacement resets the scroll, so the editor's settled render … used to undo a fragment scroll").
+The reset should only happen when the document actually changed: track the source the rendered view
+last showed and scroll to 0 only on that change (or move the call into
+`load_file`/`receive_content`). Verified 2026-12-15: Line 197 resets scroll unconditionally, and
+apply_settings calls _refresh_view() at line 261 whenever file_path is unchanged (comment lines
+251-254), so any debounced name/font edit throws the reader to line 0. Recipe: Open a long .md in
+rendered view, scroll down, then edit the pane name in settings; the rendered view jumps back to
+line 0. Consequence inferred, not reproduced. Follow-up of closed GUI-99.
+
+## GUI-247
+
+**Keep the loaded path on a code viewer read failure** - `godot/scenes/panes/code_viewer.gd:111`
+Every read failure (non-absolute path, missing file, directory, FIFO, failed open — see
+`TextRead.read_prefix`, `godot/scenes/panes/text_read.gd:29`) funnels into `_clear_content()`, which
+also blanks `file_path`. Two consequences: 1. The reader gets no reason: the pane renders the
+generic "No file open" surface, indistinguishable from a pane that was never given a path, and
+nothing is logged (the path itself is allowed at debug level). 2. On the `reload()` path this is
+destructive: the configured path is dropped from `file_path`, which `_get_layout_state()` then
+persists as `""`, and `_refresh_view()` hides the toolbar and disables Reload — so a transient
+failure (file briefly unmounted, permission flap) removes both the path and the affordance to retry,
+leaving only the settings field. Suggest keeping the path for retry (clear only
+`_content`/`_source`/`_notice`) and surfacing the failure reason in the empty-state hint instead of
+the generic wording. Verified 2026-12-15: On read failure load_file calls _clear_content() (line
+112), which blanks file_path (line 163); _get_layout_state then persists "" (line 247) and
+_refresh_view hides the toolbar/disables Reload (lines 187-191), removing the retry affordance.
+Recipe: Point a code viewer at a file, make the read fail transiently, press Reload; the configured
+path is cleared and the Reload button disappears. Consequence inferred, not reproduced.
+
+## GUI-248
+
+**Request an effect repaint when set_ground changes the gradient** - `godot/scenes/terminal/pane_effects.gd:137`
+When the animated path is live, `set_ground()` only mutates the gradient in place; the buffer's
+pixels are only re-rendered when something sets `render_target_update_mode` (i.e. `_tick`, the
+Motion-Off branch of `_on_settings_changed`) and only re-blitted when `backdrop_frame` is emitted.
+With the clock stopped — Motion Off, `_pinned`, or `_backgrounded` after
+`NOTIFICATION_APPLICATION_FOCUS_OUT` — neither happens, so the pane keeps the previous ground
+colours indefinitely while `wants_backdrop()`/`_paint_ground` believe the buffer carries the new
+stops. Same for the palette/accent change path: `paint()` writes `accent` onto `_animated_material`
+but nothing forces a buffer re-render. Set the update mode and emit `backdrop_frame` here (or on
+clock resume) so a stopped clock still shows the current ground. Verified 2026-12-15: set_ground
+(137-140) only mutates the Gradient; nothing sets _buffer.render_target_update_mode or emits
+backdrop_frame, and pin() at 207 shows the buffer renders only on demand. With the clock stopped
+(_clock_wanted 233-234, _notification 239-242) paint() at 159 blits a stale buffer. Recipe: Turn
+Motion Off (or background the app), then switch the palette so set_ground() runs: the animated pane
+keeps the previous ground colours because no buffer re-render or backdrop_frame is requested.
+Consequence inferred, not reproduced.
+
+## GUI-249
+
+**Clear _swap_layout before the hidden early return** - `godot/scenes/ui/settings_preview.gd:149`
+This early-return path leaves `_swap_layout` set to `kind == "swap"` while `_rebuild_samples()`
+never clears it (`_rebuild_samples()` only resets `_swap_playing`). So a `play_motion("swap")`
+issued while the preview is unavailable/hidden (narrow card, card not in tree — reachable from the
+animation pickers) leaves `_swap_layout == true`, and every later `_layout_stage()` — including the
+one inside `_rebuild_samples()` just below and the next `refresh()` — lays the stage out in the
+two-pane swap arrangement (A at half height, `_sample_b.visible = true`) even though no swap ever
+played. Clear `_swap_layout` on this path (or inside `_rebuild_samples()`). Verified 2026-12-15:
+Line 134 sets `_swap_layout = kind == "swap"`, and the early return at 149-153 calls
+`_rebuild_samples()` (411-422) which clears only `_swap_playing` (413); only `_restore_swap` (408)
+clears `_swap_layout`, so the flag leaks into later `_layout_stage()` calls. Recipe: Hide or narrow
+the preview card, pick the swap animation so play_motion("swap") hits the 149 early return, then
+refresh the preview and observe the two-pane swap layout with no swap played. Consequence inferred,
+not reproduced.
+
+## GUI-250
+
+**Accept negative monitor coordinates when saving the window position** - `godot/scenes/ui/window_chrome.gd:338`
+The `pos.x >= 0 and pos.y >= 0` gate rejects legitimate off-screen-left/top monitors: Windows and
+X11 report negative coordinates for displays left of / above the primary, so a window saved on such
+a monitor has `cfg_window_position.x < 0` and is silently never restored (it keeps whatever default
+position the server picks). A zero/default sentinel is what should be filtered, not negative values.
+Verified 2026-12-15: Line 338 filters on `pos.x >= 0 and pos.y >= 0`, but save_position (331) stores
+raw DisplayServer coordinates, which are legitimately negative for monitors left/above the primary;
+such saved positions are silently never restored. Recipe: Move the window onto a monitor with
+negative global coordinates, close and relaunch, and observe restore_position() skipping
+window_set_position at line 338. Consequence inferred, not reproduced.
+
+## GUI-251
+
+**Compute dialog body minimum from the real window size** - `godot/scenes/ui/app_dialog.gd:67`
+`available_size()` silently returns a 1280x720 guess whenever the dialog's parent is not inside the
+tree yet (a very common ordering: build the dialog, set its text/body, then add the parent to the
+scene). `set_text`/`set_body` bake that guess into `custom_minimum_size` and never recompute it, so
+in a 500x300 window `set_body` can produce a minimum of (720, 360) against a `max_size` limit of
+(327, 177) — exactly the "card larger than the window, button below the bottom edge" defect this
+module documents as fixed. Consider deferring the size computation (e.g. until `about_to_popup`) or
+recomputing on `size_changed`. Verified 2026-12-15: available_size (app_dialog.gd:67-70) returns
+1280x720 when the parent is not in tree; set_body (208-222) bakes custom_minimum_size from
+modal_limit(1280x720) and popup (84-86) later sets max_size from the real viewport (500x300 ->
+327x177), leaving body minimum 720x360 above max. All current callers invoke in-tree (no
+_ready/_init call sites), so latent only. Recipe: Build a dialog on a detached parent,
+set_body(dialog, text, REVIEW_BODY_SIZE), add parent to a 500x300 tree and popup: body minimum
+720x360 exceeds max_size 327x177. Consequence inferred, not reproduced. Follow-up of closed GUI-67.
+
+## GUI-252
+
+**Unpin the preview surfaces when the preview becomes available again** - `godot/scenes/ui/settings_preview.gd:221`
+`pause()` pins every `EffectSurface` clock (freezing the ambient effect at phase 0), but the only
+inverse in this file is `effect.pin(false)` inside `_style_samples()`/`_style_strip()`, which is
+reached only from `refresh()`. `set_available()` stores the flag and nothing else, so when the
+preview column becomes visible again on the card-widen path
+(`SettingsPanel._apply_preview_visibility()` sets `_preview.visible = true` / `set_available(true)`
+on NOTIFICATION_RESIZED without calling `refresh()`), the preview keeps the pinned, frozen clock
+from the previous `pause()` until an unrelated settings save or Play press. Every pin needs its
+reset path per the capture-determinism rule; resume the surfaces here when `available` becomes true.
+Verified 2026-12-15: pause() (settings_preview.gd:215-219) pins every sample EffectSurface
+(pin(true)); the only false-pin is inside _style_samples/_style_strip (327-349) reached via
+refresh(); set_available (221-222) only stores _available and the file has no visibility handler.
+SettingsPanel._apply_preview_visibility (340-348) sets visible/set_available(true) on widening
+without calling refresh, so the pinned (frozen at phase 0) clocks stay pinned. Recipe: Hide the
+preview column (pause pins surfaces), widen the card back so set_available(true) + visible=true: the
+ambient effect clock stays frozen until refresh. Consequence inferred, not reproduced.
+
+## GUI-253
+
+**Use one missing-profile name fallback in sidebar and uninstall check** - `godot/scenes/ui/sidebar.gd:1394`
+Inconsistent default for a missing profile `name` breaks the uninstall confirm. `_render_profiles`
+builds the row identity with `str(p.get("name", "Unnamed"))` (line 1302) and
+`_request_profile_uninstall_confirm` stores that value as `profile_name`, but this validator
+compares against `str(p.get("name", ""))`. For a plugin profile whose `name` key is absent (the
+`"Unnamed"` fallback exists precisely because it can be), the stored name `"Unnamed"` never equals
+`""`, so `_pending_close.clear()` runs on the very first `_render_profiles()` call inside
+`_request_profile_uninstall_confirm`: the confirm row is rendered with `pending == false`, the
+uninstall button stays visible, and `_focus_pending_confirm()` finds no `ok` button — clicking
+"Uninstall plugin …" silently does nothing. Use the same fallback as the row builder. Verified
+2026-12-15: Row identity uses str(p.get("name", "Unnamed")) at 1302 while _validate_profile_pending
+compares str(p.get("name", "")) at 1396; a nameless plugin profile never matches, so 1398 clears
+_pending_close during the _render_profiles() call at 1406 and pending at 1347 is false. Recipe: Add
+a plugin profile dictionary with no "name" key, click its Uninstall button, and observe the confirm
+row never appears while _pending_close is cleared. Consequence inferred, not reproduced.
+
+## GUI-254
+
+**Do not select an option on an empty OptionButton** - `godot/scenes/ui/ui_widgets.gd:260`
+`option([])` (the default) reaches `opt.selected = clampi(selected, 0, maxi(opt.item_count - 1, 0))`
+= 0 with `item_count == 0`. `OptionButton.set_selected` rejects indices outside `[-1,
+item_count-1]`, so this emits a runtime "Invalid item index" error for an empty label list. Every
+other builder in this file defensively handles degenerate input; guard here. Verified 2026-12-15:
+Line 260 clamps to maxi(item_count-1, 0), so with the default empty labels (line 249) it sets
+selected=0 on a zero-item OptionButton, which Godot rejects with an 'Invalid item index' error. The
+guard is incomplete for the empty case. Recipe: Call UiWidgets.option() with no labels and observe
+the OptionButton selected setter emit an invalid-index error. Consequence inferred, not reproduced.
+
+## GUI-255
+
+**Reset comment delimiters when new code content replaces the file** - `godot/scenes/panes/code_viewer.gd:229`
+Comment-delimiter state is only reset inside `load_file()` (`_editor.clear_comment_delimiters()`).
+`receive_content()` installs brand-new text into the same `CodeEdit` without clearing the
+delimiters, so a routed capture delivered after the pane showed a `.gd`/`.py`/`.rs` file still
+highlights `#`/`//` as comment starts on output that is not source code. `_clear_content()` has the
+same leak, so the delimiters survive into the empty state and any later content that is not set by
+`load_file`. Either clear the delimiters wherever the editor's text is replaced outside `load_file`,
+or factor the "set text + delimiters for this extension" pair into one helper used by all three
+writers. Verified 2026-12-15: load_file clears/adds delimiters at lines 129-135, but receive_content
+(line 229) and _clear_content (line 168) replace _editor.text without clearing them, so a prior
+.gd/.py delimiter still highlights '#' on captured output. Recipe: Load a .gd file in a code viewer,
+then route a concept capture to the same pane; '#' in the non-source output is highlighted as a
+comment. Consequence inferred, not reproduced.
+
+## GUI-256
+
+**Reconcile divider hover state when a slot's segment changes** - `godot/scenes/terminal/divider_handles.gd:176`
+Hover state is not reconciled when a slot's segment changes, so the highlight is lost permanently
+while the pointer is stationary. `_clear_hover(i)` zeroes `_hover_alpha[i]` here whenever `_slot[i]
+!= seg`, but `_hovered` is only reset by the `>= _segments.size()` check above and by `_set_hover`,
+which fires solely from `mouse_entered`/`mouse_exited`. A layout change that shifts segments (swap,
+resize, span change) therefore blanks the band under the cursor, and since the pointer never leaves
+the handle `mouse_entered` never re-fires — the divider stays unhighlighted until the user wiggles
+the mouse. Re-arm the ramp for the slot the pointer is actually over (e.g. keep `_hovered` and, when
+the slot is unchanged, `_ramp_hover(i, 1.0)` instead of clearing), or emit an explicit hover refresh
+here. Verified 2026-12-15: Line 178 clears _hover_alpha[i] whenever the segment changes, but
+_hovered is only reset at 165-166 or by _set_hover from mouse_entered/exited (203-204). After a
+layout shift under a stationary pointer the band stays unhighlighted until the mouse moves. Recipe:
+Hover a divider band, then swap or resize panes without moving the mouse; the highlight stays off
+until the pointer re-enters. Consequence inferred, not reproduced.
+
+## GUI-257
+
+**Redraw when set_cell_height changes the effect height** - `godot/scenes/ui/effect_surface.gd:53`
+`set_cell_height` forwards the new height to `PaneEffects` but never requests a redraw, unlike
+`set_ground`/`configure`/`pin` in this class. The static path samples `_cell_height` only at paint
+time (`PaneEffects.paint` re-reads `cell_px` each draw, and `_rows_for` derives the scanline period
+from it), so a height change made after the last draw leaves the surface showing the previous
+scanline geometry until some unrelated `resized`/`backdrop_frame` triggers a repaint. Every other
+mutator here ends with `queue_redraw()`; this one is the asymmetric exception. Verified 2026-12-15:
+set_cell_height (53-55) is the only mutator without queue_redraw (configure 44, set_ground 51, pin
+78 all have it); _draw (80-82) only repaints on resize/backdrop_frame, so a font-size change leaves
+stale cell_px/scanline geometry until an unrelated repaint. Recipe: Change the UI font size while
+the Settings preview sample is showing a scanline effect: the sample keeps the old cell
+height/scanline period until a resize or backdrop_frame triggers a repaint. Consequence inferred,
+not reproduced.
+
+## GUI-258
+
+**Give focus and normal button styles the same content margins** - `godot/scenes/ui/ui_theme.gd:298`
+Size instability on focus: the `normal`/`disabled` boxes are `StyleBoxEmpty` (zero content margin),
+while this focus box carries `SPACE_XS` (2 px) of content margin plus a 1 px border. StyleBox
+margins feed a Control's minimum size, and `UiWidgets.style_icon_button` only clamps
+`custom_minimum_size.x` — so every icon button grows several pixels in both dimensions the moment it
+receives keyboard focus, shifting the surrounding layout. This violates the invariant the file
+itself states in `_button_box` ("switching state never changes the control's height"). Draw the ring
+with border width only, without padding, so all states share one minimum size. Verified 2026-12-15:
+Line 292-293 give ICON_BUTTON zero-margin StyleBoxEmpty for normal/disabled while 298 adds SPACE_XS
+padding plus a 1 px border on focus, so the stylebox minimum size grows on focus and shifts layout,
+contradicting the file's own invariant. Recipe: Tab focus onto any UiWidgets.style_icon_button and
+observe it grow by the SPACE_XS padding in both dimensions versus its unfocused size. Consequence
+inferred, not reproduced. Follow-up of closed GUI-139.
+
+## GUI-259
+
+**Only claim the home fallback the pane directory actually uses** - `godot/scenes/autoloads/pane_cwd_store.gd:146`
+The toast text asserts a fallback that the code does not guarantee. If the pane's own directory is
+missing *and* `workspace_cwd` is empty or also missing, `resolve` falls through to `home` (or to ""
+so the child inherits gpty's directory) — not to the workspace directory. The user is told the pane
+starts in the workspace directory when it actually starts somewhere else, which is exactly the
+silent-divergence case this function's docstring says it exists to prevent. Compute the fallback
+string once and use it in both messages (as the workspace branch already does with `home if
+home_usable else "gpty's own directory"`). Verified 2026-12-15: Line 146-148 warns the pane "starts
+in the workspace directory" before inherited is checked (149-158); if workspace_cwd is empty or
+missing, resolve returns home or "", so the user-facing toast is false. Line 155 shows the correct
+fallback-computation pattern. Recipe: Delete a pane's own cwd, leave the workspace cwd empty, spawn
+the pane, and read the toast that claims it starts in the workspace directory. Consequence inferred,
+not reproduced. Follow-up of closed GUI-101.
+
+## GUI-260
+
+**Correct the UI scale cap description against the 500x300 minimum** - `godot/scenes/ui/ui_tokens.gd:82`
+Doc/code contradiction: the comment above states the app's legal minimum window is 500x300
+(WindowChrome.MIN_WINDOW_W/H) and that "the cap never takes a legal window below 100 %", but for a
+500x300 window the code computes `minf(500/560, 300/340) * 100 = 88` and returns 88 — a ceiling
+below 100 %, i.e. the cap *can* take a legal window below 100 %. If the guarantee is intended, the
+result should be floored at 100 (or the doc amended to say the ceiling drops below 100 % between the
+window minimum and MIN_LAYOUT). Verified 2026-12-15: Lines 82-83 compute minf(500/560, 300/340)*100
+= 88 for the 500x300 window the doc itself calls legal (line 69), so line 72's "the cap never takes
+a legal window below 100 %" is contradicted by the code; doc-only impact. Recipe: Call
+UiTokens.ui_scale_ceiling(Vector2i(500, 300)) and observe it returns 88, below the 100 % the comment
+at line 72 promises. Consequence inferred, not reproduced. Follow-up of closed GUI-36.

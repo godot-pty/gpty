@@ -196,12 +196,12 @@ func play_effect() -> void:
 	_set_caption(caption)
 	_layout_stage()
 
-## Play one reactive cue on the sample under the shipped 334 ms gate. Returns
-## whether it started (a hidden preview or a trigger inside the window is
-## refused, exactly as a concept fire is).
-func play_cue(effect_id: String) -> bool:
+## Play one reactive cue shape in a tone on the sample under the shipped 334 ms
+## gate. Returns whether it started (a hidden preview or a trigger inside the
+## window is refused, exactly as a concept fire is).
+func play_cue(shape: String, tone: String) -> bool:
 	_ensure_samples()
-	return _sample_a.cue_layer().flash(effect_id)
+	return _sample_a.cue_layer().flash(shape, tone)
 
 ## Stop everything and leave a final frame: the preview column is hidden, or
 ## the card is closing.
@@ -227,18 +227,18 @@ func pin_motion(progress: float) -> void:
 	_finish_timer.stop()
 	_transitions.pin(progress)
 
-## Freeze the ambient clock at phase 0 for a capture. `cue` additionally pins
-## that cue's final frame (a tint wash or a pulse border; particles have no
-## still frame).
-func pin_effect(cue := "") -> void:
+## Freeze the ambient clock at phase 0 for a capture. A non-empty
+## `cue_shape` with a valid `cue_tone` additionally pins that cue's final
+## frame; an invalid pair is ignored by `pin_cue`.
+func pin_effect(cue_shape := "", cue_tone := "") -> void:
 	_ensure_samples()
 	for sample in _samples():
 		if is_instance_valid(sample) and is_instance_valid(sample.effect_surface()):
 			sample.effect_surface().pin(true)
 	if is_instance_valid(_strip_effect):
 		_strip_effect.pin(true)
-	if cue != "":
-		_sample_a.cue_layer().pin_cue(cue)
+	if cue_shape != "":
+		_sample_a.cue_layer().pin_cue(cue_shape, cue_tone)
 
 func caption_text() -> String:
 	return _caption.text if _caption != null else ""

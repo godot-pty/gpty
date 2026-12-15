@@ -301,9 +301,8 @@ const STATES := {
 	# column*).
 	"settings-rail-icons": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "System", "settings": {"cfg_settings_rail": 1}},
-	# The top of Appearance: the four atmosphere presets, the app link-map
-	# theme row and the appearance mode (row *Appearance opens with four
-	# one-click atmosphere presets*).
+	# The top of Appearance: the three atmosphere presets, the app link-map
+	# theme row and the appearance mode (GUI-196; the Aurora preset was retired).
 	"settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Appearance"},
 	# The shared sample mid-Pop at 45 % (row *The Motion pickers name their
@@ -424,13 +423,32 @@ const STATES := {
 	# Environments*.
 	"effect-cue": {"size": Vector2i(1280, 760), "panes": 1,
 		"settings": {"cfg_effect_intensity": 0,
-			"cfg_reactive_effects": {"cat_command": "tint"}},
-		"effects_cue": "tint"},
-	# Pulse and particles are not still-capturable here: `PaneEffects.pin_cue`
-	# pins the tint wash and the pulse border, but a particle burst has no
-	# static frame, and the pulse border shares the accent with the focused
-	# pane's border. The v0.8.7 row *The Effects and Reactive rows never show
-	# what they play* owns a preview surface for both.
+			"cfg_reactive_effects": {"cat_command": {"shape": "tint", "tone": "DANGER"}}},
+		"effects_cue": {"shape": "tint", "tone": "DANGER"}},
+	# GUI-201's four pinned cue frames: one per shape/tone pair named by the
+	# row, with no ambient effect so only the cue reads.
+	"cue-tint-danger": {"size": Vector2i(1280, 760), "panes": 1,
+		"focus_sweep": 0.0,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "tint", "tone": "DANGER"}}},
+		"effects_cue": {"shape": "tint", "tone": "DANGER"}},
+	"cue-edge-sweep-accent": {"size": Vector2i(1280, 760), "panes": 1,
+		"focus_sweep": 0.0,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "edge_sweep", "tone": "ACCENT"}}},
+		"effects_cue": {"shape": "edge_sweep", "tone": "ACCENT"}},
+	"cue-smoke-puff-success": {"size": Vector2i(1280, 760), "panes": 1,
+		"focus_sweep": 0.0,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "smoke_puff", "tone": "SUCCESS"}}},
+		"effects_cue": {"shape": "smoke_puff", "tone": "SUCCESS"}},
+	"cue-corner-flare-warning": {"size": Vector2i(1280, 760), "panes": 1,
+		"focus_sweep": 0.0,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "corner_flare", "tone": "WARNING"}}},
+		"effects_cue": {"shape": "corner_flare", "tone": "WARNING"}},
+	# The v0.8.7 row *The Effects and Reactive rows never show what they play*
+	# owns the preview surface; `pin_cue` now pins every shape's final frame.
 	# The UI scale setting at its 125 % step, on the app's own first-launch
 	# workspace. The only visual proof that the setting scales the chrome and
 	# the terminal text together; GUI-198 recaptures it.
@@ -729,6 +747,7 @@ const STATES := {
 	"agent-badges": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
+		"settings": {"cfg_agent_aura": false},
 		"tiles": [
 			{"col": 0, "row": 0, "cspan": 15, "rspan": 60,
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-working"}},
@@ -776,7 +795,7 @@ const STATES := {
 	"v088-badge-contrast": {
 		"size": Vector2i(1280, 420),
 		"agent_states": ["working", "completed", "failed", "needs-attention"],
-		"settings": {"cfg_title_bar_bg": Color("d6d7dd")},
+		"settings": {"cfg_title_bar_bg": Color("d6d7dd"), "cfg_agent_aura": false},
 		"tiles": [
 			{"col": 0, "row": 0, "cspan": 15, "rspan": 60,
 				"settings": {"type": "terminal", "attachment_id": "capture-badge-working"}},
@@ -795,6 +814,73 @@ const STATES := {
 		"size": DEFAULT_SIZE, "panes": 4,
 		"settings": {"cfg_window_mode": 1, "cfg_title_bar_bg": Color("d6d7dd")},
 	},
+	# GUI-202's agent aura: a synthetic badge state and a pinned phase on one
+	# pane, with the focus border pinned off so only the aura owns the frame.
+	"agent-aura-working": {"size": Vector2i(1280, 760), "panes": 1,
+		"agent_states": ["working"], "agent_aura_phase": 0.5,
+		"settings": {"cfg_agent_aura": true}},
+	"agent-aura-attention": {"size": Vector2i(1280, 760), "panes": 1,
+		"agent_states": ["needs-attention"], "agent_aura_phase": 0.2083,
+		"settings": {"cfg_agent_aura": true}},
+	# GUI-203's three frames: a live turn with the capped chip row (nine calls:
+	# eight chips + "+1"), a live turn card pinned mid-arrival, and the
+	# Inspector's Thinking card over a real mock turn.
+	"reasoning-tools": {"size": Vector2i(1280, 760),
+		"settings": {"cfg_motion": 1},
+		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+			"settings": {"type": "reasoning", "attachment_id": "capture-reasoning-tools"}}],
+		"reasoning_events": [
+			{"name": "agent.started"},
+			{"name": "thinking.delta",
+				"text": "Reading the failing test and the implementation it exercises before changing anything."},
+			{"name": "tool.call", "tool_call_id": "call-1", "tool_name": "read"},
+			{"name": "tool.finished", "tool_call_id": "call-1", "tool_name": "read", "is_error": false},
+			{"name": "tool.call", "tool_call_id": "call-2", "tool_name": "grep"},
+			{"name": "tool.finished", "tool_call_id": "call-2", "tool_name": "grep", "is_error": false},
+			{"name": "tool.call", "tool_call_id": "call-3", "tool_name": "bash"},
+			{"name": "tool.finished", "tool_call_id": "call-3", "tool_name": "bash", "is_error": true},
+			{"name": "tool.call", "tool_call_id": "call-4", "tool_name": "edit"},
+			{"name": "tool.call", "tool_call_id": "call-5", "tool_name": "write"},
+			{"name": "tool.call", "tool_call_id": "call-6", "tool_name": "read"},
+			{"name": "tool.call", "tool_call_id": "call-7", "tool_name": "grep"},
+			{"name": "tool.call", "tool_call_id": "call-8", "tool_name": "bash"},
+			{"name": "tool.call", "tool_call_id": "call-9", "tool_name": "edit"},
+		],
+		"reasoning_arrival": 1.0},
+	"reasoning-turn-live": {"size": Vector2i(1280, 760),
+		"settings": {"cfg_motion": 1},
+		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+			"settings": {"type": "reasoning", "attachment_id": "capture-reasoning-turn-live"}}],
+		"reasoning_events": [
+			{"name": "agent.started"},
+			{"name": "thinking.delta",
+				"text": "Tracing the event path from the terminal through the dispatcher into the live turn card."},
+		],
+		"reasoning_arrival": 0.5},
+	"inspector-thinking": {"size": Vector2i(1280, 760),
+		"settings": {"cfg_motion": 1},
+		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+			"settings": {"type": "inspector", "attachment_id": "capture-inspector-thinking",
+				"backend": "mock"}}],
+		"inspector_prompt": "error: connection refused at port 4430, retry count 3",
+		"inspector_arrival": 1.0},
+	# GUI-205: a workspace switch captured mid-arrival (Subtle motion, incoming
+	# grid pinned at 50 %). Two workspaces make the switch a real view change,
+	# each with a terminal printing its own line.
+	"workspace-arrival": {"size": Vector2i(1280, 760),
+		"settings": {"cfg_motion": 1},
+		"workspaces": [
+			{"name": "Workspace 1", "tiles": [{"col": 0, "row": 0,
+				"cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+				"settings": {"type": "terminal", "attachment_id": "capture-workspace-one",
+					"shell_args": ["-c", "printf 'workspace one\\n'; sleep 600"]}}]},
+			{"name": "Workspace 2", "tiles": [{"col": 0, "row": 0,
+				"cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+				"settings": {"type": "terminal", "attachment_id": "capture-workspace-two",
+					"shell_args": ["-c", "printf 'workspace two\\n'; sleep 600"]}}]},
+		],
+		"workspace_arrival": 0.5,
+		"open": "workspace-arrival"},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
 ## only need one line to grab, and each pane prints a line so the drag capture
@@ -945,7 +1031,8 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	# A seeded layout restores its panes unfocused; pin the active pane so the
 	# status bar and the sidebar accent cannot depend on restore order. The
 	# first-launch state keeps the app's own focus — that behaviour is audited.
-	if int(state.get("panes", 0)) > 0 or not state.get("tiles", []).is_empty():
+	if int(state.get("panes", 0)) > 0 or not state.get("tiles", []).is_empty() \
+			or not state.get("workspaces", []).is_empty():
 		var bodies: Array = _workspace._pane_bodies(_workspace._active_workspace())
 		if not bodies.is_empty():
 			_workspace.activate_pane(bodies[0])
@@ -1076,15 +1163,111 @@ func _pin_backdrops(state: Dictionary) -> void:
 ## `TerminalPane` pulls `PaneBody` -> `PaneCwdStore` in and the whole capture
 ## loads as bare Controls (see `_is_terminal`).
 func _pin_effects(state: Dictionary) -> void:
-	var cue := str(state.get("effects_cue", ""))
+	var cue = state.get("effects_cue", null)
+	if cue != null and not (cue is Dictionary):
+		_fail("effects_cue must be a {shape, tone} dictionary")
+		return
+	if cue is Dictionary and (str(cue.get("shape", "")) == ""
+			or str(cue.get("tone", "")) == ""):
+		_fail("effects_cue needs both shape and tone")
+		return
 	for tile in _workspace._tm.tiles:
 		var body = _workspace._tm._find_body(tile.wrapper)
 		if body == null or not body.has_method("pin_effects"):
 			continue
 		body.pin_effects()
-		if cue != "" and body.has_method("pin_effect_cue"):
-			body.pin_effect_cue(cue)
+		if cue is Dictionary and body.has_method("pin_effect_cue"):
+			body.pin_effect_cue(str(cue.get("shape", "")), str(cue.get("tone", "")))
 
+
+## Feed synthetic agent envelopes into the first Reasoning pane through its
+## real `receive_agent_event` API, wait wall time for the coalesced Markdown
+## render, then pin the turn's alpha-only arrival at the state's fraction.
+## Untyped throughout: naming `UiMotion`/`MarkdownView` here compiles them
+## before the autoloads exist (the `-s` entry-point trap).
+func _stage_reasoning_state(state: Dictionary) -> bool:
+	var body = null
+	for tile in _workspace._tm.tiles:
+		var candidate = _workspace._tm._find_body(tile.wrapper)
+		if candidate != null and candidate.has_method("receive_agent_event"):
+			body = candidate
+			break
+	if body == null:
+		_fail("the state needs a Reasoning pane to receive events")
+		return false
+	for entry in state["reasoning_events"]:
+		if not (entry is Dictionary):
+			_fail("reasoning_events entries must be dictionaries")
+			return false
+		body.receive_agent_event({
+			"omp_session_id": "capture",
+			"event": (entry as Dictionary).duplicate(true),
+		}, str(body.source_attachment_id))
+	var view = null
+	var fold = null
+	var deadline := Time.get_ticks_msec() + 2000
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		fold = body._fold_at(0)
+		if fold == null:
+			continue
+		view = fold.find_child("Display", true, false)
+		if view != null and str(view.get_parsed_text()) != "":
+			break
+	if fold == null:
+		_fail("the reasoning events produced no turn card")
+		return false
+	if view == null or str(view.get_parsed_text()) == "":
+		_fail("the reasoning turn text never rendered")
+		return false
+	if state.has("reasoning_arrival"):
+		if not fold.has_meta("gpty_arrival"):
+			_fail("the Reasoning turn card has no arrival to pin")
+			return false
+		body.pin_arrival_at(fold, float(state["reasoning_arrival"]))
+	return true
+
+## Ask the Inspector pane one prompt through its real submit handler (the mock
+## backend emits thinking, answer deltas and done), wait wall time for the
+## answer and thinking text to finish rendering, then pin the answer arrival.
+func _stage_inspector_state(state: Dictionary) -> bool:
+	var body = null
+	for tile in _workspace._tm.tiles:
+		var candidate = _workspace._tm._find_body(tile.wrapper)
+		if candidate != null and candidate.has_method("_on_prompt_submitted"):
+			body = candidate
+			break
+	if body == null:
+		_fail("the state needs an Inspector pane")
+		return false
+	body._on_prompt_submitted(str(state["inspector_prompt"]))
+	var deadline := Time.get_ticks_msec() + 5000
+	var done := false
+	var thinking_ready := false
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		var status := str(body._status.text)
+		if status.begins_with("Error"):
+			break
+		if status == "Done":
+			done = true
+		var thinking = body._thinking_display
+		if thinking != null and str(thinking.get_parsed_text()) != "":
+			thinking_ready = true
+		if done and thinking_ready:
+			break
+	if not done:
+		_fail("the mock Inspector turn did not reach Done (status: %s)" % str(body._status.text))
+		return false
+	if not thinking_ready:
+		_fail("the Inspector thinking text never rendered")
+		return false
+	if state.has("inspector_arrival"):
+		if not body._display.has_meta("gpty_arrival"):
+			_fail("the Inspector answer has no arrival to pin")
+			return false
+		body.pin_arrival_at(body._display, float(state["inspector_arrival"]))
+	return true
 
 ## Freeze the Settings sample and/or the sidebar host for a reproducible state.
 ## A preview pin without an open Settings card is a state-table mistake, not a
@@ -1215,6 +1398,24 @@ func _seed_workspace(state: Dictionary) -> void:
 		for entry in state["commands"]:
 			commands.add(str(entry.get("name", "")), str(entry.get("command", "")),
 				bool(entry.get("run", false)))
+	if state.has("workspaces"):
+		var seeded: Array[Dictionary] = []
+		var seeded_tiles: Array = []
+		for raw_ws in state["workspaces"]:
+			if not (raw_ws is Dictionary):
+				continue
+			var ws_tiles: Array = _resolve_seed_tiles(raw_ws.get("tiles", []))
+			seeded.append({
+				"name": str(raw_ws.get("name", "Workspace")),
+				"cwd": str(raw_ws.get("cwd", state.get("cwd", ""))),
+				"layout": ws_tiles,
+			})
+			seeded_tiles.append_array(ws_tiles)
+		if seeded.is_empty():
+			return
+		_store.save(0, seeded)
+		_approve_seed_plans(seeded_tiles, state)
+		return
 	var tiles: Array = []
 	if state.has("tiles"):
 		# A surface state names its exact tiles: the pane type and the settings
@@ -1241,46 +1442,46 @@ func _seed_workspace(state: Dictionary) -> void:
 					index += 1
 	if tiles.is_empty():
 		return
-	# A tile that names the Markdown fixture gets the path it was just written
-	# to; the copy keeps the const state free of a path that depends on the
-	# sandbox.
-	var resolved: Array = []
-	for tile in tiles:
-		var copy: Dictionary = (tile as Dictionary).duplicate(true)
-		var tile_settings: Dictionary = copy.get("settings", {})
-		if str(tile_settings.get("file_path", "")) == VIEWER_FIXTURE:
-			tile_settings["file_path"] = _write_viewer_fixture()
-			copy["settings"] = tile_settings
-		resolved.append(copy)
+	var resolved: Array = _resolve_seed_tiles(tiles)
 	# A saved layout carries its panes' public ids; naming them here keeps the
 	# Pane Settings capture free of a random `pane-…` handle.
 	var workspaces: Array[Dictionary] = [
 		{"name": "Workspace 1", "cwd": str(state.get("cwd", "")), "layout": resolved},
 	]
 	_store.save(0, workspaces)
-	# A state may seed a tile that starts something other than the default
-	# shell (this one prints its own PTY size). The restore gate asks before
-	# spawning such a tile, and a trust dialog is not the state being captured,
-	# so the plans this state itself seeds are recorded as approved under a
-	# capture-owned name.
-	#
-	# `"approve_seeded_plans": false` opts a state out, because for the
-	# workspace-trust state the dialog *is* the capture: approving its plan
-	# first is exactly what silenced it (measured on the 0.8.0+ tree - the
-	# state asked for the "the untrusted tile did not raise the Workspace Trust
-	# dialog" failure on every run, including a pristine `git archive HEAD`
-	# checkout, because this block approved the very plan the state exists to
-	# have reviewed).
-	if state.get("approve_seeded_plans", true) == true:
-		var plans: Array = []
-		for td in tiles:
-			if td is Dictionary:
-				var key := PaneTypes.tile_plan_key(td)
-				if key != "":
-					plans.append(key)
-		if not plans.is_empty():
-			var trusted: Node = root.get_node("TrustedStore")
-			trusted.approve_builtin("ui-capture", GptyTerminal.get_app_version(), plans)
+	_approve_seed_plans(tiles, state)
+
+## Resolve a seeded tile list's sandbox-local paths (the Markdown viewer
+## fixture) without mutating the const state table.
+func _resolve_seed_tiles(tiles: Array) -> Array:
+	var resolved: Array = []
+	for tile in tiles:
+		if not (tile is Dictionary):
+			continue
+		var copy: Dictionary = (tile as Dictionary).duplicate(true)
+		var tile_settings: Dictionary = copy.get("settings", {})
+		if str(tile_settings.get("file_path", "")) == VIEWER_FIXTURE:
+			tile_settings["file_path"] = _write_viewer_fixture()
+			copy["settings"] = tile_settings
+		resolved.append(copy)
+	return resolved
+
+## Approve the seeded tiles' spawn plans under a capture-owned name. A state may
+## seed a tile that starts something other than the default shell (one prints
+## its own PTY size); a trust dialog is not the state being captured unless
+## `"approve_seeded_plans": false` opts out (workspace-trust).
+func _approve_seed_plans(tiles: Array, state: Dictionary) -> void:
+	if state.get("approve_seeded_plans", true) != true:
+		return
+	var plans: Array = []
+	for td in tiles:
+		if td is Dictionary:
+			var key := PaneTypes.tile_plan_key(td)
+			if key != "":
+				plans.append(key)
+	if not plans.is_empty():
+		var trusted: Node = root.get_node("TrustedStore")
+		trusted.approve_builtin("ui-capture", GptyTerminal.get_app_version(), plans)
 
 func _tile(index: int, col: int, row: int, cspan: int, rspan: int) -> Dictionary:
 	return {
@@ -1328,6 +1529,15 @@ func _settle_window(size: Vector2i) -> void:
 func _apply_state(state_name: String, state: Dictionary) -> bool:
 	if state.has("agent_states"):
 		if not await _apply_agent_states(state["agent_states"]):
+			return false
+	if state.has("agent_aura_phase"):
+		if not _pin_agent_aura(float(state["agent_aura_phase"])):
+			return false
+	if state.has("reasoning_events"):
+		if not await _stage_reasoning_state(state):
+			return false
+	if state.has("inspector_prompt"):
+		if not await _stage_inspector_state(state):
 			return false
 	if state.has("fold"):
 		for raw in state["fold"]:
@@ -1630,6 +1840,23 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			if _dialog_titled(_workspace, "Plugin Install Review") == null:
 				_fail("the plugin install review did not open")
 				return false
+		"workspace-arrival":
+			if _workspace._workspaces.size() < 2:
+				_fail("the workspace-arrival state needs two seeded workspaces")
+				return false
+			_workspace._switch_workspace(1)
+			if _workspace._active != 1:
+				_fail("the workspace switch did not activate the second workspace")
+				return false
+			var grid: Control = _workspace._grid
+			if grid == null or not grid.has_meta("gpty_arrival"):
+				_fail("the switched workspace grid has no arrival to pin")
+				return false
+			var motion = load("res://scenes/ui/ui_motion.gd")
+			if motion == null:
+				_fail("cannot load UiMotion to pin the workspace arrival")
+				return false
+			motion.pin_arrival(grid, float(state["workspace_arrival"]))
 		"workspace-trust":
 			# The restore gate asks before it builds anything, so the dialog is
 			# the whole state. Missing means the untrusted tile never tripped it.
@@ -1821,11 +2048,35 @@ func _apply_agent_states(states: Array) -> bool:
 		# also stops its own frame work, because it animates on its own clock
 		# and stopping the pane no longer stops it.
 		var badge = tiles[i].wrapper.get_node_or_null("BodyVBox/TitleBar/StateBadge")
-		bodies[i]._apply_badge(str(states[i]))
+		bodies[i].on_agent_state_changed(str(states[i]))
 		if badge != null:
 			badge.set_process(false)
 		bodies[i].set_process(false)
 	return true
+
+## Freeze an agent-state aura frame: release the pane's focus, hide the focus
+## border and pin the aura phase through the pane's own capture seam. Untyped
+## `has_method` calls because this `-s` entry point compiles before autoloads.
+func _pin_agent_aura(phase: float) -> bool:
+	var pinned := false
+	for tile in _workspace._tm.tiles:
+		var body = _workspace._tm._find_body(tile.wrapper)
+		if body == null:
+			continue
+		if body.has_method("release_focus"):
+			body.release_focus()
+		if body.has_method("pin_focus_sweep"):
+			body.pin_focus_sweep(0.0)
+		if body.has_method("pin_agent_aura"):
+			var badge_state := str(body._badge_state)
+			if badge_state != "working" and badge_state != "needs-attention":
+				_fail("agent_aura_phase needs a working or needs-attention badge state")
+				return false
+			body.pin_agent_aura(phase)
+			pinned = true
+	if not pinned:
+		_fail("the agent_aura_phase state did not find a terminal body")
+	return pinned
 
 ## Shift the one control that only this state shows, so a diff is attributable.
 func _perturb(state_name: String) -> void:

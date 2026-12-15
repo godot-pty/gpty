@@ -3821,174 +3821,177 @@ Commits: 45db0b1
 
 ## BUILD-183
 
-**The template directory is hardcoded for Linux on every platform** - found 2026-12-11 by the OCR
-sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/build`:143 [critical/bug]: This
-hardcodes the Linux template location, but the script explicitly supports macOS and Windows. Godot
-stores export templates under `~/Library/Application Support/Godot/export_templates` on macOS and
-`%APPDATA%/Godot/export_templates` on Windows. On those two platforms the `[ ! -f ... ]` check
-always fails, so the script aborts a perfectly valid build with a bogus "no export templates" error
-and prints a download/unzip/mkdir command that would not help. Derive `TEMPLATES_DIR` per
-`$PLATFORM`.
+**test_env lock only serialises writers: unlocked readers race set_var/remove_var** - Follow-up to
+BUILD-19 (closed). BUILD-19 declared the transport EnvVar/EnvVars lock clean on the rationale that
+the guard makes the test the only one touching the variable; that claim is incomplete because the
+lock serialises writers only, never readers. crates/gpty-ipc/src/test_env.rs:29-34,43-52 take
+`lock()` around set_var/remove_var, but tests that read the same keys run unlocked on other test
+threads — default_socket_path reads GPTY_SOCKET (transport.rs:82) via
+default_socket_path_is_non_empty (transport.rs:396), and IpcClient::new reads GPTY_SECRET
+(client.rs:59) — while ci-check runs a default-parallelism pass (scripts/ci-check:903), so
+concurrent getenv/setenv on one key is reachable. That concurrent read/write is precisely why these
+functions are unsafe on Rust 2024 (on glibc remove_var rebuilds environ while getenv walks it; on
+Windows setenv is documented as unsafe in multithreaded processes), and EnvVars::apply has the same
+gap across its whole loop. Fix: either make the invariant real by routing every env read through the
+lock (e.g. a test_env::var_os(key) helper that acquires lock()) and converting all env-reading test
+modules, or correct the comment to state the actual invariant (writers serialised; concurrent
+readers a known, best-effort gap) instead of claiming exclusivity.
 
-Verification: critical verified by direct code read. Consequence inferred, not reproduced. Fix
-direction: repair as described; reproduce the failure mode first. Test: a case that fails before the
-fix; scripts/tooling-smoke is the natural home where the script is smoke-covered.
-
-Fixed 2026-12-11. `TEMPLATES_DIR` is derived per `$PLATFORM` in the same case that picks the
-template file: XDG data on Linux, `~/Library/Application Support/Godot/export_templates` on macOS,
-`%APPDATA%/Godot/export_templates` on Windows (`$HOME/AppData/Roaming` fallback - Git Bash and MSYS2
-set `%APPDATA%`). The refusal and its install instructions name the platform's own directory.
-Reproduced before the fix: a stubbed Darwin/arm64 host with templates correctly installed at the
-macOS location aborted with the bogus error (exit 1) naming `~/.local/share`. Test: `build template
-dirs fixture` in `scripts/tooling-smoke` - each platform completes with templates at its own
-location and refuses naming that directory (never the Linux default) when they are missing; red on
-macOS and Windows in both directions before the fix, Linux unchanged as the regression guard.
-`scripts/build` joins `TOOLING_PATTERNS` (the fixture is its promised `run_tooling_scripts`
-exercise). Failure mode closed: a valid macOS or Windows install no longer aborts on the Linux path.
-
-Commits: 4061293
+Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-ipc --lib ocr_repro_24` observed
+a reader seeing a concurrent writer's value after 1.29us while the writer held test_env.lock()
+(readers bypass the writer-only lock); 2s of concurrent env churn survived on glibc, the UB
+consequence is non-deterministic.
 
 ## BUILD-184
 
-**The export archive is deleted before a subshell rebuild that can fail silently** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass). `scripts/bundle-
-media`:193-194 [critical/bug]: **The release artifact is destroyed before it is rebuilt.** `rm -f
-"$zip"` deletes the export archive, and the rebuild runs in a subshell that has `cd`'d into
-`$work/bundle`. Two problems: 1. If `<export.zip>` was given as a *relative* path, `zip -qry "$zip"
-.` writes into `$work/bundle/<export.zip>` (or fails), so the original artifact is already gone and
-nothing is left at the expected location — silently. 2. If `zip` fails for any reason, there is no
-artifact at all, and no verification afterwards. Resolve the archive to an absolute path before
-deleting, build to a temporary file, and only replace the original on success.
-
-Verification: critical verified by direct code read [merged with scripts/bundle-media:194: same
-macos-zip artifact handling]. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
-
-Fixed 2026-12-11. `macos_zip` resolves the archive to an absolute path before anything else (the
-rebuild's `zip` runs in a subshell that has `cd`'d into the work tree, where a relative path wrote
-the archive inside it), rebuilds into `$zip.rebuild.$$` beside the original, verifies the result
-with `unzip -tq` and renames it over the original only on success; the exit trap reaps the temp
-file, so a failed rebuild leaves the previous artifact in place. Reproduced before the fix: a
-relative-path call exited 0 with the artifact gone from the caller's directory, and a failing `zip`
-left no artifact at all. Test: `bundle-media zip fixture` in `scripts/tooling-smoke` - the
-relative-path rebuild must land valid and carrying the injected runtime at the caller's location, a
-failing `zip` must leave the original byte-identical, and the absolute path still rebuilds in place;
-red on the first two before the fix. `scripts/bundle-media` joins `TOOLING_PATTERNS` (same promise).
-Failure mode closed: the release archive survives every rebuild failure.
-
-Commits: a48151c
+**Halt switch_bench on _fail and gate the final exit code** - `_fail()`
+(`godot/tests/bench/switch_bench.gd:410-413`) calls `quit(1)` and returns without halting its
+caller, so `_initialize` keeps going after a failed settle, arg parse or fallback. Runtime check on
+Godot 4.7.2 (2026-12-15): `SWITCH_REPS=abc` printed `switch_bench: FAIL SWITCH_REPS must be a whole
+number (got 'abc')`, then continued to `start sandbox`/`seeded (a11y forced on)` before the engine
+quit. The original exit-code-overwrite half was NOT observed: the engine honours the first `quit()`
+at the next suspension and every path from such a `_fail` site to the final `quit(0)` (`:199`)
+crosses a `process_frame`/`frame_post_draw` await, so the process exits 1 (observed). What remains:
+the non-halting continuation and its wasted work after a failure. Fix: set a `_failed` flag in
+`_fail()` and check it after each await (or return immediately from the failure sites) so the run
+stops instead of seeding/measuring further. Gate: run with `SWITCH_REPS=abc` and assert no seeding
+follows the FAIL line.
 
 ## BUILD-185
 
-**normalize_aliases deletes a major-only library file or lets a glob entry win** - `scripts/bundle-media`
-now requires a full `libfoo.M.m.p.dylib` canonical stem before treating a real file as canonical and
-skips the canonical path when deriving or removing the `libfoo.M.dylib` and `libfoo.dylib` aliases.
-A major-only real file is left intact, and when a full canonical file is also present the canonical
-owns the aliases instead of a major-only glob entry. Fixture: `bundle-media alias fixture` in
-`scripts/tooling-smoke` (major-only-only archive preserves a real file; canonical plus major-only
-keeps both and points the aliases at the canonical).
-
-Commits: 006e633
+**Gate ui_capture exit code on _fail and skip the PNG on failure** - `_fail()`
+(`godot/tests/bench/ui_capture.gd:1025-1028`) calls `quit(2)` and returns control; `_run` calls
+`_pin_preview`, `_pin_chrome`, `_settle`, `_wait_toasts`, `_settle_window` and `_click`'s
+null-control guard without checking their outcomes. Runtime check on Godot 4.7.2 (2026-12-15): a
+throwaway copy of the harness whose state table forces `_pin_preview` to fail (a `preview_motion`
+entry on `first-launch`, which never opens Settings) printed `ui_capture: the preview_motion state
+did not open Settings`, exited 2 and wrote no PNG. The original exit-code-overwrite half was NOT
+observed: `quit(2)` takes effect at the next suspension, before `_capture`/`quit(0)` (`:1021-1026`)
+is reached. What remains: the non-halting continuation inside the same frame after a failed pin,
+which can stage work and perform writes before the next await. Fix: set a `_failed` flag in
+`_fail()` and check it after each awaited pin/settle so staging stops immediately while exit 2 stays
+honoured.
 
 ## BUILD-186
 
-**`check_failed` sets FAILED=1 and then `return 1`** - `check_failed` in `scripts/ci-check` now
-returns 0 after setting `FAILED=1`; the default (non-summary) step runner no longer trips errexit on
-the first failing step, so remaining selected steps run, the failure summary prints, and stamping
-stays gated on `FAILED`. Fixture: `ci-check failure continuation fixture` in `scripts/tooling-smoke`
-(two failing steps both report FAIL and the summary appears while the run exits nonzero).
-
-Commits: a0165a1
+**Run switch_bench under -s without the A11y compile trap** - `godot --headless --path godot -s
+res://tests/bench/switch_bench.gd` fails to load with `SCRIPT ERROR: Compile Error: Identifier not
+found: PaneCwdStore` and `Failed to load script "res://tests/bench/switch_bench.gd" with error
+"Compilation failed"` (exit 1, observed 2026-12-15). `switch_bench.gd:109` references `A11y`
+statically, which compiles `godot/scenes/ui/accessibility.gd` -> `PaneBody`
+(`godot/scenes/panes/pane_body.gd:262` names the `PaneCwdStore` autoload), and `-s` compiles
+dependencies before autoloads exist; `ui_capture.gd:1804-1806,2068-2075` documents the same trap and
+loads A11y dynamically (`load("res://scenes/ui/accessibility.gd")`). No script or workflow invokes
+switch_bench (grep of `scripts/` and `.github/`), so it is broken unseen. Fix: read the autoload at
+runtime (`root.get_node("A11y").force_enabled = 1`) or use the `_a11y_script()` pattern, and add a
+headless compile smoke for the bench entry points. Found 2026-12-15 while reproducing BUILD-184/185.
 
 ## BUILD-187
 
-**`trap restore EXIT` does not fire on an untrapped SIGINT/SIGTERM** - `scripts/accessibility-probe`
-now routes INT and TERM to exit 130/143 so the existing `trap restore EXIT` handler runs: the app is
-killed and reaped, `org.a11y.Status.IsEnabled` is restored to its old value, and the sandbox is
-cleaned. Fixture: `accessibility-probe signal fixture` in `scripts/tooling-smoke` (SIGTERM during
-startup logs the restore, exits nonzero, and leaves no app behind).
-
-Commits: aa3e86c
+**Select the gdext build script's target from the target OS, not the host** - `crates/gpty-gdext/build.rs:10`
+`#[cfg(target_os = ...)]` in `build.rs` is evaluated against the **host** target (build scripts are
+compiled for the build machine), not the cargo target. When cross-compiling — e.g. building the
+Linux GDExtension from macOS (common in CI) — the `linux` branch is compiled out and `macos` is
+emitted, stamping `@loader_path` into a Linux binary (or vice versa), so the bundled FFmpeg
+libraries will not be found at runtime. Use the target information cargo provides to build scripts
+instead, e.g. `std::env::var("CARGO_CFG_TARGET_OS")`, and match on its value. Verified 2026-12-15:
+Build scripts compile for the host, so `#[cfg(target_os)]` at lines 10-13 selects the host OS;
+cross-compiling stamps the wrong rpath (`@loader_path` into a Linux binary), breaking bundled FFmpeg
+discovery at runtime. Recipe: Cross-compile gpty-gdext for x86_64-unknown-linux-gnu from macOS and
+inspect the emitted binary's rpath, which will be @loader_path instead of $ORIGIN. Consequence
+inferred, not reproduced.
 
 ## BUILD-188
 
-**`PROBE_TIMEOUT` only bounds the 'adapter created' wait; nothing bounds the Python walk.** - `scripts/accessibility-probe`
-carries the remaining deadline into the Python block via `A11Y_WALK_TIMEOUT`, checks it before every
-DBus round-trip and retry pause, passes the remaining seconds as the `call_blocking` timeout, and
-aborts with `a11y-fail: timed out`. Fixture: `accessibility-probe timeout fixture` in
-`scripts/tooling-smoke` (stub bus blocks on every call; with `A11Y_PROBE_TIMEOUT=2` the probe exits
-nonzero with the timed-out line instead of hanging).
-
-Commits: 6fd5326
+**Stop demo_director after _fail so the exit code is not overwritten** - in
+`godot/tests/bench/demo_director.gd:947-958` `_settle_window` calls `_fail(...)` (which prints and
+calls `quit(2)`, `:1001`) and then returns; `_run` awaits it at `:143` with no check, seeds
+workspaces, records frames, writes the timeline and ends at `quit(0)` (`:153`), overwriting the
+intended non-zero exit code for a wrongly sized window — the same class as BUILD-184
+(`switch_bench._fail`) and BUILD-185 (`ui_capture._fail`). Fix: a `_failed` flag checked at the top
+of `_run`/after each await, or move the size-settle failure back into `_run`. Recipe: force
+`_settle_window` to fail (unreachable window size, or a throwaway copy with a failing `_fail`) and
+observe the run continue to exit 0. OCR sweep 2026-12-14 (local Qwen4-35B-A3B, no backticked
+identifier), triaged 2026-12-15 by direct read; consequence inferred, not reproduced. Follow-up of
+closed DOCS-71.
 
 ## BUILD-189
 
-**Registry registration and the grid repaint are synchronised by fixed sleeps only.** - `scripts/accessibility-probe`
-removed `sleep 3` and `sleep 2`: the Python walk polls the registry until gpty's application node
-appears, runs the CLI marker injection (using `A11Y_CLI`), polls the tree until the required names
-and marker are present, and re-checks the accessibility-refusal log after the walk. Fixture:
-`accessibility-probe polling fixture` in `scripts/tooling-smoke` (fake dbus delays registry
-registration and marker publication; a late refusal emitted during the walk fails the probe).
-
-Commits: b52741b
+**Only record frame metadata after FileAccess.open succeeds** - `godot/tests/bench/demo_director.gd:351`
+_capture_frame() appends to _frames_meta and increments _frame_idx unconditionally, even when
+FileAccess.open returns null (f == null branch skips writing but still records metadata).
+timeline.json can then reference PPM files that were never written, breaking demo-compose. Move the
+metadata append and _frame_idx increment inside the `if f != null:` block (or fail loudly) so the
+manifest only lists frames that actually exist. Verified 2026-12-15: Lines 356-358 append to
+_frames_meta and bump _frame_idx outside the `if f != null:` block at 352, so a failed
+FileAccess.open still yields a timeline entry for a PPM that was never written. Recipe: Make the
+frames output directory read-only so FileAccess.open at line 351 returns null, then inspect
+timeline.json for entries with no matching frame file. Consequence inferred, not reproduced.
 
 ## BUILD-190
 
-**Operator precedence bug in the exit-code check parses as A or (B and C)** - `scripts/audit-probes.py`'s
-paste probe now uses an explicitly grouped `load_failed or code != 0 or missing_hex` condition, so a
-non-zero Godot exit is rejected even when both hex fields were printed. Fixture: `audit-probes paste
-fixture` in `scripts/tooling-smoke` (exit 1 with valid hex output raises `SmokeFailure`; exit 0
-still passes).
-
-Commits: ad57c39
+**Keep the draw_bench sync denominator in step with accumulated samples** - `godot/tests/bench/draw_bench.gd:124`
+`sync_us` denominator mismatch. `sync_work_us` accumulates only for damage syncs (the `first_sync`
+initial load is excluded, only the `else` branch adds to it), but the divisor is `syncs`, which
+counts every sync including the initial load. This understates the reported per-sync cost. The
+docstring states `sync_us` is "fetch + repaint of the syncs that found damage", so the divisor
+should be `tallied` (the damage-sync count that matches the accumulation), not `syncs`. Verified
+2026-12-15: sync_work_us only accumulates in the else branch (117) while the divisor at line 124 is
+`syncs`, which also counts the excluded first_sync (107/112), contradicting the comment at 109-111;
+`tallied` is the matching count. Recipe: Run draw_bench and compare the printed sync_us against
+sync_work_us/tallied; the divisor at line 124 includes the excluded initial sync and understates the
+mean. Consequence inferred, not reproduced.
 
 ## BUILD-191
 
-**The directory branch defeats the very guarantee the comment describes.** - `scripts/build`'s
-`install_atomic` directory branch restores the old directory if the second rename fails and moves a
-replaced directory into `.trash/` instead of `rm -rf`-ing it, keeping its inodes alive for running
-processes. `.gitignore` and `scripts/clean` cover the new trash/manifest paths; the pitfalls guide
-mirrors the behavior. Fixture: `build install_atomic fixture` in `scripts/tooling-smoke` (old
-directory survives as trash; failed rename restores the destination with no stale backup).
-
-Commits: 513d55d
+**Reject zero BENCH_FRAMES instead of indexing an empty sample list** - `godot/tests/bench/effect_bench.gd:101`
+Boundary crash: `_env_int` clamps with `maxi(0, ...)`, so `BENCH_FRAMES=0` is an accepted input. In
+that case the `i >= warmup` branch never appends to `samples`, leaving `sorted` empty, and
+`sorted[sorted.size() / 2]` indexes an empty PackedFloat64Array — a hard "Index out of range"
+runtime error that kills the bench before `quit()` runs. Guard the empty case (or reject `frames ==
+0` as invalid like `_size_from_env` does for BENCH_SIZE). Verified 2026-12-15: _env_int clamps with
+maxi(0, ...) at line 119, so BENCH_FRAMES=0 is accepted; with frames=0 no sample passes `i >=
+warmup` (99), leaving `samples` empty and sorted[0] at line 103 out of range. Recipe: Run
+effect_bench with BENCH_FRAMES=0 and observe the index-out-of-range error at line 103 before quit().
+Consequence inferred, not reproduced.
 
 ## BUILD-192
 
-**Entries are renamed into `dist/` one at a time and `dist/` is never cleaned first.** - `scripts/build`
-validates the platform's expected artifacts before any rename and installs the staged set through
-`install_stage`: previous manifest entries (including stale libraries) move to a backup, the new set
-installs with rollback on any failure, and replaced entries move into `dist/.trash/` while
-`.gpty-artifacts` records the installed set. Fixture: `build artifacts fixture` in
-`scripts/tooling-smoke` (v1 install, failing v2 rename restores v1, clean v2 removes stale entries
-into trash, missing `gpty.pck` fails before touching dist); `build template dirs fixture` still
-covers the platform stub.
-
-Commits: 46af156
+**Remove the duplicated BENCH_KIB paragraph from markdown_bench** - `godot/tests/bench/markdown_bench.gd:16`
+The `BENCH_KIB` usage paragraph is duplicated verbatim (it already appears near the top of the
+header, above the headless/display note). Keeping two copies means edits to the default sizes have
+to be made twice; drop this second copy. Verified 2026-12-15: Lines 16 and 25 are verbatim
+duplicates of the BENCH_KIB usage paragraph in the same header block; the second copy is redundant
+and must be edited in tandem with the first. Consequence inferred, not reproduced.
 
 ## BUILD-193
 
-**The safety check is silently skipped when the extension is missing.** - `scripts/bundle-media`'s
-`macos_libs` now counts extension matches across both `libgpty_gdext*.dylib` globs and dies when
-none is found, instead of skipping the absolute-path and `check-macos-minos` checks and reporting
-success. Fixture: `bundle-media extension fixture` in `scripts/tooling-smoke` (missing extension is
-refused; a valid extension passes).
-
-Commits: 1df3c3e
+**Resume a long ocr-triage run instead of losing completed batches** - `scripts/ocr-triage` sends
+batches sequentially, validates returned ids, retries a failed batch once at temperature 0 and then
+dies (`scripts/ocr-triage:183`), while results stay in memory and the merged array is written only
+at the end (`scripts/ocr-triage:188-191`). A 419-item medium/low triage at `--batch 10` is 42 calls
+(~40 minutes on the local Basalt server), so one transient failure late in the run discards every
+completed batch; the 2026-12-15 session carried a manual split-and-merge contingency for that
+reason. Fix: checkpoint each completed batch to the output path (or add `--resume` that loads
+existing results by id and skips completed items) so a crash or timeout resumes from the first
+missing id, keeping the id-validation contract; extend the `scripts/tooling-smoke` fixture that
+already runs `ocr-triage --help` to cover resume. Found 2026-12-15 during the OCR medium/low triage
+session.
 
 ## BUILD-194
 
-**The dependency rewrite runs in a subshell and breaks on paths with spaces** - `scripts/bundle-media`'s
-`macos_libs` captures `otool -L` output, parses full dependency paths with awk and a here-string
-loop in the current shell, and runs `install_name_tool -change` outside any pipeline so failures
-propagate under `set -e`. Fixture: `bundle-media deps fixture` in `scripts/tooling-smoke` (spaced
-libav/libsw paths are rewritten intact, non-FFmpeg deps are ignored, and a failing `-change` fails
-`macos-libs`).
-
-Commits: dc8e871
+**A `.gd` commit without its `.uid` sidecar passes every local gate** - found 2026-12-15 during
+GUI-205. `godot --headless --path godot --import` created
+`godot/tests/integration/test_workspace_switch_arrival.gd.uid`, but the commit namespace landed only
+the `.gd` and reported the sidecar as Unrecorded, so the commit needed an amend. The rule is
+prose-only (`skill://commit` says `.uid` files MUST be committed, and `skill://gpty-feature-wrap-up`
+says every new `.gd` pairs with its `.uid`; the warning names v0.8.8 shipping one broken) and
+`BUILD-159` mentions an earlier `docs/commit-uid-companions` side branch that left no script on
+main. Today 338 tracked `.gd` files all have their `.gd.uid`, with one orphan
+`godot/addons/gut/menu_manager.gd.uid`. Fix direction: add `scripts/check-uid-pairs` (or extend the
+test-guards check) that fails an added/changed `.gd` without its `.gd.uid` and names orphan
+sidecars, run it in `ci-check` fast/full and the commit hook, register it in the gate tables, and
+clean or justify the orphan.
 
 ## BUILD-195
 
@@ -5639,3 +5642,174 @@ model; each claim verified against the cited code), listed for batch fixing:
 `"${GPTY_SANDBOX_SAVED[@]}"` raises `GPTY_SANDBOX_SAVED: unbound variable` on bash 4.3 and ... Each
 member: mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per
 commit where independent; reproduce the failure mode before changing code.
+
+## BUILD-292
+
+**The template directory is hardcoded for Linux on every platform** - found 2026-12-11 by the OCR
+sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
+verified against the cited code by a second model pass). `scripts/build`:143 [critical/bug]: This
+hardcodes the Linux template location, but the script explicitly supports macOS and Windows. Godot
+stores export templates under `~/Library/Application Support/Godot/export_templates` on macOS and
+`%APPDATA%/Godot/export_templates` on Windows. On those two platforms the `[ ! -f ... ]` check
+always fails, so the script aborts a perfectly valid build with a bogus "no export templates" error
+and prints a download/unzip/mkdir command that would not help. Derive `TEMPLATES_DIR` per
+`$PLATFORM`.
+
+Verification: critical verified by direct code read. Consequence inferred, not reproduced. Fix
+direction: repair as described; reproduce the failure mode first. Test: a case that fails before the
+fix; scripts/tooling-smoke is the natural home where the script is smoke-covered.
+
+Fixed 2026-12-11. `TEMPLATES_DIR` is derived per `$PLATFORM` in the same case that picks the
+template file: XDG data on Linux, `~/Library/Application Support/Godot/export_templates` on macOS,
+`%APPDATA%/Godot/export_templates` on Windows (`$HOME/AppData/Roaming` fallback - Git Bash and MSYS2
+set `%APPDATA%`). The refusal and its install instructions name the platform's own directory.
+Reproduced before the fix: a stubbed Darwin/arm64 host with templates correctly installed at the
+macOS location aborted with the bogus error (exit 1) naming `~/.local/share`. Test: `build template
+dirs fixture` in `scripts/tooling-smoke` - each platform completes with templates at its own
+location and refuses naming that directory (never the Linux default) when they are missing; red on
+macOS and Windows in both directions before the fix, Linux unchanged as the regression guard.
+`scripts/build` joins `TOOLING_PATTERNS` (the fixture is its promised `run_tooling_scripts`
+exercise). Failure mode closed: a valid macOS or Windows install no longer aborts on the Linux path.
+
+Commits: 4061293
+
+## BUILD-293
+
+**The export archive is deleted before a subshell rebuild that can fail silently** - found
+2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
+Qwen4-35B-A3B; every claim verified against the cited code by a second model pass). `scripts/bundle-
+media`:193-194 [critical/bug]: **The release artifact is destroyed before it is rebuilt.** `rm -f
+"$zip"` deletes the export archive, and the rebuild runs in a subshell that has `cd`'d into
+`$work/bundle`. Two problems: 1. If `<export.zip>` was given as a *relative* path, `zip -qry "$zip"
+.` writes into `$work/bundle/<export.zip>` (or fails), so the original artifact is already gone and
+nothing is left at the expected location — silently. 2. If `zip` fails for any reason, there is no
+artifact at all, and no verification afterwards. Resolve the archive to an absolute path before
+deleting, build to a temporary file, and only replace the original on success.
+
+Verification: critical verified by direct code read [merged with scripts/bundle-media:194: same
+macos-zip artifact handling]. Consequence inferred, not reproduced. Fix direction: repair as
+described; reproduce the failure mode first. Test: a case that fails before the fix;
+scripts/tooling-smoke is the natural home where the script is smoke-covered.
+
+Fixed 2026-12-11. `macos_zip` resolves the archive to an absolute path before anything else (the
+rebuild's `zip` runs in a subshell that has `cd`'d into the work tree, where a relative path wrote
+the archive inside it), rebuilds into `$zip.rebuild.$$` beside the original, verifies the result
+with `unzip -tq` and renames it over the original only on success; the exit trap reaps the temp
+file, so a failed rebuild leaves the previous artifact in place. Reproduced before the fix: a
+relative-path call exited 0 with the artifact gone from the caller's directory, and a failing `zip`
+left no artifact at all. Test: `bundle-media zip fixture` in `scripts/tooling-smoke` - the
+relative-path rebuild must land valid and carrying the injected runtime at the caller's location, a
+failing `zip` must leave the original byte-identical, and the absolute path still rebuilds in place;
+red on the first two before the fix. `scripts/bundle-media` joins `TOOLING_PATTERNS` (same promise).
+Failure mode closed: the release archive survives every rebuild failure.
+
+Commits: a48151c
+
+## BUILD-294
+
+**normalize_aliases deletes a major-only library file or lets a glob entry win** - `scripts/bundle-media`
+now requires a full `libfoo.M.m.p.dylib` canonical stem before treating a real file as canonical and
+skips the canonical path when deriving or removing the `libfoo.M.dylib` and `libfoo.dylib` aliases.
+A major-only real file is left intact, and when a full canonical file is also present the canonical
+owns the aliases instead of a major-only glob entry. Fixture: `bundle-media alias fixture` in
+`scripts/tooling-smoke` (major-only-only archive preserves a real file; canonical plus major-only
+keeps both and points the aliases at the canonical).
+
+Commits: 006e633
+
+## BUILD-295
+
+**`check_failed` sets FAILED=1 and then `return 1`** - `check_failed` in `scripts/ci-check` now
+returns 0 after setting `FAILED=1`; the default (non-summary) step runner no longer trips errexit on
+the first failing step, so remaining selected steps run, the failure summary prints, and stamping
+stays gated on `FAILED`. Fixture: `ci-check failure continuation fixture` in `scripts/tooling-smoke`
+(two failing steps both report FAIL and the summary appears while the run exits nonzero).
+
+Commits: a0165a1
+
+## BUILD-296
+
+**`trap restore EXIT` does not fire on an untrapped SIGINT/SIGTERM** - `scripts/accessibility-probe`
+now routes INT and TERM to exit 130/143 so the existing `trap restore EXIT` handler runs: the app is
+killed and reaped, `org.a11y.Status.IsEnabled` is restored to its old value, and the sandbox is
+cleaned. Fixture: `accessibility-probe signal fixture` in `scripts/tooling-smoke` (SIGTERM during
+startup logs the restore, exits nonzero, and leaves no app behind).
+
+Commits: aa3e86c
+
+## BUILD-297
+
+**`PROBE_TIMEOUT` only bounds the 'adapter created' wait; nothing bounds the Python walk.** - `scripts/accessibility-probe`
+carries the remaining deadline into the Python block via `A11Y_WALK_TIMEOUT`, checks it before every
+DBus round-trip and retry pause, passes the remaining seconds as the `call_blocking` timeout, and
+aborts with `a11y-fail: timed out`. Fixture: `accessibility-probe timeout fixture` in
+`scripts/tooling-smoke` (stub bus blocks on every call; with `A11Y_PROBE_TIMEOUT=2` the probe exits
+nonzero with the timed-out line instead of hanging).
+
+Commits: 6fd5326
+
+## BUILD-298
+
+**Registry registration and the grid repaint are synchronised by fixed sleeps only.** - `scripts/accessibility-probe`
+removed `sleep 3` and `sleep 2`: the Python walk polls the registry until gpty's application node
+appears, runs the CLI marker injection (using `A11Y_CLI`), polls the tree until the required names
+and marker are present, and re-checks the accessibility-refusal log after the walk. Fixture:
+`accessibility-probe polling fixture` in `scripts/tooling-smoke` (fake dbus delays registry
+registration and marker publication; a late refusal emitted during the walk fails the probe).
+
+Commits: b52741b
+
+## BUILD-299
+
+**Operator precedence bug in the exit-code check parses as A or (B and C)** - `scripts/audit-probes.py`'s
+paste probe now uses an explicitly grouped `load_failed or code != 0 or missing_hex` condition, so a
+non-zero Godot exit is rejected even when both hex fields were printed. Fixture: `audit-probes paste
+fixture` in `scripts/tooling-smoke` (exit 1 with valid hex output raises `SmokeFailure`; exit 0
+still passes).
+
+Commits: ad57c39
+
+## BUILD-300
+
+**The directory branch defeats the very guarantee the comment describes.** - `scripts/build`'s
+`install_atomic` directory branch restores the old directory if the second rename fails and moves a
+replaced directory into `.trash/` instead of `rm -rf`-ing it, keeping its inodes alive for running
+processes. `.gitignore` and `scripts/clean` cover the new trash/manifest paths; the pitfalls guide
+mirrors the behavior. Fixture: `build install_atomic fixture` in `scripts/tooling-smoke` (old
+directory survives as trash; failed rename restores the destination with no stale backup).
+
+Commits: 513d55d
+
+## BUILD-301
+
+**Entries are renamed into `dist/` one at a time and `dist/` is never cleaned first.** - `scripts/build`
+validates the platform's expected artifacts before any rename and installs the staged set through
+`install_stage`: previous manifest entries (including stale libraries) move to a backup, the new set
+installs with rollback on any failure, and replaced entries move into `dist/.trash/` while
+`.gpty-artifacts` records the installed set. Fixture: `build artifacts fixture` in
+`scripts/tooling-smoke` (v1 install, failing v2 rename restores v1, clean v2 removes stale entries
+into trash, missing `gpty.pck` fails before touching dist); `build template dirs fixture` still
+covers the platform stub.
+
+Commits: 46af156
+
+## BUILD-302
+
+**The safety check is silently skipped when the extension is missing.** - `scripts/bundle-media`'s
+`macos_libs` now counts extension matches across both `libgpty_gdext*.dylib` globs and dies when
+none is found, instead of skipping the absolute-path and `check-macos-minos` checks and reporting
+success. Fixture: `bundle-media extension fixture` in `scripts/tooling-smoke` (missing extension is
+refused; a valid extension passes).
+
+Commits: 1df3c3e
+
+## BUILD-303
+
+**The dependency rewrite runs in a subshell and breaks on paths with spaces** - `scripts/bundle-media`'s
+`macos_libs` captures `otool -L` output, parses full dependency paths with awk and a here-string
+loop in the current shell, and runs `install_name_tool -change` outside any pipeline so failures
+propagate under `set -e`. Fixture: `bundle-media deps fixture` in `scripts/tooling-smoke` (spaced
+libav/libsw paths are rewritten intact, non-FFmpeg deps are ignored, and a failing `-change` fails
+`macos-libs`).
+
+Commits: dc8e871

@@ -1283,3 +1283,140 @@ only, and SECURITY.md says so. Evidence to start: a measurement showing a client
 without the secret ever entering its initial environment (an inherited file descriptor or a broker
 handshake), because `unsetenv` only changes the `environ` array, not the initial block those APIs
 read. Without such a mechanism this stays a documented limitation rather than a task.
+
+## SEC-63
+
+**Event subscriptions are scoped to the authorized caller** - event-socket `subscribe` and
+`eventsPoll` have no capability or secret check
+(`crates/gpty-gdext/src/omp_events.rs:379-440,681-700`), and pane children receive the socket path
+(`crates/gpty-gdext/src/lib.rs:220-227`), so any same-UID process can read every terminal's
+observability events. Fix per [ADR-0004](../../architecture/adr-0004.md): require caller
+authorization on subscribe/poll; scope a pane-child subscription to its own pane (or an explicitly
+granted scope); keep the privileged control client's all-pane fan-out; keep existing bounded queues,
+idle release and sequence guard. Update the OMP event client extension and security docs; add tests
+for unauthenticated refusal and cross-pane isolation.
+
+## SEC-64
+
+**Store and text file IO is bounded, atomic and symlink-safe** - `BasePersistenceManager` writes
+directly through the target path after a rename failure
+(`godot/scenes/autoloads/base_persistence_manager.gd:317-323,360-364`) and reads JSON unbounded
+(`:210-225`); `TextRead.read_prefix` checks the path then opens it
+(`godot/scenes/panes/text_read.gd:29-46`), unlike the media descriptor gate
+(`crates/gpty-media/src/source.rs:47-110`). Fix per [ADR-0004](../../architecture/adr-0004.md) and
+[ADR-0005](../../architecture/adr-0005.md): fail closed on rename failure (no direct write-through),
+cap store reads, and move text reads to a descriptor-checked Rust helper with regular-file and size
+checks. Add GUT/Rust fixtures for symlink, FIFO and oversized-store cases; keep existing persistence
+tests passing.
+
+## SEC-65
+
+**Match the env blocklist case-insensitively on Windows** - sanitize_envs matches BLOCKED_ENV_KEYS
+with exact-case contains (pty.rs:142), and the in-code justification is scoped to dynamic loaders
+('case variants are inert'), but GPTY_SECRET and GPTY_SOCKET are control credentials and Windows env
+lookups plus Rust's Command env handling are case-insensitive, so an entry spelled gpty_secret
+survives the filter and re-injects the variable the child sees as GPTY_SECRET, defeating the
+env_remove in spawn_with_cwd. Compare case-insensitively under cfg(windows) for the GPTY_* keys
+while keeping the dynamic-loader names Unix-only. Gate with a Windows-only unit test asserting
+`sanitize_envs(vec![("gpty_secret","x"),("gpty_socket","y")])` drops both; recipe only, not run.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-core --test ocr_repro_13` shows
+lowercase gpty_secret/gpty_socket survive sanitize_envs while exact-case GPTY_SECRET/GPTY_SOCKET are
+dropped; Windows case-insensitive override impact is inferred from env semantics (Linux run).
+
+## SEC-66
+
+**Block PYTHONPATH and PYTHONHOME startup-evaluation variables** - BLOCKED_ENV_KEYS (pty.rs:61-101)
+lists PYTHONSTARTUP but not PYTHONPATH or PYTHONHOME (grep finds no PYTHONPATH handling anywhere in
+crates), yet PYTHONPATH directories are on sys.path when site runs, so a sitecustomize.py or .pth
+file there is auto-imported on any python3 invocation — the same startup-evaluation code execution
+class as the blocked PYTHONSTARTUP/NODE_OPTIONS/PERL5OPT, reachable from untrusted pane settings,
+layouts, or profiles. Add both keys to the blocklist (or strip them for untrusted panes) and record
+the rationale beside the PYTHONSTARTUP entry. Gate with a test asserting sanitize_envs drops both
+keys, plus a CLI recipe that spawns a pane with PYTHONPATH=/tmp/evil containing sitecustomize.py and
+checks no side effect occurs; the recipe has not been executed.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: sanitize_envs kept: ["PYTHONPATH", "PYTHONHOME"]
+observed: "/tmp/.tmpa4bbPi/pwned" written by 'python3 -c pass' via PYTHONPATH auto-import
+(PYTHONSTARTUP dropped — contrast). Command: `cargo test -p gpty-core --test ocr_repro_14 --
+--nocapture`.
+
+Hosted deepseek-flash rescan 2026-12-14 also flags
+GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n/GIT_CONFIG_VALUE_n, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM,
+OPENSSL_CONF and XONSHRC as further env-only code-execution vectors in the same denylist (ZDOTDIR is
+already listed).
+
+## SEC-67
+
+**Canonicalize before walking ancestor permissions** - validate_executable_file deliberately follows
+symlinks via std::fs::metadata (pty.rs:184-188), but validate_untrusted_executable's ancestor walk
+starts at path.parent() of the unresolved link path (pty.rs:242-243) and canonicalize appears only
+in a test, so ~/bin/tool -> /tmp/evil/tool passes: the file check sees the user-owned 0755 target
+while /tmp/evil is never inspected, letting another user swap the target. Canonicalize the path
+first and walk the resolved target's ancestors, which also resolves the /bin -> /usr/bin case. Add a
+test that creates a non-sticky world-writable directory holding an executable plus a symlink to it
+and expects Err; recipe only, not run.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: direct target ".../evil/tool": Err("executable lives
+in a group/other-writable directory (.../evil)") via symlink ".../safe/tool" -> ".../evil/tool":
+accepted (link ancestors walked, target dir never inspected). Command: `cargo test -p gpty-core
+--test ocr_repro_15 -- --nocapture`.
+
+## SEC-68
+
+**Percent-encode file paths before building file URIs** - _fill stores path.path_join(file_name)
+verbatim (godot/scenes/panes/file_tree.gd:193) and the open handler builds OPEN_SCHEME + path with
+no encoding (:128), while is_real_absolute_path only checks absoluteness and absence of res://
+(base_persistence_manager.gd:55-56). A name containing #, ?, % or a space makes the URI parser
+resolve a different target than the raw path printed in the confirm dialog (:130), so the user
+confirms one path while OS.shell_open receives another. Percent-encode each segment with
+String.uri_encode() before concatenation so the confirmed path and the opened URI cannot diverge.
+Add a test that opens files named "notes#draft.txt" and "50% off.txt" and asserts the emitted URI
+round-trips to the exact path.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_33.gd *
+test_reserved_characters_reach_shell_open_unencoded 1/1 passed.. Command:
+`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_33.gd`.
+
+## SEC-69
+
+**Resolve and validate bare adapter commands like pane programs** - `crates/gpty-gdext/src/ai.rs:52`
+The comment claims the adapter command is held "to the same standard as a terminal's command", but
+`validate_executable` deliberately lets bare program names through — it only validates path-like
+values and expects the *caller* to resolve a bare name through the child's `PATH` (see
+`gpty_core::pty::validate_executable`'s doc, which points at `validate_program`). For
+`BackendKind::Cli` no such caller-side validation exists: `AiSession` hands `config.command[0]`
+straight to `tokio::process::Command::new` (crates/gpty-ai/src/cli.rs `spawn_child`). So a
+pane-settings/profile value like `"command": ["gpty-adapter"]` is executed with PATH resolution but
+without the ownership/permission checks this block is supposed to guarantee. Resolve and validate
+the bare name here (e.g. `gpty_core::pty::validate_program(program, std::env::var_ok("PATH"))`) or
+reject non-absolute adapter programs outright. Verified 2026-12-15: gpty-gdext/src/ai.rs:52-56 calls
+validate_executable(program) which returns Ok for bare names (pty.rs:164); the proper gate for a
+program string is validate_program (pty.rs:388) which resolves bare names through PATH and validates
+the target with validate_untrusted_executable. A bare command[0] from settings is spawned by PATH
+lookup with no ownership/ancestor check. Recipe: Open a Cli session with command[0]="gpty-adapter"
+and a PATH dir containing a user-writable binary; AiSession spawns it without
+validate_untrusted_executable. Consequence inferred, not reproduced.
+
+## SEC-70
+
+**Keep source-authored mention sentinels literal in markdown output** - `crates/gpty-gdext/src/markdown.rs:269`
+Untrusted source text can forge an internal `gpty-note:` link, and the substitution is applied
+*after* escaping so it defeats the literal-region guarantees. `MENTION_OPEN`/`MENTION_CLOSE` are
+plain control-character sequences and `mention_token` accepts any decimal index `< mentions.len()`.
+Nothing distinguishes a sentinel produced by `extract_mentions` from one the model/file wrote
+itself. So a source containing `[[a]]` (which makes `extract_mentions` run) plus a literal
+`\u{1e}\u{1f}0\u{1f}\u{1e}` anywhere gets that sequence rewritten into `[url=gpty-note:<a's
+target>]<label>[/url]` at an attacker-chosen location — including inside `Event::Code` / fenced
+blocks, where `escape_bbcode_into` only escaped `[` and the module docs (and the
+`a_mention_is_literal_in_code_and_when_escaped` test) promise the region stays literal. The emitted
+tag then arrives in a region that was supposed to be inert text, and `MarkdownView` will announce a
+click for it. The doc comment treats this as "improbable enough", but the fix is cheap and removes
+the class entirely: strip the sentinel bytes from the source before splicing generated tokens in, so
+only `extract_mentions` can ever produce a matchable token. Verified 2026-12-15: substitute_mentions
+(markdown.rs:347-380) runs on the fully escaped output and mention_token (331-339) accepts any index
+< mentions.len(), so a source-authored \u{1e}\u{1f}N\u{1f}\u{1e} (e.g. inside a fenced block) with N
+in range is rewritten to mention_bbcode(&mentions[N]) instead of staying text as the comment
+promises. Recipe: Render a note containing a real [[target]] plus a literal
+\u{1e}\u{1f}0\u{1f}\u{1e} inside a fenced code block; the fence contains a clickable gpty-note link.
+Consequence inferred, not reproduced.

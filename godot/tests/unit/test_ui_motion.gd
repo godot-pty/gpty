@@ -80,6 +80,31 @@ func test_a_delay_staggers_the_fade():
 	await wait_seconds(0.35)
 	assert_almost_eq(node.modulate.a, 1.0, 0.01)
 
+## An alpha-only arrival replays without touching position: inside a Container
+## the parent owns the rect, and writing a stale base_y during pin makes the
+## surface overlap the sibling that moved above it.
+func test_an_alpha_only_arrival_never_writes_a_container_position():
+	var box := VBoxContainer.new()
+	box.size = Vector2(200, 200)
+	add_child_autofree(box)
+	var spacer := Control.new()
+	spacer.custom_minimum_size = Vector2(0, 40)
+	box.add_child(spacer)
+	var target := Control.new()
+	target.custom_minimum_size = Vector2(0, 20)
+	box.add_child(target)
+	await wait_frames(2)
+	var y_before: float = target.position.y
+	var tw := UiMotion.arrive(target, 200.0, 0.0)
+	assert_not_null(tw)
+	spacer.custom_minimum_size = Vector2(0, 80)
+	await wait_frames(2)
+	var moved: float = target.position.y
+	assert_gt(moved, y_before, "precondition: the container re-laid the target out")
+	UiMotion.pin_arrival(target, 0.5)
+	assert_almost_eq(target.position.y, moved, 0.001,
+		"pinning the alpha-only arrival must not reset the container position")
+
 func test_pin_arrival_freezes_the_shipped_curve():
 	SettingsManager.cfg_motion = UiMotion.FULL
 	var node := _target()

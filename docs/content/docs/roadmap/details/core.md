@@ -530,3 +530,381 @@ candidates: the GUI-thread `vault_index` reindex racing the blocking-pool `vault
 Windows file-lock semantics, or a `journal_mode=WAL` switch under a same-process second connection.
 Quarantine tests (`store.rs`, `vault.rs`) all pass on Windows; only a real run produces the garbage
 header.
+
+## CORE-33
+
+**Core authority owns live workspace and pane state** - [ADR-0001](../../architecture/adr-0001.md)
+makes the Rust core the single authority for live workspace and pane state. Today the control
+surface queues 24 methods through GDScript and answers them on the Godot frame loop
+(`crates/gpty-gdext/src/ipc.rs:45-109,279-341`;
+`godot/scenes/terminal/workspace.gd:3190-3206,3523-3558`), live process state sits in GDExtension
+statics (`crates/gpty-gdext/src/lib.rs:67-80`), and PTY lifetime equals the Godot node lifetime
+(`crates/gpty-core/src/engine.rs:148-180`; `crates/gpty-core/src/pty.rs:441-466`). Fix: phase
+(i)-(ii) of ADR-0001 in-process first - define a core domain owning the pane/attachment/workspace
+registry and mutations with ordered change events; move control handlers, validation and policy from
+GDScript behind the FFI; dialog flows become server-to-client requests with deadlines. Gate:
+existing Rust and GUT IPC/workspace tests pass and a control request completes without the Godot
+frame loop.
+
+## CORE-34
+
+**Persisted stores have schemas, bounds and migrations** - [ADR-0005](../../architecture/adr-0005.md)
+requires explicit schema versions and migrations, bounded reads, and atomic no-symlink-follow writes
+across the 17 `user://` JSON stores and SQLite history/vault. Today `BasePersistenceManager` falls
+back to direct target writes after rename failure and parses unbounded JSON
+(`godot/scenes/autoloads/base_persistence_manager.gd:210-225,317-323,360-364`), schema/version
+handling is ad hoc per store, and the vault allowlist mirror only refreshes at load/write
+(`godot/scenes/autoloads/vault_registry.gd:86-96`). Fix: define the schema/migration layer and one
+Rust storage helper per ADR-0005; migrate existing files with a dual-read/upgrade path; add
+corruption, size and symlink fixtures plus migration tests. Depends on CORE-33 for ownership of
+session/domain state.
+
+## CORE-35
+
+**Guard palette_from_csv slicing on char boundaries** - palette_from_csv gates on byte length
+(color.rs:90-96: h.len() == 7) and then slices &h[1..3], &h[3..5], &h[5..7]; starts_with('#') only
+guarantees a boundary at offset 1, so "#€€" (7 bytes, boundaries at 0,1,4,7) panics with 'byte index
+3 is not a char boundary' instead of being ignored like the other malformed input the function and
+its tests promise. Theme CSVs come from user or downloaded files, so gate the slicing on the offsets
+actually being char boundaries or parse from h.as_bytes(). Add a unit test asserting
+palette_from_csv("#€€").is_none() next to the existing malformed-input tests in color.rs; recipe
+only, not yet run.
+
+Reproduced 2026-12-15 (spot proof recorded 2026-12-14): a temporary color.rs test asserting
+palette_from_csv("#€€").is_none() panicked with 'byte index 3 is not a char boundary' (UTF-8
+slicing); the existing recipe is now proven.
+
+## CORE-36
+
+**Bound write_with_backpressure retries so the select loop stays responsive** - write_with_backpressure
+(engine.rs:831-850) loops on WouldBlock with 1ms sleeps and is awaited inside the select! input arm
+(engine.rs:1102/1113), so while the child stops reading stdin the loop cannot poll pty_rx,
+child_poll.tick(), or timeout_sleep: output stops draining, exit detection freezes, and capture
+deadlines are never re-evaluated, leaving a suspended child's pane unresponsive until teardown.
+Bound the retry count or add a deadline after which the write is abandoned and reported, so control
+returns to the select loop. A regression test should drive a child that stops reading and assert
+pty_rx and child-exit still make progress; the current note is a code-reading recipe, not an
+executed repro.
+
+Code-trace confirmed 2026-12-14 by hosted deepseek-flash review: write_with_backpressure loops on
+WouldBlock inside the select! input arm, so pty_rx, child_poll.tick() and timeout_sleep freeze while
+the child stops reading stdin; code-reading proof only, not runtime-reproduced.
+
+## CORE-37
+
+**Skip kill once the child has been reaped** - Drop signals kill(-pid, SIGKILL) and
+self._child.kill() unconditionally (pty.rs:476-477), but portable-pty 0.9.0's
+UnixChild::process_id() keeps returning the pid stored at spawn while engine.rs's poll loop reaps
+via pty_handle.try_wait() during the ~500ms exit-drain window with the handle still alive, so Drop
+can signal a PID the kernel already released and may have recycled for an unrelated process or
+group. Track a reaped flag set when try_wait returns Some and gate both the group and child kills on
+it. A race harness that spawns an immediately-exiting child, lets try_wait return Some, keeps the
+handle through the drain window, then drops it should show no kill syscall; recipe only, not
+executed.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-core --test ocr_repro_16`
+re-execs in an unprivileged pid namespace with pid_max lowered, recycles the reaped child's pid into
+a victim sleep, and observes Drop SIGKILL hitting the victim (signal 9).
+
+## CORE-38
+
+**Keep complete trailing UTF-8 sequences intact in capped vault reads** - In
+crates/gpty-core/src/vault.rs:997-1018 the backward walk that trims a capped read to a character
+boundary leaves `cut` at lead_index+1 when the file ends with a complete multibyte sequence: the
+completeness test `size-(cut-1) < need` is false, so `cut` is never reset to `size`, and
+`bytes.truncate(cut)` drops the continuation bytes that `from_utf8_lossy` then renders as U+FFFD.
+Reproduced on b"hi" + E4 B8 AD with no trailing newline: the reader returns `hi\u{FFFD}` instead of
+`hi` plus the character. Compare `size - start < need` and only drop the sequence when it is
+genuinely incomplete; otherwise leave `cut` at `size`. Add a unit test over a table of complete
+2/3/4-byte trailing sequences plus truncated ones, and gate it in the vault read tests.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: E4 B8 AD -> "hi\u{FFFD}" (correct: "hi\u{4E2D}") C3
+A9 -> "hi\u{FFFD}" (correct: "hi\u{E9}") F0 9F 98 80 -> "hi\u{FFFD}" (correct: "hi\u{1F600}") with
+trailing newline -> "hi\u{4E2D}\n" (intact). Command: `cargo test -p gpty-core --test ocr_repro_18
+-- --nocapture`.
+
+## CORE-39
+
+**Canonicalize the parent directory before deleting a vault note** - delete_vault_note
+(crates/gpty-core/src/vault.rs:678-680) performs only the lexical note_path check and then calls
+std::fs::metadata plus std::fs::remove_file on the joined path; unlike read (resolve_inside at
+:551/:590), save (:647) and rename's destination (:713) it calls neither resolve_inside nor
+ensure_directory_inside. With `root/out` symlinked outside the vault, the recipe is
+delete_vault_note(root, `out/secret.md`), which is expected to fail but instead removes a file
+outside the vault, breaking the containment rule the rest of the module enforces. Canonicalize
+`path.parent()` and require it to resolve inside root before unlinking; the entry itself may still
+be removed as a link. Add a unit test with a symlinked intermediate directory asserting Err and that
+the outside file survives, and run it in the vault security test gate.
+
+Reconfirmed 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-core --test ocr_repro_18`
+returns hi\u{FFFD} for a complete 3-byte tail at EOF (same result as the 2026-12-14 verifier batch).
+
+## CORE-40
+
+**Check the source parent for symlink escape before renaming a vault note** - rename_vault_note
+(crates/gpty-core/src/vault.rs:701-704) validates only the lexical note_path plus metadata for the
+source and calls ensure_directory_inside solely on `dest.parent()`; the source parent is never
+canonicalization-checked, and std::fs::rename follows intermediate symlinks, so a symlinked source
+directory can move an outside file into the vault. Recipe: a tempdir root with `root/src` symlinked
+to a directory holding a.md, then rename_vault_note(root, `src/a.md`, `dst/b.md`) is expected to
+return Err but today succeeds. Validate that `path.parent()` resolves inside the vault before
+renaming, mirroring the destination check. Cover it with a symlinked-source unit test alongside the
+existing rename containment tests.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: rename_vault_note(vault, "src/a.md", "dst/b.md") ->
+Ok(()) observed: outside/a.md now lives at vault/dst/b.md. Command: `cargo test -p gpty-core --test
+ocr_repro_20 -- --nocapture`.
+
+## CORE-41
+
+**Open create_vault_note through the validated directory** - `crates/gpty-core/src/vault.rs:647`
+`ensure_directory_inside` canonicalizes `dir` and checks containment, but the file is then opened on
+the non-canonical `path`. If the parent directory is swapped to an outside symlink between the check
+and the `open`, the create escapes the vault. Return the canonical directory from
+`ensure_directory_inside` and open `dir_real.join(file_name)` instead. Verified 2026-12-15:
+create_vault_note (vault.rs:647) calls ensure_directory_inside(root, dir, rel_path) then
+OpenOptions::open(&path) (651) on the non-canonical path; a parent swap to an out-of-vault symlink
+between check and open writes outside the vault. Recipe: Race a swap of dir to a symlink after
+ensure_directory_inside: create_new writes the note outside the vault. Consequence inferred, not
+reproduced.
+
+## CORE-42
+
+**Report failed history batch appends instead of flushing a dropped batch** - `crates/gpty-core/src/history.rs:662`
+`flush()` returning `true` is consumed as a success signal at shutdown (e.g. `history_api.rs` warns
+"Scrollback did not finish committing before exit" on `!flush()`), but in the writer thread
+`queue.flushed(rows)` is called unconditionally after `append_batch`/`enforce_cap` failures — they
+are only `log::warn`ed. So a SQLite error (disk full, locked past busy_timeout) still makes
+`flush()` report success and the failed batch's scrollback vanishes with no propagation. Consider
+tracking a failure counter in `QueueInner` (incremented on batch failure) and having
+`wait_committed` return false (or a distinct result) when rows were dropped uncommitted, so the
+shutdown check actually detects lost scrollback. Verified 2026-12-15: Lines 649-658 only `log::warn`
+on `append_batch`/`enforce_cap`/lock failures, then 662 calls `queue.flushed(rows)` unconditionally,
+so `flush()` reports success and shutdown cannot detect the dropped batch. Recipe: Make the history
+DB write fail (e.g. read-only file or locked DB), emit scrollback, then exit and observe `flush()`
+returning true despite the batch never being committed. Consequence inferred, not reproduced.
+Follow-up of closed CORE-10.
+
+## CORE-43
+
+**Report a dropped PTY resize from TerminalHandle::resize** - `resize`
+(`crates/gpty-core/src/engine.rs:264-283`) resizes the grid and calls `self.handle.resize_pty(rows
+as u16, cols as u16)`, but `resize_pty` only logs at debug when
+`stdin_tx.try_send(StdinInput::Resize { rows, cols })` fails because the queue is full or the task
+is gone (`engine.rs:95-105`); `resize` returns `true` regardless, and the equal-dimension fast path
+(`:267-269`) short-circuits any later retry for the same size, so the grid and the PTY stay
+permanently out of sync and the child keeps rendering at the old size. The casts also truncate
+dimensions above `u16::MAX` while the spawn path clamps. Fix: propagate the enqueue failure (or
+remember the desired PTY size and re-send even when the grid matches) and clamp consistently; test
+with a full stdin queue asserting a failed resize is reported or retried. Hosted deepseek-flash
+rescan 2026-12-14, verified 2026-12-15 by code read; consequence inferred, not reproduced.
+
+## CORE-44
+
+**Skip the CRLF restore for a capture with zero buffered chunks** - `finalize_state`
+(`crates/gpty-core/src/engine.rs:640-644`) inserts `raw_bytes` into `buffers` unconditionally, so a
+capture finalized with zero buffered chunks stores an empty `Vec`; `take_chunks` (`:759`) returns
+`Some(vec![])` and the `AcknowledgeCapture` arm (`:801-810`) then sees empty `all_bytes`, finds no
+`\n`, and feeds `\r\n` through the no-newline branch — inserting a spurious blank line and moving
+the cursor for a capture with nothing to restore. Fix: skip storing empty buffers in
+`finalize_state`, or guard the empty case in the acknowledge arm. Test: finalize an empty capture,
+acknowledge it, and assert the grid is untouched. Hosted deepseek-flash rescan 2026-12-14, verified
+2026-12-15 by code read; consequence inferred, not reproduced.
+
+## CORE-45
+
+**Do not silently drop capture flush and acknowledge commands** - `flush_capture` and
+`acknowledge_capture` (`crates/gpty-core/src/engine.rs:104-126`) send on the bounded stdin queue
+with `try_send` and only log at debug when it fails; while `write_with_backpressure` retries a
+stalled write it does not poll `stdin_rx` (CORE-36), so the 256-entry queue can fill and these
+control commands are discarded with no retry from GDScript — chunks are never flushed and the pane's
+trailing prompt is never restored. Fix: a separate control channel (unbounded or reserved capacity),
+or have the caller observe the failure and retry. Test: fill the stdin queue, issue a
+flush/acknowledge, and assert it is not dropped. Hosted deepseek-flash rescan 2026-12-14, verified
+2026-12-15 by code read; consequence inferred, not reproduced.
+
+## CORE-46
+
+**Do not feed the line parser while a capture withholds output** - `engine.rs:942` calls
+`line_parser.feed(&bytes)` before the capture branch (`:949`) and consumes `take_declared_state`
+(`:947`), while the parsed `lines` are used only in the non-capture branch (`:990`, `:1029`,
+`:1051`). `LineParser` keeps `current_line`/`cr_stash` state across feeds
+(`crates/gpty-core/src/parser.rs`), so bytes withheld into a capture can be merged with the first
+line parsed after the capture ends, contaminating history `store_line` output and concept matching.
+Fix: feed the parser only in the non-capture path, or reset it when a capture finishes. Test: start
+a capture mid-line, end it, complete the line — history must not contain withheld bytes. Hosted
+deepseek-flash rescan 2026-12-14, verified 2026-12-15 by code read; consequence inferred, not
+reproduced.
+
+## CORE-47
+
+**Reap the child after kill instead of a single non-blocking try_wait** - `Drop for PtyHandle`
+(`crates/gpty-core/src/pty.rs:480-490`) signals the process group, calls `self._child.kill()` and
+then one `self._child.try_wait()` (WNOHANG); immediately after SIGKILL the child may not have
+exited, `try_wait` returns `None`, the handle drops, and `portable_pty::Child` has no `Drop` doing a
+wait, so the exited child stays a zombie for the lifetime of the GUI process (the comment at
+`:485-487` says it is reaped only when the process exits). The two `spawn_with_cwd` thread-spawn
+error paths also only `child.kill()` + `try_wait()` and skip the process group. Distinct from
+CORE-37 (signalling a recycled PID after a reap). Fix: a blocking `wait()` bounded by SIGKILL
+delivery, or take the child out and reap it on a detached thread. Test: spawn, kill and drop a child
+while it has not yet exited, and assert it is reaped. Hosted deepseek-flash rescan 2026-12-14,
+verified 2026-12-15 by code read; consequence inferred, not reproduced.
+
+## CORE-48
+
+**Re-check the note stamp immediately before the rename** - `write_vault_note`
+(`crates/gpty-core/src/vault.rs:592-618`) compares `expected` against metadata read once at function
+start, then writes a hidden temp file (up to `MAX_NOTE_BYTES`), sets permissions and renames with no
+re-stat; any external edit landing after the check is silently replaced, while the doc comment
+(`:574-576`) promises that a differing version is refused with `ChangedOnDisk`. The window is narrow
+but the impact is a lost external edit. Fix: re-stat immediately before `rename` (still not a true
+CAS) and document the remaining limitation explicitly. Test: race an external write between the
+metadata read and the rename and show it is not overwritten. Hosted deepseek-flash rescan
+2026-12-14, verified 2026-12-15 by code read; consequence inferred, not reproduced.
+
+## CORE-49
+
+**Wrap reresolve_links' update loop in a transaction** - `reresolve_links`
+(`crates/gpty-core/src/vault.rs:1659-1671`) executes each `UPDATE links SET resolved ...` in
+autocommit mode with no transaction; a failure or process exit mid-loop leaves some links
+re-resolved and others not, and the index pass only calls this method when `added`/`removed` moved
+(`:2030`), so the partial staleness is permanent until a note set changes again. Fix: wrap the
+update loop in a transaction so all resolutions commit together or none do. Test: force a mid-loop
+failure and assert no partial updates persist. Hosted deepseek-flash rescan 2026-12-14, verified
+2026-12-15 by code read; consequence inferred, not reproduced.
+
+## CORE-50
+
+**Delete notes and links rows atomically in remove_missing** - `remove_missing`
+(`crates/gpty-core/src/vault.rs:1576-1585`) deletes the `notes` row and then its `links` row in two
+separate autocommit statements (notes first); a failure or process death between them leaves
+orphaned `links` rows that can never be cleaned up later — `remove_missing` enumerates stored paths
+from `notes` (which no longer has the path) and `prune_dead_vaults` only drops whole missing vault
+ids. Fix: wrap each pair of deletes in a transaction (or delete `links` first). Test: simulate a
+failure between the statements and assert no orphaned links rows remain. Hosted deepseek-flash
+rescan 2026-12-14, verified 2026-12-15 by code read; consequence inferred, not reproduced.
+
+## CORE-51
+
+**Guard concept_probe's median sample against an empty run** - `crates/gpty-core/examples/concept_probe.rs:252`
+`samples[samples.len() / 2]` panics with an index-out-of-bounds when `samples` is empty, which is
+reachable from the user-supplied `seconds` argument: `"0"` parses fine, the `while start.elapsed() <
+Duration::from_secs(0)` body never runs, and the median indexing then panics. A negative or
+non-numeric argument silently falls back to 6, so the only way to hit the panic is exactly the case
+a user typo produces. Clamp/validate the argument and guard the empty case (also note that for an
+even sample count this takes the upper of the two middle values rather than a true median, biasing
+the headline number). Verified 2026-12-15: With `seconds = 0` (252-255), the `while start.elapsed()
+< Duration::from_secs(0)` at 228 never runs, leaving `samples` empty, and line 242 indexes
+`samples[samples.len()/2]` = `samples[0]`, panicking out of bounds. Recipe: Run `cargo run --example
+concept_probe -- 0` and observe the index-out-of-bounds panic at line 242. Consequence inferred, not
+reproduced.
+
+## CORE-52
+
+**Measure the history text cap in bytes rather than characters** - `crates/gpty-core/src/history.rs:317`
+`LENGTH(text)` in SQLite counts **characters**, not bytes, for TEXT values. The cap is named and
+documented as a byte bound ("Bytes of text a pane's store may retain per retained row",
+`RETAINED_BYTES_PER_ROW`), and `LineQueue::push` accounts bytes with `text.len()` (actual UTF-8
+bytes). For non-ASCII output (e.g. CJK logs), the SQL trim measures roughly 1/3 of the real byte
+count, so the store can retain up to ~3x the intended bytes on disk. Use `LENGTH(CAST(text AS
+BLOB))` (or `octet_length` on newer SQLite) in both the SUM and the DELETE to make the trim actually
+byte-based and consistent with the queue's accounting. Verified 2026-12-15: `LENGTH(text)` at 318
+and in the windowed SUM at 329 counts characters, while `byte_cap` is documented as a byte budget
+(303-306); CJK output lets the store retain up to ~3x the intended bytes. Recipe: Feed a pane mostly
+CJK output past `RETAINED_BYTES_PER_ROW` and observe the retained SQLite text exceeds the byte cap
+by roughly the UTF-8 expansion factor. Consequence inferred, not reproduced. Follow-up of closed
+CORE-9.
+
+## CORE-53
+
+**Strip the BOM once before sniffing every scheme format** - `crates/gpty-core/src/scheme.rs:52`
+`trimmed` (BOM- and whitespace-stripped) is only used for the plist/JSON sniffing;
+`has_base16_key(text)`, `toml::from_str(text)` and `legacy_tokens(text)` all see the raw BOM. A
+BOM-prefixed Base16 file whose first key is `base00:` or a BOM-prefixed CSV therefore fails import,
+contradicting the BOM-tolerant sniffing described in the module docs. Strip the BOM once at the top
+and use that text for all format detection. Verified 2026-12-15: scheme.rs:53 computes BOM-stripped
+`trimmed` only for plist/JSON; has_base16_key(text) (174) tests strip_prefix("base00") per line so a
+BOM on line 1 hides base00; parse_yaml_subset strips BOM but looks for `colors`, and
+legacy_tokens(text) parses the BOM-prefixed first token as non-hex and bails. BOM-prefixed
+Base16/TOML/CSV files fail as NOT_A_SCHEME despite the BOM-tolerant sniffing. Recipe: Call
+parse_scheme("\u{feff}#ff0000,#00ff00,...") or BOM+base00 YAML: returns not-a-scheme. Consequence
+inferred, not reproduced.
+
+## CORE-54
+
+**Truncate capped CLI lines on a UTF-8 boundary** - `crates/gpty-core/src/cli.rs:391` The byte cap
+is applied at an arbitrary byte offset, so a multi-byte UTF-8 character straddling `MAX_LINE_BYTES`
+is cut in half and `from_utf8_lossy` turns both halves into U+FFFD — long non-ASCII CLI output
+(CJK/emoji log lines) is silently corrupted at every boundary. Consider backing off the split point
+to the last character boundary (`floor_char_boundary`) before flushing the piece. Verified
+2026-12-15: The cap check at line 391 fires before pushing the next byte, so a multi-byte character
+started at `max-1` is flushed incomplete at line 392 and `from_utf8_lossy` emits U+FFFD for both
+halves; no `floor_char_boundary` backoff exists. Recipe: Feed a single line longer than
+MAX_LINE_BYTES containing CJK/emoji via a CLI pane and observe replacement characters at each cap
+boundary. Consequence inferred, not reproduced.
+
+## CORE-55
+
+**Keep upsert_batch's link resolutions consistent with its doc contract** - `upsert_batch`
+(`crates/gpty-core/src/vault.rs:1523-1535`) rewrites links only for rows in the batch; links stored
+on other, already-indexed notes that now resolve to a newly added path keep their stale `resolved`
+value until `reresolve_links` runs, contradicting the doc at `:1472-1474` ("a caller never has to
+remember a second call"). The index pass happens to compensate (`:2030-2034` calls `reresolve_links`
+when `added`/`removed` moved), so direct callers of the public method are the exposure. Fix:
+re-resolve the affected vaults here, or narrow the doc contract to require the second call. Test:
+`upsert_batch` a note linking `[[b]]`, then `upsert_batch` a new `b.md` — the first note's link
+resolves without a separate call. Hosted deepseek-flash rescan 2026-12-14, verified 2026-12-15 by
+code read; consequence inferred, not reproduced.
+
+## CORE-56
+
+**Preserve read-only owner bits in owner_only restrictions** - `restrict`
+(`crates/gpty-core/src/owner_only.rs:116`) `fchmod`s to `want` (`0600`/`0700`) whenever `meta.mode()
+& 0o077 != 0` (`:106-108`), so a user-owned `0444`/`0555` store gains the owner-write bit,
+contradicting the module's "Never loosen" invariant in the header (`:22`). Narrow (requires a mode
+with group/other bits and owner read-only), but a real mismatch. Fix: preserve the existing owner
+bits while stripping only `0o077` (e.g. `meta.mode() & 0o700`), or document explicitly that owner
+write is intentionally restored. Test: a `0444` file owned by the current user stays `0444` after
+`restrict_file`. OCR sweep 2026-12-14 (local Qwen4-35B-A3B, no backticked identifier), triaged
+2026-12-15 by direct read; consequence inferred, not reproduced. Follow-up of closed SEC-31.
+
+## CORE-57
+
+**Describe the generated pattern length accurately in concept_probe** - `crates/gpty-core/examples/concept_probe.rs:99`
+Despite the doc comment ("each a trigger of `MAX_TRIGGER_LEN` bytes and `MAX_CONDITIONS` conditions
+of the same size"), the generated patterns are nowhere near the cap: for `"noprefilter"` the unit is
+19 bytes, so `repeats = (1024 - 4 - 4) / 19 = 53` and the formatted trigger is
+`(?:[a-z0-9]{3}[-_]){53}` — 25 bytes; for `"literals"` it is ~54 bytes. Every "ceiling" row in the
+recorded table therefore measures a ~25/54-byte trigger, not a maximum-length one, and the reported
+comparison against `MAX_LINE_LEN` lines is not what the header claims. Derive the repeat count from
+the *trimmed* unit length and pad/assert that the result actually reaches `MAX_TRIGGER_LEN` (and add
+the same assert used for `conditions`) so the measurement matches the documentation. Verified
+2026-12-15: Lines 99-103 emit `(?:<unit>){repeats}`, whose pattern string stays ~23 bytes regardless
+of repeats, yet the doc at lines 86-87 claims each trigger is MAX_TRIGGER_LEN bytes; the 'ceiling'
+rows therefore measure far below the cap. Recipe: Run the concept_probe example and compare the
+generated trigger's byte length against MAX_TRIGGER_LEN as the header at lines 86-87 claims.
+Consequence inferred, not reproduced.
+
+## CORE-58
+
+**Sync the gpty-core module map with the public modules** - `crates/gpty-core/src/lib.rs:29` The
+Module Map table is out of sync with the actual public module list: `color`, `history`, `keymap`,
+`links`, `lock`, and `vault` are declared as `pub mod` below but have no row in the table. Since
+this table is presented as the orientation map for the crate's modules, contributors may not
+discover these six modules (or may assume they are not part of the public API). Consider adding rows
+for the missing modules or noting that the table is partial. Verified 2026-12-15: The Module Map
+table (rows 16-29) omits `color` (56), `history` (62), `keymap` (63) and `links` (64), all declared
+`pub mod` in the shown list. A real, verifiable documentation gap with low impact. Recipe: Compare
+the Module Map rows at lines 16-29 with the `pub mod` list at lines 54-64: color, history, keymap
+and links have no table row. Consequence inferred, not reproduced.
+
+## CORE-59
+
+**Describe the bounded PTY writer queue in the pty.rs comment** - the comment at
+`crates/gpty-core/src/pty.rs:635-640` says the input queue is "unbounded", but the line below
+creates `sync_channel::<Vec<u8>>(WRITER_QUEUE_CHUNKS)` (16) whose `send` returns `WouldBlock` and
+whose backpressure contract lives in `WRITER_QUEUE_CHUNKS` and `PtyHandle::send`; a reader following
+the comment could "fix" the channel to be unbounded and reintroduce the process growth the bounded
+queue prevents. Update the comment to describe the bounded queue and the `WouldBlock`/retry
+behaviour. Hosted deepseek-flash rescan 2026-12-14, verified 2026-12-15 by code read. Follow-up of
+closed CORE-16.

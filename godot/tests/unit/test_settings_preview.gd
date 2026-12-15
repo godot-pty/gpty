@@ -117,10 +117,17 @@ func test_the_scope_strip_appears_only_when_the_sidebar_carries_it():
 		"sidebar-only leaves the pane's ground plain")
 
 func test_a_cue_test_is_rate_limited_like_a_concept_fire():
-	assert_true(_preview.play_cue("tint"), "the first cue starts")
-	assert_false(_preview.play_cue("tint"), "the second inside 334 ms is dropped")
+	assert_true(_preview.play_cue("tint", "DANGER"), "the first cue starts")
+	var cue := _sample().cue_layer()
+	assert_eq(cue._cue_shape, "tint")
+	assert_eq(cue._cue_tone, "DANGER")
+	assert_false(_preview.play_cue("tint", "DANGER"),
+		"the second inside 334 ms is dropped")
 	await wait_seconds(1.0)
-	assert_true(_preview.play_cue("tint"), "the gate reopens after 334 ms")
+	assert_true(_preview.play_cue("edge_sweep", "WARNING"),
+		"the gate reopens after 334 ms")
+	assert_eq(cue._cue_shape, "edge_sweep")
+	assert_eq(cue._cue_tone, "WARNING")
 
 func test_the_preview_names_the_effect_the_scope_and_the_rate():
 	SettingsManager.cfg_effect = "aurora"
@@ -177,12 +184,14 @@ func test_pin_effect_stops_the_clock():
 	assert_true(clock.is_stopped(), "a pinned effect renders one frame and stops")
 
 func test_pin_effect_with_a_cue_draws_the_cue_final_frame():
-	assert_true(_preview.play_cue("tint"))
-	_preview.pin_effect("tint")
+	assert_true(_preview.play_cue("tint", "DANGER"))
+	_preview.pin_effect("tint", "DANGER")
 	var cue := _sample().cue_layer()
 	assert_almost_eq(float(cue.get("_cue_alpha")),
 		PaneEffects.TINT_PEAK_ALPHA, 0.001,
 		"the pinned cue is the table's peak so a capture repeats")
+	assert_eq(str(cue.get("_cue_tone")), "DANGER",
+		"the pinned cue keeps the rule's tone")
 
 func test_pause_finishes_transitions_and_freezes_the_effect_clock():
 	SettingsManager.cfg_motion = UiMotion.FULL

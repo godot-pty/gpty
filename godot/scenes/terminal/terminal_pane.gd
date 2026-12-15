@@ -41,6 +41,11 @@ const FOCUS_BORDER_WIDTH = 2.0
 ## How long a focus gain fades the border in (and a loss fades it out). The
 ## border is drawn in the overlay layer, so a sweep never repaints a row.
 const FOCUS_SWEEP_S := 0.14
+## Agent-state aura: a breathing border while the pane's agent works or needs
+## attention, driven by a 30 Hz redraw accumulator (no Timer).
+const AURA_HZ := 30.0
+const AURA_PERIOD := 1.0 / AURA_HZ
+const AURA_FLARE_SIZE := 24.0
 ## The search strip's arrival/dismissal and the scrollback indicator's ramp.
 ## Both are alpha only, drawn over the grid: no rect moves and no row repaints.
 const SEARCH_STRIP_MS := 100.0
@@ -263,6 +268,12 @@ var _cursor_blink_timer: float = 0.0
 var _focus_alpha := 0.0
 var _focus_tween: Tween = null
 var _focus_pinned := false
+## The agent aura's own clock state (GUI-202): phase in seconds, the 30 Hz
+## accumulator, the capture pin and the 24 px warning corner flare texture.
+var _aura_phase := 0.0
+var _aura_accum := 0.0
+var _aura_pinned := false
+var _aura_flare_texture: GradientTexture2D = null
 ## The scrollback indicator's own alpha and the target it is ramping toward.
 ## `_indicator_text` keeps the last non-zero readout, so a fade-out never
 ## flashes "0/N"; a capture pins `_indicator_alpha` directly.
@@ -856,6 +867,11 @@ func set_drag_resizing(active: bool) -> void:
 func _notification(what):
 	match what:
 		NOTIFICATION_RESIZED: _on_resize()
+		NOTIFICATION_VISIBILITY_CHANGED:
+			if not is_visible_in_tree() and not _aura_pinned:
+				_aura_phase = 0.0
+				_aura_accum = 0.0
+				_repaint_overlay()
 		# The engine accepts `update_set_role`/`update_set_value` only while it
 		# is updating this element, so the queued value is written here, not at
 		# the call site (`A11y.set_text`).
@@ -1199,6 +1215,7 @@ func _process(delta):
 			var display_title = pane_name if pane_name != "" else t
 			title_changed.emit(display_title)
 		_poll_agent_state()
+	_advance_aura(delta, _aura_allowed())
 	_a11y_tick(Time.get_ticks_msec())
 
 # ── Accessible output ──────────────────────────────────────────────────
@@ -1322,6 +1339,7 @@ func _apply_badge(state: String):
 	var badge := _resolve_badge()
 	if badge != null:
 		badge.show_state(state)
+	_repaint_overlay()
 
 func _resolve_badge() -> AgentBadge:
 	var parent := get_parent()
@@ -1442,14 +1460,14 @@ func pin_effects() -> void:
 
 ## Fire a reactive cue on this pane. The host is created on demand: a pane with
 ## no ambient effect still answers a concept event.
-func flash_effect(id: String) -> bool:
+func flash_effect(shape: String, tone: String) -> bool:
 	_ensure_effects()
-	return _effects.flash(id)
+	return _effects.flash(shape, tone)
 
 ## Draw one cue's final frame for a capture.
-func pin_effect_cue(id: String) -> void:
+func pin_effect_cue(shape: String, tone: String) -> void:
 	_ensure_effects()
-	_effects.pin_cue(id)
+	_effects.pin_cue(shape, tone)
 
 ## True while an ambient effect owns the ground. The empty-cache guard keeps a
 ## pane that has not synced yet on today's behaviour (the wrapper's background).
@@ -1737,6 +1755,8 @@ func _draw_overlay(item: CanvasItem):
 			item.draw_rect(Rect2(0, 0, size.x, size.y),
 				Color(focus_border_color, focus_border_color.a * _focus_alpha),
 				false, FOCUS_BORDER_WIDTH)
+		if _aura_visible():
+			_draw_agent_aura(item)
 		# Cursor
 		if _cursor_visible:
 			_draw_cursor(item, off, baseline)
@@ -1757,6 +1777,85 @@ func _draw_overlay(item: CanvasItem):
 		# Search highlights
 		_draw_search_highlights(item, off)
 	_draw_ms += float(Time.get_ticks_usec() - t0) / 1000.0
+
+## The aura gate, pure so each false condition is assertable: the switch,
+## Motion, an active badge state, visibility, no pane focus (the focus border
+## owns the frame), window focus and a non-minimized window.
+func _aura_gate(aura_on: bool, motion_on: bool, state: String, visible: bool,
+		pane_focused: bool, window_focused: bool, minimized: bool) -> bool:
+	return aura_on and motion_on \
+		and (state == "working" or state == "needs-attention") \
+		and visible and not pane_focused and window_focused and not minimized
+
+func _aura_allowed() -> bool:
+	if _aura_pinned or not SettingsManager.cfg_agent_aura or not UiMotion.enabled():
+		return false
+	if _badge_state != "working" and _badge_state != "needs-attention":
+		return false
+	var win := get_window()
+	var window_focused := win != null and win.has_focus()
+	var minimized := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED
+	return _aura_gate(true, true, _badge_state, is_visible_in_tree(), has_focus(),
+		window_focused, minimized)
+
+## Whether the overlay paints the aura: the live clock's gate, or a pinned
+## capture frame that still obeys the switch, Motion and badge state.
+func _aura_visible() -> bool:
+	if _aura_pinned:
+		return SettingsManager.cfg_agent_aura and UiMotion.enabled() \
+			and (_badge_state == "working" or _badge_state == "needs-attention")
+	return _aura_allowed()
+
+## The border alpha for a badge state and phase (seconds).
+func _aura_border_alpha(state: String, phase: float) -> float:
+	if state == "working":
+		return 0.18 + 0.17 * sin(phase * TAU * 0.5)
+	if state == "needs-attention":
+		return 0.45 + 0.35 * sin(phase * TAU * 1.2)
+	return 0.0
+
+func _ensure_aura_flare_texture() -> void:
+	if _aura_flare_texture == null:
+		_aura_flare_texture = UiEffects.radial_texture(int(AURA_FLARE_SIZE))
+
+func _draw_agent_aura(item: CanvasItem) -> void:
+	var p := UiPalette.active()
+	var alpha := _aura_border_alpha(_badge_state, _aura_phase)
+	if _badge_state == "working":
+		item.draw_rect(Rect2(0, 0, size.x, size.y),
+			Color(p.ACCENT, alpha), false, 1.0)
+	elif _badge_state == "needs-attention":
+		item.draw_rect(Rect2(0, 0, size.x, size.y),
+			Color(p.WARNING, alpha), false, 1.0)
+		_ensure_aura_flare_texture()
+		item.draw_texture_rect(_aura_flare_texture,
+			Rect2(size.x - AURA_FLARE_SIZE, 0.0, AURA_FLARE_SIZE, AURA_FLARE_SIZE),
+			false, Color(p.WARNING, alpha))
+
+## The 30 Hz accumulator: one overlay redraw per elapsed period while allowed;
+## when it stops, the phase resets to 0 and the frame clears.
+func _advance_aura(delta: float, allowed: bool) -> void:
+	if _aura_pinned:
+		return
+	if allowed:
+		_aura_phase += delta
+		_aura_accum += delta
+		if _aura_accum >= AURA_PERIOD:
+			_aura_accum = fmod(_aura_accum, AURA_PERIOD)
+			_repaint_overlay()
+	elif _aura_phase != 0.0 or _aura_accum != 0.0:
+		_aura_phase = 0.0
+		_aura_accum = 0.0
+		_repaint_overlay()
+
+## Capture only: freeze the aura phase and repaint one deterministic frame.
+func pin_agent_aura(phase: float) -> void:
+	_aura_pinned = true
+	_aura_phase = phase
+	_aura_accum = 0.0
+	if _badge_state == "needs-attention":
+		_ensure_aura_flare_texture()
+	_repaint_overlay()
 
 func _draw_cursor(item: CanvasItem, off: Vector2, baseline: float):
 	var cr = _terminal.get_cursor_row(); var cc = _terminal.get_cursor_col()

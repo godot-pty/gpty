@@ -126,7 +126,7 @@ for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/co
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
     scripts/dev-linker scripts/export-check scripts/build scripts/bundle-media scripts/screenshot-gpty \
-    scripts/docs-stamp scripts/record-demo; do
+    scripts/docs-stamp scripts/record-demo scripts/ocr-review; do
     check "bash -n $f" bash -n "$f"
 done
 
@@ -144,11 +144,12 @@ check_fails "dev-linker reports no linker" \
 for f in scripts/render-cost-chart scripts/fix-forensics scripts/check-github-settings \
     scripts/install-godot scripts/release-prepare scripts/release-preflight \
     scripts/release-watch scripts/roadmap_lib.py scripts/bundle-sbom \
-    scripts/demo-compose; do
+    scripts/demo-compose scripts/ocr-triage; do
     check "compile $f" python3 -c \
         'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
         "$f" "$tmp/$(basename "$f").pyc"
 done
+check "ocr-triage help" ./scripts/ocr-triage --help
 
 # The release gates and the cost date are contracts. The preflight's asset
 # check is fixture-driven; `--date` must ignore the caller's local clock (a
@@ -276,7 +277,7 @@ check_export_gate_fixture() {
 }
 check "export gate fixture" check_export_gate_fixture
 
-# The build script's per-platform template directory (BUILD-183): Godot keeps
+# The build script's per-platform template directory (BUILD-292): Godot keeps
 # the export templates under a platform-specific data dir, and scripts/build
 # used to check the Linux one on every platform - a correct macOS or Windows
 # install aborted with a bogus "no export templates". The platform is stubbed
@@ -379,7 +380,7 @@ check_build_template_dirs_fixture() {
 check "build template dirs fixture" check_build_template_dirs_fixture
 
 # install_atomic's directory branch keeps the old directory instead of deleting
-# it and restores it when the replacement rename fails (BUILD-191).
+# it and restores it when the replacement rename fails (BUILD-300).
 check_build_install_atomic_fixture() {
     local base="$tmp/build-install-atomic" out
     rm -rf "$base"
@@ -427,7 +428,7 @@ SH
 check "build install_atomic fixture" check_build_install_atomic_fixture
 
 # The export install validates the staged artifact set and swaps the whole set
-# through a manifest/backup transaction (BUILD-192): a changed artifact set
+# through a manifest/backup transaction (BUILD-301): a changed artifact set
 # leaves no stale files and a partial failure restores the previous build.
 check_build_artifacts_fixture() {
     local base="$tmp/build-artifacts" repo home bin ver out
@@ -720,7 +721,7 @@ class BusConnection:
 PY
 }
 
-# SIGTERM/SIGINT must run the probe's restore() cleanup (BUILD-187): without a
+# SIGTERM/SIGINT must run the probe's restore() cleanup (BUILD-296): without a
 # signal trap the shell dies before the EXIT trap and leaves the app and the
 # machine-wide accessibility property behind.
 check_accessibility_probe_signals_fixture() {
@@ -772,7 +773,7 @@ check_accessibility_probe_signals_fixture() {
 check "accessibility-probe signal fixture" check_accessibility_probe_signals_fixture
 
 # PROBE_TIMEOUT must bound the whole probe including the Python DBus walk
-# (BUILD-188): a wedged bus used to hang past the configured timeout.
+# (BUILD-297): a wedged bus used to hang past the configured timeout.
 check_accessibility_probe_timeout_fixture() {
     local base="$tmp/a11y-timeout" log status probe_pid waited=0
     a11y_fixture_setup "$base"
@@ -842,7 +843,7 @@ check_accessibility_probe_timeout_fixture() {
 check "accessibility-probe timeout fixture" check_accessibility_probe_timeout_fixture
 
 # The probe polls registry registration and marker publication instead of fixed
-# sleeps, and re-checks the accessibility refusal log after the walk (BUILD-189).
+# sleeps, and re-checks the accessibility refusal log after the walk (BUILD-298).
 check_accessibility_probe_polling_fixture() {
     local base="$tmp/a11y-poll" log late no_reg
     a11y_fixture_setup "$base"
@@ -912,7 +913,7 @@ check_accessibility_probe_polling_fixture() {
 }
 check "accessibility-probe polling fixture" check_accessibility_probe_polling_fixture
 
-# bundle-media's macos-zip rebuild is artifact-safe (BUILD-184): the rebuild
+# bundle-media's macos-zip rebuild is artifact-safe (BUILD-293): the rebuild
 # used to delete the export archive first and zip from a subshell that had
 # cd'd into the work tree - a relative path wrote the archive inside the work
 # tree (the artifact vanished with exit 0), and a failing zip left no artifact
@@ -993,7 +994,7 @@ SH
 check "bundle-media zip fixture" check_bundle_media_zip_fixture
 
 # bundle-media's alias normalization keeps one real versioned file and derives
-# the aliases from it (BUILD-185): a major-only real file used to be treated as
+# the aliases from it (BUILD-294): a major-only real file used to be treated as
 # canonical, deleting itself and leaving a self-referential symlink.
 check_bundle_media_alias_fixture() {
     if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
@@ -1101,7 +1102,7 @@ SH
 }
 
 # macos-libs refuses a bundle with no GDExtension beside the arm64 prefix
-# (BUILD-193): the safety loops used to skip silently when both globs missed.
+# (BUILD-302): the safety loops used to skip silently when both globs missed.
 check_bundle_media_extension_fixture() {
     local base="$tmp/bundle-ext" repo arm x86 out log
     rm -rf "$base"
@@ -1131,7 +1132,7 @@ check_bundle_media_extension_fixture() {
 check "bundle-media extension fixture" check_bundle_media_extension_fixture
 
 # macos-libs rewrites absolute FFmpeg dependency paths with spaces intact and
-# propagates install_name_tool failures (BUILD-194): the old pipeline ran the
+# propagates install_name_tool failures (BUILD-303): the old pipeline ran the
 # rewrite in a subshell and parsed only the first whitespace field.
 check_bundle_media_deps_fixture() {
     local base="$tmp/bundle-deps" repo arm x86 out log install_log
@@ -2401,7 +2402,7 @@ check_ci_gate() {
 check "ci-gate fixture" check_ci_gate
 
 # A failing step in default (non-summary) mode records the failure and lets the
-# rest of the selected steps run and print the final summary (BUILD-186):
+# rest of the selected steps run and print the final summary (BUILD-295):
 # check_failed used to return 1 under set -e, aborting the run silently.
 check_ci_failure_continuation_fixture() {
     local repo="$tmp/ci-failure" out
@@ -2436,7 +2437,7 @@ check "ci-changes fixture" check_ci_changes_fixture
 check "codeql-gate fixture" check_codeql_gate
 
 # The paste probe must reject a non-zero Godot exit even when both hex fields
-# were printed (BUILD-190): `A or B and C` precedence used to accept it.
+# were printed (BUILD-299): `A or B and C` precedence used to accept it.
 check_audit_probes_paste_fixture() {
     python3 - "$PWD/scripts/audit-probes.py" <<'PY'
 import importlib.util

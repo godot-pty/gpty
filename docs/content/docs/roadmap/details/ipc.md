@@ -813,3 +813,159 @@ tokio#6369, a `ScheduledIo` use-after-free on named-pipe disconnect - was fixed 
 this tree is on mio 1.2.2; a dump says whether it is that shape, a cancellation race on the
 eagerly-scheduled read (mio schedules a read at registration; teardown cancels it and the completion
 is processed later), or something outside the client entirely.
+
+## IPC-45
+
+**Control surface has one machine-readable method manifest** - [ADR-0003](../../architecture/adr-0003.md)
+requires one manifest for every control method (params/result schema, capability class, handler
+location, timeout/deferred contract, CLI/MCP availability, stability). Today registration is split
+between a hard-coded `gdscript_methods` array in `crates/gpty-gdext/src/ipc.rs:279-341`, GDScript
+dispatch in `godot/scenes/terminal/ipc_handlers.gd` (111 handler keys), and clap-derived CLI/MCP
+lists (`crates/gpty-cli/src/commands/schema.rs:46-160`;
+`crates/gpty-cli/src/commands/mcp.rs:232-310`). Phase 1: add the manifest and a contract gate
+proving the Rust registrations, GDScript handlers and MCP/CLI lists agree; no behavior change. Later
+phases move validation to Rust (IPC-41) and enforce capability classes (ADR-0004).
+
+## IPC-46
+
+**Insert the response sender before publishing the IPC request** - make_gdscript_handler
+(crates/gpty-gdext/src/ipc.rs:176-179) pushes the IpcRequest into PENDING_REQUESTS in one lock scope
+and only then inserts the sender into PENDING_RESPONSES in a second scope, while drain_requests and
+complete_response run on the Godot main thread (bridge_api.rs:25/:197). A drain landing in that gap
+finds no responder, logs `respond_ipc: no pending request for id`, and the answer is lost, so the
+client waits out the full fallback (up to 300 s for pluginInstall) before reporting a timeout.
+Insert the sender first, then publish the request, so any drained request always has a live
+responder. Add a race harness that parks the handler between the two inserts and asserts the
+response still arrives, and keep it in the IPC concurrency test set.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-gdext --lib ocr_repro_21 --
+--test-threads=1` hit the push-before-insert window (133446 drains lost out of 11.3M iterations;
+contention round breaches it).
+
+## IPC-47
+
+**Return the canonical vault root spelling from the registration gate** - vault_root
+(crates/gpty-gdext/src/vault_ipc.rs:119-123) returns the raw path string while the gate
+vault_root_registered canonicalizes (vault_api.rs:52) and the test
+a_registered_root_is_matched_by_canonical_spelling proves a `/./..` detour spelling passes.
+Downstream, index_vault_limited keys every row by `vault_id: root.to_string()` and search_user_text
+queries by the same raw string, so a detour spelling passes the gate and re-indexes the whole vault
+under a duplicate vault_id, duplicating rows and FTS content in the shared vaults.db. Return the
+canonical spelling already computed inside the gate so the gate and the vault_id agree on one entry
+per vault, which also narrows the check-then-use window. Add a test that registers `/vault` and
+asserts vault_root(`/vault/./notes/..`) yields `/vault` and that a second index pass is a no-op.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: vault_root("/tmp/.tmpZ6L9PZ/vault/./notes/..") ->
+"/tmp/.tmpZ6L9PZ/vault/./notes/.." rows under "/tmp/.tmpZ6L9PZ/vault": 1; under the detour vault_id:
+1. Command: `cargo test -p gpty-gdext --lib ocr_repro_23 -- --nocapture`.
+
+## IPC-48
+
+**cli_view_pane: missing GptyCliView extension reports success with empty _start_error** - Follow-up
+to IPC-28 (closed). IPC-28 closed on the claim that cli_view start failures are surfaced through
+_start_error so the IPC spawn handler can detect failure; that claim is incomplete because the
+missing-extension branch still bypasses it. _ready (cli_view_pane.gd:47-55) calls _start() whenever
+command != "" even when ClassDB.instantiate("GptyCliView") returned null, and _start (:107-109)
+returns on `_cli == null` without setting _start_error, leaving it "". The newPane handler
+(ipc_handlers.gd:452-457) then reads that "" as success and returns the pane document, so the API
+believes the pane started while only a status label says "GptyCliView unavailable" — violating
+_start_error's own contract that a pane the API was told it created must not be a silent failure.
+Fix: split the guard so the `_cli == null` path records a distinct start error before returning,
+instead of sharing the early return with the empty-command path.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro (simulated absent extension: ClassDB cannot
+unregister at runtime): `_start()` with `_cli == null` and a configured program leaves
+`start_error() == ""`, the value ipc_handlers.gd reads as success.
+
+## IPC-49
+
+**Validate the parent directory when the control socket file is missing** - validate_socket_path
+(crates/gpty-ipc/src/transport.rs:320-323) returns Ok(()) when metadata fails, and client.rs:117
+validates before connect at :120 with no re-check, so an absent socket file is treated as trusted.
+An attacker who knows the predictable fallback `/tmp/gpty-<uid>.sock` (transport.rs:285) can bind
+that name after validation but before connect and receive every command plus GPTY_SECRET,
+contradicting the doc comment that squatting is denial of service rather than a way in. When the
+socket file is absent, validate the containing directory instead (owned by uid, not group- or
+other-writable, i.e. the is_secure_runtime_dir rule) and refuse otherwise. Add a unit test pointing
+at a path in a world-writable directory with no socket file and assert Err, plus a stat-then-bind
+case if the harness allows.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: absent /tmp/.tmptaxn53/gpty-test.sock:
+validate_socket_path -> Ok(()) squatter received:
+"{\"method\":\"paneList\",\"gpty_secret\":\"SECRET-123\"}\n". Command: `cargo test -p gpty-ipc
+--test ocr_repro_25 -- --nocapture`.
+
+## IPC-50
+
+**Cap the IPC client's response line length** - `crates/gpty-ipc/src/client.rs:141` Unbounded
+response read: `read_line` grows the `String` without any length cap. Since the endpoint may come
+from the `GPTY_SOCKET` env var (which is only *pre*-validated), a malicious/compromised peer can
+stream unbounded data with no newline and force the client to allocate arbitrarily large memory.
+Bound the read to a sane max frame size and reject larger responses, e.g.
+`buf_reader.take(MAX_FRAME).read_line(&mut line)` plus a check that the limit was not hit. Verified
+2026-12-15: gpty-ipc/src/client.rs:141 buf_reader.read_line(&mut line) inside a timeout only bounds
+time, not bytes; a peer that streams bytes without a newline grows `line` without a cap. Recipe:
+Point an IpcClient at a server socket that writes endless bytes with no newline; client memory grows
+until timeout. Consequence inferred, not reproduced.
+
+## IPC-51
+
+**Back off and cap the Unix IPC accept loop** - `crates/gpty-ipc/src/server.rs:263` The Unix accept
+loop logs the error and immediately retries with no delay. Unlike the Windows branch (which caps
+retries and sleeps 100 ms between attempts), a persistent accept failure — `EMFILE`/`ENFILE` (fd
+exhaustion), or a listener in a bad state — turns this into a hot spin loop that burns a core and
+floods the log at full speed. Add a small backoff/sleep on the error path (ideally with a bounded
+number of consecutive failures before giving up, mirroring `PIPE_STARTUP_ATTEMPTS`). Verified
+2026-12-15: The Unix arm (263-265) only logs and falls through to the loop tail (267), with no
+backoff or failure cap, while the Windows branch explicitly bounds retries (276-298); a persistent
+accept failure (EMFILE) spins and floods the log. Recipe: Drive the process to fd exhaustion (or
+otherwise make accept() fail persistently) and watch the Unix accept loop spin, burning a core and
+logging at full rate. Consequence inferred, not reproduced.
+
+## IPC-52
+
+**Type-check timeout_ms before calling int() in IPC handlers** - `godot/scenes/terminal/ipc_handlers.gd:111`
+`timeout_ms` comes straight from caller-supplied JSON and is coerced with `int()` without a type
+check. In GDScript 4 `String`→`int` is not a valid Variant conversion (that is why `String.to_int()`
+exists), so `{"timeout_ms": "5000"}`, `{"timeout_ms": []}` or `{"timeout_ms": {}}` raises a runtime
+conversion error *inside* `dispatch_request` — which, per this file's own `request_params`
+docstring, aborts the poll loop and leaves every other request already drained from the Rust queue
+neither handled nor answered. This is the exact batch-loss failure `request_params` was written to
+prevent, and it contradicts the standard `newPane` sets for `focus` ("a value that is not a boolean
+is refused rather than coerced"). Validate the type first (accept int/float only, refuse everything
+else with `bad_param`) and only then `clampi`. The same unchecked coercion appears at `paneRead`'s
+`int(params.get("lines", 200))` and at the envelope-level `int(req.get("timeout_ms", 0))` in the
+`paneView`/`pluginInstall` arms. Verified 2026-12-15: Line 111 coerces caller JSON with int() and no
+typeof check, unlike the explicit TYPE_BOOL guard at 144-145. A String/Array/Dictionary timeout_ms
+raises a conversion error inside dispatch_request, aborting the batch and losing already-drained
+requests. Recipe: Send a paneWait request with {"timeout_ms": "5000"} plus a second valid request in
+the same batch and observe the conversion error dropping both. Consequence inferred, not reproduced.
+
+## IPC-53
+
+**Reject or log a malformed success payload in handler_outcome** - `handler_outcome`
+(`crates/gpty-gdext/src/ipc.rs:143-145`) parses a GDScript success payload with
+`serde_json::from_str(&result).unwrap_or(serde_json::Value::Null)`: malformed JSON becomes a silent
+`Ok(null)` success with nothing logged, so the caller cannot distinguish a handler returning null
+from the GUI returning garbage and the CLI reports success with an empty result. The refusal branch
+(`:148-151`) is careful — it preserves the raw text as a `-32000` error — and the closed-channel arm
+returns `-32000` as well. Existing tests (`:561-581`) cover valid JSON and refusal only. Fix: log
+the parse failure with the method/request id, or return an internal error like the closed-channel
+arm. Test: `handler_outcome(true, "not json")` is an error (or logged) rather than
+`Ok(Value::Null)`. OCR sweep 2026-12-14 (local Qwen4-35B-A3B, no backticked identifier), triaged
+2026-12-15 by direct read; consequence inferred, not reproduced.
+
+## IPC-54
+
+**Stop trimming cli_view lines after every appended batch** - `godot/scenes/panes/cli_view_pane.gd:225`
+Once `_lines` grows past MAX_LINES this branch is taken on *every* subsequent batch (after trimming,
+size == MAX_LINES, so any appended line pushes it over again). That means `"\n".join(_lines)` over
+4000 lines plus a full `.text` assignment — a whole-document re-parse — on every streaming batch,
+which is precisely the cost the function doc says the `insert_text` path exists to avoid. Trim only
+when the ring actually overflows and drop the oldest batch from the editor (or batch several trims)
+instead of rebuilding the document per batch. Verified 2026-12-15: After the slice at 226
+_lines.size() == MAX_LINES, so the next append_array (224) makes 225 true again: every subsequent
+batch takes the join-plus-`.text` rebuild (227), the exact cost the doc at 219-221 says insert_text
+avoids. Recipe: Stream more than MAX_LINES (4000) lines into a CLI View pane, then observe each
+further batch re-joining all lines and reassigning _editor.text instead of using insert_text.
+Consequence inferred, not reproduced.
