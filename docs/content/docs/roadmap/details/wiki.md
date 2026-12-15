@@ -1245,3 +1245,122 @@ the neutral alpha composites over both palettes, but a theme change cannot move 
 into the renderer as an optional argument, or expose a theme-owned tag the view resolves; update the
 FFI surface, `crates/gpty-gdext/README.md`, the fence test and the `settings-about` capture, and
 verify light and dark. Cross-ref GUI-137 and WIKI-48.
+
+## WIKI-53
+
+**Clear the open note when showing the graph placeholder** - `godot/scenes/panes/wiki_pane.gd:960`
+The graph-failure branch strands the pane when a note was open behind the canvas.
+`_show_placeholder(why)` hides `_note_box`, the list and the Notes button while leaving
+`_current_rel`, `_saved_text` and the editor buffer intact, so after a failed build: (1)
+`has_unsaved_state()`/`_is_dirty()` still report the hidden buffer as unsaved work the user can
+neither see nor save (and an IPC close is refused because of it); (2) `view_document()` keeps
+reporting a `note` that is no longer on screen; (3) the pane's own Escape handler in `_input` is
+gated on `_note_box.visible or _graph_view.visible`, and both are false now (`_show_placeholder`
+calls `_hide_graph`), so the only way back is retyping a search. Either clear the note state before
+showing the placeholder (as `_refresh`/`_run_search` do via `_clear_note()`) or keep the Notes
+button reachable on this path. Verified 2026-12-15: Lines 960-964 call _show_placeholder and return
+without _clear_note(), unlike the success path at 986-993 which explicitly manages
+_note_box/_notes_button. Hidden-buffer state (_current_rel, _saved_text) survives, so
+has_unsaved_state/_is_dirty report invisible unsaved work and Escape is unreachable. Recipe: Open a
+note with unsaved edits, then trigger a vault graph build that fails; the pane shows the placeholder
+while the hidden buffer still blocks close as unsaved. Consequence inferred, not reproduced.
+
+## WIKI-54
+
+**Fit single-node vault graphs instead of bailing on zero bounds** - `godot/scenes/ui/vault_graph_view.gd:523`
+Degenerate layouts never get fitted. `_fit_if_needed` consumes the `_needs_fit` flag before calling
+`fit_to_view`, and `fit_to_view` bails out when `VaultGraphModel.bounds()` returns a zero-sized rect
+— which is exactly what `bounds` produces for a single-position graph (low == high, so `Rect2(low,
+high - low)` has `size == Vector2.ZERO`). The result is a graph that stays at `_zoom = 1.0` / `_pan
+= Vector2.ZERO`, i.e. the model-space origin pinned at the canvas' top-left, with no later chance to
+fit: `show_graph` only re-arms `_needs_fit` on `first_show`, and `relayout` only when the user
+clicks it. Either only clear the flag once the fit actually happened, or handle the degenerate case
+(e.g. centre on `box.get_center()` with a default scale) inside `fit_to_view`. Verified 2026-12-15:
+_fit_if_needed (vault_graph_view.gd:523-527) clears _needs_fit then calls fit_to_view, which returns
+early when box.size.x/y <= 0 (250-256); VaultGraphModel.bounds (vault_graph_model.gd:600-611)
+returns Rect2(p, Vector2.ZERO) for a single position, so a single-note graph is never fitted and
+keeps _zoom=1/_pan=0 until relayout. Recipe: Show a graph with one node: _needs_fit is consumed,
+fit_to_view bails on zero bounds, node stays at layout coordinates with pan 0. Consequence inferred,
+not reproduced.
+
+## WIKI-55
+
+**Fall back to the last segment in note_stem** - `crates/gpty-core/src/links.rs:331` `note_stem`
+returns the **full relative path**, not the file stem, whenever the name does not end with a
+lowercase `.md`. `strip_suffix(".md")` falls back to `rel_path` (the whole input) instead of to the
+last path segment. This is reachable, not theoretical: the vault scan accepts any case-insensitive
+extension (`has_md_extension` uses `eq_ignore_ascii_case("md")`), so `sub/Note.MD` is a real vault
+entry. It then lands in `stems`/`stems_ci` under the key `"sub/Note.MD"` — a key containing `/`,
+which can never be produced by the bare-target branch of `resolve` (a target with `/` goes down the
+path branch). The note becomes unresolvable and the index carries a dead, misleading bucket. The
+`.unwrap_or(rel_path)` on `rsplit('/').next()` is also unreachable (`rsplit` always yields at least
+one item), which suggests the two fallbacks were meant to be different things. Fallback should be
+the last segment, so a non-`.md` name still yields its file name. Verified 2026-12-15: Line 337
+falls back to the full `rel_path` rather than the last segment, so a case-variant name like
+`sub/Note.MD` is indexed under a key containing `/` that the bare-target branch of `resolve` can
+never produce, making the note unresolvable. Recipe: Index a vault containing `sub/Note.MD` and link
+to it by bare target `Note`: the stem key is `sub/Note.MD`, so resolution misses. Consequence
+inferred, not reproduced. Follow-up of closed WIKI-11.
+
+## WIKI-56
+
+**Re-check the wiki pane after awaiting process_frame before saving** - `godot/scenes/panes/wiki_pane.gd:1962`
+Post-await use without a validity/in-tree re-check. `_save_after_dialog` awaits
+`get_tree().process_frame` and then calls `_save(force, answer)`, which reads `self` state
+(`_current_rel`, `_editable_note`, `_crlf`, `_editor.text`, `_loaded_mtime`) and invokes `answer`.
+This path is reached precisely from the pane-lifecycle asks (`_request_leave`'s Save,
+`_ask_overwrite`), i.e. the scenarios where the pane can be destroyed inside that frame (close,
+layout reset, app quit). Per the house invariant, after any `await` the object/tree must be
+re-checked: resuming on a freed pane touches freed state, and `answer` (often a lambda bound to the
+caller) may also be gone, so the caller never learns the outcome. Re-check before saving and answer
+`false` otherwise so the caller can cancel its own action. Verified 2026-12-15: Lines 1962-1964
+await the SceneTree's process_frame (which outlives the pane) then call _save on self with no
+is_instance_valid/is_inside_tree re-check, unlike the guarded pattern at line 984. A pane destroyed
+in that frame resumes into freed state and the caller's answer never fires. Recipe: Confirm the
+overwrite dialog, then free the wiki pane (layout reset or quit) within the same frame and observe
+_save running on a freed instance. Consequence inferred, not reproduced.
+
+## WIKI-57
+
+**Compare link weight path sizes in bytes, not characters** - `godot/scenes/ui/link_weights.gd:76`
+Byte-limit mismatch: `MAX_NOTE_PATH_BYTES` (mirroring Rust's `MAX_REL_PATH_BYTES`) is a *byte* cap,
+but `String.length()` in GDScript counts code points, not UTF-8 bytes. A note path of ~400 CJK
+characters is ~1200 UTF-8 bytes yet passes this check, so the store can accept a key that
+`gpty_core::vault::note_path` would refuse — exactly the situation the doc comment above claims to
+prevent ("a key the store accepts is one the index can answer"). Use the UTF-8 length for the
+comparison. Verified 2026-12-15: Line 76 compares `path.length()` (code points) against
+`MAX_NOTE_PATH_BYTES`, a UTF-8 byte cap mirroring Rust's `MAX_REL_PATH_BYTES`; a multibyte path near
+the limit passes here yet is refused by `gpty_core::vault::note_path`, breaking the invariant
+documented at 70-74. Recipe: Declare a link weight for a note path of ~400 CJK characters (under the
+code-point cap but over the byte cap) and observe the store accept a key the Rust index refuses.
+Consequence inferred, not reproduced.
+
+## WIKI-58
+
+**Clear the scroll-queued flag when the markdown view is out of tree** - `godot/scenes/ui/markdown_view.gd:225`
+This early `return` leaves `_scroll_queued == true` forever. `_queue_scroll` sets `_scroll_queued =
+true` before calling `_apply_scroll()`, and only the post-await path clears it; if the node leaves
+the tree while this coroutine is suspended on `process_frame`, it returns here with the flag still
+set, so every later `_queue_scroll()` bails on `if _scroll_queued ...` and the view can never scroll
+to a fragment again for its lifetime. Clear `_scroll_queued` (and reset `_scroll_offset`) on this
+exit path as well. Verified 2026-12-15: The not-in-tree return at 225-226 exits before line 230
+clears _scroll_queued, and _queue_scroll (212) bails on that flag, so a node removed and later
+re-added to the tree can never fragment-scroll again. Recipe: Remove the markdown view from the tree
+while _apply_scroll is awaiting process_frame, re-add it, then request a fragment scroll:
+_queue_scroll returns at line 212 forever. Consequence inferred, not reproduced.
+
+## WIKI-59
+
+**Sanitize hovered and dragged node IDs when the vault graph requeries** - `godot/scenes/ui/vault_graph_view.gd:139`
+`show_graph` sanitises `selected_id` against the new node list but leaves `hovered_id` (and
+`_drag_id`) untouched. After a re-query drops the hovered note, the stale id keeps painting the
+hover ring in `_draw`, feeding `label_placements`' rank-1 candidate, and leaving
+`mouse_default_cursor_shape` at `CURSOR_POINTING_HAND` until the pointer happens to cross another
+node. Worse, if a drag is in flight (`_drag_id != ""`) when the pane re-queries, `_gui_input`'s
+motion branch writes `positions[_drag_id]` for an id that is no longer a node, re-inserting a
+phantom geometry entry. Clear both alongside `selected_id` here. Verified 2026-12-15: Lines 139-142
+sanitise only `selected_id`; `hovered_id`/`_drag_id` survive a re-query that drops the node, leaving
+a stale hover ring, pointing-hand cursor (set at 676-678) and a drag write for a non-node id.
+Recipe: Hover a note, then re-query the wiki graph so that note is removed; the hover ring and
+pointing-hand cursor persist until the pointer crosses another node. Consequence inferred, not
+reproduced.

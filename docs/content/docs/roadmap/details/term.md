@@ -1150,3 +1150,49 @@ margin-relative, so an active DECSTBM region clamps \x1b[H to the top margin and
 margin rows rather than the viewport rows this surgery assumes. Add a headless test feeding
 \x1b[?25l\x1b[5;10H then shrinking the grid so growth > 0 and asserting the cursor returns to row 4,
 col 9; recipe only, not run.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: visible-cursor resize restore -> Some((4, 9))
+(expect (4, 9)) hidden-cursor resize result -> Some((0, 0)). Command: `cargo test -p gpty-core --lib
+ocr_repro_17 -- --nocapture`.
+
+## TERM-69
+
+**Bound search patterns and results like first_matching_line** - `crates/gpty-core/src/term.rs:801`
+`search()` lacks the empty-pattern and 1024-char bounds that `first_matching_line()` enforces, and
+`MAX_SEARCH_RESULTS` only stops the scan once matches are found. A non-matching pattern (or one that
+compiles but matches nothing) still makes every keystroke scan and regex-match the entire scrollback
+row by row on the UI thread, and an empty pattern matches at every position, immediately filling 10k
+results. Reject empty/over-long patterns as `first_matching_line` does, and bound the total
+rows/characters scanned (or accept a cancellation/deadline) in addition to capping results. Verified
+2026-12-15: search() (801-825) has no pattern-length/empty guard unlike first_matching_line's early
+`return None` (776), and MAX_SEARCH_RESULTS (820) only breaks once matches exist; a non-matching
+pattern still builds a String per row (811-814) across the whole grid, which the doc (794-795) says
+runs per keystroke. Recipe: With a large scrollback, type a pattern that matches nothing into the
+search box and observe the full history+screen row scan (per-row String build) running on the UI
+thread for every keystroke. Consequence inferred, not reproduced.
+
+## TERM-70
+
+**Clamp terminal line deltas before casting to i32** - `crates/gpty-core/src/term.rs:625` `lines as
+i32` truncates unchecked for values above `i32::MAX` (which the gdext bridge forwards straight from
+an `i64` argument), so a large scroll request wraps to a negative delta and scrolls in the opposite
+direction. `scroll_down` additionally does `-(lines as i32)`, which overflows and panics in debug
+builds when `lines as i32 == i32::MIN`. Clamp/saturate the conversion (e.g.
+`i32::try_from(lines).unwrap_or(i32::MAX)`), and apply the same to the negation in `scroll_down`.
+Verified 2026-12-15: Line 628 casts `lines as i32` unchecked and line 636 negates it; a script/IPC
+call with a value above i32::MAX wraps the delta (wrong direction) and `-(i32::MIN)` overflows in
+debug builds. Recipe: Call the pane's scroll_down through the GDExtension with a line count of
+2147483648 and observe a debug-build overflow panic (or a wrapped negative delta). Consequence
+inferred, not reproduced.
+
+## TERM-71
+
+**Drop Pause/Break instead of mapping it to a bare ESC** - `key_event_to_bytes`
+(`crates/gpty-core/src/keymap.rs:159`) maps scancode 119 (Pause/Break) to a lone `\x1b`, identical
+to Escape (`:107`); no keymap test pins 119. Readline/emacs treat a bare ESC as a meta prefix that
+consumes the next byte, so pressing Pause can swallow or alter the following keystroke, and
+alternates may read it as the start of an escape sequence; the convention is to return `None`
+(caller ignores it) or map to `\x03`. Escape also ignores modifiers, so Ctrl/Alt+Escape equal plain
+Escape (`:107`). Fix: return `None` for 119 (or `\x03`), add unit cases. OCR sweep 2026-12-14 (local
+Qwen4-35B-A3B, no backticked identifier), triaged 2026-12-15 by direct read; consequence inferred,
+not reproduced.

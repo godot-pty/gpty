@@ -533,6 +533,10 @@ terminal frame was already relayed. Gate with two stub-child unit tests: one wri
 then sleeping 15s with stdout open (expect only Done, no timeout Err), and one writing an error
 frame then exiting non-zero (expect exactly one terminal event).
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: 0A elapsed=10.035s terminals=[Done{delivered},
+Error{cli backend stopped emitting frames}] 0B terminals=[Error{adapter exploded}, Error{cli backend
+exited with 1}]. Command: `cargo test -p gpty-ai ocr_repro_0 -- --nocapture --test-threads=1`.
+
 ## AGENT-35
 
 **Emit a terminal event when the CLI child exits without one** - EOF with exit status 0 returns
@@ -543,6 +547,10 @@ Done/Error/Cancelled (types.rs:146-152) and EventSink::emit clears ActiveRun onl
 whether a terminal frame was relayed and synthesize AiEvent::Error (or Done) at EOF/exit when it was
 not. Gate with a stub child that prints nothing and exits 0: prompt() then poll() for 2s must yield
 a terminal event, and a following prompt() must not fail with the active-run error.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: 1 events in 3s: 2 (terminals: 0); expected none
+under the defect 1 second prompt: Err("a turn is already running"). Command: `cargo test -p gpty-ai
+ocr_repro_1 -- --nocapture`.
 
 ## AGENT-36
 
@@ -556,6 +564,9 @@ kills the child promptly and yields a Cancelled outcome; also drop the redundant
 kill().await, which already reaps the child. Gate with a stub child that emits no frames and sleeps
 30s: cancel 1s after prompt() must produce Cancelled within roughly 1s.
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: 2 terminals after cancel: [Error{cli backend stopped
+emitting frames}] at 9.022695785s. Command: `cargo test -p gpty-ai ocr_repro_2 -- --nocapture`.
+
 ## AGENT-37
 
 **Retire the OMP child on protocol errors** - next_frame sets self.dead only on read/EOF errors
@@ -566,6 +577,9 @@ line leaves a live but desynchronized child that every later turn keeps reusing 
 reopened. Mark the process dead on any protocol error so the session re-spawns before the next
 prompt. Gate with a stub child that emits one malformed line and stays alive: the first prompt()
 returns BackendError::Message and the second must be served by a freshly spawned child.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: 3 turn1=Error(rpc_chunk) turn2=Done pid1=33656
+pid2=33656. Command: `cargo test -p gpty-ai ocr_repro_3 -- --nocapture`.
 
 ## AGENT-38
 
@@ -578,6 +592,11 @@ retaining the partial chunk memory for the process lifetime. Clear self.pending 
 sequence is abandoned or decoding fails. Gate with a direct RpcFrameDecoder unit test: push a chunk
 frame with sequence 0, then a non-chunk frame expecting the interrupted error, then a valid
 non-chunk frame that must decode cleanly.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: 4a first_err=OMP rpc_chunk sequence was interrupted
+pending_bytes=[123, 34, 116, 121, 112, 101, 34, 58, 34] 4a second_push=Err(Message("OMP rpc_chunk
+sequence was interrupted")) 4b base64_err=Err(Message("invalid rpc_chunk base64 character"))
+next=Err(Messa.... Command: `cargo test -p gpty-ai ocr_repro_4 -- --nocapture`.
 
 ## AGENT-39
 
@@ -592,6 +611,9 @@ would corrupt the next turn; this is distinct from the closed CORE-7 terminal PT
 with a stub child that never reads stdin: send a prompt whose payload exceeds the 64KiB pipe buffer,
 then cancel, and expect Cancelled promptly.
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: 5 after cancel+4s: terminal_events=0 child_pid=34306
+alive=true elapsed=4.050155458s. Command: `cargo test -p gpty-ai ocr_repro_5 -- --nocapture`.
+
 ## AGENT-40
 
 **Fix the CancelSignal lost-wakeup race** - cancel() signals via notify_waiters(), which wakes only
@@ -602,6 +624,14 @@ Register the waiter before checking the flag (e.g. Notified::enable()) or switch
 watch/Notify::notify_one semantics that retain a permit. Gate with a tokio race harness: a task
 obtains cancel.notified() but is not polled yet, another thread calls cancel() inside that window,
 then the task is polled and notified() must resolve.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro (deterministic interleaving): a temporary registry.rs
+test asserting `!sig.is_cancelled(); sig.cancel(); timeout(150ms, sig.notify.notified())` timed out
+— tokio 1.54.1's Notified captures notify_waiters_calls at construction, so a cancel() landing
+between the is_cancelled() check and Notified creation increments the count before creation and the
+await never resolves. The three orderings tried earlier (created-before-cancel, cancel-before-check,
+registered waiter) all resolve but miss that window; hitting the concurrent window from another
+thread is rate-limited, and PROMPT_TIMEOUT 120s still mitigates.
 
 ## AGENT-41
 
@@ -614,3 +644,96 @@ never yields a terminal event. Move the closed check inside the active lock and 
 closed while holding the same lock before sending Close, so the two commands are ordered. Gate with
 a race harness that loops prompt() and close() concurrently with a yield between the closed check
 and the send: once closed, prompt() must never return Ok.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: 7 result: iterations=20000 prompt_ok=789 wedged=true
+elapsed=1.366208158s. Command: `cargo test -p gpty-ai --lib ocr_repro_7 -- --nocapture`.
+
+## AGENT-42
+
+**Check the omp negotiate_protocol response before prompting** - `crates/gpty-ai/src/omp.rs:253` The
+`negotiate_protocol` response is never awaited or checked. If the child rejects the version, its
+`response` frame with `success: false` arrives later and is swallowed by the prompt loop's catch-all
+`_ => {}` (only `prompt`/`parse` failures are treated as errors), so a protocol mismatch is not
+reported at start-up and instead surfaces as an opaque prompt timeout (or hangs). Await the response
+for the command id and fail the handshake (so `describe_failure` can attach stderr) when `success`
+is not `true`. Verified 2026-12-15: handshake (253-259) only writes the negotiate frame and returns
+Ok; nothing reads the reply for that id. The prompt loop's response arm (350-361) errors only for
+command prompt/parse, so a success:false negotiate response falls into `_ => {}` (362) and the
+mismatch surfaces later as the timeout at 311. Recipe: Point GPTY_OMP at an omp build that rejects
+protocolVersion 2, open a session, and observe the handshake succeed while the first prompt fails
+only with 'omp prompt timed out'. Consequence inferred, not reproduced.
+
+## AGENT-43
+
+**Accept BackendKind parse aliases when deserializing sessions** - `crates/gpty-ai/src/types.rs:8`
+`BackendKind::parse` accepts the `oh-my-pi` and `pi` aliases, but the derived serde `Deserialize`
+only accepts the `snake_case` variant names. This matters because `SessionOpenRequest` is
+deserialized from JSON at the `GptyAi::session_open` boundary
+(`serde_json::from_str::<SessionOpenRequest>`), and the Inspector's `backend` is persisted
+pane/profile state that explicitly may carry those aliases (`BackendChoice` folds them). A saved
+profile with `"backend": "oh-my-pi"` or `"pi"` fails to deserialize with `unknown variant`;
+`#[serde(default)]` on the field does not help because the value is present but invalid. Add serde
+aliases to keep the JSON vocabulary consistent with `BackendKind::parse`. Verified 2026-12-15: Lines
+5-12 derive Deserialize with rename_all snake_case and no serde(alias); parse (line 26) accepts
+"oh-my-pi"/"pi". A present-but-unknown variant string fails deserialization; #[serde(default)] (line
+36) only covers absence. Recipe: Send a session_open JSON with "backend": "oh-my-pi" and observe
+serde's "unknown variant" error instead of the Omp backend. Consequence inferred, not reproduced.
+
+## AGENT-44
+
+**Probe PATHEXT for bare omp binaries on Windows** - `crates/gpty-ai/src/binary.rs:34` `which` joins
+the bare name onto each `PATH` entry and only accepts an exact `is_file()` match, so on Windows —
+where executables carry an extension (`omp.exe`, `omp.bat`, `omp.cmd`, ...) — `which("omp")` can
+never resolve anything unless `PATH` contains literal entries spelled `omp`. The project targets
+Windows elsewhere (`gpty_core::pty` has `cfg!(windows)` branches), so this PATH fallback silently
+reports "omp not found" on that platform when `GPTY_OMP` is unset. Either append the extensions from
+`PATHEXT` (plus `.exe` when it is absent) on Windows, or document the limitation on this function.
+Verified 2026-12-15: Lines 34-36 join the bare name and require an exact `is_file()` match; no
+PATHEXT/extension probing exists anywhere in the shown file, so on Windows an `omp.exe` on PATH is
+never matched and line 17 yields None, reporting "omp binary not found". Recipe: On Windows with
+GPTY_OMP unset and omp installed only as omp.exe on PATH, resolve_omp_binary() returns None and the
+session reports "omp binary not found". Consequence inferred, not reproduced.
+
+## AGENT-45
+
+**Do not emit a second terminal event after a completed turn** - `crates/gpty-ai/src/cli.rs:133`
+Re-checking `cancel.is_cancelled()` after `drive_child` returns can emit a second terminal event: if
+cancel is set while/just after the adapter's `done` (or `error`) frame is relayed, `drive_child`
+exits via its success path and this emits `Cancelled` after `Done`/`Error` (the sink has already
+cleared the active run, so the stream is inconsistent). Decide the outcome inside `drive_child`
+(e.g. `enum Outcome { Completed, Cancelled }`) and emit `Cancelled` only if no terminal frame was
+already relayed. Verified 2026-12-15: Lines 133-138 re-test `cancel.is_cancelled()` after
+`drive_child` returns Ok; if cancel lands after a terminal frame was relayed (251) the sink emits
+Cancelled following Done/Error, and the run_id guard already cleared `active`. Recipe: Press cancel
+at the instant the adapter emits its done frame so drive_child returns Ok after relaying Done, then
+observe a Cancelled event emitted for the same turn_id. Consequence inferred, not reproduced.
+
+## AGENT-46
+
+**Use a run-length fence for mock backend captures** - `crates/gpty-ai/src/mock.rs:65` wraps the
+untrusted `capture` (line 76) in a fixed three-backtick fence and interpolates
+`concept_name`/`source_pane` raw, while `prompt.rs` wraps captures in a fence longer than any
+backtick run they contain and collapses metadata to one line; a capture containing its own line of
+three backticks closes the block early, and newlines or control characters in the metadata can forge
+extra lines, so the remainder renders as Markdown in the Inspector (`AiEvent::Done`/`Delta` feed the
+Inspector's Markdown renderer). Reuse `prompt.rs`'s fence/single-line escaping (e.g. make
+`capture_fence`/`single_line` `pub(crate)`) instead of hardcoding a three-backtick text fence.
+Verified 2026-12-15: line 65 hardcodes a three-backtick fence around untrusted `capture` (line 76)
+while `prompt.rs` computes a run-length fence. Recipe: run a mock-backend observation whose captured
+terminal output contains a line of three backticks and inspect the Inspector rendering of the
+summary. Consequence inferred, not reproduced. Follow-up of closed AGENT-9.
+
+## AGENT-47
+
+**Retry omp prompts only before delta events are streamed** - `crates/gpty-ai/src/omp.rs:112` The
+BrokenPipe retry re-runs the whole prompt on a fresh child, but `prompt` can return `Io(BrokenPipe)`
+after already streaming `Delta` events for this turn (e.g., the `extension_ui_response` write in
+`handle_extension_ui` fails mid-turn). The retry then emits the full answer a second time,
+duplicating text in the pane for the same turn. Consider only retrying when no delta has been
+emitted, or resetting partial answer state before re-prompting. Verified 2026-12-15: omp.rs:112-122
+retries on any !respawned && error.is_child_gone() (BrokenPipe, backend.rs:17); prompt
+(omp.rs:297-330) emits Delta events for agent_start/message_update before later frames, and
+handle_extension_ui (468-484) can fail its stdin write with BrokenPipe mid-turn, so the whole turn
+is re-prompted on a fresh child and the answer streams twice. Recipe: Stub child streams a Delta
+then sends an extension_ui_request and closes stdin: prompt retries and emits the answer twice for
+the same turn. Consequence inferred, not reproduced.

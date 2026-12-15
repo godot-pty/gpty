@@ -5983,6 +5983,10 @@ workspace.py:1947-1949 — and its never-laid-out zero-sized get_global_rect() p
 the active workspace before ranking. Add a headless test with two workspaces asserting Alt+Arrow
 lands on a pane in the active workspace.
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: OCR31 owner after _shift_focus(RIGHT):
+HiddenPane:<Control#161732364327> OCR31 owner==hidden_pane: true OCR31 owner==visible_pane: false
+1/1 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_31.gd`.
+
 ## GUI-240
 
 **Emit backdrop_frame after pinning terminal effects** - pin() sets render_target_update_mode =
@@ -5994,6 +5998,10 @@ last blitted texture. Emit the frame from pin() the way the other two writers do
 has a defined settle path. Add a unit test that awaits a frame, connects to backdrop_frame, calls
 pin_effects(), awaits two frames, and asserts at least one emit.
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_36.gd *
+test_pin_emits_no_frame_while_the_other_writers_do 1/1 passed.. Command:
+`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_36.gd`.
+
 ## GUI-241
 
 **Reset graph node modulate to neutral white** - _update_error_display resets non-error nodes with
@@ -6003,6 +6011,10 @@ multiplies the rendered colour, every clean node is permanently tinted — sligh
 almost black in light mode. Use Color(1,1,1,1) or a named neutral constant for the reset. Add a
 headless assertion that after a rebuild with no errors every node's self_modulate equals
 Color(1,1,1,1) under both palettes.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_41.gd *
+test_clean_node_is_reset_to_ink_instead_of_white 1/1 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot
+./scripts/gut-check test_ocr_repro_41.gd`.
 
 ## GUI-242
 
@@ -6014,6 +6026,10 @@ already pending deletion; the tween dies with the node and the stage stays blank
 refresh. Check whether the runner owns that free here and rebuild the sample before starting a new
 motion. Add a headless test that plays close then create in the same frame and asserts _sample_a is
 valid with a running tween after one frame.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_48.gd *
+test_close_then_create_in_one_frame_destroys_the_sample * test_create_alone_keeps_a_valid_sample 2/2
+passed.. Command: `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_48.gd`.
 
 ## GUI-243
 
@@ -6030,6 +6046,10 @@ targeting 0. arrive's short-circuit branch has the same empty-previous gap. Fix:
 settled colour in the instant-hide path (write a fresh dict when there is no previous record) and
 avoid seeding a record from an alpha-0 modulate.
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_50.gd *
+test_first_off_dismiss_latches_permanent_invisibility 1/1 passed.. Command:
+`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_50.gd`.
+
 ## GUI-244
 
 **Check double_click before pressed in the window chrome mouse handler** - In
@@ -6043,3 +6063,274 @@ and suppress drag start while the press is part of a double click. Gate with a u
 `toggle_fullscreen()` fires and no drag begins; note the recipe is written but not yet executed, and
 Godot only sets `double_click` on the second press (godotengine/godot#88872, still open), so the
 test must model that.
+
+Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_53.gd *
+test_second_press_of_a_double_click_never_reaches_the_toggle_branch 1/1 passed.. Command:
+`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_53.gd`.
+
+## GUI-245
+
+**Pass shortcut matcher flags in the right parameter order** - `godot/scenes/autoloads/shortcut_manager.gd:98`
+Both shortcut-matching call sites misuse the positional parameters of `InputEvent`, and both are
+labelled `# exact match` while actually enabling echo instead of exact matching. `is_action(action,
+allow_echo, exact_match)` vs `is_action_pressed(action, exact_match, allow_echo)` have opposite
+orders, so `event.is_action(action, true)` sets `allow_echo = true` with `exact_match = false`, and
+`event.is_action_pressed(action, false, true)` sets `exact_match = false, allow_echo = true`.
+Consequences: held-key repeats fire shortcuts, and an action bound to e.g. `Ctrl+P` also answers
+true for `Ctrl+Shift+P` / `Ctrl+Alt+P` variants; the two call sites also use inconsistent semantics,
+so the terminal gate and the dispatcher can disagree about the same key. Pass `true` as the second
+argument to `is_action_pressed` (and `false`/`true` in the correct slot for `is_action`) if exact
+matching is intended, or use named/keyword-style clarity to avoid the ordering trap. Verified
+2026-12-15: Godot signatures are `is_action(action, allow_echo, exact_match)` and
+`is_action_pressed(action, exact_match, allow_echo)`; line 98 and line 105 both pass echo=true with
+exact_match=false, so the '# exact match' comments are wrong and modifier variants (Ctrl+Shift+P for
+Ctrl+P) plus key repeats fire actions. Recipe: Bind an action to "Ctrl+P" and press Ctrl+Shift+P (or
+hold P): line 105's is_action_pressed with exact_match=false fires the action. Consequence inferred,
+not reproduced.
+
+## GUI-246
+
+**Preserve the code viewer's scroll position on settings refreshes** - `godot/scenes/panes/code_viewer.gd:197`
+`_refresh_view()` unconditionally resets the rendered view's scroll. Because `apply_settings()`
+routes an unrelated debounced edit (pane name, language, view radio) through `_refresh_view()`
+whenever `file_path` is unchanged, a reader who has scrolled a long `.md` document and then edits
+the pane name is thrown back to the top — even though `_content`/`_source` did not change and the
+body was not rebuilt. This also defeats the guard `MarkdownView._apply_pending()` deliberately
+implements (`godot/scenes/ui/markdown_view.gd:262`: an identical render is skipped "and a
+replacement resets the scroll, so the editor's settled render … used to undo a fragment scroll").
+The reset should only happen when the document actually changed: track the source the rendered view
+last showed and scroll to 0 only on that change (or move the call into
+`load_file`/`receive_content`). Verified 2026-12-15: Line 197 resets scroll unconditionally, and
+apply_settings calls _refresh_view() at line 261 whenever file_path is unchanged (comment lines
+251-254), so any debounced name/font edit throws the reader to line 0. Recipe: Open a long .md in
+rendered view, scroll down, then edit the pane name in settings; the rendered view jumps back to
+line 0. Consequence inferred, not reproduced. Follow-up of closed GUI-99.
+
+## GUI-247
+
+**Keep the loaded path on a code viewer read failure** - `godot/scenes/panes/code_viewer.gd:111`
+Every read failure (non-absolute path, missing file, directory, FIFO, failed open — see
+`TextRead.read_prefix`, `godot/scenes/panes/text_read.gd:29`) funnels into `_clear_content()`, which
+also blanks `file_path`. Two consequences: 1. The reader gets no reason: the pane renders the
+generic "No file open" surface, indistinguishable from a pane that was never given a path, and
+nothing is logged (the path itself is allowed at debug level). 2. On the `reload()` path this is
+destructive: the configured path is dropped from `file_path`, which `_get_layout_state()` then
+persists as `""`, and `_refresh_view()` hides the toolbar and disables Reload — so a transient
+failure (file briefly unmounted, permission flap) removes both the path and the affordance to retry,
+leaving only the settings field. Suggest keeping the path for retry (clear only
+`_content`/`_source`/`_notice`) and surfacing the failure reason in the empty-state hint instead of
+the generic wording. Verified 2026-12-15: On read failure load_file calls _clear_content() (line
+112), which blanks file_path (line 163); _get_layout_state then persists "" (line 247) and
+_refresh_view hides the toolbar/disables Reload (lines 187-191), removing the retry affordance.
+Recipe: Point a code viewer at a file, make the read fail transiently, press Reload; the configured
+path is cleared and the Reload button disappears. Consequence inferred, not reproduced.
+
+## GUI-248
+
+**Request an effect repaint when set_ground changes the gradient** - `godot/scenes/terminal/pane_effects.gd:137`
+When the animated path is live, `set_ground()` only mutates the gradient in place; the buffer's
+pixels are only re-rendered when something sets `render_target_update_mode` (i.e. `_tick`, the
+Motion-Off branch of `_on_settings_changed`) and only re-blitted when `backdrop_frame` is emitted.
+With the clock stopped — Motion Off, `_pinned`, or `_backgrounded` after
+`NOTIFICATION_APPLICATION_FOCUS_OUT` — neither happens, so the pane keeps the previous ground
+colours indefinitely while `wants_backdrop()`/`_paint_ground` believe the buffer carries the new
+stops. Same for the palette/accent change path: `paint()` writes `accent` onto `_animated_material`
+but nothing forces a buffer re-render. Set the update mode and emit `backdrop_frame` here (or on
+clock resume) so a stopped clock still shows the current ground. Verified 2026-12-15: set_ground
+(137-140) only mutates the Gradient; nothing sets _buffer.render_target_update_mode or emits
+backdrop_frame, and pin() at 207 shows the buffer renders only on demand. With the clock stopped
+(_clock_wanted 233-234, _notification 239-242) paint() at 159 blits a stale buffer. Recipe: Turn
+Motion Off (or background the app), then switch the palette so set_ground() runs: the animated pane
+keeps the previous ground colours because no buffer re-render or backdrop_frame is requested.
+Consequence inferred, not reproduced.
+
+## GUI-249
+
+**Clear _swap_layout before the hidden early return** - `godot/scenes/ui/settings_preview.gd:149`
+This early-return path leaves `_swap_layout` set to `kind == "swap"` while `_rebuild_samples()`
+never clears it (`_rebuild_samples()` only resets `_swap_playing`). So a `play_motion("swap")`
+issued while the preview is unavailable/hidden (narrow card, card not in tree — reachable from the
+animation pickers) leaves `_swap_layout == true`, and every later `_layout_stage()` — including the
+one inside `_rebuild_samples()` just below and the next `refresh()` — lays the stage out in the
+two-pane swap arrangement (A at half height, `_sample_b.visible = true`) even though no swap ever
+played. Clear `_swap_layout` on this path (or inside `_rebuild_samples()`). Verified 2026-12-15:
+Line 134 sets `_swap_layout = kind == "swap"`, and the early return at 149-153 calls
+`_rebuild_samples()` (411-422) which clears only `_swap_playing` (413); only `_restore_swap` (408)
+clears `_swap_layout`, so the flag leaks into later `_layout_stage()` calls. Recipe: Hide or narrow
+the preview card, pick the swap animation so play_motion("swap") hits the 149 early return, then
+refresh the preview and observe the two-pane swap layout with no swap played. Consequence inferred,
+not reproduced.
+
+## GUI-250
+
+**Accept negative monitor coordinates when saving the window position** - `godot/scenes/ui/window_chrome.gd:338`
+The `pos.x >= 0 and pos.y >= 0` gate rejects legitimate off-screen-left/top monitors: Windows and
+X11 report negative coordinates for displays left of / above the primary, so a window saved on such
+a monitor has `cfg_window_position.x < 0` and is silently never restored (it keeps whatever default
+position the server picks). A zero/default sentinel is what should be filtered, not negative values.
+Verified 2026-12-15: Line 338 filters on `pos.x >= 0 and pos.y >= 0`, but save_position (331) stores
+raw DisplayServer coordinates, which are legitimately negative for monitors left/above the primary;
+such saved positions are silently never restored. Recipe: Move the window onto a monitor with
+negative global coordinates, close and relaunch, and observe restore_position() skipping
+window_set_position at line 338. Consequence inferred, not reproduced.
+
+## GUI-251
+
+**Compute dialog body minimum from the real window size** - `godot/scenes/ui/app_dialog.gd:67`
+`available_size()` silently returns a 1280x720 guess whenever the dialog's parent is not inside the
+tree yet (a very common ordering: build the dialog, set its text/body, then add the parent to the
+scene). `set_text`/`set_body` bake that guess into `custom_minimum_size` and never recompute it, so
+in a 500x300 window `set_body` can produce a minimum of (720, 360) against a `max_size` limit of
+(327, 177) — exactly the "card larger than the window, button below the bottom edge" defect this
+module documents as fixed. Consider deferring the size computation (e.g. until `about_to_popup`) or
+recomputing on `size_changed`. Verified 2026-12-15: available_size (app_dialog.gd:67-70) returns
+1280x720 when the parent is not in tree; set_body (208-222) bakes custom_minimum_size from
+modal_limit(1280x720) and popup (84-86) later sets max_size from the real viewport (500x300 ->
+327x177), leaving body minimum 720x360 above max. All current callers invoke in-tree (no
+_ready/_init call sites), so latent only. Recipe: Build a dialog on a detached parent,
+set_body(dialog, text, REVIEW_BODY_SIZE), add parent to a 500x300 tree and popup: body minimum
+720x360 exceeds max_size 327x177. Consequence inferred, not reproduced. Follow-up of closed GUI-67.
+
+## GUI-252
+
+**Unpin the preview surfaces when the preview becomes available again** - `godot/scenes/ui/settings_preview.gd:221`
+`pause()` pins every `EffectSurface` clock (freezing the ambient effect at phase 0), but the only
+inverse in this file is `effect.pin(false)` inside `_style_samples()`/`_style_strip()`, which is
+reached only from `refresh()`. `set_available()` stores the flag and nothing else, so when the
+preview column becomes visible again on the card-widen path
+(`SettingsPanel._apply_preview_visibility()` sets `_preview.visible = true` / `set_available(true)`
+on NOTIFICATION_RESIZED without calling `refresh()`), the preview keeps the pinned, frozen clock
+from the previous `pause()` until an unrelated settings save or Play press. Every pin needs its
+reset path per the capture-determinism rule; resume the surfaces here when `available` becomes true.
+Verified 2026-12-15: pause() (settings_preview.gd:215-219) pins every sample EffectSurface
+(pin(true)); the only false-pin is inside _style_samples/_style_strip (327-349) reached via
+refresh(); set_available (221-222) only stores _available and the file has no visibility handler.
+SettingsPanel._apply_preview_visibility (340-348) sets visible/set_available(true) on widening
+without calling refresh, so the pinned (frozen at phase 0) clocks stay pinned. Recipe: Hide the
+preview column (pause pins surfaces), widen the card back so set_available(true) + visible=true: the
+ambient effect clock stays frozen until refresh. Consequence inferred, not reproduced.
+
+## GUI-253
+
+**Use one missing-profile name fallback in sidebar and uninstall check** - `godot/scenes/ui/sidebar.gd:1394`
+Inconsistent default for a missing profile `name` breaks the uninstall confirm. `_render_profiles`
+builds the row identity with `str(p.get("name", "Unnamed"))` (line 1302) and
+`_request_profile_uninstall_confirm` stores that value as `profile_name`, but this validator
+compares against `str(p.get("name", ""))`. For a plugin profile whose `name` key is absent (the
+`"Unnamed"` fallback exists precisely because it can be), the stored name `"Unnamed"` never equals
+`""`, so `_pending_close.clear()` runs on the very first `_render_profiles()` call inside
+`_request_profile_uninstall_confirm`: the confirm row is rendered with `pending == false`, the
+uninstall button stays visible, and `_focus_pending_confirm()` finds no `ok` button — clicking
+"Uninstall plugin …" silently does nothing. Use the same fallback as the row builder. Verified
+2026-12-15: Row identity uses str(p.get("name", "Unnamed")) at 1302 while _validate_profile_pending
+compares str(p.get("name", "")) at 1396; a nameless plugin profile never matches, so 1398 clears
+_pending_close during the _render_profiles() call at 1406 and pending at 1347 is false. Recipe: Add
+a plugin profile dictionary with no "name" key, click its Uninstall button, and observe the confirm
+row never appears while _pending_close is cleared. Consequence inferred, not reproduced.
+
+## GUI-254
+
+**Do not select an option on an empty OptionButton** - `godot/scenes/ui/ui_widgets.gd:260`
+`option([])` (the default) reaches `opt.selected = clampi(selected, 0, maxi(opt.item_count - 1, 0))`
+= 0 with `item_count == 0`. `OptionButton.set_selected` rejects indices outside `[-1,
+item_count-1]`, so this emits a runtime "Invalid item index" error for an empty label list. Every
+other builder in this file defensively handles degenerate input; guard here. Verified 2026-12-15:
+Line 260 clamps to maxi(item_count-1, 0), so with the default empty labels (line 249) it sets
+selected=0 on a zero-item OptionButton, which Godot rejects with an 'Invalid item index' error. The
+guard is incomplete for the empty case. Recipe: Call UiWidgets.option() with no labels and observe
+the OptionButton selected setter emit an invalid-index error. Consequence inferred, not reproduced.
+
+## GUI-255
+
+**Reset comment delimiters when new code content replaces the file** - `godot/scenes/panes/code_viewer.gd:229`
+Comment-delimiter state is only reset inside `load_file()` (`_editor.clear_comment_delimiters()`).
+`receive_content()` installs brand-new text into the same `CodeEdit` without clearing the
+delimiters, so a routed capture delivered after the pane showed a `.gd`/`.py`/`.rs` file still
+highlights `#`/`//` as comment starts on output that is not source code. `_clear_content()` has the
+same leak, so the delimiters survive into the empty state and any later content that is not set by
+`load_file`. Either clear the delimiters wherever the editor's text is replaced outside `load_file`,
+or factor the "set text + delimiters for this extension" pair into one helper used by all three
+writers. Verified 2026-12-15: load_file clears/adds delimiters at lines 129-135, but receive_content
+(line 229) and _clear_content (line 168) replace _editor.text without clearing them, so a prior
+.gd/.py delimiter still highlights '#' on captured output. Recipe: Load a .gd file in a code viewer,
+then route a concept capture to the same pane; '#' in the non-source output is highlighted as a
+comment. Consequence inferred, not reproduced.
+
+## GUI-256
+
+**Reconcile divider hover state when a slot's segment changes** - `godot/scenes/terminal/divider_handles.gd:176`
+Hover state is not reconciled when a slot's segment changes, so the highlight is lost permanently
+while the pointer is stationary. `_clear_hover(i)` zeroes `_hover_alpha[i]` here whenever `_slot[i]
+!= seg`, but `_hovered` is only reset by the `>= _segments.size()` check above and by `_set_hover`,
+which fires solely from `mouse_entered`/`mouse_exited`. A layout change that shifts segments (swap,
+resize, span change) therefore blanks the band under the cursor, and since the pointer never leaves
+the handle `mouse_entered` never re-fires — the divider stays unhighlighted until the user wiggles
+the mouse. Re-arm the ramp for the slot the pointer is actually over (e.g. keep `_hovered` and, when
+the slot is unchanged, `_ramp_hover(i, 1.0)` instead of clearing), or emit an explicit hover refresh
+here. Verified 2026-12-15: Line 178 clears _hover_alpha[i] whenever the segment changes, but
+_hovered is only reset at 165-166 or by _set_hover from mouse_entered/exited (203-204). After a
+layout shift under a stationary pointer the band stays unhighlighted until the mouse moves. Recipe:
+Hover a divider band, then swap or resize panes without moving the mouse; the highlight stays off
+until the pointer re-enters. Consequence inferred, not reproduced.
+
+## GUI-257
+
+**Redraw when set_cell_height changes the effect height** - `godot/scenes/ui/effect_surface.gd:53`
+`set_cell_height` forwards the new height to `PaneEffects` but never requests a redraw, unlike
+`set_ground`/`configure`/`pin` in this class. The static path samples `_cell_height` only at paint
+time (`PaneEffects.paint` re-reads `cell_px` each draw, and `_rows_for` derives the scanline period
+from it), so a height change made after the last draw leaves the surface showing the previous
+scanline geometry until some unrelated `resized`/`backdrop_frame` triggers a repaint. Every other
+mutator here ends with `queue_redraw()`; this one is the asymmetric exception. Verified 2026-12-15:
+set_cell_height (53-55) is the only mutator without queue_redraw (configure 44, set_ground 51, pin
+78 all have it); _draw (80-82) only repaints on resize/backdrop_frame, so a font-size change leaves
+stale cell_px/scanline geometry until an unrelated repaint. Recipe: Change the UI font size while
+the Settings preview sample is showing a scanline effect: the sample keeps the old cell
+height/scanline period until a resize or backdrop_frame triggers a repaint. Consequence inferred,
+not reproduced.
+
+## GUI-258
+
+**Give focus and normal button styles the same content margins** - `godot/scenes/ui/ui_theme.gd:298`
+Size instability on focus: the `normal`/`disabled` boxes are `StyleBoxEmpty` (zero content margin),
+while this focus box carries `SPACE_XS` (2 px) of content margin plus a 1 px border. StyleBox
+margins feed a Control's minimum size, and `UiWidgets.style_icon_button` only clamps
+`custom_minimum_size.x` — so every icon button grows several pixels in both dimensions the moment it
+receives keyboard focus, shifting the surrounding layout. This violates the invariant the file
+itself states in `_button_box` ("switching state never changes the control's height"). Draw the ring
+with border width only, without padding, so all states share one minimum size. Verified 2026-12-15:
+Line 292-293 give ICON_BUTTON zero-margin StyleBoxEmpty for normal/disabled while 298 adds SPACE_XS
+padding plus a 1 px border on focus, so the stylebox minimum size grows on focus and shifts layout,
+contradicting the file's own invariant. Recipe: Tab focus onto any UiWidgets.style_icon_button and
+observe it grow by the SPACE_XS padding in both dimensions versus its unfocused size. Consequence
+inferred, not reproduced. Follow-up of closed GUI-139.
+
+## GUI-259
+
+**Only claim the home fallback the pane directory actually uses** - `godot/scenes/autoloads/pane_cwd_store.gd:146`
+The toast text asserts a fallback that the code does not guarantee. If the pane's own directory is
+missing *and* `workspace_cwd` is empty or also missing, `resolve` falls through to `home` (or to ""
+so the child inherits gpty's directory) — not to the workspace directory. The user is told the pane
+starts in the workspace directory when it actually starts somewhere else, which is exactly the
+silent-divergence case this function's docstring says it exists to prevent. Compute the fallback
+string once and use it in both messages (as the workspace branch already does with `home if
+home_usable else "gpty's own directory"`). Verified 2026-12-15: Line 146-148 warns the pane "starts
+in the workspace directory" before inherited is checked (149-158); if workspace_cwd is empty or
+missing, resolve returns home or "", so the user-facing toast is false. Line 155 shows the correct
+fallback-computation pattern. Recipe: Delete a pane's own cwd, leave the workspace cwd empty, spawn
+the pane, and read the toast that claims it starts in the workspace directory. Consequence inferred,
+not reproduced. Follow-up of closed GUI-101.
+
+## GUI-260
+
+**Correct the UI scale cap description against the 500x300 minimum** - `godot/scenes/ui/ui_tokens.gd:82`
+Doc/code contradiction: the comment above states the app's legal minimum window is 500x300
+(WindowChrome.MIN_WINDOW_W/H) and that "the cap never takes a legal window below 100 %", but for a
+500x300 window the code computes `minf(500/560, 300/340) * 100 = 88` and returns 88 — a ceiling
+below 100 %, i.e. the cap *can* take a legal window below 100 %. If the guarantee is intended, the
+result should be floored at 100 (or the doc amended to say the ceiling drops below 100 % between the
+window minimum and MIN_LAYOUT). Verified 2026-12-15: Lines 82-83 compute minf(500/560, 300/340)*100
+= 88 for the 500x300 window the doc itself calls legal (line 69), so line 72's "the cap never takes
+a legal window below 100 %" is contradicted by the code; doc-only impact. Recipe: Call
+UiTokens.ui_scale_ceiling(Vector2i(500, 300)) and observe it returns 88, below the 100 % the comment
+at line 72 promises. Consequence inferred, not reproduced. Follow-up of closed GUI-36.

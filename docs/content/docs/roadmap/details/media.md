@@ -303,6 +303,11 @@ drifts. Divide by target_rate here so both advance paths agree on the accumulato
 that pumps a 44.1 kHz source into a 48 kHz target and asserts acc_pts_us matches samples/target_rate
 across several frames.
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: consumed=4783 target-domain samples;
+next_pts_us=108458 observed rule N/44100 = 108458 us (~8.8% too much) correct rule N/48000 = 99645
+us after two pts-less frames: next_pts_us=217301 (true elapsed ~199290 us). Command: `cargo test -p
+gpty-media --lib ocr_repro_27 -- --nocapture`.
+
 ## MEDIA-19
 
 **Reject UNC and share paths in the media path gate** - The media path gate
@@ -314,3 +319,37 @@ and the FFmpeg interrupt_callback does not cover open/stat, so a decode worker a
 joiner can be pinned indefinitely. Reject UNC/share and device prefixes explicitly in the path gate
 instead of relying on is_absolute(). Add a Windows-gated test asserting UNC and `\\?\UNC\` inputs
 are refused before any filesystem call.
+
+Repro attempt 2026-12-15: harness-needed (Windows). On Linux the UNC spelling is refused as a
+relative path (`cargo test -p gpty-media --test ocr_repro_26`); Windows Path::is_absolute()
+accepting a UNC path is inferred from std semantics, not reproduced on this host. Consequence
+inferred, not reproduced.
+
+## MEDIA-20
+
+**Let a backward seek lower the reported position_us** - `crates/gpty-media/src/session.rs:193` A
+backward seek cannot move the reported clock. `set_position` only ever raises `position_us`
+(`guard.position_us.max(...)`), and the seek handlers publish the target through this same function,
+so after a backward seek the worker decodes from `position_us` while `status()` keeps returning the
+old, larger value until playback re-passes it. Use an unconditional set for the seek path (and keep
+the monotonic guard for decode-driven updates, where it is correct). Verified 2026-12-15: Line 195
+applies `guard.position_us.max(position_us)` unconditionally, and the seek handler publishes its
+target through this same call (session.rs line 644), so a backward seek leaves status() reporting
+the stale larger position until playback re-passes it. Recipe: Play a media file, seek backward to
+an earlier position, and observe status() still reporting the pre-seek position until playback
+advances past it. Consequence inferred, not reproduced.
+
+## MEDIA-21
+
+**Return from a failed seek instead of entering the replay loop** - `crates/gpty-media/src/session.rs:639`
+A failed seek drops into the "stay alive for replay" loop instead of ending the session. Every other
+error path in `worker_main` returns, but this one does `break 'decode`, so the worker enters the
+idle loop with state `Failed` still set; a later `Command::Seek` there calls `shared.set_playing()`,
+which clears `guard.error` and silently re-enters `Playing` on a session that just failed,
+discarding the error the pane is meant to show. Return instead (or at minimum do not clear the error
+on resume). Verified 2026-12-15: Line 641 `break 'decode` after `shared.fail` is the only error path
+that does not `return` (cf. 673, 687, 726, 736); control falls into the replay loop at 744, whose
+Seek handler at 750 re-enters decoding on an already-failed session. Recipe: Trigger a failing seek
+(e.g. seek on a truncated/corrupt file), then send another Command::Seek; the worker stays in the
+idle loop at line 744 and resumes decoding instead of ending the session. Consequence inferred, not
+reproduced.
