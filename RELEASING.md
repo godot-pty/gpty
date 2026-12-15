@@ -536,7 +536,8 @@ exits 0 without approving.
 
 ### Nightly builds
 
-`.github/workflows/nightly.yml` runs at `17 5 * * *` and on demand, and is the
+`.github/workflows/nightly.yml` is scheduled at `17 3 * * *` in
+`America/New_York` (03:17 Eastern, DST-aware) and runs on demand, and is the
 same build call with three differences: `build_version` carries
 `<crate>-nightly.<YYYYMMDD>+g<sha>` into `gpty-core`'s build script (so
 `gpty version`, the About tab and the IPC `version` reply all name the build),
@@ -552,6 +553,17 @@ current target skips after one job; a failed platform build leaves the previous
 nightly downloadable because `publish` needs `build`. The nightly publishes its
 own `.intoto.jsonl` bundle because Scorecard counts a prerelease among the five
 most recent releases.
+
+GitHub's `schedule` queue is best-effort: on this repository it has been
+creating runs 9-17 hours late and sometimes dropping a slot (2026-12-15), so the
+cron is the fallback rather than a punctual clock. Keep the workflow's
+`workflow_dispatch` trigger and let an external clock call
+`gh workflow run nightly.yml --ref main` (or `POST
+/repos/OWNER/REPO/actions/workflows/nightly.yml/dispatches` with a fine-grained
+token holding Actions: Read and write). The gate checks out `main` when it runs,
+compares that head with the release's `targetCommitish`, and passes the chosen
+commit to every build job and publish call, so a late or duplicate run skips
+when main has not moved and builds the current head when it has.
 
 The publish job runs no project code and has no checkout, so every `gh`
 release call resolves its repository from `GH_REPO: ${{ github.repository }}`

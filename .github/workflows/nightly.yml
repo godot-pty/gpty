@@ -6,8 +6,9 @@ name: Nightly
 # tonight's build replaces today's.
 #
 # Three properties this file exists to guarantee, each one a decision:
-# - The build is the day's main. A schedule run checks out the default branch's
-#   head, so `github.sha` is what shipped; a quiet day is skipped by comparing it
+# - The build is the day's main. The gate checks out `main` when it runs and
+#   passes that commit to every build job, so a late schedule or a dispatch still
+#   builds what main carries now; a quiet day is skipped by comparing that head
 #   to the release's current target, which costs one job.
 # - The old nightly survives a failure. `publish` needs `build`, so a failed
 #   platform leaves the previous night's release untouched - never a delete and
@@ -28,8 +29,13 @@ name: Nightly
 # version-free, and the binaries report the stamped identity.
 on:
   schedule:
-    # Off the hour: GitHub's cron queue is congested at :00.
-    - cron: "17 5 * * *"
+    # 03:17 Eastern (UTC-5 in winter, UTC-4 in summer), off the hour. GitHub's
+    # schedule queue is best-effort and can create the run hours late or drop a
+    # slot; keep this as the fallback and let an external clock call
+    # `gh workflow run nightly.yml --ref main` (or the dispatches REST API) for
+    # a punctual run. The gate is idempotent, so a duplicate skips.
+    - cron: "17 3 * * *"
+      timezone: "America/New_York"
   workflow_dispatch:
 
 permissions:
@@ -56,12 +62,16 @@ jobs:
       contents: read
     outputs:
       skip: ${{ steps.decide.outputs.skip }}
+      sha: ${{ steps.decide.outputs.sha }}
       version: ${{ steps.decide.outputs.version }}
       build_version: ${{ steps.decide.outputs.build_version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Resolve main at execution: a delayed schedule event can carry a
+          # stale head, and this gate decides what the build should ship.
+          ref: main
           fetch-depth: 1
           persist-credentials: false
 
@@ -71,16 +81,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          echo "sha=$head" >> "$GITHUB_OUTPUT"
           version="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/gpty-cli/Cargo.toml | head -1)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "build_version=${version#v}-nightly.$(date -u +%Y%m%d)+g${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "build_version=${version#v}-nightly.$(date -u +%Y%m%d)+g${head::7}" >> "$GITHUB_OUTPUT"
           current="$(gh release view nightly --json targetCommitish --jq .targetCommitish 2>/dev/null || true)"
-          if [ "$current" = "$GITHUB_SHA" ]; then
+          if [ "$current" = "$head" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "nightly already targets $GITHUB_SHA; nothing to build"
+            echo "nightly already targets $head; nothing to build"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
-            echo "nightly targets '${current:-nothing}'; building $GITHUB_SHA as ${version#v}-nightly"
+            echo "nightly targets '${current:-nothing}'; building $head as ${version#v}-nightly"
           fi
 
   # ── Build and export, from the definition the tag path shares ────────
@@ -95,6 +107,7 @@ jobs:
     # difference: its between-job artifacts are consumed once, in this run.
     uses: ./.github/workflows/release-build.yml
     with:
+      ref: ${{ needs.gate.outputs.sha }}
       version: ${{ needs.gate.outputs.version }}
       build_version: ${{ needs.gate.outputs.build_version }}
       artifact_retention_days: 1
@@ -109,6 +122,7 @@ jobs:
     # not from the working directory (which has no `.git`).
     env:
       GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.gate.outputs.sha }}
     permissions:
       contents: write
       id-token: write
@@ -189,7 +203,7 @@ jobs:
             --prerelease \
             --latest=false \
             --title "Nightly" \
-            --target "$GITHUB_SHA" \
+            --target "$SHA" \
             --notes 'Rolling development build of `main`.'
 
       - name: Replace the assets
@@ -205,11 +219,11 @@ jobs:
         run: |
           set -euo pipefail
           gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
-            -f sha="$GITHUB_SHA" -F force=true
+            -f sha="$SHA" -F force=true
           printf 'Rolling development build of `main`.\n\nCommit: %s\nBuilt: %s\n\nEvery asset is listed in `SHA256SUMS`, the SBOM is `gpty-nightly.spdx.json`, and the provenance bundle is `gpty-nightly.intoto.jsonl`. The archives are unsigned, so macOS 15+ quarantines a browser download - use `curl`.\n\n```bash\nsha256sum -c SHA256SUMS\ngh attestation verify <asset> --repo %s\n```\n' \
-            "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+            "$SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
           gh release edit nightly \
             --prerelease \
             --latest=false \
-            --target "$GITHUB_SHA" \
+            --target "$SHA" \
             --notes-file "$RUNNER_TEMP/notes.md"

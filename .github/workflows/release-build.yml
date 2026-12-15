@@ -53,6 +53,12 @@ on:
         required: false
         type: number
         default: 3
+      ref:
+        description: Commit or ref to build (nightly passes the gate's main
+          head); empty uses the caller's commit
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       version:
@@ -70,6 +76,12 @@ on:
         required: false
         type: number
         default: 3
+      ref:
+        description: Commit or ref to build (nightly passes the gate's main
+          head); empty uses the caller's commit
+        required: false
+        type: string
+        default: ""
 
 # Read-only: no write token and no OIDC identity is present while project code
 # runs. `actions: read` is the export job's same-run artifact download; a
@@ -102,6 +114,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -194,6 +207,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -281,6 +295,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - name: Download macOS artifacts
@@ -307,6 +322,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -415,6 +431,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
