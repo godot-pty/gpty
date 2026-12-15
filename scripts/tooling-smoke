@@ -330,7 +330,7 @@ check_build_template_dirs_fixture() {
             echo '    case $state in'
             echo '        0) [ "$a" = "--export-release" ] && state=1 ;;'
             echo '        1) state=2 ;;'
-            echo '        2) mkdir -p "$(dirname "$a")" && : > "$a"; state=0 ;;'
+            echo '        2) mkdir -p "$(dirname "$a")" && : > "$a" && : > "$(dirname "$a")/gpty.pck"; state=0 ;;'
             echo '    esac'
             echo 'done'
             echo 'exit 0'
@@ -377,6 +377,470 @@ check_build_template_dirs_fixture() {
     done
 }
 check "build template dirs fixture" check_build_template_dirs_fixture
+
+# install_atomic's directory branch keeps the old directory instead of deleting
+# it and restores it when the replacement rename fails (BUILD-191).
+check_build_install_atomic_fixture() {
+    local base="$tmp/build-install-atomic" out
+    rm -rf "$base"
+    mkdir -p "$base"
+    sed -n '/^install_atomic() {/,/^}/p' scripts/build > "$base/install_atomic.sh"
+    [ -s "$base/install_atomic.sh" ] || { echo "could not extract install_atomic from scripts/build"; return 1; }
+    cat > "$base/run.sh" <<'SH'
+#!/bin/bash
+set -euo pipefail
+base="$1"
+. "$base/install_atomic.sh"
+# Success: the destination is replaced and the old directory survives as trash.
+mkdir -p "$base/src1" "$base/dst1"
+echo old > "$base/dst1/old"
+echo new > "$base/src1/new"
+install_atomic "$base/src1" "$base/dst1"
+[ -f "$base/dst1/new" ] || { echo "the new directory was not installed"; exit 1; }
+[ ! -e "$base/dst1/old" ] || { echo "the old directory is still at the destination"; exit 1; }
+find "$base" -path "$base/dst1" -prune -o -name old -type f -print -quit \
+    | grep -q . || { echo "the old directory was deleted instead of kept"; exit 1; }
+# Failure: a failed second rename restores the destination and leaves no backup.
+mkdir -p "$base/src2" "$base/dst2"
+echo old > "$base/dst2/old"
+echo new > "$base/src2/new"
+mv() {
+    if [ "$#" -eq 3 ] && [ "$1" = "-f" ] && [ "$2" = "$base/src2" ] && [ "$3" = "$base/dst2" ]; then
+        return 1
+    fi
+    command mv "$@"
+}
+if install_atomic "$base/src2" "$base/dst2"; then
+    echo "a failed second rename was accepted"; exit 1
+fi
+[ -f "$base/dst2/old" ] && [ ! -e "$base/dst2/new" ] && [ -f "$base/src2/new" ] \
+    || { echo "a failed directory install did not restore the destination"; exit 1; }
+[ -z "$(find "$base" -maxdepth 1 -name 'dst2.old.*' -print -quit)" ] \
+    || { echo "a failed directory install left a stale backup"; exit 1; }
+SH
+    chmod +x "$base/run.sh"
+    if ! out="$(bash "$base/run.sh" "$base" 2>&1)"; then
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "build install_atomic fixture" check_build_install_atomic_fixture
+
+# The export install validates the staged artifact set and swaps the whole set
+# through a manifest/backup transaction (BUILD-192): a changed artifact set
+# leaves no stale files and a partial failure restores the previous build.
+check_build_artifacts_fixture() {
+    local base="$tmp/build-artifacts" repo home bin ver out
+    rm -rf "$base"
+    ver="4.7.2.stable"
+    repo="$base/repo"
+    home="$base/home"
+    bin="$base/bin"
+    mkdir -p "$repo/scripts" "$bin" "$home/.local/share/godot/export_templates/$ver" "$repo/staged/licenses"
+    echo stub > "$home/.local/share/godot/export_templates/$ver/linux_release.x86_64"
+    cp scripts/build "$repo/scripts/build"
+    for stub in build-wiki build-docs; do
+        printf '#!/bin/sh\nexit 0\n' > "$repo/scripts/$stub"
+        chmod +x "$repo/scripts/$stub"
+    done
+    cat > "$repo/scripts/bundle-media" <<EOF
+#!/bin/sh
+[ "\$1" = "linux" ] || exit 0
+mkdir -p "\$2"
+cp -a "$repo/staged/." "\$2/"
+EOF
+    chmod +x "$repo/scripts/bundle-media"
+    cat > "$bin/uname" <<'SH'
+#!/bin/sh
+case "$1" in
+    -s) echo Linux ;;
+    -m) echo x86_64 ;;
+    *) exec /usr/bin/uname "$@" ;;
+esac
+SH
+    cat > "$bin/cargo" <<'SH'
+#!/bin/sh
+mkdir -p target/release
+: > target/release/libgpty_gdext.so
+SH
+    cat > "$bin/godot" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then echo "$ver"; exit 0; fi
+state=0
+for a in "\$@"; do
+    case \$state in
+        0) [ "\$a" = "--export-release" ] && state=1 ;;
+        1) state=2 ;;
+        2)
+            mkdir -p "\$(dirname "\$a")"
+            if [ ! -e "$repo/no-pck" ]; then
+                echo "gpty \$(cat "$repo/version")" > "\$a"
+                echo "pck \$(cat "$repo/version")" > "\$(dirname "\$a")/gpty.pck"
+            else
+                : > "\$a"
+            fi
+            state=0 ;;
+    esac
+done
+exit 0
+EOF
+    chmod +x "$bin/uname" "$bin/cargo" "$bin/godot"
+    mkdir -p "$base/failbin"
+    cat > "$base/failbin/mv" <<'SH'
+#!/bin/sh
+stage_pck=0
+dist_pck=0
+for arg in "$@"; do
+    case "$arg" in
+        */dist/.stage.*/gpty.pck) stage_pck=1 ;;
+        */dist/gpty.pck) dist_pck=1 ;;
+    esac
+done
+if [ "$stage_pck" = 1 ] && [ "$dist_pck" = 1 ]; then
+    exit 1
+fi
+exec /bin/mv "$@"
+SH
+    chmod +x "$base/failbin/mv"
+    echo 1 > "$repo/version"
+    echo v1 > "$repo/staged/licenses/v1.txt"
+    echo oldlib > "$repo/staged/libavcodec.so.63"
+
+    run_build() {
+        local err_file="$base/run.log"
+        if ! out="$(cd "$repo" && env -i HOME="$home" PATH="${1:+$1:}$bin:/usr/bin:/bin" \
+            bash scripts/build 2>&1)"; then
+            printf '%s\n' "$out" >"$err_file"
+            return 1
+        fi
+        printf '%s\n' "$out" >"$err_file"
+        return 0
+    }
+
+    # 1. Initial build installs v1.
+    if ! run_build ""; then
+        echo "initial build failed"
+        cat "$base/run.log"
+        return 1
+    fi
+    [ "$(cat "$repo/dist/gpty")" = "gpty 1" ] && [ "$(cat "$repo/dist/gpty.pck")" = "pck 1" ] \
+        && [ -f "$repo/dist/licenses/v1.txt" ] && [ -f "$repo/dist/libavcodec.so.63" ] \
+        || { echo "initial build did not install the staged artifacts"; return 1; }
+
+    # 2. v2 with a failing gpty.pck rename restores v1 completely.
+    echo 2 > "$repo/version"
+    rm -f "$repo/staged/licenses/v1.txt" "$repo/staged/libavcodec.so.63"
+    echo v2 > "$repo/staged/licenses/v2.txt"
+    echo newlib > "$repo/staged/libavcodec.so.65"
+    if run_build "$base/failbin"; then
+        echo "a failing artifact install succeeded"
+        return 1
+    fi
+    [ "$(cat "$repo/dist/gpty")" = "gpty 1" ] && [ "$(cat "$repo/dist/gpty.pck")" = "pck 1" ] \
+        && [ -f "$repo/dist/licenses/v1.txt" ] && [ ! -e "$repo/dist/licenses/v2.txt" ] \
+        && [ -f "$repo/dist/libavcodec.so.63" ] && [ ! -e "$repo/dist/libavcodec.so.65" ] \
+        || { echo "a failed install left a mixed artifact set"; return 1; }
+    [ -z "$(find "$repo/dist" -maxdepth 1 -name '.backup.*' -print -quit)" ] \
+        || { echo "a failed install left a backup directory"; return 1; }
+
+    # 3. A clean v2 build removes stale v1 entries and keeps them in .trash.
+    if ! run_build ""; then
+        echo "v2 build failed"
+        cat "$base/run.log"
+        return 1
+    fi
+    [ "$(cat "$repo/dist/gpty")" = "gpty 2" ] && [ "$(cat "$repo/dist/gpty.pck")" = "pck 2" ] \
+        && [ -f "$repo/dist/licenses/v2.txt" ] && [ ! -e "$repo/dist/licenses/v1.txt" ] \
+        && [ -f "$repo/dist/libavcodec.so.65" ] && [ ! -e "$repo/dist/libavcodec.so.63" ] \
+        || { echo "v2 left stale artifacts or missed new ones"; return 1; }
+    find "$repo/dist/.trash" -name v1.txt -type f -print -quit 2>/dev/null | grep -q . \
+        || { echo "the replaced v1 directory was not kept in .trash"; return 1; }
+
+    # 4. A missing required artifact fails before touching dist.
+    rm -rf "$repo/staged"
+    mkdir -p "$repo/staged"
+    echo 3 > "$repo/version"
+    : > "$repo/no-pck"
+    if run_build ""; then
+        echo "a build missing gpty.pck succeeded"
+        return 1
+    fi
+    grep -q 'gpty.pck' "$base/run.log" || { echo "the missing artifact was not named"; cat "$base/run.log"; return 1; }
+    [ "$(cat "$repo/dist/gpty")" = "gpty 2" ] && [ -f "$repo/dist/licenses/v2.txt" ] \
+        || { echo "a validation failure modified dist"; return 1; }
+}
+check "build artifacts fixture" check_build_artifacts_fixture
+
+# Shared setup for the accessibility-probe fixtures: a throwaway repo with the
+# probe and sandbox helper, stubbed busctl/app/CLI binaries, and a minimal dbus
+# module supplied through PYTHONPATH (no display or real at-spi bus needed).
+a11y_fixture_setup() {
+    local base="$1" mod="$1/fakemod/dbus"
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/bin" "$mod"
+    cp scripts/accessibility-probe scripts/ui-sandbox "$base/repo/scripts/"
+    cat > "$base/bin/busctl" <<'SH'
+#!/bin/sh
+case " $* " in
+    *" get-property "*) echo "b false" ;;
+    *" set-property "*) printf '%s\n' "$*" >> "$A11Y_TEST_BUSCTL_LOG" ;;
+    *" GetAddress "*) echo 's "unix:path=/tmp/fake-atspi"' ;;
+    *) exit 1 ;;
+esac
+SH
+    cat > "$base/bin/fake-app" <<'SH'
+#!/bin/sh
+# AccessKit driver loaded
+echo "Accessibility: adapter created."
+trap 'exit 0' TERM INT
+while :; do sleep 0.1; done
+SH
+    cat > "$base/bin/hang-app" <<'SH'
+#!/bin/sh
+# AccessKit driver loaded
+echo $$ > "$A11Y_TEST_APP_PID"
+trap 'exit 0' TERM INT
+while :; do sleep 0.1; done
+SH
+    cat > "$base/bin/fake-cli" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$A11Y_TEST_CLI_LOG"
+[ -z "${A11Y_TEST_MARKER_FILE:-}" ] || echo injected > "$A11Y_TEST_MARKER_FILE"
+exit 0
+SH
+    chmod +x "$base/bin/busctl" "$base/bin/fake-app" "$base/bin/hang-app" "$base/bin/fake-cli"
+    cat > "$mod/exceptions.py" <<'PY'
+class DBusException(Exception):
+    pass
+PY
+    cat > "$mod/__init__.py" <<'PY'
+from .exceptions import DBusException
+from . import bus
+PY
+    cat > "$mod/bus.py" <<'PY'
+import os
+import time
+
+from .exceptions import DBusException
+
+REG_PATH = "/org/a11y/atspi/accessible/root"
+APP_DEST = ":1.42"
+APP_PATH = "/org/a11y/atspi/accessible/root/gpty"
+CHILDREN = (
+    "T1: Terminal",
+    "More pane actions",
+    "Close pane",
+    "New workspace (max 8)",
+    "Settings",
+    "Close all panes in this workspace",
+    "Close all workspaces",
+    "Terminal screen",
+)
+
+
+class BusConnection:
+    def __init__(self, address):
+        self.address = address
+        self.mode = os.environ.get("FAKE_A11Y_MODE", "ok")
+        self.marker_file = os.environ.get("A11Y_TEST_MARKER_FILE", "")
+        self.log_path = os.path.join(os.environ.get("GPTY_SANDBOX", ""), "app.log")
+        self.registry_scans = 0
+        self.registry_ready = False
+        self.tree_walks = 0
+        self.marker_visible = False
+        self.refusal_written = False
+
+    def call_blocking(self, dest, path, dbus_interface, method, signature,
+                      args=(), timeout=-1.0, **kwargs):
+        if self.mode == "timeout":
+            time.sleep(min(timeout if timeout and timeout > 0 else 1.0, 5.0))
+            raise DBusException("timed out")
+        if path == REG_PATH and method == "GetChildCount":
+            self.registry_scans += 1
+            self.registry_ready = self.registry_scans > 1
+            return 1 if self.registry_ready else 0
+        if path == REG_PATH and method == "GetChildAtIndex":
+            if self.registry_ready:
+                return (APP_DEST, APP_PATH)
+            return ("", "/org/a11y/atspi/accessible/null")
+        if path == APP_PATH:
+            if method == "GetChildCount":
+                self.tree_walks += 1
+                self.marker_visible = (
+                    os.path.exists(self.marker_file) and self.tree_walks >= 2
+                )
+                if (self.mode == "late-refusal" and self.marker_visible
+                        and not self.refusal_written):
+                    self.refusal_written = True
+                    with open(self.log_path, "a", encoding="utf-8") as log:
+                        log.write("Accessibility updates are only allowed inside update\n")
+                return len(CHILDREN)
+            if method == "GetChildAtIndex":
+                index = int(args[0])
+                if 0 <= index < len(CHILDREN):
+                    return (APP_DEST, APP_PATH + "/child%d" % index)
+                return ("", "/org/a11y/atspi/accessible/null")
+            if method == "Get":
+                return "gpty" if args[1] == "Name" else ""
+            if method == "GetRoleName":
+                return "application"
+            if method == "GetText":
+                return ""
+        if path.startswith(APP_PATH + "/child"):
+            index = int(path.rsplit("child", 1)[1])
+            if method == "GetChildCount":
+                return 0
+            if method == "Get":
+                if args[1] != "Name":
+                    return ""
+                if index == len(CHILDREN) - 1:
+                    return ("Terminal screen A11Y_PROBE_MARKER"
+                            if self.marker_visible else CHILDREN[index])
+                return CHILDREN[index]
+            if method == "GetRoleName":
+                return "label"
+            if method == "GetText":
+                if index == len(CHILDREN) - 1 and self.marker_visible:
+                    return "A11Y_PROBE_MARKER"
+                return ""
+        raise DBusException("unexpected %s %s" % (path, method))
+PY
+}
+
+# SIGTERM/SIGINT must run the probe's restore() cleanup (BUILD-187): without a
+# signal trap the shell dies before the EXIT trap and leaves the app and the
+# machine-wide accessibility property behind.
+check_accessibility_probe_signals_fixture() {
+    local base="$tmp/a11y-signals" log pid status probe_pid waited=0
+    a11y_fixture_setup "$base"
+    log="$base/probe.log"
+    A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+    A11Y_TEST_CLI_LOG="$base/cli.log" \
+    A11Y_TEST_MARKER_FILE="$base/marker" \
+    A11Y_TEST_APP_PID="$base/app.pid" \
+    GPTY_A11Y_BIN="$base/bin/hang-app" \
+    GPTY_CLI="$base/bin/fake-cli" \
+    DISPLAY=":0" \
+    PATH="$base/bin:$PATH" \
+    PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+    A11Y_PROBE_TIMEOUT=30 \
+        bash "$base/repo/scripts/accessibility-probe" >"$log" 2>&1 &
+    probe_pid=$!
+    while [ ! -s "$base/app.pid" ] || [ ! -s "$base/busctl.log" ]; do
+        sleep 0.1
+        waited=$((waited + 1))
+        if [ "$waited" -gt 50 ]; then
+            kill "$probe_pid" 2>/dev/null || true
+            wait "$probe_pid" 2>/dev/null || true
+            echo "the probe did not start within 5s"
+            return 1
+        fi
+    done
+    kill -TERM "$probe_pid"
+    set +e
+    wait "$probe_pid"
+    status=$?
+    set -e
+    if [ "$status" -eq 0 ]; then
+        echo "SIGTERM did not terminate the probe"
+        return 1
+    fi
+    grep -q 'IsEnabled b false' "$base/busctl.log" \
+        || { echo "SIGTERM did not restore IsEnabled to its old value"; cat "$base/busctl.log"; return 1; }
+    if [ -s "$base/app.pid" ]; then
+        pid="$(cat "$base/app.pid")"
+        if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            echo "SIGTERM left the app running"
+            return 1
+        fi
+    fi
+}
+check "accessibility-probe signal fixture" check_accessibility_probe_signals_fixture
+
+# PROBE_TIMEOUT must bound the whole probe including the Python DBus walk
+# (BUILD-188): a wedged bus used to hang past the configured timeout.
+check_accessibility_probe_timeout_fixture() {
+    local base="$tmp/a11y-timeout" log status probe_pid waited=0
+    a11y_fixture_setup "$base"
+    log="$base/probe.log"
+    FAKE_A11Y_MODE=timeout \
+    A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+    A11Y_TEST_CLI_LOG="$base/cli.log" \
+    A11Y_TEST_MARKER_FILE="$base/marker" \
+    GPTY_A11Y_BIN="$base/bin/fake-app" \
+    GPTY_CLI="$base/bin/fake-cli" \
+    DISPLAY=":0" \
+    PATH="$base/bin:$PATH" \
+    PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+    A11Y_PROBE_TIMEOUT=2 \
+        bash "$base/repo/scripts/accessibility-probe" >"$log" 2>&1 &
+    probe_pid=$!
+    while kill -0 "$probe_pid" 2>/dev/null; do
+        sleep 0.1
+        waited=$((waited + 1))
+        if [ "$waited" -ge 100 ]; then
+            kill "$probe_pid" 2>/dev/null || true
+            wait "$probe_pid" 2>/dev/null || true
+            echo "the probe hung past its timeout"
+            return 1
+        fi
+    done
+    set +e
+    wait "$probe_pid"
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] || { echo "a timed-out probe exited 0"; return 1; }
+    grep -q 'a11y-fail: timed out' "$log" \
+        || { echo "the probe did not report the deadline timeout"; cat "$log"; return 1; }
+}
+check "accessibility-probe timeout fixture" check_accessibility_probe_timeout_fixture
+
+# The probe polls registry registration and marker publication instead of fixed
+# sleeps, and re-checks the accessibility refusal log after the walk (BUILD-189).
+check_accessibility_probe_polling_fixture() {
+    local base="$tmp/a11y-poll" log late
+    a11y_fixture_setup "$base"
+    log="$base/probe.log"
+    if ! env FAKE_A11Y_MODE=ok \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        A11Y_TEST_MARKER_FILE="$base/marker" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/fake-cli" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=20 \
+        bash "$base/repo/scripts/accessibility-probe" >"$log" 2>&1; then
+        echo "the polling probe failed"
+        cat "$log"
+        return 1
+    fi
+    grep -q 'a11y-probe: asserted' "$log" \
+        || { echo "the probe did not assert the polled tree"; cat "$log"; return 1; }
+    [ -s "$base/marker" ] || { echo "the probe never injected its marker"; return 1; }
+    rm -f "$base/busctl.log" "$base/cli.log" "$base/marker"
+    late="$base/late.log"
+    if env FAKE_A11Y_MODE=late-refusal \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        A11Y_TEST_MARKER_FILE="$base/marker" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/fake-cli" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=20 \
+        bash "$base/repo/scripts/accessibility-probe" >"$late" 2>&1; then
+        echo "a late accessibility refusal passed the probe"
+        cat "$late"
+        return 1
+    fi
+    grep -q 'Accessibility updates are only allowed' "$late" \
+        || { echo "the late refusal was not reported"; cat "$late"; return 1; }
+}
+check "accessibility-probe polling fixture" check_accessibility_probe_polling_fixture
 
 # bundle-media's macos-zip rebuild is artifact-safe (BUILD-184): the rebuild
 # used to delete the export archive first and zip from a subshell that had

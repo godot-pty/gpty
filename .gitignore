@@ -115,6 +115,11 @@ docs/.cache/
 # ── Local build output (scripts/build) ────────────────────────────────────
 # Export staging (scripts/build); its EXIT trap normally removes it
 dist/.stage.*
+# Staged-install backup (scripts/build): previous artifacts are kept aside,
+# never deleted while a running process may still have them mapped.
+dist/.trash/
+dist/.backup.*
+dist/.gpty-artifacts*
 dist/gpty
 dist/gpty.pck
 dist/gpty.exe

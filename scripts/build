@@ -232,12 +232,103 @@ case "$PLATFORM" in
 esac
 ok "media runtime beside the export"
 
+# Return the expected export artifact names for this platform, one per line.
+expected_artifacts() {
+    case "$PLATFORM" in
+        linux)   printf '%s\n' gpty gpty.pck ;;
+        macos)   printf '%s\n' gpty.zip ;;
+        windows) printf '%s\n' gpty.exe gpty.pck gpty_gdext.windows.x86_64.dll ;;
+    esac
+}
+
+# Verify every required artifact was staged before touching dist/.
+validate_stage() {
+    local stage="$1" name
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        [ -e "$stage/$name" ] || die "the export did not stage $name"
+    done < <(expected_artifacts)
+}
+
+# Install the staged artifact set as one transaction. Old entries (including a
+# previous build's different library set) move to dist/.trash/ so their inodes
+# stay alive; a failed install restores every previous entry.
+install_stage() {
+    local stage="$1" dist="$2"
+    local manifest="$dist/.gpty-artifacts"
+    local backup="$dist/.backup.$$"
+    local trash="$dist/.trash"
+    local -a entries=()
+    local -a previous=()
+    local -a installed=()
+    local path name
+
+    shopt -s nullglob
+    for path in "$stage"/*; do
+        entries+=("$(basename "$path")")
+    done
+    shopt -u nullglob
+    [ "${#entries[@]}" -gt 0 ] || die "the export staged no artifacts"
+
+    if [ -f "$manifest" ]; then
+        while IFS= read -r name; do
+            [ -n "$name" ] && previous+=("$name")
+        done < "$manifest"
+    fi
+
+    mkdir -p "$backup"
+    # Move colliding entries and entries retired by a changed artifact set
+    # aside first; this is also the rollback copy.
+    for name in ${previous[@]+"${previous[@]}"} ${entries[@]+"${entries[@]}"}; do
+        [ -n "$name" ] || continue
+        [ -e "$dist/$name" ] || [ -L "$dist/$name" ] || continue
+        if ! mv -f "$dist/$name" "$backup/$name"; then
+            for path in "$backup"/*; do
+                [ -e "$path" ] || [ -L "$path" ] || continue
+                mv -f "$path" "$dist/$(basename "$path")" 2>/dev/null || true
+            done
+            rmdir "$backup" 2>/dev/null || true
+            return 1
+        fi
+    done
+
+    for path in "$stage"/*; do
+        name="$(basename "$path")"
+        if ! install_atomic "$path" "$dist/$name"; then
+            if [ "${#installed[@]}" -gt 0 ]; then
+                for name in "${installed[@]}"; do
+                    [ -e "$dist/$name" ] || [ -L "$dist/$name" ] || continue
+                    mv -f "$dist/$name" "$stage/$name" 2>/dev/null || true
+                done
+            fi
+            for path in "$backup"/*; do
+                [ -e "$path" ] || [ -L "$path" ] || continue
+                mv -f "$path" "$dist/$(basename "$path")" 2>/dev/null || true
+            done
+            rmdir "$backup" 2>/dev/null || true
+            return 1
+        fi
+        installed+=("$name")
+        ok "dist/$name"
+    done
+
+    if [ -d "$backup" ]; then
+        if [ -n "$(ls -A "$backup" 2>/dev/null || true)" ]; then
+            mkdir -p "$trash" 2>/dev/null || true
+            mv -f "$backup" "$trash/previous.$$" 2>/dev/null || true
+        else
+            rmdir "$backup" 2>/dev/null || true
+        fi
+    fi
+
+    printf '%s\n' "${entries[@]}" >"$manifest.new.$$"
+    mv -f "$manifest.new.$$" "$manifest"
+}
+
 step "Install the export into dist/"
-for entry in "$STAGE"/*; do
-    [ -e "$entry" ] || continue
-    install_atomic "$entry" "$REPO_ROOT/dist/$(basename "$entry")"
-    ok "dist/$(basename "$entry")"
-done
+validate_stage "$STAGE"
+install_stage "$STAGE" "$REPO_ROOT/dist" \
+    || die "installing the staged artifacts failed; the previous build was restored"
 
 # ── Summary ────────────────────────────────────────────────────────────
 printf "\n${GREEN}${BOLD}Build complete.${NC}\n"

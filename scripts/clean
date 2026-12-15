@@ -151,9 +151,14 @@ step "Standalone build outputs (dist/)"
 for out in gpty gpty.pck gpty.exe gpty.zip gpty_gdext.windows.x86_64.dll gpty.sh; do
     remove "dist/$out"
 done
+remove "dist/.trash"
+remove "dist/.gpty-artifacts"
 shopt -s nullglob
 for lib in dist/*.so dist/*.dylib dist/*.dll; do
     remove "$lib"
+done
+for old in dist/.backup.* dist/.gpty-artifacts.new.*; do
+    remove "$old"
 done
 shopt -u nullglob
 ok "dist checked"
