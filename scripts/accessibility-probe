@@ -177,12 +177,24 @@ export A11Y_ADDR
 # notification: 4.7.2 answers each such call with an engine error and drops the
 # write (measured 2026-11-12, two lines per launch of the v0.8.1 export). This
 # runs before the walk so a tree assertion failing for an unrelated reason
-# cannot hide the refusal behind its own exit.
-if grep -q "Accessibility updates are only allowed" "$LOG"; then
-    echo "accessibility-probe: the app wrote to the accessibility server outside NOTIFICATION_ACCESSIBILITY_UPDATE:" >&2
-    grep -n -m 3 "Accessibility updates are only allowed" "$LOG" >&2 || true
+# cannot hide the refusal behind its own exit; it runs again after the walk so
+# a refusal emitted while the tree is being published is caught too.
+check_accessibility_log() {
+    if grep -q "Accessibility updates are only allowed" "$LOG"; then
+        echo "accessibility-probe: the app wrote to the accessibility server outside NOTIFICATION_ACCESSIBILITY_UPDATE:" >&2
+        grep -n -m 3 "Accessibility updates are only allowed" "$LOG" >&2 || true
+        exit 1
+    fi
+}
+check_accessibility_log
+
+remaining=$(( deadline - SECONDS ))
+if (( remaining <= 0 )); then
+    echo "a11y-fail: timed out" >&2
     exit 1
 fi
+export A11Y_WALK_TIMEOUT="$remaining"
+export A11Y_CLI="$CLI"
 
 A11Y_PYTHON_OUT="$(python3 <<'PY'
 import os
@@ -223,9 +235,34 @@ MAX_TEXT_SAMPLES = 3
 REQUIRED_ATTEMPTS = 8
 RETRY_DELAY_S = 0.4
 
+walk_timeout = os.environ.get("A11Y_WALK_TIMEOUT", "")
+try:
+    walk_budget = float(walk_timeout)
+except ValueError:
+    walk_budget = 0.0
+if walk_budget <= 0:
+    print("a11y-fail: timed out")
+    sys.exit(1)
+deadline = time.monotonic() + walk_budget
+
+
+def check_deadline():
+    if time.monotonic() >= deadline:
+        print("a11y-fail: timed out")
+        sys.exit(1)
+
+
+def pause():
+    check_deadline()
+    time.sleep(min(RETRY_DELAY_S, max(0.0, deadline - time.monotonic())))
+
 
 def call(bus, dest, path, iface, method, signature="", args=()):
-    return bus.call_blocking(dest, path, iface, method, signature, args)
+    check_deadline()
+    timeout = max(0.05, deadline - time.monotonic())
+    return bus.call_blocking(
+        dest, path, iface, method, signature, args, timeout=timeout
+    )
 
 
 address = os.environ.get("A11Y_ADDR", "")
@@ -367,7 +404,7 @@ while True:
         break
     if attempt >= REQUIRED_ATTEMPTS:
         break
-    time.sleep(RETRY_DELAY_S)
+    pause()
 
 for name in names:
     if name:
