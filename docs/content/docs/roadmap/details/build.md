@@ -3767,27 +3767,143 @@ lock (e.g. a test_env::var_os(key) helper that acquires lock()) and converting a
 modules, or correct the comment to state the actual invariant (writers serialised; concurrent
 readers a known, best-effort gap) instead of claiming exclusivity.
 
+Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-ipc --lib ocr_repro_24` observed
+a reader seeing a concurrent writer's value after 1.29us while the writer held test_env.lock()
+(readers bypass the writer-only lock); 2s of concurrent env churn survived on glibc, the UB
+consequence is non-deterministic.
+
 ## BUILD-184
 
-**Halt switch_bench on _fail and gate the final exit code** - `_fail()` at
-godot/tests/bench/switch_bench.gd:410-413 calls `quit(1)` and returns without halting its caller, so
-`_initialize` keeps going after a failed `_settle_pane` (its bool is ignored) and after the
-`_reps`/`_window_size` fallbacks, then reaches an ungated `quit(0)` that overwrites the failure
-code. Track the failure instead of relying on `quit()`: set a `_failed` flag inside `_fail()` and
-end with `quit(1 if _failed else 0)`, or return immediately from `_initialize` and the measured loop
-after each failed settle. Gate by running switch_bench with a forced settle failure (bad pane/size
-argument) and asserting exit code 1; this is a recipe only, no run has been performed, and the
-verifier is medium confidence on whether the engine actually reaches that `quit(0)`.
+**Halt switch_bench on _fail and gate the final exit code** - `_fail()`
+(`godot/tests/bench/switch_bench.gd:410-413`) calls `quit(1)` and returns without halting its
+caller, so `_initialize` keeps going after a failed settle, arg parse or fallback. Runtime check on
+Godot 4.7.2 (2026-12-15): `SWITCH_REPS=abc` printed `switch_bench: FAIL SWITCH_REPS must be a whole
+number (got 'abc')`, then continued to `start sandbox`/`seeded (a11y forced on)` before the engine
+quit. The original exit-code-overwrite half was NOT observed: the engine honours the first `quit()`
+at the next suspension and every path from such a `_fail` site to the final `quit(0)` (`:199`)
+crosses a `process_frame`/`frame_post_draw` await, so the process exits 1 (observed). What remains:
+the non-halting continuation and its wasted work after a failure. Fix: set a `_failed` flag in
+`_fail()` and check it after each await (or return immediately from the failure sites) so the run
+stops instead of seeding/measuring further. Gate: run with `SWITCH_REPS=abc` and assert no seeding
+follows the FAIL line.
 
 ## BUILD-185
 
-**Gate ui_capture exit code on _fail and skip the PNG on failure** - `_fail()` at
-godot/tests/bench/ui_capture.gd:1025-1028 calls `quit(2)` and returns control, but `_run` calls
+**Gate ui_capture exit code on _fail and skip the PNG on failure** - `_fail()`
+(`godot/tests/bench/ui_capture.gd:1025-1028`) calls `quit(2)` and returns control; `_run` calls
 `_pin_preview`, `_pin_chrome`, `_settle`, `_wait_toasts`, `_settle_window` and `_click`'s
-null-control guard without checking their outcomes, then ends at `if await _capture(...): quit(0)` —
-overwriting the failure code, the same class of overwrite the `_capture` docstring near line ~2510
-records as already hit once. Since GDScript has no exceptions, add `var _failed := false` that
-`_fail()` sets, have `_run` check it before its final `quit` and skip staging/writing the PNG once a
-pin has failed, so `scripts/ui-capture-check` cannot report success. Gate by running ui_capture with
-a failing pin (e.g. a missing preview control) and asserting exit 2 with no PNG written; recipe
-only, not yet run, and the verifier is medium confidence.
+null-control guard without checking their outcomes. Runtime check on Godot 4.7.2 (2026-12-15): a
+throwaway copy of the harness whose state table forces `_pin_preview` to fail (a `preview_motion`
+entry on `first-launch`, which never opens Settings) printed `ui_capture: the preview_motion state
+did not open Settings`, exited 2 and wrote no PNG. The original exit-code-overwrite half was NOT
+observed: `quit(2)` takes effect at the next suspension, before `_capture`/`quit(0)` (`:1021-1026`)
+is reached. What remains: the non-halting continuation inside the same frame after a failed pin,
+which can stage work and perform writes before the next await. Fix: set a `_failed` flag in
+`_fail()` and check it after each awaited pin/settle so staging stops immediately while exit 2 stays
+honoured.
+
+## BUILD-186
+
+**Run switch_bench under -s without the A11y compile trap** - `godot --headless --path godot -s
+res://tests/bench/switch_bench.gd` fails to load with `SCRIPT ERROR: Compile Error: Identifier not
+found: PaneCwdStore` and `Failed to load script "res://tests/bench/switch_bench.gd" with error
+"Compilation failed"` (exit 1, observed 2026-12-15). `switch_bench.gd:109` references `A11y`
+statically, which compiles `godot/scenes/ui/accessibility.gd` -> `PaneBody`
+(`godot/scenes/panes/pane_body.gd:262` names the `PaneCwdStore` autoload), and `-s` compiles
+dependencies before autoloads exist; `ui_capture.gd:1804-1806,2068-2075` documents the same trap and
+loads A11y dynamically (`load("res://scenes/ui/accessibility.gd")`). No script or workflow invokes
+switch_bench (grep of `scripts/` and `.github/`), so it is broken unseen. Fix: read the autoload at
+runtime (`root.get_node("A11y").force_enabled = 1`) or use the `_a11y_script()` pattern, and add a
+headless compile smoke for the bench entry points. Found 2026-12-15 while reproducing BUILD-184/185.
+
+## BUILD-187
+
+**Select the gdext build script's target from the target OS, not the host** - `crates/gpty-gdext/build.rs:10`
+`#[cfg(target_os = ...)]` in `build.rs` is evaluated against the **host** target (build scripts are
+compiled for the build machine), not the cargo target. When cross-compiling — e.g. building the
+Linux GDExtension from macOS (common in CI) — the `linux` branch is compiled out and `macos` is
+emitted, stamping `@loader_path` into a Linux binary (or vice versa), so the bundled FFmpeg
+libraries will not be found at runtime. Use the target information cargo provides to build scripts
+instead, e.g. `std::env::var("CARGO_CFG_TARGET_OS")`, and match on its value. Verified 2026-12-15:
+Build scripts compile for the host, so `#[cfg(target_os)]` at lines 10-13 selects the host OS;
+cross-compiling stamps the wrong rpath (`@loader_path` into a Linux binary), breaking bundled FFmpeg
+discovery at runtime. Recipe: Cross-compile gpty-gdext for x86_64-unknown-linux-gnu from macOS and
+inspect the emitted binary's rpath, which will be @loader_path instead of $ORIGIN. Consequence
+inferred, not reproduced.
+
+## BUILD-188
+
+**Stop demo_director after _fail so the exit code is not overwritten** - in
+`godot/tests/bench/demo_director.gd:947-958` `_settle_window` calls `_fail(...)` (which prints and
+calls `quit(2)`, `:1001`) and then returns; `_run` awaits it at `:143` with no check, seeds
+workspaces, records frames, writes the timeline and ends at `quit(0)` (`:153`), overwriting the
+intended non-zero exit code for a wrongly sized window — the same class as BUILD-184
+(`switch_bench._fail`) and BUILD-185 (`ui_capture._fail`). Fix: a `_failed` flag checked at the top
+of `_run`/after each await, or move the size-settle failure back into `_run`. Recipe: force
+`_settle_window` to fail (unreachable window size, or a throwaway copy with a failing `_fail`) and
+observe the run continue to exit 0. OCR sweep 2026-12-14 (local Qwen4-35B-A3B, no backticked
+identifier), triaged 2026-12-15 by direct read; consequence inferred, not reproduced. Follow-up of
+closed DOCS-71.
+
+## BUILD-189
+
+**Only record frame metadata after FileAccess.open succeeds** - `godot/tests/bench/demo_director.gd:351`
+_capture_frame() appends to _frames_meta and increments _frame_idx unconditionally, even when
+FileAccess.open returns null (f == null branch skips writing but still records metadata).
+timeline.json can then reference PPM files that were never written, breaking demo-compose. Move the
+metadata append and _frame_idx increment inside the `if f != null:` block (or fail loudly) so the
+manifest only lists frames that actually exist. Verified 2026-12-15: Lines 356-358 append to
+_frames_meta and bump _frame_idx outside the `if f != null:` block at 352, so a failed
+FileAccess.open still yields a timeline entry for a PPM that was never written. Recipe: Make the
+frames output directory read-only so FileAccess.open at line 351 returns null, then inspect
+timeline.json for entries with no matching frame file. Consequence inferred, not reproduced.
+
+## BUILD-190
+
+**Keep the draw_bench sync denominator in step with accumulated samples** - `godot/tests/bench/draw_bench.gd:124`
+`sync_us` denominator mismatch. `sync_work_us` accumulates only for damage syncs (the `first_sync`
+initial load is excluded, only the `else` branch adds to it), but the divisor is `syncs`, which
+counts every sync including the initial load. This understates the reported per-sync cost. The
+docstring states `sync_us` is "fetch + repaint of the syncs that found damage", so the divisor
+should be `tallied` (the damage-sync count that matches the accumulation), not `syncs`. Verified
+2026-12-15: sync_work_us only accumulates in the else branch (117) while the divisor at line 124 is
+`syncs`, which also counts the excluded first_sync (107/112), contradicting the comment at 109-111;
+`tallied` is the matching count. Recipe: Run draw_bench and compare the printed sync_us against
+sync_work_us/tallied; the divisor at line 124 includes the excluded initial sync and understates the
+mean. Consequence inferred, not reproduced.
+
+## BUILD-191
+
+**Reject zero BENCH_FRAMES instead of indexing an empty sample list** - `godot/tests/bench/effect_bench.gd:101`
+Boundary crash: `_env_int` clamps with `maxi(0, ...)`, so `BENCH_FRAMES=0` is an accepted input. In
+that case the `i >= warmup` branch never appends to `samples`, leaving `sorted` empty, and
+`sorted[sorted.size() / 2]` indexes an empty PackedFloat64Array — a hard "Index out of range"
+runtime error that kills the bench before `quit()` runs. Guard the empty case (or reject `frames ==
+0` as invalid like `_size_from_env` does for BENCH_SIZE). Verified 2026-12-15: _env_int clamps with
+maxi(0, ...) at line 119, so BENCH_FRAMES=0 is accepted; with frames=0 no sample passes `i >=
+warmup` (99), leaving `samples` empty and sorted[0] at line 103 out of range. Recipe: Run
+effect_bench with BENCH_FRAMES=0 and observe the index-out-of-range error at line 103 before quit().
+Consequence inferred, not reproduced.
+
+## BUILD-192
+
+**Remove the duplicated BENCH_KIB paragraph from markdown_bench** - `godot/tests/bench/markdown_bench.gd:16`
+The `BENCH_KIB` usage paragraph is duplicated verbatim (it already appears near the top of the
+header, above the headless/display note). Keeping two copies means edits to the default sizes have
+to be made twice; drop this second copy. Verified 2026-12-15: Lines 16 and 25 are verbatim
+duplicates of the BENCH_KIB usage paragraph in the same header block; the second copy is redundant
+and must be edited in tandem with the first. Consequence inferred, not reproduced.
+
+## BUILD-193
+
+**Resume a long ocr-triage run instead of losing completed batches** - `scripts/ocr-triage` sends
+batches sequentially, validates returned ids, retries a failed batch once at temperature 0 and then
+dies (`scripts/ocr-triage:183`), while results stay in memory and the merged array is written only
+at the end (`scripts/ocr-triage:188-191`). A 419-item medium/low triage at `--batch 10` is 42 calls
+(~40 minutes on the local Basalt server), so one transient failure late in the run discards every
+completed batch; the 2026-12-15 session carried a manual split-and-merge contingency for that
+reason. Fix: checkpoint each completed batch to the output path (or add `--resume` that loads
+existing results by id and skips completed items) so a crash or timeout resumes from the first
+missing id, keeping the id-validation contract; extend the `scripts/tooling-smoke` fixture that
+already runs `ocr-triage --help` to cover resume. Found 2026-12-15 during the OCR medium/low triage
+session.
