@@ -86,6 +86,7 @@ var _cue_tween: Tween = null
 var _particles: CPUParticles2D = null
 var _smoke_particles: CPUParticles2D = null
 var _flare_texture: GradientTexture2D = null
+var _sweep_points := PackedVector2Array()
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -239,11 +240,12 @@ func _border_point(phase: float) -> Vector2:
 	return Vector2(0.0, h * (1.0 - (p - 0.75) / 0.25))
 
 func _draw_edge_sweep(tone: Color) -> void:
-	var pts := PackedVector2Array()
+	if _sweep_points.size() != 9:
+		_sweep_points.resize(9)
 	for i in 9:
-		pts.append(_border_point(_sweep_phase - EDGE_SWEEP_SPAN
-			+ EDGE_SWEEP_SPAN * float(i) / 8.0))
-	draw_polyline(pts, tone, EDGE_SWEEP_WIDTH)
+		_sweep_points[i] = _border_point(_sweep_phase - EDGE_SWEEP_SPAN
+			+ EDGE_SWEEP_SPAN * float(i) / 8.0)
+	draw_polyline(_sweep_points, tone, EDGE_SWEEP_WIDTH)
 
 func _ensure_flare_texture() -> void:
 	if _flare_texture == null:
