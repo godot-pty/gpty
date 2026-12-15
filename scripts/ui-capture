@@ -187,6 +187,12 @@ if [[ "$MODE" == capture && -z "$OUT" ]]; then
     TEMP_OUT_DIR="$(mktemp -d)"
     OUT="$TEMP_OUT_DIR"
 fi
+# The driver requires an absolute --out; resolve a relative caller path before
+# the script cd's to the repo root so `scripts/ui-capture state <dir>` works as
+# its usage reads.
+if [[ "$MODE" == capture && -z "$TEMP_OUT_DIR" && "$OUT" != /* ]]; then
+    OUT="$PWD/$OUT"
+fi
 
 if [[ "$MODE" == capture || "$MODE" == audit || "$MODE" == audit_a11y || "$MODE" == audit_layout || "$MODE" == audit_labels ]]; then
     case "$(uname -s)" in
