@@ -228,7 +228,8 @@ func pin_motion(progress: float) -> void:
 	_transitions.pin(progress)
 
 ## Freeze the ambient clock at phase 0 for a capture. A non-empty
-## `cue_shape`/`cue_tone` additionally pins that cue's final frame.
+## `cue_shape` with a valid `cue_tone` additionally pins that cue's final
+## frame; an invalid pair is ignored by `pin_cue`.
 func pin_effect(cue_shape := "", cue_tone := "") -> void:
 	_ensure_samples()
 	for sample in _samples():

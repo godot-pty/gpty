@@ -1103,6 +1103,13 @@ func _pin_backdrops(state: Dictionary) -> void:
 ## loads as bare Controls (see `_is_terminal`).
 func _pin_effects(state: Dictionary) -> void:
 	var cue = state.get("effects_cue", null)
+	if cue != null and not (cue is Dictionary):
+		_fail("effects_cue must be a {shape, tone} dictionary")
+		return
+	if cue is Dictionary and (str(cue.get("shape", "")) == ""
+			or str(cue.get("tone", "")) == ""):
+		_fail("effects_cue needs both shape and tone")
+		return
 	for tile in _workspace._tm.tiles:
 		var body = _workspace._tm._find_body(tile.wrapper)
 		if body == null or not body.has_method("pin_effects"):
@@ -1870,6 +1877,10 @@ func _pin_agent_aura(phase: float) -> bool:
 		if body.has_method("pin_focus_sweep"):
 			body.pin_focus_sweep(0.0)
 		if body.has_method("pin_agent_aura"):
+			var badge_state := str(body._badge_state)
+			if badge_state != "working" and badge_state != "needs-attention":
+				_fail("agent_aura_phase needs a working or needs-attention badge state")
+				return false
 			body.pin_agent_aura(phase)
 			pinned = true
 	if not pinned:
