@@ -1177,7 +1177,7 @@ func _add_atmosphere_presets(v: SettingBands) -> void:
 	var field := v.field("Atmosphere:", row, true)
 	field.name = "AtmosphereField"
 	# The row's name never said what a preset is; this says it once, in the
-	# hint's own voice, so the four buttons need no per-button prose.
+	# hint's own voice, so the three buttons need no per-button prose.
 	var hint := Label.new()
 	hint.name = "AtmosphereHint"
 	hint.text = ("One press sets the window's whole look: backdrop, terminal effect, " +

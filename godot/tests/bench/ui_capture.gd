@@ -301,9 +301,8 @@ const STATES := {
 	# column*).
 	"settings-rail-icons": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "System", "settings": {"cfg_settings_rail": 1}},
-	# The top of Appearance: the four atmosphere presets, the app link-map
-	# theme row and the appearance mode (row *Appearance opens with four
-	# one-click atmosphere presets*).
+	# The top of Appearance: the three atmosphere presets, the app link-map
+	# theme row and the appearance mode (GUI-196; the Aurora preset was retired).
 	"settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Appearance"},
 	# The shared sample mid-Pop at 45 % (row *The Motion pickers name their
