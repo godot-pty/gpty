@@ -37,18 +37,30 @@ die()   { printf "  ${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
 # and on a running export). Callers stage on the destination's own
 # filesystem: a rename across filesystems degrades to copy+unlink and the
 # guarantee is gone. A directory is replaced under the same rule - the old
-# one is renamed aside, the new one renamed in, then the old removed, so the
-# destination is never missing an entry.
+# one is renamed aside, the new one renamed in, then the old moved into
+# .trash, so the destination is never missing an entry.
 install_atomic() {
     local src="$1" dst="$2"
     if [ -d "$src" ]; then
         local old="$dst.old.$$"
         if [ -e "$dst" ]; then
-            mv -f "$dst" "$old"
+            mv -f "$dst" "$old" || return 1
         fi
-        mv -f "$src" "$dst"
+        if ! mv -f "$src" "$dst"; then
+            # Put the previous directory back instead of leaving the
+            # destination missing with a stale backup beside it.
+            if [ -e "$old" ]; then
+                mv -f "$old" "$dst" || true
+            fi
+            return 1
+        fi
         if [ -e "$old" ]; then
-            rm -rf "$old"
+            # Keep the old directory around (never rm -rf it): a process may
+            # still have its files mapped. Move it aside as trash instead.
+            local trash
+            trash="$(dirname "$dst")/.trash"
+            mkdir -p "$trash" 2>/dev/null || true
+            mv -f "$old" "$trash/$(basename "$dst").old.$$" 2>/dev/null || true
         fi
         return 0
     fi
