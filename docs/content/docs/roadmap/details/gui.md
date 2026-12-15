@@ -4905,66 +4905,91 @@ Commits: bb21971
 
 ## GUI-201
 
-**A reactive rule picks a shape and a tone, and three shapes join the table** - the reactive table
-still fixes one tone per cue (`tint` is always red, `pulse` accent, `particles` green) and offers no
-shape that reads at the pane edge without a wash. Split shape from meaning: `UiEffects.TONES :=
-["ACCENT", "SUCCESS", "WARNING", "DANGER"]` with title-case `TONE_LABELS`; each `REACTIVE` entry
-becomes `{"label", "kind", "default_tone", "hint"}`: `tint` (DANGER), `pulse` (ACCENT), `particles`
-(SUCCESS), plus `edge_sweep` (ACCENT), `smoke_puff` (ACCENT) and `corner_flare` (WARNING).
-`REACTIVE_IDS` lists all six in that order.
+**A reactive rule picks a shape and a tone, and three shapes join the table** - shipped 2026-12-15.
+`UiEffects` now separates shape from tone: `TONES` is `["ACCENT", "SUCCESS", "WARNING", "DANGER"]`
+with title-case `TONE_LABELS`; `REACTIVE_IDS` lists six shapes in picker order - `tint` (kind
+`wash`, DANGER), `pulse` (`pulse`, ACCENT), `particles` (`burst`, SUCCESS), `edge_sweep` (`sweep`,
+ACCENT), `smoke_puff` (`puff`, ACCENT) and `corner_flare` (`flare`, WARNING) - each with `label`,
+`kind`, `default_tone` and `hint`.
 
-A stored rule becomes `{"shape": String, "tone": String}`. `sanitize_reactive` still accepts a
-legacy string (the shape with its `default_tone`) and normalizes both forms to the dictionary; an
-unknown shape or tone drops the rule; the 8-rule cap and control-character checks stay.
-`reactive_for(name) -> Dictionary` returns `{}` or `{"shape", "tone"}`; `tone_color(tone: String)`
-reads `UiPalette.active().color(tone)`.
+Stored rules are `{"shape", "tone"}`. `sanitize_reactive` and `reactive_for` normalize both
+dictionary rules and legacy string rules (the string shape with its `default_tone`), drop unknown
+shapes or tones, and keep the 8-rule cap and control-character checks. `tone_color(tone)` reads the
+active palette at call time. Callers migrated: `Workspace._flash_concept` passes `rule["shape"],
+rule["tone"]`; `TerminalPane.flash_effect(shape, tone)` / `pin_effect_cue(shape, tone)`;
+`PaneEffects.flash/flash_at/pin_cue/_start_cue(shape, tone)`; `SettingsPreview.play_cue(shape,
+tone)` / `pin_effect(cue_shape, cue_tone)`.
 
-Conforming callers: `Workspace._flash_concept` calls `body.flash_effect(rule["shape"],
-rule["tone"])`; `TerminalPane.flash_effect(shape, tone)`/`pin_effect_cue(shape, tone)`;
-`PaneEffects.flash(shape, tone)`, `flash_at(shape, tone, now_ms)`, `pin_cue(shape, tone, phase :=
-0.35)`, `_start_cue(shape, tone)`; `SettingsPreview.play_cue(shape, tone)` and
-`pin_effect(cue_shape, cue_tone)`. Draw: tint and the Motion-Off still border use the tone; pulse
-uses the tone; particles set `_particles.color` at flash time rather than at pool creation.
-`edge_sweep` is a 2 px border segment travelling a full turn in 420 ms; `smoke_puff` is the pooled
-`CPUParticles2D` pattern with 12 soft radial particles drifting up for 1.2 s; `corner_flare` is a
-48x48 radial `GradientTexture2D` bloom at the top-right fading out. Every shape is chrome-only,
-never text ink, and shares the existing 334 ms rate limit.
+Draw: tint wash and the Motion-Off still border use the rule's tone; pulse border uses its tone;
+particles read `_particles.color` at flash time; `edge_sweep` is a 2 px border segment making one
+420 ms turn; `smoke_puff` is a pooled 12-particle soft radial pool drifting up for 1.2 s;
+`corner_flare` is a 48x48 radial `GradientTexture2D` bloom at the top-right fading out. Every shape
+is chrome-only above the grid and shares the existing 334 ms per-pane rate limit. `pin_cue(shape,
+tone, phase := 0.35)` pins a deterministic frame for every shape (pools for burst/puff draw fixed
+`_draw` sprites while pinned). Shared `UiEffects.radial_texture()` supplies the particle and flare
+textures.
 
-Settings: each rule row gets a shape `OptionButton` and a tone `OptionButton`; Test plays the pair;
-Add seeds `{"shape": "pulse", "tone": "ACCENT"}`. `REACTIVE_HINT` becomes "Cue a pane when one of
-its concepts matches: choose a shape and a tone. A pane cues at most three times a second." Tests:
-`test_ui_effects` legacy/dict sanitize, unknown shape/tone, `reactive_for`; `test_pane_effects` pins
-each shape's final frame; `test_settings_panel` builds two pickers per row and Test passes the pair.
-Captures `cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success`,
-`cue-corner-flare-warning`.
+Settings: each reactive row has a shape `OptionButton` (Off plus six shapes) and a tone
+`OptionButton`; Test plays the pair; Add seeds `{"shape": "pulse", "tone": "ACCENT"}`;
+`REACTIVE_HINT` reads "Cue a pane when one of its concepts matches: choose a shape and a tone. A
+pane cues at most three times a second." `demo_director`, `ui_capture` and all tests use dictionary
+rules; legacy strings are accepted only by the sanitizer.
+
+Tests: `test_ui_effects` (`test_the_reactive_table_declares_shape_kind_and_default_tone`,
+`test_sanitize_reactive_accepts_legacy_strings_and_normalizes_dicts`,
+`test_reactive_for_reads_the_stored_rule`,
+`test_tone_color_reads_the_active_palette_and_falls_back_to_ink`); `integration/test_pane_effects`
+(rate limit, unknown shape/tone refusal, per-shape pinning, particles tone at flash time,
+12-particle smoke pool, 48 px flare, Motion-Off still border); `test_settings_panel`
+(`test_a_reactive_row_offers_shape_and_tone_and_test_plays_the_pair`); `test_settings_preview`,
+`test_settings_manager` and `test_workspace_settings` updated for shape/tone. Captures
+`cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success` and `cue-corner-flare-warning`
+added with the focus border pinned off; `ui-capture --check` loads 121 states. Commit: `c57c0215bb`.
+
+Screenshot: *The reactive cue shapes: tint, edge sweep, smoke puff and corner flare*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: c57c021
 
 ## GUI-202
 
-**Agent state breathes on the pane frame, not only in the 16 px badge** - in a six-pane grid the
-titlebar badge is a 16 px mark; a working turn or a waiting agent is invisible from the grid until
-the eye finds that mark. Add an optional pane-frame aura driven by the same `AgentBadge` state:
-`SettingsManager.cfg_agent_aura: bool = true`, key `"agent_aura"`, loaded as `var raw =
-d.get("agent_aura", true); cfg_agent_aura = raw if raw is bool else true`, saved beside it, and
-restored by the Appearance reset. Appearance > Effects gains a CheckButton "Agent aura" with the
-hint "A border breath while an agent works, and an amber pulse when it needs attention; off at
-Motion Off." The four atmosphere presets do not touch it.
+**Agent state breathes on the pane frame, not only in the 16 px badge** - shipped 2026-12-15.
+`SettingsManager.cfg_agent_aura: bool = true` persists as `"agent_aura"`; load reads `raw_agent_aura
+= d.get("agent_aura", true)` and keeps it only when `raw_agent_aura is bool`, otherwise true.
+Appearance > Effects gains the `AgentAuraCb` CheckButton "Agent aura" with the `AgentAuraHint` label
+"A border breath while an agent works, and an amber pulse when it needs attention; off at Motion
+Off." The toggle saves immediately, the Appearance reset turns it back on and syncs the checkbox,
+and the three-entry `ATMOSPHERE_PRESETS` table does not touch it.
 
-`TerminalPane` draws the aura in the existing `_overlay` `_draw` (the focus border at
-`terminal_pane.gd:1712`): `working` is a 1 px accent border with alpha `0.18 + 0.17 * sin(phase *
-TAU * 0.5)`; `needs-attention` is a 1 px warning border with alpha `0.45 + 0.35 * sin(phase * TAU *
-1.2)` plus a 24x24 warning corner flare at the top-right. It draws nothing while the pane has focus
-(the focus border owns the frame), at Motion Off, or when the setting is off. `_aura_allowed()`
-gates the phase: the setting, `UiMotion.enabled()`, `_badge_state in ["working",
-"needs-attention"]`, `is_visible_in_tree()`, `get_window().has_focus()`, and
-`DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MINIMIZED`; a 30 Hz accumulator queues
-one redraw while allowed and resets the phase to 0 when it stops. `pin_agent_aura(phase)` freezes
-the phase and repaints for a capture.
+`TerminalPane` draws the aura in the existing `_overlay` pass (beside the focus border): `working`
+is a 1 px ACCENT border with alpha `0.18 + 0.17 * sin(phase * TAU * 0.5)`; `needs-attention` is a 1
+px WARNING border with alpha `0.45 + 0.35 * sin(phase * TAU * 1.2)` plus a 24x24 WARNING radial
+`GradientTexture2D` corner flare at the top-right. Palette tokens are read at draw time; the aura
+never draws over text ink. `_aura_allowed()` gates the phase through `_aura_gate`: the setting,
+`UiMotion.enabled()`, `_badge_state` in `["working", "needs-attention"]`, `is_visible_in_tree()`,
+`not has_focus()` (the focus border owns a focused pane), `get_window().has_focus()` and
+`DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MINIMIZED`, plus not pinned. A 30 Hz
+accumulator (`AURA_PERIOD`) queues one overlay redraw while allowed and resets phase and accumulator
+to 0 when it stops; `NOTIFICATION_VISIBILITY_CHANGED` resets on hide. No Timer is created.
+`pin_agent_aura(phase)` freezes the phase and repaints a deterministic capture frame (it still obeys
+the switch, Motion and badge state).
 
-Tests: a terminal-pane test asserts each false gate stops the clock and the off state draws nothing,
-and `pin_agent_aura` is deterministic; captures `agent-aura-working` and `agent-aura-attention` with
-a synthetic badge state and a pinned phase. Acceptance: a six-pane grid shows the working breath
-without touching text, the aura stops when the window loses focus or minimizes, and no timer runs at
-Motion Off.
+Tests: `test_settings_manager` (`test_agent_aura_defaults_true_and_survives_a_restart`,
+`test_a_non_bool_agent_aura_loads_as_true`); `test_settings_panel`
+(`test_effects_offers_agent_aura_toggle_and_hint`,
+`test_atmosphere_presets_leave_agent_aura_untouched`, extended Appearance reset test);
+`integration/test_pane_effects` (`test_every_aura_gate_stops_the_clock`,
+`test_aura_clock_accumulates_at_thirty_hz_and_resets`,
+`test_aura_off_and_inactive_states_draw_nothing`,
+`test_pin_agent_aura_freezes_a_deterministic_phase`). Captures `agent-aura-working` (phase 0.5,
+alpha 0.35) and `agent-aura-attention` (phase 0.2083, alpha 0.8) use synthetic badge states and the
+pinned aura phase with focus pinned off; `ui-capture --check` loads 121 states. Commit:
+`a1df3b1695`.
+
+Screenshot: *The agent aura: working breath and attention pulse*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: a1df3b1
 
 ## GUI-203
 
@@ -5989,18 +6014,19 @@ HiddenPane:<Control#161732364327> OCR31 owner==hidden_pane: true OCR31 owner==vi
 
 ## GUI-240
 
-**Emit backdrop_frame after pinning terminal effects** - pin() sets render_target_update_mode =
-UPDATE_ONCE and zeroes _phase but never emits backdrop_frame
-(godot/scenes/terminal/pane_effects.gd:201-208), unlike _tick (:274-280) and _on_settings_changed
-(:264-272); the Layer.EFFECT is only re-issued via _repaint_effect, which is connected to
-backdrop_frame (terminal_pane.gd:1431-1433), so after a pin the effect layer keeps displaying the
-last blitted texture. Emit the frame from pin() the way the other two writers do so the pinned state
-has a defined settle path. Add a unit test that awaits a frame, connects to backdrop_frame, calls
-pin_effects(), awaits two frames, and asserts at least one emit.
+**Emit backdrop_frame after pinning terminal effects** - fixed 2026-12-15. `PaneEffects.pin()` now
+emits `backdrop_frame` after updating the buffer's `UPDATE_ONCE` mode and stopping the clock,
+matching `_tick()` and `_on_settings_changed()`; `TerminalPane`'s `backdrop_frame ->
+_repaint_effect` connection re-issues the effect layer so a pinned frame has a defined settle path
+instead of keeping the last blitted texture.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_36.gd *
-test_pin_emits_no_frame_while_the_other_writers_do 1/1 passed.. Command:
-`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_36.gd`.
+Regression test:
+`godot/tests/integration/test_pane_effects.gd::test_pinning_the_effects_emits_a_backdrop_frame`
+connects to `backdrop_frame`, calls `pin_effects()` on a mounted probe with grain active, awaits two
+frames and asserts at least one emit. The test failed before the fix (0 emits) and passes after;
+`test_pane_effects.gd` 31/31 tests green. Commit: `d499c6d627`.
+
+Commits: d499c6d
 
 ## GUI-241
 
