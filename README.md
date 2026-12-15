@@ -283,12 +283,9 @@ Tool schemas are generated from the same clap definitions as the CLI (`crates/gp
 
 ## Social/Mentions
 
-- [Hacker News](https://news.ycombinator.com/item?id=49660676)
-- [Remio](https://www.remio.ai/post/gpty-terminal-multiplexer-uses-godot-to-challenge-the-limits-of-tmux)
-- [Ideaverse](https://ideaverse.ai/blog/godot-rust-gpty-a-multi-pty-terminal-workspace-for-ai-agents-mtxi5h4g)
+- [Hacker News](https://news.ycombinator.com/item?id=49660676) [ThePrimary](https://theprimary.com/ai-tech/2026-12-14/gpty-terminal-multiplexer-agents), [Remio](https://www.remio.ai/post/gpty-terminal-multiplexer-uses-godot-to-challenge-the-limits-of-tmux), [Ideaverse](https://ideaverse.ai/blog/godot-rust-gpty-a-multi-pty-terminal-workspace-for-ai-agents-mtxi5h4g)
 
-- [X](https://x.com/DanKornas/status/2101887633848684935)
-- [LinkedIn](https://www.linkedin.com/posts/asif-alli-954b4324_github-godot-ptygpty-godot-based-rust-share-7504344522579972097-368W/)
+- [LinkedIn](https://www.linkedin.com/posts/asif-alli-954b4324_github-godot-ptygpty-godot-based-rust-share-7504344522579972097-368W/), [X](https://x.com/DanKornas/status/2101887633848684935)
 
 ---
 
