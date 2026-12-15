@@ -1589,7 +1589,9 @@ func _sync_reactive_rows() -> void:
 		empty.theme_type_variation = UiTheme.MUTED_LABEL
 		_reactive_rules_host.add_child(empty)
 	for concept in rules:
-		_build_reactive_row(str(concept), str(rules[concept]))
+		var rule = rules[concept]
+		if rule is Dictionary:
+			_build_reactive_row(str(concept), rule)
 	_sync_add_reactive(rules)
 	# The table regrows its rows; the reactive master must press and disable
 	# from the stored switch every sync, so an external write (a reset, a test)
@@ -1598,7 +1600,9 @@ func _sync_reactive_rows() -> void:
 		_reactive_master.set_pressed_no_signal(SettingsManager.cfg_reactive_effects_enabled)
 		UiWidgets.reapply_master(_reactive_master)
 
-func _build_reactive_row(concept: String, effect: String) -> void:
+func _build_reactive_row(concept: String, rule: Dictionary) -> void:
+	var shape := str(rule.get("shape", ""))
+	var tone := str(rule.get("tone", ""))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", UiTokens.SPACE_MD)
 	var label := Label.new()
@@ -1607,18 +1611,27 @@ func _build_reactive_row(concept: String, effect: String) -> void:
 	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	label.tooltip_text = concept
 	row.add_child(label)
-	var cue_entries: Array = [{"label": "Off", "id": ""}]
+	var shape_entries: Array = [{"label": "Off", "id": ""}]
 	for id in UiEffects.REACTIVE_IDS:
-		cue_entries.append({"label": UiEffects.reactive_label(id), "id": id})
-	var opt := UiWidgets.option(cue_entries, maxi(UiEffects.REACTIVE_IDS.find(effect) + 1, 0))
-	opt.tooltip_text = "The cue this concept fires when it matches"
-	opt.item_selected.connect(func(idx: int):
-		_on_reactive_effect_selected(concept, str(opt.get_item_metadata(idx))))
-	row.add_child(opt)
+		shape_entries.append({"label": UiEffects.reactive_label(id), "id": id})
+	var shape_opt := UiWidgets.option(shape_entries,
+		maxi(UiEffects.REACTIVE_IDS.find(shape) + 1, 0))
+	shape_opt.tooltip_text = "The cue shape this concept fires when it matches"
+	shape_opt.item_selected.connect(func(idx: int):
+		_on_reactive_shape_selected(concept, str(shape_opt.get_item_metadata(idx))))
+	row.add_child(shape_opt)
+	var tone_entries: Array = []
+	for id in UiEffects.TONES:
+		tone_entries.append({"label": str(UiEffects.TONE_LABELS.get(id, id)), "id": id})
+	var tone_opt := UiWidgets.option(tone_entries, maxi(UiEffects.TONES.find(tone), 0))
+	tone_opt.tooltip_text = "The tone this cue wears"
+	tone_opt.item_selected.connect(func(idx: int):
+		_on_reactive_tone_selected(concept, str(tone_opt.get_item_metadata(idx))))
+	row.add_child(tone_opt)
 	var test := UiWidgets.button("Test")
 	test.name = "CueTestBtn"
 	test.tooltip_text = "Play this cue on the preview"
-	test.pressed.connect(func(): _preview.play_cue(effect))
+	test.pressed.connect(func(): _preview.play_cue(shape, tone))
 	row.add_child(test)
 	_register_preview_action(test)
 	var remove := UiWidgets.icon_button(Icons.DELETE, "Remove rule")
@@ -1662,18 +1675,31 @@ func _on_add_reactive_selected(idx: int) -> void:
 	var concept := str(_add_reactive_opt.get_item_metadata(idx))
 	if concept == "":
 		return
-	SettingsManager.cfg_reactive_effects[concept] = "tint"
+	SettingsManager.cfg_reactive_effects[concept] = {"shape": "pulse", "tone": "ACCENT"}
 	SettingsManager.save_settings()
 	_sync_reactive_rows()
 
-func _on_reactive_effect_selected(concept: String, effect: String) -> void:
-	if effect == "":
+func _on_reactive_shape_selected(concept: String, shape: String) -> void:
+	if shape == "":
 		SettingsManager.cfg_reactive_effects.erase(concept)
 	else:
-		SettingsManager.cfg_reactive_effects[concept] = effect
+		var current = SettingsManager.cfg_reactive_effects.get(concept, {})
+		var tone := str(current.get("tone", "")) if current is Dictionary else ""
+		if not UiEffects.TONES.has(tone):
+			tone = str(UiEffects.REACTIVE[shape]["default_tone"])
+		SettingsManager.cfg_reactive_effects[concept] = {"shape": shape, "tone": tone}
 	SettingsManager.save_settings()
 	# The picker that emitted this lives in the row the rebuild frees; freeing
 	# it inside its own signal is an engine error, so rebuild next frame.
+	_sync_reactive_rows.call_deferred()
+
+func _on_reactive_tone_selected(concept: String, tone: String) -> void:
+	var current = SettingsManager.cfg_reactive_effects.get(concept, {})
+	var shape := str(current.get("shape", "")) if current is Dictionary else ""
+	if not UiEffects.REACTIVE.has(shape) or not UiEffects.TONES.has(tone):
+		return
+	SettingsManager.cfg_reactive_effects[concept] = {"shape": shape, "tone": tone}
+	SettingsManager.save_settings()
 	_sync_reactive_rows.call_deferred()
 
 func _remove_reactive_rule(concept: String) -> void:

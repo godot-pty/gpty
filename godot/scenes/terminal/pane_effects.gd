@@ -27,8 +27,8 @@ const GRAIN_RATE := 8.0
 ## Half resolution: the row's declared budget for a `TIME`-driven effect.
 const BUFFER_SHRINK := 0.5
 ## A cue's amplitudes and timing. The tint is a wash, never a full-screen
-## flash; the pulse is a border, so it never covers text; particles are a
-## fixed-count burst from the lower edge.
+## flash; the pulse is a border, so it never covers text; particles and the
+## smoke puff are fixed-count pools anchored at the lower edge.
 const TINT_PEAK_ALPHA := 0.16
 const PULSE_PEAK_ALPHA := 0.9
 const CUE_TINT_IN_MS := 80
@@ -39,6 +39,16 @@ const CUE_PULSE_MS := 500
 ## state stays perceivable without a fade or a particle burst.
 const CUE_STILL_MS := 400
 const PARTICLES_AMOUNT := 48
+## edge_sweep: a 2 px border segment makes one full turn in 420 ms.
+const EDGE_SWEEP_MS := 420.0
+const EDGE_SWEEP_WIDTH := 2.0
+const EDGE_SWEEP_SPAN := 0.16
+## smoke_puff: 12 soft radial particles drifting up for 1.2 s.
+const SMOKE_PUFF_AMOUNT := 12
+const SMOKE_PUFF_MS := 1200.0
+## corner_flare: a 48x48 radial bloom at the top-right fading out.
+const CORNER_FLARE_SIZE := 48.0
+const CORNER_FLARE_MS := 500.0
 
 ## A new buffer frame is ready; the pane queues its effect layer.
 signal backdrop_frame
@@ -60,18 +70,28 @@ var _backgrounded := false
 var _phase := 0.0
 var _pinned := false
 var _configured_key := ""
-var _cue_effect := ""
+var _cue_shape := ""
+var _cue_tone := ""
+var _cue_kind := ""
+var _cue_phase := 0.0
 var _cue_alpha := 0.0
 var _pulse_alpha := 0.0
 var _still_alpha := 0.0
+var _sweep_phase := 0.0
+var _sweep_active := false
+var _flare_alpha := 0.0
+var _cue_pinned := false
 var _last_flash_ms := -1
 var _cue_tween: Tween = null
 var _particles: CPUParticles2D = null
+var _smoke_particles: CPUParticles2D = null
+var _flare_texture: GradientTexture2D = null
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	focus_mode = Control.FOCUS_NONE
 	visibility_changed.connect(_sync_clock)
+	resized.connect(_place_cue_pools)
 	SettingsManager.settings_changed.connect(_on_settings_changed)
 	_sync_clock()
 
@@ -182,19 +202,87 @@ func _paint_ground(item: CanvasItem, pane_size: Vector2) -> void:
 			pane_size, Vector2(0.0, pane_size.y)]),
 		PackedColorArray([_ground_top, _ground_top, _ground, _ground]))
 
-## The cue layer: a tint wash and a border pulse above the grid. Both colours
-## are read at draw time, so an appearance switch reaches the next flash.
+## The cue layer above the grid: wash, border pulse, edge sweep, corner flare
+## and the Motion-Off still border. The tone is read at draw time, so an
+## appearance switch reaches the next flash.
 func _draw() -> void:
+	var tone: Color = UiEffects.tone_color(_cue_tone)
 	if _cue_alpha > 0.0:
-		draw_rect(Rect2(Vector2.ZERO, size),
-			Color(UiEffects.tone_color(_cue_effect), _cue_alpha))
+		draw_rect(Rect2(Vector2.ZERO, size), Color(tone, _cue_alpha))
 	if _pulse_alpha > 0.0:
 		draw_rect(Rect2(Vector2(1, 1), size - Vector2(2, 2)),
-			Color(UiEffects.tone_color("pulse"), _pulse_alpha), false, 2.0)
+			Color(tone, _pulse_alpha), false, 2.0)
+	if _sweep_active:
+		_draw_edge_sweep(tone)
+	if _flare_alpha > 0.0:
+		_draw_corner_flare(tone)
 	# The Motion-off cue: one still border in the cue's own tone.
 	if _still_alpha > 0.0:
 		draw_rect(Rect2(Vector2(1, 1), size - Vector2(2, 2)),
-			Color(UiEffects.tone_color(_cue_effect), _still_alpha), false, 2.0)
+			Color(tone, _still_alpha), false, 2.0)
+	if _cue_pinned and _cue_kind == "burst":
+		_draw_pinned_burst(tone)
+	elif _cue_pinned and _cue_kind == "puff":
+		_draw_pinned_puff(tone)
+
+## One point on the pane border at `phase` (0-1 around the perimeter).
+func _border_point(phase: float) -> Vector2:
+	var w := maxf(1.0, size.x)
+	var h := maxf(1.0, size.y)
+	var p := fposmod(phase, 1.0)
+	if p < 0.25:
+		return Vector2(w * p / 0.25, 0.0)
+	if p < 0.5:
+		return Vector2(w, h * (p - 0.25) / 0.25)
+	if p < 0.75:
+		return Vector2(w * (1.0 - (p - 0.5) / 0.25), h)
+	return Vector2(0.0, h * (1.0 - (p - 0.75) / 0.25))
+
+func _draw_edge_sweep(tone: Color) -> void:
+	var pts := PackedVector2Array()
+	for i in 9:
+		pts.append(_border_point(_sweep_phase - EDGE_SWEEP_SPAN
+			+ EDGE_SWEEP_SPAN * float(i) / 8.0))
+	draw_polyline(pts, tone, EDGE_SWEEP_WIDTH)
+
+func _ensure_flare_texture() -> void:
+	if _flare_texture == null:
+		_flare_texture = UiEffects.radial_texture(int(CORNER_FLARE_SIZE))
+
+func _draw_corner_flare(tone: Color) -> void:
+	_ensure_flare_texture()
+	draw_texture_rect(_flare_texture,
+		Rect2(size.x - CORNER_FLARE_SIZE, 0.0, CORNER_FLARE_SIZE, CORNER_FLARE_SIZE),
+		false, Color(tone, _flare_alpha))
+
+func _draw_pinned_burst(tone: Color) -> void:
+	if _particles == null or _particles.texture == null:
+		return
+	var origin := Vector2(size.x * 0.5, size.y - 4.0)
+	var t := clampf(_cue_phase, 0.0, 1.0)
+	for i in PARTICLES_AMOUNT:
+		var angle := float(i) * 2.3999632
+		var radius := 16.0 + 72.0 * float(i) / float(PARTICLES_AMOUNT)
+		var pos := origin + Vector2(
+			cos(angle) * radius * 0.8,
+			-sin(angle) * radius * 0.45 - 40.0 * t)
+		draw_texture_rect(_particles.texture,
+			Rect2(pos - Vector2(3, 3), Vector2(6, 6)), false, Color(tone, 0.85))
+
+func _draw_pinned_puff(tone: Color) -> void:
+	if _smoke_particles == null or _smoke_particles.texture == null:
+		return
+	var origin := Vector2(size.x * 0.5, size.y - 4.0)
+	var t := clampf(_cue_phase, 0.0, 1.0)
+	for i in SMOKE_PUFF_AMOUNT:
+		var frac := float(i) / float(SMOKE_PUFF_AMOUNT)
+		var x := sin(float(i) * 1.7) * 28.0 * (0.4 + frac * 0.6)
+		var rise := 20.0 + 80.0 * frac + 60.0 * t
+		var pos := origin - Vector2(x, rise)
+		var s := 14.0 + 10.0 * frac
+		draw_texture_rect(_smoke_particles.texture,
+			Rect2(pos - Vector2(s, s) * 0.5, Vector2(s, s)),
+			false, Color(tone, 0.35 * (1.0 - 0.5 * t)))
 
 ## Freeze (or resume) the animated clock for a capture: a pinned grain renders
 ## one deterministic frame and stops, so two runs of a state are identical.
@@ -313,47 +401,80 @@ func _clear_backdrop() -> void:
 	_animated_material = null
 	_static_material = null
 
-## Fire a reactive cue on a visible pane: tint, pulse or particles. One start
+## Fire a reactive cue on a visible pane: a shape in a palette tone. One start
 ## per pane per `FLASH_MIN_INTERVAL_MS`, the WCAG ceiling of three a second; a
 ## trigger inside the window is dropped rather than queued, so a repeatedly
 ## failing command cannot strobe.
-func flash(effect_id: String) -> bool:
-	return flash_at(effect_id, Time.get_ticks_msec())
+func flash(shape: String, tone: String) -> bool:
+	return flash_at(shape, tone, Time.get_ticks_msec())
 
 ## The test seam: the caller supplies the clock. A hidden pane (its workspace
 ## not on screen) consumes no window and starts no tween.
-func flash_at(effect_id: String, now_ms: int) -> bool:
-	if not UiEffects.REACTIVE.has(effect_id):
+func flash_at(shape: String, tone: String, now_ms: int) -> bool:
+	if not UiEffects.REACTIVE.has(shape) or not UiEffects.TONES.has(tone):
 		return false
 	if not is_visible_in_tree():
 		return false
 	if _last_flash_ms >= 0 and now_ms - _last_flash_ms < FLASH_MIN_INTERVAL_MS:
 		return false
 	_last_flash_ms = now_ms
-	_start_cue(effect_id)
+	_start_cue(shape, tone)
 	return true
 
-## Draw a cue's final frame without a tween, for a capture: a tint or a pulse is
-## a still frame, a particle burst is not.
-func pin_cue(effect_id: String) -> void:
-	if not UiEffects.REACTIVE.has(effect_id):
+## Draw a cue's final frame without a tween, for a capture, at `phase` (0-1).
+func pin_cue(shape: String, tone: String, phase := 0.35) -> void:
+	if not UiEffects.REACTIVE.has(shape) or not UiEffects.TONES.has(tone):
 		return
 	if _cue_tween != null and _cue_tween.is_valid():
 		_cue_tween.kill()
 	_cue_tween = null
-	_cue_effect = effect_id
-	_cue_alpha = TINT_PEAK_ALPHA if effect_id == "tint" else 0.0
-	_pulse_alpha = PULSE_PEAK_ALPHA if effect_id == "pulse" else 0.0
+	_cue_pinned = true
+	_cue_shape = shape
+	_cue_tone = tone
+	_cue_kind = str(UiEffects.REACTIVE[shape]["kind"])
+	_cue_phase = clampf(float(phase), 0.0, 1.0)
+	_cue_alpha = 0.0
+	_pulse_alpha = 0.0
 	_still_alpha = 0.0
+	_sweep_active = false
+	_sweep_phase = 0.0
+	_flare_alpha = 0.0
+	match _cue_kind:
+		"wash":
+			_cue_alpha = TINT_PEAK_ALPHA
+		"pulse":
+			_pulse_alpha = PULSE_PEAK_ALPHA
+		"burst":
+			_ensure_particles()
+			if _particles != null:
+				_particles.color = UiEffects.tone_color(tone)
+		"sweep":
+			_sweep_active = true
+			_sweep_phase = _cue_phase
+		"puff":
+			_ensure_smoke_particles()
+			if _smoke_particles != null:
+				_smoke_particles.color = UiEffects.tone_color(tone)
+		"flare":
+			_ensure_flare_texture()
+			_flare_alpha = 1.0 - _cue_phase
 	queue_redraw()
 
-func _start_cue(effect_id: String) -> void:
+func _start_cue(shape: String, tone: String) -> void:
 	if _cue_tween != null and _cue_tween.is_valid():
 		_cue_tween.kill()
 	_cue_tween = null
-	_cue_effect = effect_id
+	_cue_pinned = false
+	_cue_shape = shape
+	_cue_tone = tone
+	_cue_kind = str(UiEffects.REACTIVE[shape]["kind"])
+	_cue_phase = 0.0
 	_cue_alpha = 0.0
 	_pulse_alpha = 0.0
+	_still_alpha = 0.0
+	_sweep_active = false
+	_sweep_phase = 0.0
+	_flare_alpha = 0.0
 	# Motion Off keeps the cue perceivable as one still border in the cue's own
 	# tone for its hold: no fade, no burst, and the rate limit above still
 	# applies. The border is chrome, never ink, so text stays opaque.
@@ -364,27 +485,49 @@ func _start_cue(effect_id: String) -> void:
 		_cue_tween.tween_callback(_clear_still)
 		queue_redraw()
 		return
-	_still_alpha = 0.0
-	if effect_id == "particles":
-		_ensure_particles()
-		if _particles != null:
-			_particles.restart()
-		queue_redraw()
-		return
-	_cue_tween = create_tween()
-	if effect_id == "tint":
-		_cue_tween.tween_method(_set_cue_alpha, 0.0, TINT_PEAK_ALPHA,
-			float(CUE_TINT_IN_MS) / 1000.0)
-		_cue_tween.tween_interval(float(CUE_TINT_HOLD_MS) / 1000.0)
-		_cue_tween.tween_method(_set_cue_alpha, TINT_PEAK_ALPHA, 0.0,
-			float(CUE_TINT_OUT_MS) / 1000.0)
-	else:
-		_cue_tween.tween_method(_set_pulse_alpha, PULSE_PEAK_ALPHA, 0.0,
-			float(CUE_PULSE_MS) / 1000.0)
+	match _cue_kind:
+		"wash":
+			_cue_tween = create_tween()
+			_cue_tween.tween_method(_set_cue_alpha, 0.0, TINT_PEAK_ALPHA,
+				float(CUE_TINT_IN_MS) / 1000.0)
+			_cue_tween.tween_interval(float(CUE_TINT_HOLD_MS) / 1000.0)
+			_cue_tween.tween_method(_set_cue_alpha, TINT_PEAK_ALPHA, 0.0,
+				float(CUE_TINT_OUT_MS) / 1000.0)
+		"pulse":
+			_cue_tween = create_tween()
+			_cue_tween.tween_method(_set_pulse_alpha, PULSE_PEAK_ALPHA, 0.0,
+				float(CUE_PULSE_MS) / 1000.0)
+		"burst":
+			_ensure_particles()
+			if _particles != null:
+				_particles.color = UiEffects.tone_color(tone)
+				_particles.restart()
+		"sweep":
+			_sweep_active = true
+			_cue_tween = create_tween()
+			_cue_tween.tween_method(_set_sweep_phase, 0.0, 1.0,
+				EDGE_SWEEP_MS / 1000.0)
+			_cue_tween.tween_callback(_clear_sweep)
+		"puff":
+			_ensure_smoke_particles()
+			if _smoke_particles != null:
+				_smoke_particles.color = UiEffects.tone_color(tone)
+				_smoke_particles.restart()
+		"flare":
+			_flare_alpha = 1.0
+			_cue_tween = create_tween()
+			_cue_tween.tween_method(_set_flare_alpha, 1.0, 0.0,
+				CORNER_FLARE_MS / 1000.0)
 	queue_redraw()
 
 func _clear_still() -> void:
 	_still_alpha = 0.0
+	_cue_tween = null
+	queue_redraw()
+
+func _clear_sweep() -> void:
+	_sweep_active = false
+	_sweep_phase = 0.0
 	_cue_tween = null
 	queue_redraw()
 
@@ -396,9 +539,18 @@ func _set_pulse_alpha(value: float) -> void:
 	_pulse_alpha = value
 	queue_redraw()
 
+func _set_sweep_phase(value: float) -> void:
+	_sweep_phase = value
+	queue_redraw()
+
+func _set_flare_alpha(value: float) -> void:
+	_flare_alpha = value
+	queue_redraw()
+
 ## The particle pool is created once and re-emitted: `amount` is fixed, so a
 ## burst allocates no particles, and the normal blend keeps the sparks matter
-## rather than light (nothing here adds).
+## rather than light (nothing here adds). Its colour is set at flash time, so a
+## rule's tone reaches the next burst.
 func _ensure_particles() -> void:
 	if _particles != null:
 		return
@@ -416,28 +568,39 @@ func _ensure_particles() -> void:
 	_particles.gravity = Vector2(0, 220)
 	_particles.scale_amount_min = 1.5
 	_particles.scale_amount_max = 3.0
-	_particles.color = UiEffects.tone_color("particles")
-	_particles.texture = _spark_texture()
+	_particles.texture = UiEffects.radial_texture(8)
 	add_child(_particles)
-	_place_particles()
-	resized.connect(_place_particles)
+	_place_cue_pools()
 
-func _place_particles() -> void:
+## The smoke pool: twelve soft radial puffs drifting up for 1.2 s, created once
+## and re-emitted; its colour is set at flash time.
+func _ensure_smoke_particles() -> void:
+	if _smoke_particles != null:
+		return
+	_smoke_particles = CPUParticles2D.new()
+	_smoke_particles.name = "CueSmoke"
+	_smoke_particles.amount = SMOKE_PUFF_AMOUNT
+	_smoke_particles.one_shot = true
+	_smoke_particles.emitting = false
+	_smoke_particles.explosiveness = 0.35
+	_smoke_particles.lifetime = SMOKE_PUFF_MS / 1000.0
+	_smoke_particles.spread = 25.0
+	_smoke_particles.direction = Vector2(0, -1)
+	_smoke_particles.initial_velocity_min = 18.0
+	_smoke_particles.initial_velocity_max = 48.0
+	_smoke_particles.gravity = Vector2(0, -12)
+	_smoke_particles.scale_amount_min = 1.5
+	_smoke_particles.scale_amount_max = 2.8
+	_smoke_particles.texture = UiEffects.radial_texture(24)
+	add_child(_smoke_particles)
+	_place_cue_pools()
+
+func _place_cue_pools() -> void:
+	var origin := Vector2(size.x * 0.5, size.y - 4.0)
 	if _particles != null:
-		_particles.position = Vector2(size.x * 0.5, size.y - 4.0)
-
-func _spark_texture() -> GradientTexture2D:
-	var gradient := Gradient.new()
-	gradient.set_color(0, Color(1, 1, 1, 1))
-	gradient.set_color(1, Color(1, 1, 1, 0))
-	var texture := GradientTexture2D.new()
-	texture.gradient = gradient
-	texture.width = 8
-	texture.height = 8
-	texture.fill = GradientTexture2D.FILL_RADIAL
-	texture.fill_from = Vector2(0.5, 0.5)
-	texture.fill_to = Vector2(1.0, 0.5)
-	return texture
+		_particles.position = origin
+	if _smoke_particles != null:
+		_smoke_particles.position = origin
 
 ## The buffer's ground: a one-column gradient of the pane's two stops, 256 px
 ## tall so the interpolated ramp is smooth at the buffer's half resolution.

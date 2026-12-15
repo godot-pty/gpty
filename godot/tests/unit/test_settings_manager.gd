@@ -292,7 +292,8 @@ func test_the_effect_and_its_intensity_survive_a_restart():
 	SettingsManager.cfg_effect = "grain"
 	SettingsManager.cfg_effect_intensity = UiEffects.FULL
 	SettingsManager.cfg_reactive_effects = {
-		"cat_command": "tint", "cargo_check": "particles"}
+		"cat_command": {"shape": "tint", "tone": "DANGER"},
+		"cargo_check": {"shape": "particles", "tone": "SUCCESS"}}
 	SettingsManager.save_settings()
 
 	SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
@@ -303,8 +304,10 @@ func test_the_effect_and_its_intensity_survive_a_restart():
 	assert_eq(SettingsManager.cfg_effect, "grain", "the effect id must survive a restart")
 	assert_eq(SettingsManager.cfg_effect_intensity, UiEffects.FULL,
 		"the intensity must survive a restart")
-	assert_eq(str(SettingsManager.cfg_reactive_effects.get("cat_command", "")), "tint")
-	assert_eq(str(SettingsManager.cfg_reactive_effects.get("cargo_check", "")), "particles")
+	assert_eq(SettingsManager.cfg_reactive_effects.get("cat_command", {}),
+		{"shape": "tint", "tone": "DANGER"})
+	assert_eq(SettingsManager.cfg_reactive_effects.get("cargo_check", {}),
+		{"shape": "particles", "tone": "SUCCESS"})
 
 func test_an_unknown_stored_effect_loads_as_the_default():
 	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {
@@ -389,12 +392,19 @@ func test_the_wiki_graph_theme_round_trips_and_falls_back():
 
 func test_reactive_rules_drop_unknown_effects_on_load():
 	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {
-		"reactive_effects": {"cat_command": "tint", "git_log": "blur", 7: "pulse"},
+		"reactive_effects": {
+			"cat_command": "tint",
+			"git_log": "blur",
+			"bad_tone": {"shape": "pulse", "tone": "PURPLE"},
+			7: "pulse",
+		},
 	})
 	SettingsManager.load_settings()
 	assert_eq(SettingsManager.cfg_reactive_effects.size(), 1,
-		"only the rule with a known effect id survives")
-	assert_eq(str(SettingsManager.cfg_reactive_effects.get("cat_command", "")), "tint")
+		"only the rule with a known shape and tone survives")
+	assert_eq(SettingsManager.cfg_reactive_effects.get("cat_command", {}),
+		{"shape": "tint", "tone": "DANGER"},
+		"a legacy string normalizes to its shape's default tone")
 
 ## The v0.8.7 backdrop is a closed two-value vocabulary: it survives a restart
 ## and a hand-edited file can only clamp into it.

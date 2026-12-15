@@ -1392,7 +1392,8 @@ func test_the_effects_section_lists_the_closed_table_and_intensity():
 func test_the_appearance_reset_restores_the_effect_defaults():
 	SettingsManager.cfg_effect = "grain"
 	SettingsManager.cfg_effect_intensity = UiEffects.FULL
-	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects = {
+		"cat_command": {"shape": "tint", "tone": "DANGER"}}
 	SettingsManager.cfg_reactive_effects_enabled = false
 	SettingsManager.cfg_window_opacity = 70
 	_panel._sync_effect_rows()
@@ -1460,7 +1461,8 @@ func test_motion_master_off_saves_off_and_disables_children():
 ## reactive half lives under its own switch, so one decision never silences
 ## the other.
 func test_effects_master_off_saves_off_and_disables_children():
-	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects = {
+		"cat_command": {"shape": "tint", "tone": "DANGER"}}
 	SettingsManager.cfg_effect_intensity = UiEffects.FULL
 	_panel._sync_effect_rows()
 	_panel._sync_reactive_rows()
@@ -1496,7 +1498,8 @@ func test_effects_master_off_saves_off_and_disables_children():
 ## The reactive half's own master: Off writes the store, sweeps its rows, and
 ## stops the runtime cue; the rules and the ambient intensity survive.
 func test_the_reactive_master_off_gates_firing_and_its_rows():
-	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects = {
+		"cat_command": {"shape": "tint", "tone": "DANGER"}}
 	SettingsManager.cfg_reactive_effects_enabled = true
 	SettingsManager.cfg_effect_intensity = UiEffects.FULL
 	_panel._sync_reactive_rows()
@@ -1515,12 +1518,13 @@ func test_the_reactive_master_off_gates_firing_and_its_rows():
 	if row != null:
 		assert_true((row.get_child(1) as OptionButton).disabled,
 			"off disables the cue picker")
-	assert_eq(UiEffects.reactive_for("cat_command"), "",
+	assert_eq(UiEffects.reactive_for("cat_command"), {},
 		"off stops the cue from firing")
 	assert_eq(SettingsManager.cfg_effect_intensity, UiEffects.FULL,
 		"reactive off does not touch the ambient intensity")
 	master.button_pressed = true
-	assert_eq(UiEffects.reactive_for("cat_command"), "tint",
+	assert_eq(UiEffects.reactive_for("cat_command"),
+		{"shape": "tint", "tone": "DANGER"},
 		"on restores firing without touching the rules")
 	assert_false(add.disabled, "on enables the Add picker")
 
@@ -1570,16 +1574,82 @@ func test_adding_a_reactive_rule_stores_and_renders_it():
 	var idx := _concept_choice("cat_command")
 	assert_true(idx > 0, "a shipped concept is offered")
 	add.item_selected.emit(idx)
-	assert_eq(str(SettingsManager.cfg_reactive_effects.get("cat_command", "")), "tint",
-		"a new rule starts on the warning cue")
+	assert_eq(SettingsManager.cfg_reactive_effects.get("cat_command", {}),
+		{"shape": "pulse", "tone": "ACCENT"},
+		"a new rule starts on the pulse shape in the accent tone")
 	var row := _reactive_row("cat_command")
 	assert_not_null(row, "the rule renders as a row")
-	var opt := row.get_child(1) as OptionButton
-	assert_eq(str(opt.get_item_metadata(opt.selected)), "tint")
+	if row == null:
+		return
+	var shape_opt := row.get_child(1) as OptionButton
+	var tone_opt := row.get_child(2) as OptionButton
+	assert_eq(str(shape_opt.get_item_metadata(shape_opt.selected)), "pulse")
+	assert_eq(str(tone_opt.get_item_metadata(tone_opt.selected)), "ACCENT")
 	assert_eq(_concept_choice("cat_command"), -1, "a mapped concept leaves the Add list")
 
+func test_a_reactive_row_offers_shape_and_tone_and_test_plays_the_pair():
+	_pin_window(Vector2i(1920, 1080))
+	SettingsManager.cfg_reactive_effects = {
+		"cat_command": {"shape": "tint", "tone": "DANGER"}}
+	_panel.open()
+	_panel.show_section("appearance")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_panel._sync_reactive_rows()
+	await get_tree().process_frame
+	var row := _reactive_row("cat_command")
+	assert_not_null(row)
+	if row == null:
+		return
+	var shape_opt := row.get_child(1) as OptionButton
+	var tone_opt := row.get_child(2) as OptionButton
+	assert_not_null(shape_opt, "the row has a shape picker")
+	assert_not_null(tone_opt, "the row has a tone picker")
+	if shape_opt == null or tone_opt == null:
+		return
+	assert_eq(shape_opt.item_count, UiEffects.REACTIVE_IDS.size() + 1,
+		"Off plus one entry per shape")
+	assert_eq(tone_opt.item_count, UiEffects.TONES.size())
+	var edge_idx := UiEffects.REACTIVE_IDS.find("edge_sweep") + 1
+	shape_opt.select(edge_idx)
+	shape_opt.item_selected.emit(edge_idx)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var updated := _reactive_row("cat_command")
+	assert_not_null(updated)
+	if updated == null:
+		return
+	var new_tone := updated.get_child(2) as OptionButton
+	assert_not_null(new_tone)
+	if new_tone == null:
+		return
+	var warn_idx := UiEffects.TONES.find("WARNING")
+	new_tone.select(warn_idx)
+	new_tone.item_selected.emit(warn_idx)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_eq(SettingsManager.cfg_reactive_effects.get("cat_command", {}),
+		{"shape": "edge_sweep", "tone": "WARNING"})
+	var final_row := _reactive_row("cat_command")
+	assert_not_null(final_row)
+	if final_row == null:
+		return
+	var test_btn: Button = null
+	for child in final_row.get_children():
+		if child is Button and (child as Button).text == "Test":
+			test_btn = child as Button
+			break
+	assert_not_null(test_btn)
+	if test_btn == null:
+		return
+	test_btn.pressed.emit()
+	var cue = _panel._preview._sample_a.cue_layer()
+	assert_eq(cue._cue_shape, "edge_sweep", "Test plays the row's shape")
+	assert_eq(cue._cue_tone, "WARNING", "Test plays the row's tone")
+
 func test_removing_a_reactive_rule_clears_it():
-	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects = {
+		"cat_command": {"shape": "tint", "tone": "DANGER"}}
 	_panel._sync_reactive_rows()
 	var row := _reactive_row("cat_command")
 	assert_not_null(row)
@@ -1599,10 +1669,13 @@ func test_removing_a_reactive_rule_clears_it():
 	assert_null(_reactive_row("cat_command"))
 
 func test_off_clears_a_reactive_rule():
-	SettingsManager.cfg_reactive_effects = {"cat_command": "tint"}
+	SettingsManager.cfg_reactive_effects = {
+		"cat_command": {"shape": "tint", "tone": "DANGER"}}
 	_panel._sync_reactive_rows()
 	var row := _reactive_row("cat_command")
 	assert_not_null(row)
+	if row == null:
+		return
 	var opt := row.get_child(1) as OptionButton
 	opt.item_selected.emit(0)
 	await get_tree().process_frame
@@ -1612,7 +1685,7 @@ func test_off_clears_a_reactive_rule():
 func test_the_reactive_table_hides_add_at_the_cap():
 	var rules := {}
 	for i in UiEffects.MAX_RULES:
-		rules["concept_%d" % i] = "tint"
+		rules["concept_%d" % i] = {"shape": "tint", "tone": "DANGER"}
 	SettingsManager.cfg_reactive_effects = rules
 	_panel._sync_reactive_rows()
 	assert_false(_find_option("AddReactiveOpt").visible, "no ninth rule can be added")

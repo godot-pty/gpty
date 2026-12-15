@@ -424,13 +424,28 @@ const STATES := {
 	# Environments*.
 	"effect-cue": {"size": Vector2i(1280, 760), "panes": 1,
 		"settings": {"cfg_effect_intensity": 0,
-			"cfg_reactive_effects": {"cat_command": "tint"}},
-		"effects_cue": "tint"},
-	# Pulse and particles are not still-capturable here: `PaneEffects.pin_cue`
-	# pins the tint wash and the pulse border, but a particle burst has no
-	# static frame, and the pulse border shares the accent with the focused
-	# pane's border. The v0.8.7 row *The Effects and Reactive rows never show
-	# what they play* owns a preview surface for both.
+			"cfg_reactive_effects": {"cat_command": {"shape": "tint", "tone": "DANGER"}}},
+		"effects_cue": {"shape": "tint", "tone": "DANGER"}},
+	# GUI-201's four pinned cue frames: one per shape/tone pair named by the
+	# row, with no ambient effect so only the cue reads.
+	"cue-tint-danger": {"size": Vector2i(1280, 760), "panes": 1,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "tint", "tone": "DANGER"}}},
+		"effects_cue": {"shape": "tint", "tone": "DANGER"}},
+	"cue-edge-sweep-accent": {"size": Vector2i(1280, 760), "panes": 1,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "edge_sweep", "tone": "ACCENT"}}},
+		"effects_cue": {"shape": "edge_sweep", "tone": "ACCENT"}},
+	"cue-smoke-puff-success": {"size": Vector2i(1280, 760), "panes": 1,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "smoke_puff", "tone": "SUCCESS"}}},
+		"effects_cue": {"shape": "smoke_puff", "tone": "SUCCESS"}},
+	"cue-corner-flare-warning": {"size": Vector2i(1280, 760), "panes": 1,
+		"settings": {"cfg_effect_intensity": 0,
+			"cfg_reactive_effects": {"cat_command": {"shape": "corner_flare", "tone": "WARNING"}}},
+		"effects_cue": {"shape": "corner_flare", "tone": "WARNING"}},
+	# The v0.8.7 row *The Effects and Reactive rows never show what they play*
+	# owns the preview surface; `pin_cue` now pins every shape's final frame.
 	# The UI scale setting at its 125 % step, on the app's own first-launch
 	# workspace. The only visual proof that the setting scales the chrome and
 	# the terminal text together; GUI-198 recaptures it.
@@ -1076,14 +1091,14 @@ func _pin_backdrops(state: Dictionary) -> void:
 ## `TerminalPane` pulls `PaneBody` -> `PaneCwdStore` in and the whole capture
 ## loads as bare Controls (see `_is_terminal`).
 func _pin_effects(state: Dictionary) -> void:
-	var cue := str(state.get("effects_cue", ""))
+	var cue = state.get("effects_cue", null)
 	for tile in _workspace._tm.tiles:
 		var body = _workspace._tm._find_body(tile.wrapper)
 		if body == null or not body.has_method("pin_effects"):
 			continue
 		body.pin_effects()
-		if cue != "" and body.has_method("pin_effect_cue"):
-			body.pin_effect_cue(cue)
+		if cue is Dictionary and body.has_method("pin_effect_cue"):
+			body.pin_effect_cue(str(cue.get("shape", "")), str(cue.get("tone", "")))
 
 
 ## Freeze the Settings sample and/or the sidebar host for a reproducible state.

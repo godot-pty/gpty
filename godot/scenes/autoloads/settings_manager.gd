@@ -191,8 +191,9 @@ var cfg_backdrop := BACKDROP_FLAT
 ## The default theme for a wiki pane's link map, loaded through
 ## `GraphTheme.normalize`; a pane's own `graph_theme` choice wins over it.
 var cfg_wiki_graph_theme := "default"
-## Concept name -> reactive cue id (`UiEffects.REACTIVE`), empty by default.
-## `UiEffects.sanitize_reactive` owns the cap and the closed effect values.
+## Concept name -> `{"shape", "tone"}` rule (`UiEffects.REACTIVE`/`TONES`),
+## empty by default. `UiEffects.sanitize_reactive` owns the cap and the closed
+## values, normalizing legacy string values on load.
 var cfg_reactive_effects := {}
 ## Whether reactive cues fire at all. The Appearance tab's Reactive-effects
 ## master; ambient intensity is a separate decision, so one switch does not

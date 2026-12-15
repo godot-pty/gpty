@@ -137,28 +137,56 @@ const AMBIENT := {
 	},
 }
 
-## Reactive cues: one tone per effect, fixed here rather than per rule. Tint is
-## the warning cue (a failing command), particles the success cue, pulse the
-## neutral one - the examples the roadmap row names.
-const REACTIVE_IDS := ["tint", "pulse", "particles"]
+## Reactive cues: a shape (how the pane answers) and a tone (the palette token
+## it wears). The table owns the closed shape set and each shape's default
+## tone; a rule picks any shape with any tone.
+const TONES := ["ACCENT", "SUCCESS", "WARNING", "DANGER"]
+const TONE_LABELS := {
+	"ACCENT": "Accent",
+	"SUCCESS": "Success",
+	"WARNING": "Warning",
+	"DANGER": "Danger",
+}
+const REACTIVE_IDS := ["tint", "pulse", "particles", "edge_sweep", "smoke_puff", "corner_flare"]
 const MAX_RULES := 8
 const MAX_CONCEPT_NAME := 64
-const REACTIVE_HINT := "Cue a pane when one of its concepts matches. A pane cues at most three times a second; the effect is display-only."
+const REACTIVE_HINT := "Cue a pane when one of its concepts matches: choose a shape and a tone. A pane cues at most three times a second."
 const REACTIVE := {
 	"tint": {
-		"label": "Tint (red)",
-		"tone": "DANGER",
-		"hint": "A red wash over the pane, fading out.",
+		"label": "Tint",
+		"kind": "wash",
+		"default_tone": "DANGER",
+		"hint": "A wash over the pane in the chosen tone, fading out.",
 	},
 	"pulse": {
-		"label": "Pulse (accent)",
-		"tone": "ACCENT",
-		"hint": "A border pulse in the accent colour.",
+		"label": "Pulse",
+		"kind": "pulse",
+		"default_tone": "ACCENT",
+		"hint": "A border pulse in the chosen tone.",
 	},
 	"particles": {
-		"label": "Particles (green)",
-		"tone": "SUCCESS",
-		"hint": "A short green spark burst from the pane's lower edge.",
+		"label": "Particles",
+		"kind": "burst",
+		"default_tone": "SUCCESS",
+		"hint": "A short spark burst from the pane's lower edge.",
+	},
+	"edge_sweep": {
+		"label": "Edge sweep",
+		"kind": "sweep",
+		"default_tone": "ACCENT",
+		"hint": "A border segment sweeping once around the pane.",
+	},
+	"smoke_puff": {
+		"label": "Smoke puff",
+		"kind": "puff",
+		"default_tone": "ACCENT",
+		"hint": "A soft puff drifting up from the pane's lower edge.",
+	},
+	"corner_flare": {
+		"label": "Corner flare",
+		"kind": "flare",
+		"default_tone": "WARNING",
+		"hint": "A bloom in the pane's top-right corner, fading out.",
 	},
 }
 
@@ -213,6 +241,23 @@ static func reactive_label(id: String) -> String:
 		return id
 	return str(REACTIVE[id]["label"])
 
+## One stored rule normalized to `{"shape", "tone"}`, or `{}`: a legacy string
+## is a shape with its default tone, a dictionary must name a known shape and a
+## known tone.
+static func _normalize_reactive_rule(value) -> Dictionary:
+	if value is String:
+		var legacy := str(value)
+		if not REACTIVE.has(legacy):
+			return {}
+		return {"shape": legacy, "tone": str(REACTIVE[legacy]["default_tone"])}
+	if not (value is Dictionary):
+		return {}
+	var shape := str(value.get("shape", ""))
+	var tone := str(value.get("tone", ""))
+	if not REACTIVE.has(shape) or not TONES.has(tone):
+		return {}
+	return {"shape": shape, "tone": tone}
+
 ## The stored concept -> cue map, filtered to the closed vocabulary.
 ##
 ## The keys are user-authored concept names (never a path or code): a rule for a
@@ -232,30 +277,44 @@ static func sanitize_reactive(raw) -> Dictionary:
 			continue
 		if _has_control_char(name):
 			continue
-		var effect := str(raw[key])
-		if not REACTIVE.has(effect):
+		var rule := _normalize_reactive_rule(raw[key])
+		if rule.is_empty():
 			continue
-		out[name] = effect
+		out[name] = rule
 		if out.size() >= MAX_RULES:
 			break
 	return out
 
-## The cue a concept event fires, or "" when no rule names it, the stored
-## effect is not in the table, or the Reactive-effects master is Off. The
+## The rule a concept event fires, or `{}` when no rule names it, the stored
+## shape/tone is outside the table, or the Reactive-effects master is Off. The
 ## master's one runtime read: rules survive, firing stops.
-static func reactive_for(concept_name: String) -> String:
+static func reactive_for(concept_name: String) -> Dictionary:
 	if concept_name == "" or not SettingsManager.cfg_reactive_effects_enabled:
-		return ""
-	var effect := str(SettingsManager.cfg_reactive_effects.get(concept_name, ""))
-	return effect if REACTIVE.has(effect) else ""
+		return {}
+	return _normalize_reactive_rule(SettingsManager.cfg_reactive_effects.get(concept_name, null))
 
-## The cue's colour, read from the active palette at call time so an appearance
-## switch reaches the next flash (never a class-body palette read).
-static func tone_color(id: String) -> Color:
-	var entry = REACTIVE.get(id)
-	if entry == null:
+## A tone token's colour, read from the active palette at call time so an
+## appearance switch reaches the next flash (never a class-body palette read).
+static func tone_color(tone: String) -> Color:
+	if not TONES.has(tone):
 		return UiPalette.active().TEXT
-	return UiPalette.active().color(str(entry["tone"]))
+	return UiPalette.active().color(tone)
+
+## A soft radial sprite with a transparent edge: the shared particle/flare
+## texture for reactive cues and the agent aura. Callers keep the texture they
+## allocate; this builds one per owner, never per frame.
+static func radial_texture(pixels: int) -> GradientTexture2D:
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(1, 1, 1, 1))
+	gradient.set_color(1, Color(1, 1, 1, 0))
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.width = maxi(1, pixels)
+	texture.height = maxi(1, pixels)
+	texture.fill = GradientTexture2D.FILL_RADIAL
+	texture.fill_from = Vector2(0.5, 0.5)
+	texture.fill_to = Vector2(1.0, 0.5)
+	return texture
 
 ## The active scheme's accent, read at call time so a palette switch reaches
 ## the next frame (never a class-body palette read). Ambient shaders that carry

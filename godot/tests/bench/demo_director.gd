@@ -163,12 +163,15 @@ func _configure_scenario_prelaunch(scenario: String) -> void:
 			_settings.cfg_effect_intensity = 0
 		"concepts":
 			_settings.cfg_scheme_dark = "res://schemes/catppuccin-mocha.json"
-			_settings.cfg_reactive_effects = {"git_diff": "tint"}
+			_settings.cfg_reactive_effects = {"git_diff": {"shape": "tint", "tone": "DANGER"}}
 			_settings.cfg_reactive_effects_enabled = true
 			_settings.cfg_effect_intensity = 0
 		"showcase":
 			_settings.cfg_scheme_dark = "res://schemes/catppuccin-mocha.json"
-			_settings.cfg_reactive_effects = {"cat_command": "tint", "git_diff": "tint"}
+			_settings.cfg_reactive_effects = {
+				"cat_command": {"shape": "tint", "tone": "DANGER"},
+				"git_diff": {"shape": "tint", "tone": "DANGER"},
+			}
 			_settings.cfg_reactive_effects_enabled = true
 		"wiki", "profiles":
 			_settings.cfg_scheme_dark = "res://schemes/tokyo-night.json"

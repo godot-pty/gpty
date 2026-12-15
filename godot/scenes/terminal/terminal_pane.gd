@@ -1442,14 +1442,14 @@ func pin_effects() -> void:
 
 ## Fire a reactive cue on this pane. The host is created on demand: a pane with
 ## no ambient effect still answers a concept event.
-func flash_effect(id: String) -> bool:
+func flash_effect(shape: String, tone: String) -> bool:
 	_ensure_effects()
-	return _effects.flash(id)
+	return _effects.flash(shape, tone)
 
 ## Draw one cue's final frame for a capture.
-func pin_effect_cue(id: String) -> void:
+func pin_effect_cue(shape: String, tone: String) -> void:
 	_ensure_effects()
-	_effects.pin_cue(id)
+	_effects.pin_cue(shape, tone)
 
 ## True while an ambient effect owns the ground. The empty-cache guard keeps a
 ## pane that has not synced yet on today's behaviour (the wrapper's background).
