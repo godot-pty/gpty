@@ -1847,6 +1847,32 @@ check_ci_gate() {
 
 check "ci-gate fixture" check_ci_gate
 
+# A failing step in default (non-summary) mode records the failure and lets the
+# rest of the selected steps run and print the final summary (BUILD-186):
+# check_failed used to return 1 under set -e, aborting the run silently.
+check_ci_failure_continuation_fixture() {
+    local repo="$tmp/ci-failure" out
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts"
+    cp scripts/ci-check scripts/ci-classes.env "$repo/scripts/"
+    printf '#!/bin/sh\necho "lint broke"\nexit 1\n' > "$repo/scripts/lint-workflows"
+    printf '#!/bin/sh\necho "secret broke"\nexit 1\n' > "$repo/scripts/check-secrets"
+    chmod +x "$repo/scripts/lint-workflows" "$repo/scripts/check-secrets"
+    if out="$(env CI_CHECK_STAMP="$tmp/ci-failure.stamp" \
+        bash "$repo/scripts/ci-check" --only workflows,secrets 2>&1)"; then
+        echo "a failing ci-check step exited 0"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'FAIL.*workflow lint' <<<"$out" \
+        || { echo "the first failing step did not report FAIL"; printf '%s\n' "$out"; return 1; }
+    grep -q 'FAIL.*secret scan' <<<"$out" \
+        || { echo "default mode aborted before the next selected step"; printf '%s\n' "$out"; return 1; }
+    grep -q 'Some checks failed' <<<"$out" \
+        || { echo "default mode skipped the final failure summary"; printf '%s\n' "$out"; return 1; }
+}
+check "ci-check failure continuation fixture" check_ci_failure_continuation_fixture
+
 check "ci-check --list-steps" check_ci_list_steps
 check "ci-check --only docs" check_ci_only_docs
 check "ci-check --summary" check_ci_summary
