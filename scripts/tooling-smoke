@@ -126,7 +126,7 @@ for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/co
     scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
     scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
     scripts/dev-linker scripts/export-check scripts/screenshot-gpty \
-    scripts/docs-stamp scripts/record-demo; do
+    scripts/docs-stamp scripts/record-demo scripts/ocr-review; do
     check "bash -n $f" bash -n "$f"
 done
 
@@ -144,11 +144,12 @@ check_fails "dev-linker reports no linker" \
 for f in scripts/render-cost-chart scripts/fix-forensics scripts/check-github-settings \
     scripts/install-godot scripts/release-prepare scripts/release-preflight \
     scripts/release-watch scripts/roadmap_lib.py scripts/bundle-sbom \
-    scripts/demo-compose; do
+    scripts/demo-compose scripts/ocr-triage; do
     check "compile $f" python3 -c \
         'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
         "$f" "$tmp/$(basename "$f").pyc"
 done
+check "ocr-triage help" ./scripts/ocr-triage --help
 
 # The release gates and the cost date are contracts. The preflight's asset
 # check is fixture-driven; `--date` must ignore the caller's local clock (a

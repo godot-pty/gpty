@@ -510,3 +510,14 @@ Workspace` 3-tile arrangement (`agy-ws-terminal`, `agy-ws-inspector`, `agy-ws-re
 coexists cleanly with `agent-*` and `omp-ws-*` ids), and optional AGY workflow concepts. Validate
 with `gpty plugin validate .`, pin CI validation to a `godot-pty/gpty` commit SHA (`PLUGIN-10`), and
 register the plugin in `godot-pty/gpty-plugins` and `docs/assets/registry.json`.
+
+## PLUGIN-20
+
+**Hold a lock across plugin store read-modify-write** - upsert, remove and set_enabled each load the
+whole store via records(), mutate in memory, and rename it back
+(crates/gpty-plugin/src/store.rs:237-300), and the module contains no flock/LockFileEx usage; the
+atomic rename only prevents a torn file, so two concurrent gpty processes can read the same base and
+the second rename silently discards the first writer's entire update. Hold a sibling lockfile (flock
+on POSIX, LockFileEx on Windows) across the full read-modify-write, or explicitly document
+concurrent writers as unsupported. Add a test that races upsert on one key against
+set_enabled/remove on another from two processes and asserts both records survive; gate CI on it.

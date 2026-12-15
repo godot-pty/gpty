@@ -519,3 +519,98 @@ streaming needs `@gpty/omp-events` to forward `btw_delta`/`btw_record`, whose re
 extension API is unconfirmed. Tests: reader tests over history fixtures (newest-first order, a
 corrupt entry skipped like the TUI reader does, a `running` record surfaced), GUT list render; text
 display-only, never logged.
+
+## AGENT-34
+
+**End the CLI exchange once a terminal frame is relayed** - drive_child's frame loop relays
+done/error via relay_frame but never breaks and never closes stdin
+(crates/gpty-ai/src/cli.rs:229-252), so an adapter that emits done and then lingers hits the 10s
+FRAME_TIMEOUT and returns Err("cli backend stopped emitting frames") at cli.rs:253-283, converting a
+delivered answer into an Error and killing the child; an adapter that emits error and then exits
+non-zero produces a second Error from the exit-status check. Make relay_frame report whether the
+frame was terminal, then break the loop, shut down stdin, and skip the non-zero-exit error when a
+terminal frame was already relayed. Gate with two stub-child unit tests: one writing {"type":"done"}
+then sleeping 15s with stdout open (expect only Done, no timeout Err), and one writing an error
+frame then exiting non-zero (expect exactly one terminal event).
+
+## AGENT-35
+
+**Emit a terminal event when the CLI child exits without one** - EOF with exit status 0 returns
+Ok(()) from drive_child and run_cli_session only emits on Err (crates/gpty-ai/src/cli.rs:96-106), so
+a child that exits silently produces no terminal event; is_terminal() covers only
+Done/Error/Cancelled (types.rs:146-152) and EventSink::emit clears ActiveRun only on terminal events
+(registry.rs:127-142), leaving the session permanently wedged in "a turn is already running". Track
+whether a terminal frame was relayed and synthesize AiEvent::Error (or Done) at EOF/exit when it was
+not. Gate with a stub child that prints nothing and exits 0: prompt() then poll() for 2s must yield
+a terminal event, and a following prompt() must not fail with the active-run error.
+
+## AGENT-36
+
+**Make CLI cancellation interrupt blocking reads and waits** - Cancellation is only observed at the
+top of the frame loop (crates/gpty-ai/src/cli.rs:230-235); read_frame and child.wait() are never
+selected against cancel.notified() (notified() is used only in omp.rs:304) and AiSession::cancel()
+only sets the flag without killing the child, so a cancel during a blocked read surfaces as the
+FRAME_TIMEOUT Err after 10s, or after the remainder of the 120s prompt timeout when blocked in
+wait(). Wrap the read and the post-EOF wait in select! against cancel.notified() so cancellation
+kills the child promptly and yields a Cancelled outcome; also drop the redundant wait().await after
+kill().await, which already reaps the child. Gate with a stub child that emits no frames and sleeps
+30s: cancel 1s after prompt() must produce Cancelled within roughly 1s.
+
+## AGENT-37
+
+**Retire the OMP child on protocol errors** - next_frame sets self.dead only on read/EOF errors
+(crates/gpty-ai/src/omp.rs:415-427), while the serde_json parse failure (omp.rs:433-435) and the
+decoder.push failure (omp.rs:436) return BackendError::Message via ? without retiring the process;
+run_omp_session respawns only when is_dead() or is_child_gone() (BrokenPipe) holds, so a malformed
+line leaves a live but desynchronized child that every later turn keeps reusing until the pane is
+reopened. Mark the process dead on any protocol error so the session re-spawns before the next
+prompt. Gate with a stub child that emits one malformed line and stays alive: the first prompt()
+returns BackendError::Message and the second must be served by a freshly spawned child.
+
+## AGENT-38
+
+**Clear pending chunk state on decoder errors** - Both the interrupted-sequence check
+(crates/gpty-ai/src/omp.rs:530-535) and the decode_base64_into failure (omp.rs:583, via ?) return
+Err while self.pending is still Some with the partially accumulated bytes; because protocol errors
+do not retire the child, every subsequent frame, including the next turn's, hits the stale pending
+state and fails with the same "sequence was interrupted" error (or resumes into old bytes),
+retaining the partial chunk memory for the process lifetime. Clear self.pending whenever a chunk
+sequence is abandoned or decoding fails. Gate with a direct RpcFrameDecoder unit test: push a chunk
+frame with sequence 0, then a non-chunk frame expecting the interrupted error, then a valid
+non-chunk frame that must decode cleanly.
+
+## AGENT-39
+
+**Bound and make interruptible the OMP prompt write** - prompt() computes the deadline after the
+stdin write (crates/gpty-ai/src/omp.rs:295-298) and the select! wraps only next_frame, while write()
+is a plain write_all plus flush with no timeout or cancel (omp.rs:483-491); a child that stops
+draining stdin fills the pipe buffer and blocks write_all forever, so the turn hangs, cancel is
+never observed, and the session task stays stuck until the child exits. The same applies to the
+abort write in abort_and_wait. Compute the deadline first, wrap the write in select! against the
+deadline and cancel, and kill the child if either fires, since a partial JSON line left in its stdin
+would corrupt the next turn; this is distinct from the closed CORE-7 terminal PTY writer fix. Gate
+with a stub child that never reads stdin: send a prompt whose payload exceeds the 64KiB pipe buffer,
+then cancel, and expect Cancelled promptly.
+
+## AGENT-40
+
+**Fix the CancelSignal lost-wakeup race** - cancel() signals via notify_waiters(), which wakes only
+already-registered waiters and stores no permit, so if it runs between is_cancelled() returning
+false and the Notified future registering on its first poll (crates/gpty-ai/src/registry.rs:96-101)
+the wakeup is lost and the task awaits notified() forever even though is_cancelled() is now true.
+Register the waiter before checking the flag (e.g. Notified::enable()) or switch to
+watch/Notify::notify_one semantics that retain a permit. Gate with a tokio race harness: a task
+obtains cancel.notified() but is not polled yet, another thread calls cancel() inside that window,
+then the task is polled and notified() must resolve.
+
+## AGENT-41
+
+**Linearize prompt against session close** - prompt() checks closed before taking the active lock
+(crates/gpty-ai/src/registry.rs:217-227), so close() can set closed and enqueue
+SessionCommand::Close after that check but before Prompt is sent; the worker then exits and drops
+the receiver while prompt() still returns Ok((turn_id, run_id)) with active set to a run nobody
+reads, wedging the session so every later prompt() fails with "a turn is already running" and poll()
+never yields a terminal event. Move the closed check inside the active lock and have close() set
+closed while holding the same lock before sending Close, so the two commands are ordered. Gate with
+a race harness that loops prompt() and close() concurrently with a yield between the closed check
+and the send: once closed, prompt() must never return Ok.

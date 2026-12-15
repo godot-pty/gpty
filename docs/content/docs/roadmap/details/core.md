@@ -558,3 +558,75 @@ handling is ad hoc per store, and the vault allowlist mirror only refreshes at l
 Rust storage helper per ADR-0005; migrate existing files with a dual-read/upgrade path; add
 corruption, size and symlink fixtures plus migration tests. Depends on CORE-33 for ownership of
 session/domain state.
+
+## CORE-35
+
+**Guard palette_from_csv slicing on char boundaries** - palette_from_csv gates on byte length
+(color.rs:90-96: h.len() == 7) and then slices &h[1..3], &h[3..5], &h[5..7]; starts_with('#') only
+guarantees a boundary at offset 1, so "#€€" (7 bytes, boundaries at 0,1,4,7) panics with 'byte index
+3 is not a char boundary' instead of being ignored like the other malformed input the function and
+its tests promise. Theme CSVs come from user or downloaded files, so gate the slicing on the offsets
+actually being char boundaries or parse from h.as_bytes(). Add a unit test asserting
+palette_from_csv("#€€").is_none() next to the existing malformed-input tests in color.rs; recipe
+only, not yet run.
+
+## CORE-36
+
+**Bound write_with_backpressure retries so the select loop stays responsive** - write_with_backpressure
+(engine.rs:831-850) loops on WouldBlock with 1ms sleeps and is awaited inside the select! input arm
+(engine.rs:1102/1113), so while the child stops reading stdin the loop cannot poll pty_rx,
+child_poll.tick(), or timeout_sleep: output stops draining, exit detection freezes, and capture
+deadlines are never re-evaluated, leaving a suspended child's pane unresponsive until teardown.
+Bound the retry count or add a deadline after which the write is abandoned and reported, so control
+returns to the select loop. A regression test should drive a child that stops reading and assert
+pty_rx and child-exit still make progress; the current note is a code-reading recipe, not an
+executed repro.
+
+## CORE-37
+
+**Skip kill once the child has been reaped** - Drop signals kill(-pid, SIGKILL) and
+self._child.kill() unconditionally (pty.rs:476-477), but portable-pty 0.9.0's
+UnixChild::process_id() keeps returning the pid stored at spawn while engine.rs's poll loop reaps
+via pty_handle.try_wait() during the ~500ms exit-drain window with the handle still alive, so Drop
+can signal a PID the kernel already released and may have recycled for an unrelated process or
+group. Track a reaped flag set when try_wait returns Some and gate both the group and child kills on
+it. A race harness that spawns an immediately-exiting child, lets try_wait return Some, keeps the
+handle through the drain window, then drops it should show no kill syscall; recipe only, not
+executed.
+
+## CORE-38
+
+**Keep complete trailing UTF-8 sequences intact in capped vault reads** - In
+crates/gpty-core/src/vault.rs:997-1018 the backward walk that trims a capped read to a character
+boundary leaves `cut` at lead_index+1 when the file ends with a complete multibyte sequence: the
+completeness test `size-(cut-1) < need` is false, so `cut` is never reset to `size`, and
+`bytes.truncate(cut)` drops the continuation bytes that `from_utf8_lossy` then renders as U+FFFD.
+Reproduced on b"hi" + E4 B8 AD with no trailing newline: the reader returns `hi\u{FFFD}` instead of
+`hi` plus the character. Compare `size - start < need` and only drop the sequence when it is
+genuinely incomplete; otherwise leave `cut` at `size`. Add a unit test over a table of complete
+2/3/4-byte trailing sequences plus truncated ones, and gate it in the vault read tests.
+
+## CORE-39
+
+**Canonicalize the parent directory before deleting a vault note** - delete_vault_note
+(crates/gpty-core/src/vault.rs:678-680) performs only the lexical note_path check and then calls
+std::fs::metadata plus std::fs::remove_file on the joined path; unlike read (resolve_inside at
+:551/:590), save (:647) and rename's destination (:713) it calls neither resolve_inside nor
+ensure_directory_inside. With `root/out` symlinked outside the vault, the recipe is
+delete_vault_note(root, `out/secret.md`), which is expected to fail but instead removes a file
+outside the vault, breaking the containment rule the rest of the module enforces. Canonicalize
+`path.parent()` and require it to resolve inside root before unlinking; the entry itself may still
+be removed as a link. Add a unit test with a symlinked intermediate directory asserting Err and that
+the outside file survives, and run it in the vault security test gate.
+
+## CORE-40
+
+**Check the source parent for symlink escape before renaming a vault note** - rename_vault_note
+(crates/gpty-core/src/vault.rs:701-704) validates only the lexical note_path plus metadata for the
+source and calls ensure_directory_inside solely on `dest.parent()`; the source parent is never
+canonicalization-checked, and std::fs::rename follows intermediate symlinks, so a symlinked source
+directory can move an outside file into the vault. Recipe: a tempdir root with `root/src` symlinked
+to a directory holding a.md, then rename_vault_note(root, `src/a.md`, `dst/b.md`) is expected to
+return Err but today succeeds. Validate that `path.parent()` resolves inside the vault before
+renaming, mirroring the destination check. Cover it with a symlinked-source unit test alongside the
+existing rename containment tests.

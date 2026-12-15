@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Batch triage through an OpenAI-compatible model (default: local Basalt).
+
+Use this for bulk classification/verification tasks over JSON findings:
+dedup, true/false-positive triage, severity/category tagging, reproduction
+recipe drafting, or clustering. It sends batches of input items to the model
+with an instruction file and merges the returned JSON array.
+
+Example:
+  scripts/ocr-triage --input TEMP/arch-review/ocr-triage/confirmed-39.json \
+    --instructions TEMP/arch-review/ocr-triage/dedup-prompt.md \
+    --id-key finding_id --output TEMP/arch-review/ocr-triage/dedup.json
+
+Provider defaults come from ~/.opencodereview/config.json's
+custom_providers[basalt] (url + api_key). Override with --provider/--model
+or --base-url. Only standard-library Python is required.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+def die(msg, code=2):
+    print(f"ocr-triage: {msg}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def load_provider(provider, base_url, config_path):
+    cfg_path = os.path.expanduser(config_path)
+    cfg = {}
+    if os.path.exists(cfg_path):
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+    pconf = (cfg.get("custom_providers") or {}).get(provider) or {}
+    proto = (pconf.get("protocol") or "openai").lower()
+    if proto != "openai":
+        die(f"provider {provider!r} protocol {proto!r} is not OpenAI-compatible")
+    url = base_url or pconf.get("url")
+    if not url:
+        die(f"no base URL for provider {provider!r} (configure custom_providers or pass --base-url)")
+    if url.rstrip("/").endswith("/chat/completions"):
+        endpoint = url.rstrip("/")
+    else:
+        endpoint = url.rstrip("/") + "/chat/completions"
+    return endpoint, pconf.get("api_key") or ""
+
+
+def extract_json_array(content):
+    content = (content or "").strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```\w*\s*", "", content)
+        content = re.sub(r"\s*```$", "", content)
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        pass
+    start, end = content.find("["), content.rfind("]")
+    if start >= 0 and end > start:
+        try:
+            return json.loads(content[start:end + 1])
+        except json.JSONDecodeError:
+            pass
+    raise ValueError("response did not contain valid JSON")
+
+
+def call_model(endpoint, api_key, model, prompt, temperature, max_tokens, timeout):
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }).encode()
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + str(api_key)
+    req = urllib.request.Request(endpoint, data=body, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.load(resp)
+    try:
+        return data["choices"][0]["message"].get("content") or ""
+    except (KeyError, IndexError, TypeError):
+        raise ValueError("model response missing choices[0].message.content")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--input", required=True, help="JSON array of input items")
+    ap.add_argument("--instructions", required=True,
+                    help="text file with task instructions (JSON output contract included)")
+    ap.add_argument("--output", required=True, help="path for merged JSON results")
+    ap.add_argument("--id-key", default="id", help="item key carrying the stable id (default: id)")
+    ap.add_argument("--batch", type=int, default=10, help="items per model call (default: 10)")
+    ap.add_argument("--provider", default=os.environ.get("GPTY_OCR_PROVIDER", "basalt"))
+    ap.add_argument("--model", default=os.environ.get("GPTY_OCR_MODEL", "Qwen4-35B-A3B"))
+    ap.add_argument("--base-url", default=os.environ.get("GPTY_OCR_URL", ""))
+    ap.add_argument("--config", default="~/.opencodereview/config.json")
+    ap.add_argument("--temperature", type=float, default=0.1)
+    ap.add_argument("--max-tokens", type=int, default=6000)
+    ap.add_argument("--timeout", type=int, default=900, help="seconds per model call")
+    ap.add_argument("--dry-run", action="store_true", help="print batch plan only")
+    args = ap.parse_args()
+
+    if args.batch < 1:
+        die("--batch must be >= 1")
+    try:
+        with open(args.input, encoding="utf-8") as f:
+            items = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        die(f"cannot read --input {args.input}: {e}")
+    if not isinstance(items, list):
+        die("--input must be a JSON array")
+    if not items:
+        die("--input array is empty")
+    try:
+        with open(args.instructions, encoding="utf-8") as f:
+            instructions = f.read().strip()
+    except OSError as e:
+        die(f"cannot read --instructions {args.instructions}: {e}")
+    ids = []
+    for i, it in enumerate(items):
+        if not isinstance(it, dict) or args.id_key not in it:
+            die(f"input item {i} lacks id key {args.id_key!r}")
+        ids.append(it[args.id_key])
+    if len(set(map(str, ids))) != len(ids):
+        die("input item ids are not unique")
+    batches = [items[i:i + args.batch] for i in range(0, len(items), args.batch)]
+    if args.dry_run:
+        print(f"ocr-triage: {len(items)} items in {len(batches)} batch(es); output {args.output}")
+        return
+
+    endpoint, api_key = load_provider(args.provider, args.base_url, args.config)
+    results = {}
+    for bi, batch in enumerate(batches, 1):
+        expected = [str(it[args.id_key]) for it in batch]
+        prompt = (
+            instructions
+            + "\n\nInput items (JSON array):\n"
+            + json.dumps(batch, ensure_ascii=False)
+            + f"\n\nReturn ONLY a single JSON array with one object per input item; "
+              f"each object must carry its original \"{args.id_key}\" value."
+        )
+        last_err = None
+        for attempt in range(2):
+            t0 = time.time()
+            try:
+                content = call_model(endpoint, api_key, args.model, prompt,
+                                     args.temperature if attempt == 0 else 0.0,
+                                     args.max_tokens, args.timeout)
+                parsed = extract_json_array(content)
+                if isinstance(parsed, dict):
+                    for key in ("results", "items", "findings", "verdicts"):
+                        if isinstance(parsed.get(key), list):
+                            parsed = parsed[key]
+                            break
+                if not isinstance(parsed, list):
+                    raise ValueError("model output is not a JSON array")
+                got = {}
+                for obj in parsed:
+                    if isinstance(obj, dict) and args.id_key in obj:
+                        got[str(obj[args.id_key])] = obj
+                missing = [x for x in expected if x not in got]
+                if missing:
+                    raise ValueError(f"missing ids in response: {missing[:8]}")
+                results.update(got)
+                print(f"ocr-triage: batch {bi}/{len(batches)} ok "
+                      f"({len(batch)} items, {time.time() - t0:.1f}s)", file=sys.stderr)
+                last_err = None
+                break
+            except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as e:
+                last_err = e
+                if attempt == 0:
+                    prompt = (
+                        "Your previous response was invalid or incomplete. "
+                        "Return ONLY valid JSON with every requested id.\n\n" + prompt
+                    )
+        if last_err is not None:
+            die(f"batch {bi} failed after retry: {last_err}")
+
+    out = [results[str(it[args.id_key])] for it in items]
+    out_dir = os.path.dirname(os.path.abspath(args.output))
+    os.makedirs(out_dir, exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=1)
+    print(f"ocr-triage: wrote {len(out)} results to {args.output}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

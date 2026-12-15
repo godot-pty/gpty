@@ -3748,3 +3748,46 @@ alongside the queue state and exit non-zero immediately on `CONFLICTING`, naming
 integration command (`git merge origin/main` - never **Update branch**). Test: extend `scripts/pr
 selftest` with a stub `gh` whose `pr view` returns CONFLICTING; land must refuse with the conflict
 line.
+
+## BUILD-183
+
+**test_env lock only serialises writers: unlocked readers race set_var/remove_var** - Follow-up to
+BUILD-19 (closed). BUILD-19 declared the transport EnvVar/EnvVars lock clean on the rationale that
+the guard makes the test the only one touching the variable; that claim is incomplete because the
+lock serialises writers only, never readers. crates/gpty-ipc/src/test_env.rs:29-34,43-52 take
+`lock()` around set_var/remove_var, but tests that read the same keys run unlocked on other test
+threads — default_socket_path reads GPTY_SOCKET (transport.rs:82) via
+default_socket_path_is_non_empty (transport.rs:396), and IpcClient::new reads GPTY_SECRET
+(client.rs:59) — while ci-check runs a default-parallelism pass (scripts/ci-check:903), so
+concurrent getenv/setenv on one key is reachable. That concurrent read/write is precisely why these
+functions are unsafe on Rust 2024 (on glibc remove_var rebuilds environ while getenv walks it; on
+Windows setenv is documented as unsafe in multithreaded processes), and EnvVars::apply has the same
+gap across its whole loop. Fix: either make the invariant real by routing every env read through the
+lock (e.g. a test_env::var_os(key) helper that acquires lock()) and converting all env-reading test
+modules, or correct the comment to state the actual invariant (writers serialised; concurrent
+readers a known, best-effort gap) instead of claiming exclusivity.
+
+## BUILD-184
+
+**Halt switch_bench on _fail and gate the final exit code** - `_fail()` at
+godot/tests/bench/switch_bench.gd:410-413 calls `quit(1)` and returns without halting its caller, so
+`_initialize` keeps going after a failed `_settle_pane` (its bool is ignored) and after the
+`_reps`/`_window_size` fallbacks, then reaches an ungated `quit(0)` that overwrites the failure
+code. Track the failure instead of relying on `quit()`: set a `_failed` flag inside `_fail()` and
+end with `quit(1 if _failed else 0)`, or return immediately from `_initialize` and the measured loop
+after each failed settle. Gate by running switch_bench with a forced settle failure (bad pane/size
+argument) and asserting exit code 1; this is a recipe only, no run has been performed, and the
+verifier is medium confidence on whether the engine actually reaches that `quit(0)`.
+
+## BUILD-185
+
+**Gate ui_capture exit code on _fail and skip the PNG on failure** - `_fail()` at
+godot/tests/bench/ui_capture.gd:1025-1028 calls `quit(2)` and returns control, but `_run` calls
+`_pin_preview`, `_pin_chrome`, `_settle`, `_wait_toasts`, `_settle_window` and `_click`'s
+null-control guard without checking their outcomes, then ends at `if await _capture(...): quit(0)` —
+overwriting the failure code, the same class of overwrite the `_capture` docstring near line ~2510
+records as already hit once. Since GDScript has no exceptions, add `var _failed := false` that
+`_fail()` sets, have `_run` check it before its final `quit` and skip staging/writing the PNG once a
+pin has failed, so `scripts/ui-capture-check` cannot report success. Gate by running ui_capture with
+a failing pin (e.g. a missing preview control) and asserting exit 2 with no PNG written; recipe
+only, not yet run, and the verifier is medium confidence.

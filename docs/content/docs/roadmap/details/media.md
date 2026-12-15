@@ -290,3 +290,27 @@ redirect/TLS policy, size/time caps, proxy/DNS behavior, credential handling, an
 per-pane opt-in that no saved tile can turn on. Then choose whether the fetch is Rust-owned (a
 bounded read into the existing AVIO path) or FFmpeg's protocol layer; the local-file gate and
 `--disable-network` remain the default until that is decided.
+
+## MEDIA-18
+
+**Advance audio pts by the target rate, not the source rate** - In
+crates/gpty-media/src/session.rs:1208 the audio pump advances acc_pts_us by `samples / source_rate`,
+but `samples` is output.samples(), the resampled frame in the target_rate domain (resampler built
+source to target at :1147-1157), while take_full_chunks advances the same accumulator by target_rate
+(:1225). The two rules disagree by a target/source factor, so a 44.1 kHz file played at 48 kHz
+accumulates roughly 9% too much time per frame and every AudioChunk.pts_us taken from acc_pts_us
+drifts. Divide by target_rate here so both advance paths agree on the accumulator. Add a unit test
+that pumps a 44.1 kHz source into a 48 kHz target and asserts acc_pts_us matches samples/target_rate
+across several frames.
+
+## MEDIA-19
+
+**Reject UNC and share paths in the media path gate** - The media path gate
+(crates/gpty-media/src/lib.rs:170-173) accepts any is_absolute() path, which on Windows includes UNC
+names such as `\\host\share\clip.mp4`, and source::open_read_only refuses only the `\\.\` device
+namespace (source.rs:120). std::fs::metadata and File::open then perform an SMB connect that can
+block for tens of seconds or longer; OPEN_TIMEOUT_MS only caps wait_ready's recv (session.rs:379)
+and the FFmpeg interrupt_callback does not cover open/stat, so a decode worker and the drop-time
+joiner can be pinned indefinitely. Reject UNC/share and device prefixes explicitly in the path gate
+instead of relying on is_absolute(). Add a Windows-gated test asserting UNC and `\\?\UNC\` inputs
+are refused before any filesystem call.

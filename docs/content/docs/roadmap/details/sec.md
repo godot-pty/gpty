@@ -1308,3 +1308,49 @@ directly through the target path after a rename failure
 cap store reads, and move text reads to a descriptor-checked Rust helper with regular-file and size
 checks. Add GUT/Rust fixtures for symlink, FIFO and oversized-store cases; keep existing persistence
 tests passing.
+
+## SEC-65
+
+**Match the env blocklist case-insensitively on Windows** - sanitize_envs matches BLOCKED_ENV_KEYS
+with exact-case contains (pty.rs:142), and the in-code justification is scoped to dynamic loaders
+('case variants are inert'), but GPTY_SECRET and GPTY_SOCKET are control credentials and Windows env
+lookups plus Rust's Command env handling are case-insensitive, so an entry spelled gpty_secret
+survives the filter and re-injects the variable the child sees as GPTY_SECRET, defeating the
+env_remove in spawn_with_cwd. Compare case-insensitively under cfg(windows) for the GPTY_* keys
+while keeping the dynamic-loader names Unix-only. Gate with a Windows-only unit test asserting
+`sanitize_envs(vec![("gpty_secret","x"),("gpty_socket","y")])` drops both; recipe only, not run.
+
+## SEC-66
+
+**Block PYTHONPATH and PYTHONHOME startup-evaluation variables** - BLOCKED_ENV_KEYS (pty.rs:61-101)
+lists PYTHONSTARTUP but not PYTHONPATH or PYTHONHOME (grep finds no PYTHONPATH handling anywhere in
+crates), yet PYTHONPATH directories are on sys.path when site runs, so a sitecustomize.py or .pth
+file there is auto-imported on any python3 invocation — the same startup-evaluation code execution
+class as the blocked PYTHONSTARTUP/NODE_OPTIONS/PERL5OPT, reachable from untrusted pane settings,
+layouts, or profiles. Add both keys to the blocklist (or strip them for untrusted panes) and record
+the rationale beside the PYTHONSTARTUP entry. Gate with a test asserting sanitize_envs drops both
+keys, plus a CLI recipe that spawns a pane with PYTHONPATH=/tmp/evil containing sitecustomize.py and
+checks no side effect occurs; the recipe has not been executed.
+
+## SEC-67
+
+**Canonicalize before walking ancestor permissions** - validate_executable_file deliberately follows
+symlinks via std::fs::metadata (pty.rs:184-188), but validate_untrusted_executable's ancestor walk
+starts at path.parent() of the unresolved link path (pty.rs:242-243) and canonicalize appears only
+in a test, so ~/bin/tool -> /tmp/evil/tool passes: the file check sees the user-owned 0755 target
+while /tmp/evil is never inspected, letting another user swap the target. Canonicalize the path
+first and walk the resolved target's ancestors, which also resolves the /bin -> /usr/bin case. Add a
+test that creates a non-sticky world-writable directory holding an executable plus a symlink to it
+and expects Err; recipe only, not run.
+
+## SEC-68
+
+**Percent-encode file paths before building file URIs** - _fill stores path.path_join(file_name)
+verbatim (godot/scenes/panes/file_tree.gd:193) and the open handler builds OPEN_SCHEME + path with
+no encoding (:128), while is_real_absolute_path only checks absoluteness and absence of res://
+(base_persistence_manager.gd:55-56). A name containing #, ?, % or a space makes the URI parser
+resolve a different target than the raw path printed in the confirm dialog (:130), so the user
+confirms one path while OS.shell_open receives another. Percent-encode each segment with
+String.uri_encode() before concatenation so the confirmed path and the opened URI cannot diverge.
+Add a test that opens files named "notes#draft.txt" and "50% off.txt" and asserts the emitted URI
+round-trips to the exact path.

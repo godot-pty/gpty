@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# scripts/ocr-review — pre-push code review through OpenCodeReview, run by the
+# scripts/ocr-review — code review through OpenCodeReview, run by the
 # local model endpoint (basalt's OpenAI-compatible server) by default.
 #
-# Advisory by design: findings never fail the push; the human triages them.
+# Advisory by design: findings never fail the review; the human triages them.
 # `--strict` flips the exit code when a HIGH or CRITICAL finding appears, for
 # runs that should gate. Exit non-zero only on tool failure (missing ocr,
 # unreachable endpoint, bad range) so the commit workflow never blocks on a
 # review it could not run.
+#
+# Modes:
+#   default / --from BASE [--to HEAD]  branch range (three-dot, ocr semantics)
+#   --commit SHA                       one commit
+#   --staged                           staged snapshot only (HEAD..index); cached
+#                                      by staged tree, GPTY_OCR_REFRESH=1 re-runs
 #
 # GDScript gets a second pass through a byte-identical `.py` mirror: ocr's
 # file selector refuses `.gd` (`unsupported_ext`) with no config lever
@@ -35,13 +41,14 @@ passthrough=()
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
+		--staged) mode=staged; shift ;;
 		--from) mode=range; target="$2"; shift 2 ;;
 		--to) head_ref="$2"; shift 2 ;;
 		--commit) mode=commit; target="$2"; head_ref="$2"; shift 2 ;;
 		--provider) provider="$2"; shift 2 ;;
 		--model) model="$2"; shift 2 ;;
 		--strict) strict=1; shift ;;
-		--help | -h) sed -n '2,21p' "$0"; exit 0 ;;
+		--help | -h) sed -n '2,28p' "$0"; exit 0 ;;
 		*) passthrough+=("$1"); shift ;;
 	esac
 done
@@ -66,21 +73,27 @@ branch="$(git branch --show-current | tr '/' '-')"
 ts="$(date +%Y%m%d-%H%M%S)"
 mkdir -p TEMP
 
-# The range for finding files: three-dot, matching ocr's merge-base semantics.
+cleanup_paths=()
+cleanup() {
+	if [[ ${#cleanup_paths[@]} -gt 0 ]]; then
+		rm -rf -- "${cleanup_paths[@]}"
+	fi
+}
+trap cleanup EXIT
+
+# Finding files for the selected change set (deletions excluded).
 if [[ "$mode" == commit ]]; then
 	diff_files() { git show --name-only --format= --diff-filter=d "$target"; }
+elif [[ "$mode" == staged ]]; then
+	diff_files() { git diff --cached --name-only --diff-filter=d; }
 else
 	diff_files() { git diff --name-only --diff-filter=d "$target...$head_ref"; }
 fi
 
-range_args=(--from "$target")
-[[ "$mode" == commit ]] && range_args=(--commit "$target")
-
-out="TEMP/ocr-review-${branch}-${ts}.json"
-echo "ocr-review: ${range_args[*]} via $provider/$model -> $out"
-ocr review "${range_args[@]}" --provider "$provider" --model "$model" \
-	--audience agent --format json --output "$out" \
-	${passthrough[@]+"${passthrough[@]}"}
+if [[ "$mode" == staged && -z "$(diff_files)" ]]; then
+	echo "ocr-review: no staged changes to review"
+	exit 0
+fi
 
 STRICT_HIGH=0
 summarize() { # <json> <py-to-gd?>
@@ -97,6 +110,73 @@ summarize() { # <json> <py-to-gd?>
 	fi
 	STRICT_HIGH=$((STRICT_HIGH + ${high:-0}))
 }
+
+if [[ "$mode" == staged ]]; then
+	staged_tree="$(git write-tree)"
+	cache_key="${staged_tree:0:12}"
+	out="TEMP/ocr-review-staged-${cache_key}.json"
+	mirror_out="TEMP/ocr-review-staged-gdscript-${cache_key}.json"
+	mapfile -t staged_gd < <(diff_files | grep -E '\.gd$' || true)
+	if [[ -s "$out" && "${GPTY_OCR_REFRESH:-0}" != "1" && ( ${#staged_gd[@]} -eq 0 || -s "$mirror_out" ) ]]; then
+		echo "ocr-review: staged tree ${cache_key} already reviewed (cached) -> $out"
+		summarize "$out"
+		[[ -s "$mirror_out" ]] && summarize "$mirror_out" rename
+		if [[ "$strict" == 1 && "$STRICT_HIGH" -gt 0 ]]; then
+			echo "ocr-review: strict mode and $STRICT_HIGH high/critical finding(s)" >&2
+			exit 1
+		fi
+		exit 0
+	fi
+else
+	out="TEMP/ocr-review-${branch}-${ts}.json"
+	mirror_out="TEMP/ocr-review-gdscript-${branch}-${ts}.json"
+fi
+
+staged_repo=""
+if [[ "$mode" == staged ]]; then
+	staged_repo="$(mktemp -d "${TMPDIR:-/tmp}/ocr-staged-XXXXXX")"
+	cleanup_paths+=("$staged_repo")
+	git archive --format=tar HEAD | tar -x -C "$staged_repo"
+	(
+		set -e
+		unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR
+		cd "$staged_repo"
+		git init -qb main
+		git -c user.name=ocr-review -c user.email=ocr-review@localhost add -A
+		git -c user.name=ocr-review -c user.email=ocr-review@localhost commit -qm base --allow-empty
+	) >/dev/null 2>&1 || {
+		echo "ocr-review: staged snapshot base build failed" >&2
+		exit 2
+	}
+	base_sha="$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+		git -C "$staged_repo" rev-parse HEAD)"
+	git checkout-index -a -f --prefix="$staged_repo/"
+	while IFS= read -r f; do
+		[[ -n "$f" && -e "$staged_repo/$f" ]] && rm -f -- "$staged_repo/$f"
+	done < <(git diff --cached --name-only --diff-filter=D)
+	(
+		set -e
+		unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR
+		cd "$staged_repo"
+		git add -A
+		git -c user.name=ocr-review -c user.email=ocr-review@localhost commit -qm staged --allow-empty
+	) >/dev/null 2>&1 || {
+		echo "ocr-review: staged snapshot build failed" >&2
+		exit 2
+	}
+	staged_sha="$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+		git -C "$staged_repo" rev-parse HEAD)"
+	range_args=(--from "$base_sha" --to "$staged_sha" --repo "$staged_repo")
+	echo "ocr-review: staged snapshot via $provider/$model -> $out"
+else
+	range_args=(--from "$target")
+	[[ "$mode" == commit ]] && range_args=(--commit "$target")
+	echo "ocr-review: ${range_args[*]} via $provider/$model -> $out"
+fi
+
+ocr review "${range_args[@]}" --provider "$provider" --model "$model" \
+	--audience agent --format json --output "$out" \
+	${passthrough[@]+"${passthrough[@]}"}
 summarize "$out"
 
 # Second pass: GDScript mirror. Same bytes, same relative paths (line numbers
@@ -104,31 +184,56 @@ summarize "$out"
 mapfile -t gd_files < <(diff_files | grep -E '\.gd$' || true)
 if [[ ${#gd_files[@]} -gt 0 ]]; then
 	mirror="$(mktemp -d "${TMPDIR:-/tmp}/ocr-gd-XXXXXX")"
-	trap 'rm -rf "$mirror"' EXIT
-	if [[ "$mode" == commit ]]; then mirror_base="${target}^"; else mirror_base="$target"; fi
+	cleanup_paths+=("$mirror")
+	if [[ "$mode" == commit ]]; then
+		mirror_base="${target}^"
+	else
+		mirror_base="$target"
+	fi
+	mirror_base_show() {
+		if [[ "$mode" == staged ]]; then
+			git show "HEAD:$1" 2>/dev/null || true
+		else
+			git show "${mirror_base}:$1" 2>/dev/null || true
+		fi
+	}
+	mirror_head_show() {
+		if [[ "$mode" == staged ]]; then
+			git show ":$1" 2>/dev/null || true
+		else
+			git show "${head_ref}:$1" 2>/dev/null || true
+		fi
+	}
 	(
 		set -e
+		unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR
 		for f in "${gd_files[@]}"; do
 			mkdir -p "$mirror/$(dirname "${f%.gd}")"
-			git show "${mirror_base}:$f" > "$mirror/${f%.gd}.py" 2>/dev/null || : > "$mirror/${f%.gd}.py"
+			mirror_base_show "$f" > "$mirror/${f%.gd}.py" || : > "$mirror/${f%.gd}.py"
 		done
-		cd "$mirror" && git init -qb main && git add -A && git commit -qm base
+		cd "$mirror" && git init -qb main && git add -A && \
+			git -c user.name=ocr-review -c user.email=ocr-review@localhost commit -qm base --allow-empty
 	) >/dev/null 2>&1 || {
-		echo "ocr-review: mirror build at $mirror_base failed (advisory; skipping GDScript pass)" >&2
+		echo "ocr-review: mirror build at ${mirror_base} failed (advisory; skipping GDScript pass)" >&2
 		gd_files=()
 	}
 	if [[ ${#gd_files[@]} -gt 0 ]]; then
 		for f in "${gd_files[@]}"; do
-			git show "${head_ref}:$f" > "$mirror/${f%.gd}.py"
+			mirror_head_show "$f" > "$mirror/${f%.gd}.py"
 		done
-		( cd "$mirror" && git add -A && git commit -qm head ) >/dev/null
+		(
+			set -e
+			unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR
+			cd "$mirror"
+			git add -A
+			git -c user.name=ocr-review -c user.email=ocr-review@localhost commit -qm head --allow-empty
+		) >/dev/null
 		mirror_rule=""
 		if [[ -f .opencodereview/rule.json ]]; then
 			mirror_rule="$mirror/rule.json"
 			jq '{rules: [.rules[] | .path = (.path | sub("\\*\\.gd$"; "*.py"))]}' \
 				.opencodereview/rule.json > "$mirror_rule"
 		fi
-		mirror_out="TEMP/ocr-review-gdscript-${branch}-${ts}.json"
 		echo "ocr-review: ${#gd_files[@]} GDScript file(s) via mirror -> $mirror_out"
 		if ocr review --commit HEAD --repo "$mirror" ${mirror_rule:+--rule "$mirror_rule"} \
 			--provider "$provider" --model "$model" --audience agent \
