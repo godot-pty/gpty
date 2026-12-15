@@ -3883,176 +3883,112 @@ Commits: a48151c
 
 ## BUILD-185
 
-**normalize_aliases deletes a major-only library file or lets a glob entry win** - found 2026-12-11
-by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/bundle-media`:102
-[critical/bug]: **A major-only real file is deleted and left dangling.** The guard `case "$stem" in
-*.*) ;; *) continue` only rejects *unversioned* names, so a real file named e.g.
-`libavcodec.61.dylib` (major-only) is treated as canonical: `plain=libavcodec`, `major=61`, and then
-`rm -f "$dir/libavcodec.61.dylib"` deletes the very file that `ln -sfn "$base"` is about to point
-at, producing a self-referential dangling symlink and losing the library. The alias deletion must
-exclude the canonical file itself.
+**normalize_aliases deletes a major-only library file or lets a glob entry win** - `scripts/bundle-media`
+now requires a full `libfoo.M.m.p.dylib` canonical stem before treating a real file as canonical and
+skips the canonical path when deriving or removing the `libfoo.M.dylib` and `libfoo.dylib` aliases.
+A major-only real file is left intact, and when a full canonical file is also present the canonical
+owns the aliases instead of a major-only glob entry. Fixture: `bundle-media alias fixture` in
+`scripts/tooling-smoke` (major-only-only archive preserves a real file; canonical plus major-only
+keeps both and points the aliases at the canonical).
 
-Verification: critical verified by direct code read [merged with scripts/bundle-media:103: same
-alias-normalization loop]. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: 006e633
 
 ## BUILD-186
 
-**`check_failed` sets FAILED=1 and then `return 1`** - found 2026-12-11 by the OCR sweep of
-`scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/ci-check`:1157-1160 [critical/bug]:
-`check_failed` sets FAILED=1 and then `return 1`, which is fatal under `set -e` wherever the call
-site is not a guarded condition. In the default (non-summary) path each step is invoked as a plain
-`"step_$id"`, so any step whose failure branch ends in `check_failed` returns non-zero and errexit
-aborts the whole script: remaining steps never run, the final "Some checks failed" summary is never
-printed, and a `--stamp` run silently skips stamping. Call sites such as `{ fail "gdext build";
-check_failed; }` sit on the right-hand side of `||`, where errexit is still active, so a failed
-`cargo build -p gpty-gdext` or `godot --import` also aborts the run. The `--summary` branch already
-guards against this (`if ! { "step_$id"; }`), so the two modes behave differently for the same
-failure. Either make `check_failed` return 0 (FAILED already carries the outcome) or make every
-invocation site errexit-safe, so both modes record the failure and still print the summary.
+**`check_failed` sets FAILED=1 and then `return 1`** - `check_failed` in `scripts/ci-check` now
+returns 0 after setting `FAILED=1`; the default (non-summary) step runner no longer trips errexit on
+the first failing step, so remaining selected steps run, the failure summary prints, and stamping
+stays gated on `FAILED`. Fixture: `ci-check failure continuation fixture` in `scripts/tooling-smoke`
+(two failing steps both report FAIL and the summary appears while the run exits nonzero).
 
-Verification: critical verified by direct code read. Consequence inferred, not reproduced. Fix
-direction: repair as described; reproduce the failure mode first. Test: a case that fails before the
-fix; scripts/tooling-smoke is the natural home where the script is smoke-covered.
+Commits: a0165a1
 
 ## BUILD-187
 
-**`trap restore EXIT` does not fire on an untrapped SIGINT/SIGTERM** - found 2026-12-11 by the OCR
-sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/accessibility-probe`:112
-[high/bug]: `trap restore EXIT` does not fire when the shell is terminated by an untrapped
-SIGINT/SIGTERM (e.g. Ctrl-C while the probe hangs on a wedged bus). In that case the machine-wide
-`org.a11y.Status.IsEnabled=true` is left switched on and the background app (`$APP_PID`) is
-orphaned, with no reaping. Add signal traps that route through the EXIT handler.
+**`trap restore EXIT` does not fire on an untrapped SIGINT/SIGTERM** - `scripts/accessibility-probe`
+now routes INT and TERM to exit 130/143 so the existing `trap restore EXIT` handler runs: the app is
+killed and reaped, `org.a11y.Status.IsEnabled` is restored to its old value, and the sandbox is
+cleaned. Fixture: `accessibility-probe signal fixture` in `scripts/tooling-smoke` (SIGTERM during
+startup logs the restore, exits nonzero, and leaves no app behind).
 
-Verification: Only `trap restore EXIT` is set; no INT/TERM traps, so SIGINT/SIGTERM skips cleanup
-entirely.. Consequence inferred, not reproduced. Fix direction: repair as described; reproduce the
-failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is the natural
-home where the script is smoke-covered.
+Commits: aa3e86c
 
 ## BUILD-188
 
-**`PROBE_TIMEOUT` only bounds the 'adapter created' wait; nothing bounds the Python walk.** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass).
-`scripts/accessibility-probe`:221-222 [high/performance]: `PROBE_TIMEOUT` only bounds the 'adapter
-created' wait; nothing bounds the Python walk. Each sweep makes up to 4 blocking DBus round-trips
-per node over up to 1200 nodes, and it can run `REQUIRED_ATTEMPTS` (8) full sweeps — on a slow or
-wedged at-spi bus the script hangs indefinitely instead of failing, even though the caller set a
-timeout. Pass the deadline into the Python block (e.g. via env) and abort with `a11y-fail: timed
-out` when it expires.
+**`PROBE_TIMEOUT` only bounds the 'adapter created' wait; nothing bounds the Python walk.** - `scripts/accessibility-probe`
+carries the remaining deadline into the Python block via `A11Y_WALK_TIMEOUT`, checks it before every
+DBus round-trip and retry pause, passes the remaining seconds as the `call_blocking` timeout, and
+aborts with `a11y-fail: timed out`. Fixture: `accessibility-probe timeout fixture` in
+`scripts/tooling-smoke` (stub bus blocks on every call; with `A11Y_PROBE_TIMEOUT=2` the probe exits
+nonzero with the timed-out line instead of hanging).
 
-Verification: PROBE_TIMEOUT is not propagated into the Python walk; up to 8×1200 blocking DBus calls
-can hang indefinitely.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: 6fd5326
 
 ## BUILD-189
 
-**Registry registration and the grid repaint are synchronised by fixed sleeps only.** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass).
-`scripts/accessibility-probe`:158 [high/test]: Registry registration and the grid repaint are
-synchronised by fixed sleeps only. `sleep 3` after `adapter created` and `sleep 2` after injection
-are guesses that make the run flaky on slow/loaded machines and, conversely, can hide late engine
-refusals: the `Accessibility updates are only allowed` log check runs exactly once here, before the
-walk, so any refusal emitted during the walk (or after it) is never seen even though the header
-describes it as the gate. Poll for the condition instead (app node present in the registry; marker
-present in the tree) and re-check the log after the walk as well.
+**Registry registration and the grid repaint are synchronised by fixed sleeps only.** - `scripts/accessibility-probe`
+removed `sleep 3` and `sleep 2`: the Python walk polls the registry until gpty's application node
+appears, runs the CLI marker injection (using `A11Y_CLI`), polls the tree until the required names
+and marker are present, and re-checks the accessibility-refusal log after the walk. Fixture:
+`accessibility-probe polling fixture` in `scripts/tooling-smoke` (fake dbus delays registry
+registration and marker publication; a late refusal emitted during the walk fails the probe).
 
-Verification: Fixed sleeps are inherently flaky; log refusal check runs only before the walk,
-missing late refusals.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: b52741b
 
 ## BUILD-190
 
-**Operator precedence bug in the exit-code check parses as A or (B and C)** - found 2026-12-11 by
-the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/audit-probes.py`:491
-[high/bug]: Operator precedence bug: `A in out or code != 0 and B not in out` parses as `A or (B and
-C)`, so a non-zero Godot exit that still printed the hex fields is accepted, while the intended
-condition ("failed load, or non-zero exit, or missing hex output") is not expressed. Add explicit
-parentheses.
+**Operator precedence bug in the exit-code check parses as A or (B and C)** - `scripts/audit-probes.py`'s
+paste probe now uses an explicitly grouped `load_failed or code != 0 or missing_hex` condition, so a
+non-zero Godot exit is rejected even when both hex fields were printed. Fixture: `audit-probes paste
+fixture` in `scripts/tooling-smoke` (exit 1 with valid hex output raises `SmokeFailure`; exit 0
+still passes).
 
-Verification: `or`/`and` precedence causes acceptance of non-zero exit with hex output, defeating
-intended validation.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: ad57c39
 
 ## BUILD-191
 
-**The directory branch defeats the very guarantee the comment describes.** - found 2026-12-11 by the
-OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/build`:46-52 [high/bug]: The
-directory branch defeats the very guarantee the comment describes. After `mv -f "$dst" "$old"`, the
-old directory is renamed away, but then it is unconditionally `rm -rf`'d — which destroys exactly
-the old inode that running processes still have mapped (the same SIGBUS scenario `install_atomic`
-exists to prevent). Additionally, if the second `mv -f "$src" "$dst"` fails (e.g. cross-filesystem,
-permissions), the function returns non-zero with the destination missing entirely and a stale
-`$dst.old.$$` left behind. At minimum: keep the old directory around (or move it to a `dist/.trash/`
-location) instead of deleting it immediately, and make the failure path restore `$old` back to
-`$dst`.
+**The directory branch defeats the very guarantee the comment describes.** - `scripts/build`'s
+`install_atomic` directory branch restores the old directory if the second rename fails and moves a
+replaced directory into `.trash/` instead of `rm -rf`-ing it, keeping its inodes alive for running
+processes. `.gitignore` and `scripts/clean` cover the new trash/manifest paths; the pitfalls guide
+mirrors the behavior. Fixture: `build install_atomic fixture` in `scripts/tooling-smoke` (old
+directory survives as trash; failed rename restores the destination with no stale backup).
 
-Verification: Immediate `rm -rf` can SIGBUS processes mapping old directory inodes; failed second
-`mv` leaves no valid destination.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+Commits: 513d55d
 
 ## BUILD-192
 
-**Entries are renamed into `dist/` one at a time and `dist/` is never cleaned first.** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass).
-`scripts/build`:214 [high/bug]: Entries are renamed into `dist/` one at a time and `dist/` is never
-cleaned first. If the loop fails partway through (or an export preset emits a different/smaller set
-of files than the previous build), the result is a mixed artifact: a freshly installed executable
-sitting next to a stale `.pck` or `.dll`. This contradicts the comment above claiming "a failed
-export leaves the previous build untouched" — the claim holds only until the install loop starts.
-Consider installing into a second same-filesystem staging directory and swapping it in, or at least
-verify the expected artifact set before any rename begins.
+**Entries are renamed into `dist/` one at a time and `dist/` is never cleaned first.** - `scripts/build`
+validates the platform's expected artifacts before any rename and installs the staged set through
+`install_stage`: previous manifest entries (including stale libraries) move to a backup, the new set
+installs with rollback on any failure, and replaced entries move into `dist/.trash/` while
+`.gpty-artifacts` records the installed set. Fixture: `build artifacts fixture` in
+`scripts/tooling-smoke` (v1 install, failing v2 rename restores v1, clean v2 removes stale entries
+into trash, missing `gpty.pck` fails before touching dist); `build template dirs fixture` still
+covers the platform stub.
 
-Verification: No dist/ cleanup before the install loop; partial failure or changed artifact set
-yields mixed old/new files.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+Commits: 46af156
 
 ## BUILD-193
 
-**The safety check is silently skipped when the extension is missing.** - found 2026-12-11 by the
-OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/bundle-media`:149-151 [high/bug]:
-**The safety check is silently skipped when the extension is missing.** Both globs are guarded by `[
--f "$ext" ] || continue`, and with globbing off they expand to the literal pattern, which also fails
-the test. So if the GDExtension was not staged next to `$arm` (or is named differently), neither the
-absolute-path guard nor `check-macos-minos` ever runs — exactly the case where the bundle is about
-to become unloadable, and the script reports success. Track whether any extension was found and
-`die` otherwise.
+**The safety check is silently skipped when the extension is missing.** - `scripts/bundle-media`'s
+`macos_libs` now counts extension matches across both `libgpty_gdext*.dylib` globs and dies when
+none is found, instead of skipping the absolute-path and `check-macos-minos` checks and reporting
+success. Fixture: `bundle-media extension fixture` in `scripts/tooling-smoke` (missing extension is
+refused; a valid extension passes).
 
-Verification: No post-loop check ensures at least one extension was found; missing file silently
-skips all safety checks.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: 1df3c3e
 
 ## BUILD-194
 
-**The dependency rewrite runs in a subshell and breaks on paths with spaces** - found 2026-12-11 by
-the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/bundle-media`:134-135
-[high/bug]: This rewrite pipeline has two correctness problems: 1. It runs in a **subshell** (right-
-hand side of a pipeline), so a failing `install_name_tool -change` cannot abort the script under
-`set -e`; the loop can finish "successfully" with unresolved dependencies baked in. 2. `awk '{print
-$1}'` + `read -r dep` breaks on any dependency path containing a space, and drops the rest of the
-path. Collect the deps into an array (or iterate over `otool` output with a proper field separator)
-and perform the `-change` calls in the current shell so failures propagate.
+**The dependency rewrite runs in a subshell and breaks on paths with spaces** - `scripts/bundle-media`'s
+`macos_libs` captures `otool -L` output, parses full dependency paths with awk and a here-string
+loop in the current shell, and runs `install_name_tool -change` outside any pipeline so failures
+propagate under `set -e`. Fixture: `bundle-media deps fixture` in `scripts/tooling-smoke` (spaced
+libav/libsw paths are rewritten intact, non-FFmpeg deps are ignored, and a failing `-change` fails
+`macos-libs`).
 
-Verification: Right-hand pipeline subshell prevents set -e propagation; awk '{print $1}' breaks on
-spaces in paths.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: dc8e871
 
 ## BUILD-195
 
