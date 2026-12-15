@@ -77,7 +77,10 @@ Shape (the v0.8.8 close-out plan is the reference):
 
 - **Context** - what shipped, what remains, why these rows together, and the end state
   in one sentence ("every row ✅, one commit per row, release images from this build").
-- **Phase 0** - the branch commands.
+- **Phase 0** - the branch commands, plus the gate environment: check
+  `godot --version`; when the system binary is 4.8, set `GODOT` to the pinned
+  4.7.2 binary for every GUT/ci-check run (testing.md documents the two
+  4.8-only failures), so the join does not pay a red rerun.
 - **One phase per row** (ad-hoc sessions: per phase of the task) - edits named by file and function (signatures, not bodies -
   the reader has the repository), the tests by name, the acceptance command with its
   expected output, and pre-decided contingencies ("if the floor test names another
@@ -133,7 +136,11 @@ ledger is what stops the thread from dying with the session's context.
 - A new public surface (IPC method, CLI command, MCP tool, GDExtension export) goes
   through `skill://gpty-public-surface` in the same phase, not a follow-up.
 - Each phase names the doc mirrors it will need (the wrap-up skill's table) so the
-  mirror edit lands in the same commit as the behavior.
+  mirror edit lands in the same commit as the behavior - including the owning
+  public skill(s) under `.agents/skills/` when a closed table or contract changes,
+  and every user-facing README/prose mention of a changed count or list. Skimming
+  the wrap-up table only after the push turns a one-line mirror into a second
+  full-gate push.
 - Gate costs are planned: scoped gates per phase (`gut-check --select`,
   `cargo test -p <crate>`, one audit command), the full suite only at the join.
 
