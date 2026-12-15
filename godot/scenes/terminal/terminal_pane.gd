@@ -1339,6 +1339,7 @@ func _apply_badge(state: String):
 	var badge := _resolve_badge()
 	if badge != null:
 		badge.show_state(state)
+	_repaint_overlay()
 
 func _resolve_badge() -> AgentBadge:
 	var parent := get_parent()
