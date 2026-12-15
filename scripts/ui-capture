@@ -8,7 +8,7 @@
 #        scripts/ui-capture --audit-layout <state> # print settings-row fit, exit 1 on overflow
 #        scripts/ui-capture --audit-labels <state> # print unreadable labels, exit 1 on a sliver
 #        scripts/ui-capture --list                # the state names
-#        scripts/ui-capture --compare <a> <b>     # pixel comparison, exit 0/1
+#        scripts/ui-capture --compare <a> <b>     # pixel compare: 0 same, 1 differ, >1 error
 #
 # `--renderer forward_plus|mobile|gl_compatibility` may lead any capture or
 # audit: it forces the engine's rendering method for that launch (the renderer
@@ -242,7 +242,7 @@ run_bounded() {
             done
             kill -KILL "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
-            return 1
+            return 124
         fi
         sleep 0.2
     done
@@ -358,7 +358,7 @@ EOF
         exit "$LIST_STATUS"
         ;;
     compare)
-        "$GODOT_BIN" --headless --path "$ROOT/godot" -s "$HARNESS" -- --compare "$LEFT" "$RIGHT"
+        run_bounded compare "$GODOT_BIN" --headless --path "$ROOT/godot" -s "$HARNESS" -- --compare "$LEFT" "$RIGHT"
         ;;
     capture)
         # Engine output is kept, not only the PNG: a `-s` entry point that

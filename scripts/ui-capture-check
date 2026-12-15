@@ -2,7 +2,7 @@
 # Prove the UI capture harness is deterministic and its diffs are local.
 #
 # Usage: scripts/ui-capture-check [--keep <dir>] [--perturb <state>]
-#        [--renderer <method>] [--unique <state>...] [--selftest] [state...]
+#        [--renderer <method>] [--unique <state>...] [--selftest] [--] [state...]
 #
 # `--renderer forward_plus|mobile|gl_compatibility` forces every capture's
 # rendering method (see scripts/ui-capture); without it the project's pinned
@@ -28,9 +28,14 @@
 # proved two *different* states are different frames - the 2026-12-08 release
 # re-shoot produced five images of which three were byte-identical (a scroll
 # that was a no-op at that window height), caught only when the PNG sizes
-# matched and someone ran md5sum. After the perturb leg it pixel-compares
-# every pair of a named set (`--unique <state>...`; by default the release-
-# named `v<ver>-*` states of the staged list) and fails naming the pair.
+# matched and someone ran md5sum.
+#
+# `--unique` consumes the state names that follow it until the next option or
+# `--`; put `--` before a positional state list when both are given.
+#
+# After the perturb leg it pixel-compares every pair of a named set
+# (`--unique <state>...`; by default the release-named `v<ver>-*` states of
+# the staged list) and fails naming the pair.
 #
 # Every run also proves the arrival-pin gate: one capture is made with a
 # deliberately unpinned arrival (`--unpinned-arrival`), and it must fail with
@@ -59,36 +64,57 @@ fail() {
     FAILED=1
 }
 
+COMPARE_STATUS=0
+COMPARE_OUTPUT=""
+compare_pair() { # <a> <b>
+    COMPARE_STATUS=0
+    COMPARE_OUTPUT="$("$CAPTURE" --compare "$1" "$2" 2>&1)" || COMPARE_STATUS=$?
+    [ "$COMPARE_STATUS" -le 1 ]
+}
+
 # uniqueness_leg <work-dir> <state...> - BUILD-179: every pair of the named
 # states must be a distinct frame. The determinism leg proved each state's
 # two runs identical, so the first/ captures are the set's frames; --compare
-# is ui-capture's pixel verdict (exit 0 = identical). A duplicate pair names
-# both states: a release set can otherwise ship two captions over one
-# identical surface (the 2026-12-08 re-shoot: three of five images).
+# is ui-capture's pixel verdict (exit 0 = identical, 1 = differs). A duplicate
+# pair names both states: a release set can otherwise ship two captions over
+# one identical surface (the 2026-12-08 re-shoot: three of five images).
 uniqueness_leg() {
     local work="$1"
     shift
-    local states=("$@") i j a b pairs=0 dupes=0
+    local states=("$@") state i j a b pairs=0 dupes=0 errors=0 missing=0
     echo "== every pair of named states must be a distinct frame"
     if [[ ${#states[@]} -lt 2 ]]; then
         echo "  SKIP ${#states[@]} named state - no pair to compare"
         return 0
     fi
+    for state in "${states[@]}"; do
+        if [[ ! -f "$work/first/$state.png" ]]; then
+            fail "state '$state' has no captured frame to compare"
+            missing=$((missing + 1))
+        fi
+    done
     for ((i = 0; i < ${#states[@]}; i++)); do
         for ((j = i + 1; j < ${#states[@]}; j++)); do
             a="${states[$i]}"
             b="${states[$j]}"
             [[ -f "$work/first/$a.png" && -f "$work/first/$b.png" ]] || continue
             pairs=$((pairs + 1))
-            if "$CAPTURE" --compare "$work/first/$a.png" "$work/first/$b.png" >/dev/null 2>&1; then
-                fail "states '$a' and '$b' stage identical frames"
-                dupes=$((dupes + 1))
+            if compare_pair "$work/first/$a.png" "$work/first/$b.png"; then
+                if [[ "$COMPARE_STATUS" -eq 0 ]]; then
+                    fail "states '$a' and '$b' stage identical frames"
+                    dupes=$((dupes + 1))
+                fi
+            else
+                fail "comparison of '$a' and '$b' failed (exit $COMPARE_STATUS): $COMPARE_OUTPUT"
+                errors=$((errors + 1))
             fi
         done
     done
     if ((pairs == 0)); then
-        echo "  SKIP no framed pair to compare"
-    elif ((dupes == 0)); then
+        if ((missing == 0 && errors == 0)); then
+            echo "  SKIP no framed pair to compare"
+        fi
+    elif ((dupes == 0 && errors == 0 && missing == 0)); then
         echo "  PASS $pairs pairs compared, all distinct"
     fi
     return 0
@@ -128,6 +154,10 @@ while [[ $# -gt 0 ]]; do
             done
             [[ ${#UNIQUE[@]} -gt 0 ]] || { echo "ui-capture-check: --unique needs at least one state" >&2; exit 2; }
             ;;
+        --)
+            shift
+            break
+            ;;
         --selftest)
             SELFTEST=true
             shift
@@ -153,6 +183,10 @@ if [[ $SELFTEST == true ]]; then
     cat >"$st_dir/stub/ui-capture" <<'STUB'
 #!/usr/bin/env bash
 if [[ "${1:-}" == --compare ]]; then
+    if grep -q '^corrupt' "$2" "$3" 2>/dev/null; then
+        echo "stub: cannot load image" >&2
+        exit 2
+    fi
     cmp -s "$2" "$3"
     exit $?
 fi
@@ -166,6 +200,7 @@ STUB
     cp "$st_dir/first/dup-a.png" "$st_dir/first/dup-b.png"
     printf 'frame-two\n' > "$st_dir/first/distinct-c.png"
     printf 'frame-three\n' > "$st_dir/first/distinct-d.png"
+    printf 'corrupt-frame\n' > "$st_dir/first/corrupt-e.png"
     FAILED=0
     st_out="$st_dir/dup.out"
     uniqueness_leg "$st_dir" dup-a dup-b distinct-c distinct-d >"$st_out" 2>&1
@@ -178,7 +213,22 @@ STUB
     [[ $FAILED -eq 0 ]] || st_die "a distinct set was failed: $(cat "$st_out")"
     grep -q 'PASS 1 pairs compared' "$st_out" \
         || st_die "the distinct set lost its PASS line: $(cat "$st_out")"
-    echo "ui-capture-check selftest: PASS (duplicate pair reported, distinct set passed)"
+    FAILED=0
+    st_out="$st_dir/missing.out"
+    uniqueness_leg "$st_dir" distinct-c missing-state >"$st_out" 2>&1
+    [[ $FAILED -eq 1 ]] || st_die "a missing captured frame did not fail the uniqueness leg: $(cat "$st_out")"
+    grep -q "no captured frame" "$st_out" \
+        || st_die "the missing frame was not named: $(cat "$st_out")"
+    FAILED=0
+    st_out="$st_dir/error.out"
+    uniqueness_leg "$st_dir" distinct-c corrupt-e >"$st_out" 2>&1
+    [[ $FAILED -eq 1 ]] || st_die "a failed comparison was counted as distinct: $(cat "$st_out")"
+    grep -q "comparison of 'distinct-c' and 'corrupt-e' failed" "$st_out" \
+        || st_die "the comparison error was not reported: $(cat "$st_out")"
+    if grep -q 'PASS ' "$st_out"; then
+        st_die "a failed comparison still printed PASS: $(cat "$st_out")"
+    fi
+    echo "ui-capture-check selftest: PASS (duplicate pair reported, distinct set passed, missing frame and comparison error refused)"
     exit 0
 fi
 
@@ -262,11 +312,16 @@ for state in "${STATES[@]}"; do
         fail "$state did not capture"
         continue
     fi
-    if output="$("$CAPTURE" --compare "$WORK/first/$state.png" "$WORK/second/$state.png" 2>&1)"; then
-        echo "  PASS $state"
+    if compare_pair "$WORK/first/$state.png" "$WORK/second/$state.png"; then
+        if [[ "$COMPARE_STATUS" -eq 0 ]]; then
+            echo "  PASS $state"
+        else
+            fail "$state differs between two runs"
+            echo "$COMPARE_OUTPUT" | sed 's/^/    /'
+        fi
     else
-        fail "$state differs between two runs"
-        echo "$output" | sed 's/^/    /'
+        fail "$state could not be compared (exit $COMPARE_STATUS)"
+        echo "$COMPARE_OUTPUT" | sed 's/^/    /'
     fi
 done
 
@@ -280,13 +335,25 @@ for state in "${STATES[@]}"; do
     fi
 done
 differing=()
+perturb_errors=0
 for state in "${STATES[@]}"; do
-    [[ -f "$WORK/perturbed/$state.png" ]] || continue
-    if ! "$CAPTURE" --compare "$WORK/first/$state.png" "$WORK/perturbed/$state.png" >/dev/null 2>&1; then
-        differing+=("$state")
+    if [[ ! -f "$WORK/perturbed/$state.png" || ! -f "$WORK/first/$state.png" ]]; then
+        fail "$state has no captured baseline/perturbed frame to compare"
+        perturb_errors=$((perturb_errors + 1))
+        continue
+    fi
+    if compare_pair "$WORK/first/$state.png" "$WORK/perturbed/$state.png"; then
+        if [[ "$COMPARE_STATUS" -eq 1 ]]; then
+            differing+=("$state")
+        fi
+    else
+        fail "comparison of '$state' failed (exit $COMPARE_STATUS): $COMPARE_OUTPUT"
+        perturb_errors=$((perturb_errors + 1))
     fi
 done
-if [[ "${differing[*]:-}" == "$PERTURB" ]]; then
+if ((perturb_errors > 0)); then
+    :
+elif [[ "${differing[*]:-}" == "$PERTURB" ]]; then
     echo "  PASS only '$PERTURB' changed"
 elif [[ $perturbed -eq 0 ]]; then
     # Every perturbed capture failed and said why; a diff verdict would only
