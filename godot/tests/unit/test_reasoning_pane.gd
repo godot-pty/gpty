@@ -386,3 +386,147 @@ func test_a_font_size_change_re_measures_existing_turns():
 
 	assert_eq(view.get_theme_font_size("normal_font_size"), 24)
 	assert_gt(view.get_content_height(), tall, "the larger font must grow the measured height")
+
+# ── Tool chips and turn cards (GUI-203) ────────────────────────────────
+
+func _chips_at(index: int) -> Array:
+	var fold: FoldableContainer = _pane._fold_at(index)
+	if fold == null:
+		return []
+	var chips: HFlowContainer = fold.find_child("ToolChips", true, false) as HFlowContainer
+	if chips == null:
+		return []
+	return chips.get_children()
+
+func _chip_named(index: int, tool_name: String) -> PanelContainer:
+	for node in _chips_at(index):
+		if not (node is PanelContainer):
+			continue
+		var label: Label = node.find_child("ChipLabel", true, false) as Label
+		if label != null and label.text == tool_name:
+			return node
+	return null
+
+func test_tool_calls_render_as_chips_and_flip_by_call_id():
+	_pane.receive_agent_event(_event("agent.started"), "agent-terminal")
+	_pane.receive_agent_event(
+		_event("thinking.delta", {"text": "Checking the logs first."}), "agent-terminal")
+	_pane.receive_agent_event(
+		_event("tool.call", {"tool_call_id": "call-1", "tool_name": "read"}),
+		"agent-terminal")
+	var chip := _chip_named(0, "read")
+	assert_not_null(chip, "a tool.call adds a chip to the live turn")
+	if chip == null:
+		return
+	assert_eq(chip.theme_type_variation, UiTheme.TOOL_CHIP_RUNNING)
+	assert_eq(chip.accessibility_name, "Tool read, running")
+	assert_eq(chip.tooltip_text, "call-1", "the tooltip carries the call id")
+	assert_eq(_pane._turns[0]["tools"].size(), 1)
+
+	# A repeated call replaces by id instead of duplicating the chip.
+	_pane.receive_agent_event(
+		_event("tool.call", {"tool_call_id": "call-1", "tool_name": "read"}),
+		"agent-terminal")
+	assert_eq(_pane._turns[0]["tools"].size(), 1)
+
+	_pane.receive_agent_event(
+		_event("tool.finished", {"tool_call_id": "call-1", "tool_name": "read",
+			"is_error": false}),
+		"agent-terminal")
+	chip = _chip_named(0, "read")
+	assert_not_null(chip)
+	if chip != null:
+		assert_eq(chip.theme_type_variation, UiTheme.TOOL_CHIP_DONE)
+		assert_eq(chip.accessibility_name, "Tool read, done")
+
+	_pane.receive_agent_event(
+		_event("tool.call", {"tool_call_id": "call-2", "tool_name": "bash"}),
+		"agent-terminal")
+	_pane.receive_agent_event(
+		_event("tool.finished", {"tool_call_id": "call-2", "tool_name": "bash",
+			"is_error": true}),
+		"agent-terminal")
+	var failed := _chip_named(0, "bash")
+	assert_not_null(failed)
+	if failed != null:
+		assert_eq(failed.theme_type_variation, UiTheme.TOOL_CHIP_ERROR)
+		assert_eq(failed.accessibility_name, "Tool bash, error")
+
+	_pane.receive_agent_event(_event("agent.settled"), "agent-terminal")
+	assert_eq(_pane._turns[0]["status"], "done")
+	assert_eq(_pane._turns[0]["tools"].size(), 2)
+	var card := _pane._fold_at(0).find_child("Card", true, false) as PanelContainer
+	var heading := UiWidgets.card_title(card)
+	assert_not_null(heading, "the fold content is a turn card")
+	if heading != null:
+		assert_string_contains(heading.text, "Done", "the card title carries the turn status")
+
+func test_tool_calls_stay_out_of_markdown_and_never_rerender_a_completed_turn():
+	_pane.receive_agent_event(_event("agent.started"), "agent-terminal")
+	_pane.receive_agent_event(
+		_event("thinking.delta", {"text": "first thought"}), "agent-terminal")
+	_pane.receive_agent_event(_event("agent.settled"), "agent-terminal")
+	await get_tree().create_timer(MarkdownView.RENDER_DELAY + 0.1).timeout
+
+	var first_view: MarkdownView = _pane._view_at(0)
+	watch_signals(first_view)
+	_pane.receive_agent_event(_event("agent.started"), "agent-terminal")
+	var live_view: MarkdownView = _pane._view_at(1)
+	watch_signals(live_view)
+	_pane.receive_agent_event(
+		_event("tool.call", {"tool_call_id": "c1", "tool_name": "grep"}),
+		"agent-terminal")
+	_pane.receive_agent_event(
+		_event("tool.finished", {"tool_call_id": "c1", "tool_name": "grep"}),
+		"agent-terminal")
+	await get_tree().create_timer(MarkdownView.RENDER_DELAY + 0.1).timeout
+
+	assert_eq(get_signal_emit_count(first_view, "rendered"), 0,
+		"a tool update must not re-parse a completed turn")
+	assert_eq(get_signal_emit_count(live_view, "rendered"), 0,
+		"tool calls never join the Markdown text stream")
+	assert_string_contains(_pane._view_at(0).get_parsed_text(), "first thought")
+	assert_eq(_pane._turns[1]["text"], "", "tool metadata is not turn text")
+	assert_false(str(_pane._view_at(1).get_parsed_text()).contains("grep"))
+
+func test_eight_tool_chips_are_shown_plus_an_overflow_label():
+	_pane.receive_agent_event(_event("agent.started"), "agent-terminal")
+	for i in 9:
+		_pane.receive_agent_event(
+			_event("tool.call", {"tool_call_id": "c%d" % i, "tool_name": "tool%d" % i}),
+			"agent-terminal")
+	assert_eq(_pane._turns[0]["tools"].size(), 9)
+	var chips := _chips_at(0)
+	var panels := 0
+	var more: Label = null
+	for node in chips:
+		if node is PanelContainer:
+			panels += 1
+		elif node is Label and node.name == "MoreTools":
+			more = node
+	assert_eq(panels, 8, "the chip row caps at eight chips")
+	assert_not_null(more, "the overflow shows a +N label")
+	if more != null:
+		assert_eq(more.text, "+1")
+	assert_eq(chips.size(), 9, "eight chips plus one overflow label")
+
+func test_a_new_turn_card_arrives_alpha_only_and_pins():
+	var previous := SettingsManager.cfg_motion
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_pane.receive_agent_event(_event("agent.started"), "agent-terminal")
+	var fold: FoldableContainer = _pane._fold_at(0)
+	assert_not_null(fold)
+	if fold == null:
+		SettingsManager.cfg_motion = previous
+		return
+	assert_true(fold.has_meta(UiMotion.ARRIVAL_META), "a new turn arrives")
+	assert_almost_eq(fold.modulate.a, 0.0, 0.01, "the arrival starts transparent")
+	assert_almost_eq(fold.position.y, 0.0, 0.0001,
+		"the arrival is alpha-only; a rise inside a container would fight layout")
+	UiMotion.pin_arrival(fold, 0.5)
+	var half: float = fold.modulate.a
+	assert_gt(half, 0.0, "the pinned frame is past the start")
+	assert_lt(half, 1.0, "and before the end")
+	await get_tree().create_timer(0.2).timeout
+	assert_almost_eq(fold.modulate.a, half, 0.001, "the pinned arrival stays frozen")
+	SettingsManager.cfg_motion = previous

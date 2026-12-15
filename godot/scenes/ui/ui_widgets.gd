@@ -67,6 +67,9 @@ const ICON_TEXT_LABEL := &"IconTextLabel"
 ## wraps at narrow widths, so its own minimum width is only the widest option;
 ## the band packer reads this to decide whether the whole group is a short field.
 const RADIO_NATURAL_WIDTH := &"radio_natural_width"
+## The stable child names of `turn_card`'s title and content body.
+const CARD_TITLE := &"Title"
+const CARD_CONTENT := &"Content"
 
 ## The one label column every setting row starts at, and the dim a disabled row's
 ## labels take. The column is a floor, not a ceiling: a label wider than this
@@ -633,6 +636,88 @@ static func group_card(parent: Container, title := "", min_width := 0.0) -> VBox
 		heading.theme_type_variation = UiTheme.MUTED_LABEL
 		body.add_child(heading)
 	return body
+
+## One turn card: the `RAISED_PANEL` surface with a single caption title row
+## and the content body a caller fills (GUI-203). Returns the card; read the
+## mutable title and the body through `card_title`/`card_content` rather than
+## a hard-coded node path.
+static func turn_card(title: String) -> PanelContainer:
+	var card := PanelContainer.new()
+	card.set_meta(META, true)
+	card.theme_type_variation = UiTheme.RAISED_PANEL
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var body := VBoxContainer.new()
+	body.name = &"Body"
+	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	body.add_theme_constant_override("separation", UiTokens.SPACE_SM)
+	card.add_child(body)
+
+	var title_row := HBoxContainer.new()
+	title_row.name = &"TitleRow"
+	title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	body.add_child(title_row)
+	var heading := section_header(title, UiTokens.FS_CAPTION)
+	heading.name = CARD_TITLE
+	heading.theme_type_variation = UiTheme.MUTED_LABEL
+	heading.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_row.add_child(heading)
+
+	var content := VBoxContainer.new()
+	content.name = CARD_CONTENT
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_theme_constant_override("separation", UiTokens.SPACE_SM)
+	body.add_child(content)
+	return card
+
+## The title `Label` of a `turn_card` (null for a card not built by it).
+static func card_title(card: PanelContainer) -> Label:
+	if card == null:
+		return null
+	return card.find_child(String(CARD_TITLE), true, false) as Label
+
+## The content body of a `turn_card`; children added here follow the title row.
+static func card_content(card: PanelContainer) -> VBoxContainer:
+	if card == null:
+		return null
+	return card.find_child(String(CARD_CONTENT), true, false) as VBoxContainer
+
+## One tool-call chip: the tool's name with its state carried by the role
+## colour (ACCENT running, SUCCESS done, DANGER error), the accessible name
+## `"Tool <name>, <state>"` and the call id as the tooltip when given.
+static func tool_chip(tool_name: String, state: String, call_id := "") -> PanelContainer:
+	var chip_state := state if state in ["running", "done", "error"] else "running"
+	var chip := PanelContainer.new()
+	chip.set_meta(META, true)
+	chip.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	# PASS: a chip never eats a pane click or wheel, but the pointer can still
+	# resolve its tooltip.
+	chip.mouse_filter = Control.MOUSE_FILTER_PASS
+
+	var label := Label.new()
+	label.name = &"ChipLabel"
+	label.text = tool_name
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
+	match chip_state:
+		"done":
+			chip.theme_type_variation = UiTheme.TOOL_CHIP_DONE
+			label.theme_type_variation = UiTheme.SUCCESS_LABEL
+		"error":
+			chip.theme_type_variation = UiTheme.TOOL_CHIP_ERROR
+			label.theme_type_variation = UiTheme.DANGER_LABEL
+		_:
+			chip.theme_type_variation = UiTheme.TOOL_CHIP_RUNNING
+			label.theme_type_variation = UiTheme.ACCENT_LABEL
+	chip.add_child(label)
+
+	chip.accessibility_name = "Tool %s, %s" % [tool_name, chip_state]
+	if call_id != "":
+		chip.tooltip_text = call_id
+	return chip
 
 ## A group's title inside a card or a section.
 static func section_header(text: String, size := UiTokens.FS_BODY) -> Label:

@@ -217,7 +217,11 @@ static func _play_arrival(node: Control) -> Tween:
 	var rise := float(record["rise"])
 	var base_y := float(record["base_y"])
 	node.modulate = Color(rgb.r, rgb.g, rgb.b, from)
-	node.position.y = base_y + rise
+	# An alpha-only arrival never writes position: a node inside a Container is
+	# laid out by its parent, and a replay (pin or interrupted ramp) would snap
+	# it back to the stale base_y and overlap its siblings (GUI-203).
+	if rise > 0.0:
+		node.position.y = base_y + rise
 	var tw := node.create_tween()
 	tw.set_parallel(true)
 	tw.tween_property(node, "modulate:a", to, duration).set_delay(delay)

@@ -225,3 +225,52 @@ func test_cli_backend_streams_from_fake_adapter():
 	assert_true(saw_done, "the fake cli adapter must stream to completion")
 	assert_string_contains(_pane._assembled, "cli said hi")
 	DirAccess.remove_absolute(abs)
+
+# ── Thinking card and arrival (GUI-203) ────────────────────────────────
+
+func test_thinking_is_a_titled_card_visible_only_while_thinking_exists():
+	var card: PanelContainer = _pane._thinking_card
+	assert_not_null(card, "the thinking area is a turn card")
+	if card == null:
+		return
+	assert_eq(card.theme_type_variation, UiTheme.RAISED_PANEL)
+	assert_false(card.visible, "a fresh pane shows no thinking card")
+	var title := UiWidgets.card_title(card)
+	assert_not_null(title)
+	if title != null:
+		assert_eq(title.text, "Thinking")
+
+	_pane._session_id = "s1"
+	_pane._run_id = ""
+	_pane._handle_envelope({
+		"session_id": "s1", "run_id": "",
+		"event": {"type": "thinking", "text": "weighing the options"},
+	})
+	assert_true(card.visible, "thinking text reveals the card")
+	_pane._handle_envelope({
+		"session_id": "s1", "run_id": "",
+		"event": {"type": "answer_started"},
+	})
+	assert_true(card.visible, "answer_started keeps a non-empty thinking card")
+	_pane._reset_stream_display()
+	assert_false(card.visible, "a new turn clears and hides the card")
+	_pane._handle_envelope({
+		"session_id": "s1", "run_id": "",
+		"event": {"type": "answer_started"},
+	})
+	assert_false(card.visible, "answer_started with no thinking keeps it hidden")
+
+func test_a_new_inspector_turn_arrives_alpha_only():
+	if not _ai_ready():
+		return
+	var previous := SettingsManager.cfg_motion
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_pane.accept_concept_captures = true
+	assert_true(_pane.receive_content("arrival probe"))
+	assert_true(_pane._display.has_meta(UiMotion.ARRIVAL_META),
+		"the answer view arrives on a new turn")
+	UiMotion.pin_arrival(_pane._display, 0.5)
+	var half: float = _pane._display.modulate.a
+	assert_gt(half, 0.0, "the pinned frame is past the start")
+	assert_lt(half, 1.0, "and before the end")
+	SettingsManager.cfg_motion = previous

@@ -161,12 +161,14 @@ func test_the_light_set_builds_a_light_theme():
 func test_role_variations_resolve():
 	for role in [[UiTheme.MUTED_LABEL, "Label", _theme.get_color("font_color", UiTheme.MUTED_LABEL)],
 			[UiTheme.DANGER_LABEL, "Label", _theme.get_color("font_color", UiTheme.DANGER_LABEL)],
-			[UiTheme.WARNING_LABEL, "Label", _theme.get_color("font_color", UiTheme.WARNING_LABEL)]]:
+			[UiTheme.WARNING_LABEL, "Label", _theme.get_color("font_color", UiTheme.WARNING_LABEL)],
+			[UiTheme.SUCCESS_LABEL, "Label", _theme.get_color("font_color", UiTheme.SUCCESS_LABEL)]]:
 		assert_eq(_theme.get_type_variation_base(role[0]), role[1],
 			"%s is a %s variation" % [role[0], role[1]])
 	assert_eq(_theme.get_color("font_color", UiTheme.MUTED_LABEL), UiPalette.dark().TEXT_MUTED)
 	assert_eq(_theme.get_color("font_color", UiTheme.DANGER_LABEL), UiPalette.dark().DANGER)
 	assert_eq(_theme.get_color("font_color", UiTheme.WARNING_LABEL), UiPalette.dark().WARNING)
+	assert_eq(_theme.get_color("font_color", UiTheme.SUCCESS_LABEL), UiPalette.dark().SUCCESS)
 	assert_eq(_theme.get_type_variation_base(UiTheme.ACCENT_BUTTON), "Button")
 	assert_eq(_theme.get_color("font_color", UiTheme.ACCENT_BUTTON), UiPalette.dark().ACCENT)
 	assert_eq(_theme.get_color("font_pressed_color", UiTheme.ACCENT_BUTTON), UiPalette.dark().ACCENT)
@@ -182,6 +184,23 @@ func test_a_role_label_reads_the_themes_colour():
 	host.add_child(lbl)
 	await wait_frames(1)
 	assert_eq(lbl.get_theme_color("font_color"), UiPalette.dark().TEXT_MUTED)
+
+
+## Tool-call chips: every state is a role-coloured border on the raised plate,
+## so a palette switch reaches the chip through the one Theme.
+func test_tool_chip_variations_carry_the_role_border():
+	var p := UiPalette.active()
+	for role in [[UiTheme.TOOL_CHIP_RUNNING, p.ACCENT],
+			[UiTheme.TOOL_CHIP_DONE, p.SUCCESS],
+			[UiTheme.TOOL_CHIP_ERROR, p.DANGER]]:
+		assert_eq(_theme.get_type_variation_base(role[0]), "PanelContainer")
+		var box := _theme.get_stylebox("panel", role[0]) as StyleBoxFlat
+		assert_not_null(box, "%s has a panel box" % role[0])
+		if box != null:
+			assert_eq(box.bg_color, p.SURFACE_RAISED, "%s keeps the graded plate" % role[0])
+			assert_eq(box.border_color, role[1], "%s border is the state role" % role[0])
+			assert_eq(box.border_width_left, 1)
+			assert_eq(box.border_width_top, 1)
 
 
 ## The icon-only treatment: nothing at rest, an accent wash under the pointer,

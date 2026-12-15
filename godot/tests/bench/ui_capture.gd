@@ -822,6 +822,45 @@ const STATES := {
 	"agent-aura-attention": {"size": Vector2i(1280, 760), "panes": 1,
 		"agent_states": ["needs-attention"], "agent_aura_phase": 0.2083,
 		"settings": {"cfg_agent_aura": true}},
+	# GUI-203's three frames: a live turn with the capped chip row (nine calls:
+	# eight chips + "+1"), a live turn card pinned mid-arrival, and the
+	# Inspector's Thinking card over a real mock turn.
+	"reasoning-tools": {"size": Vector2i(1280, 760),
+		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+			"settings": {"type": "reasoning", "attachment_id": "capture-reasoning-tools"}}],
+		"reasoning_events": [
+			{"name": "agent.started"},
+			{"name": "thinking.delta",
+				"text": "Reading the failing test and the implementation it exercises before changing anything."},
+			{"name": "tool.call", "tool_call_id": "call-1", "tool_name": "read"},
+			{"name": "tool.finished", "tool_call_id": "call-1", "tool_name": "read", "is_error": false},
+			{"name": "tool.call", "tool_call_id": "call-2", "tool_name": "grep"},
+			{"name": "tool.finished", "tool_call_id": "call-2", "tool_name": "grep", "is_error": false},
+			{"name": "tool.call", "tool_call_id": "call-3", "tool_name": "bash"},
+			{"name": "tool.finished", "tool_call_id": "call-3", "tool_name": "bash", "is_error": true},
+			{"name": "tool.call", "tool_call_id": "call-4", "tool_name": "edit"},
+			{"name": "tool.call", "tool_call_id": "call-5", "tool_name": "write"},
+			{"name": "tool.call", "tool_call_id": "call-6", "tool_name": "read"},
+			{"name": "tool.call", "tool_call_id": "call-7", "tool_name": "grep"},
+			{"name": "tool.call", "tool_call_id": "call-8", "tool_name": "bash"},
+			{"name": "tool.call", "tool_call_id": "call-9", "tool_name": "edit"},
+		],
+		"reasoning_arrival": 1.0},
+	"reasoning-turn-live": {"size": Vector2i(1280, 760),
+		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+			"settings": {"type": "reasoning", "attachment_id": "capture-reasoning-turn-live"}}],
+		"reasoning_events": [
+			{"name": "agent.started"},
+			{"name": "thinking.delta",
+				"text": "Tracing the event path from the terminal through the dispatcher into the live turn card."},
+		],
+		"reasoning_arrival": 0.5},
+	"inspector-thinking": {"size": Vector2i(1280, 760),
+		"tiles": [{"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
+			"settings": {"type": "inspector", "attachment_id": "capture-inspector-thinking",
+				"backend": "mock"}}],
+		"inspector_prompt": "error: connection refused at port 4430, retry count 3",
+		"inspector_arrival": 1.0},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
 ## only need one line to grab, and each pane prints a line so the drag capture
@@ -1120,6 +1159,100 @@ func _pin_effects(state: Dictionary) -> void:
 			body.pin_effect_cue(str(cue.get("shape", "")), str(cue.get("tone", "")))
 
 
+## Feed synthetic agent envelopes into the first Reasoning pane through its
+## real `receive_agent_event` API, wait wall time for the coalesced Markdown
+## render, then pin the turn's alpha-only arrival at the state's fraction.
+## Untyped throughout: naming `UiMotion`/`MarkdownView` here compiles them
+## before the autoloads exist (the `-s` entry-point trap).
+func _stage_reasoning_state(state: Dictionary) -> bool:
+	var body = null
+	for tile in _workspace._tm.tiles:
+		var candidate = _workspace._tm._find_body(tile.wrapper)
+		if candidate != null and candidate.has_method("receive_agent_event"):
+			body = candidate
+			break
+	if body == null:
+		_fail("the state needs a Reasoning pane to receive events")
+		return false
+	for entry in state["reasoning_events"]:
+		if not (entry is Dictionary):
+			_fail("reasoning_events entries must be dictionaries")
+			return false
+		var raw: Dictionary = (entry as Dictionary).duplicate(true)
+		var event_name := str(raw.get("name", ""))
+		raw.erase("name")
+		var event := {"name": event_name}
+		event.merge(raw)
+		body.receive_agent_event({
+			"omp_session_id": "capture",
+			"event": event,
+		}, str(body.source_attachment_id))
+	var view = null
+	var fold = null
+	var deadline := Time.get_ticks_msec() + 2000
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		fold = body._fold_at(0)
+		if fold == null:
+			continue
+		view = fold.find_child("Display", true, false)
+		if view != null and str(view.get_parsed_text()) != "":
+			break
+	if fold == null:
+		_fail("the reasoning events produced no turn card")
+		return false
+	if view == null or str(view.get_parsed_text()) == "":
+		_fail("the reasoning turn text never rendered")
+		return false
+	if state.has("reasoning_arrival"):
+		if not fold.has_meta("gpty_arrival"):
+			_fail("the Reasoning turn card has no arrival to pin")
+			return false
+		body.pin_arrival_at(fold, float(state["reasoning_arrival"]))
+	return true
+
+## Ask the Inspector pane one prompt through its real submit handler (the mock
+## backend emits thinking, answer deltas and done), wait wall time for the
+## answer and thinking text to finish rendering, then pin the answer arrival.
+func _stage_inspector_state(state: Dictionary) -> bool:
+	var body = null
+	for tile in _workspace._tm.tiles:
+		var candidate = _workspace._tm._find_body(tile.wrapper)
+		if candidate != null and candidate.has_method("_on_prompt_submitted"):
+			body = candidate
+			break
+	if body == null:
+		_fail("the state needs an Inspector pane")
+		return false
+	body._on_prompt_submitted(str(state["inspector_prompt"]))
+	var deadline := Time.get_ticks_msec() + 5000
+	var done := false
+	var thinking_ready := false
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		var status := str(body._status.text)
+		if status.begins_with("Error"):
+			break
+		if status == "Done":
+			done = true
+		var thinking = body._thinking_display
+		if thinking != null and str(thinking.get_parsed_text()) != "":
+			thinking_ready = true
+		if done and thinking_ready:
+			break
+	if not done:
+		_fail("the mock Inspector turn did not reach Done (status: %s)" % str(body._status.text))
+		return false
+	if not thinking_ready:
+		_fail("the Inspector thinking text never rendered")
+		return false
+	if state.has("inspector_arrival"):
+		if not body._display.has_meta("gpty_arrival"):
+			_fail("the Inspector answer has no arrival to pin")
+			return false
+		body.pin_arrival_at(body._display, float(state["inspector_arrival"]))
+	return true
+
 ## Freeze the Settings sample and/or the sidebar host for a reproducible state.
 ## A preview pin without an open Settings card is a state-table mistake, not a
 ## picture of anything, so it fails loudly.
@@ -1365,6 +1498,12 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			return false
 	if state.has("agent_aura_phase"):
 		if not _pin_agent_aura(float(state["agent_aura_phase"])):
+			return false
+	if state.has("reasoning_events"):
+		if not await _stage_reasoning_state(state):
+			return false
+	if state.has("inspector_prompt"):
+		if not await _stage_inspector_state(state):
 			return false
 	if state.has("fold"):
 		for raw in state["fold"]:

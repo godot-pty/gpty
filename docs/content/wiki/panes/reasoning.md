@@ -40,7 +40,7 @@ The event listener is a second socket beside the control socket: `gpty-events.so
 
 ## What it shows and how it is driven
 
-A status line sits above a scrolling list of turns. Each turn is a fold you can collapse, titled `Turn N · <state>`, with the reasoning rendered as Markdown through the shared sanitized view.
+A status line sits above a scrolling list of turns. Each turn is a fold you can collapse, titled `Turn N · <state>`, whose content is a raised card: a caption title row, a row of tool chips (at most eight, then `+N`) above the reasoning, and the reasoning rendered as Markdown through the shared sanitized view. A chip shows the tool's name with its state in the role colour — accent while running, success when done, danger on error — and its hover text carries the tool call id. New turns fade in alpha-only.
 
 The event vocabulary it consumes is small and semantic:
 
@@ -49,6 +49,8 @@ The event vocabulary it consumes is small and semantic:
 | `session.bound` | binds the pane to the event envelope's session id (`omp_session_id`) |
 | `agent.started` | starts a new turn and sets the status to `Reasoning…` |
 | `thinking.delta` | appends reasoning text to the live turn |
+| `tool.call` | shows or replaces a tool chip in the live turn (`running`) from `tool_call_id`/`tool_name` |
+| `tool.finished` | flips the matching chip to `done` or `error` (`is_error`); never joins the Markdown text |
 | `agent.settled` | closes the turn; status becomes `Done` or `No reasoning emitted` |
 | `session.shutdown` | freezes the live turn and marks the session ended |
 
