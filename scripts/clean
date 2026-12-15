@@ -157,7 +157,7 @@ shopt -s nullglob
 for lib in dist/*.so dist/*.dylib dist/*.dll; do
     remove "$lib"
 done
-for old in dist/.backup.* dist/.gpty-artifacts.new.*; do
+for old in dist/.stage.* dist/.backup.* dist/.gpty-artifacts.new.* dist/*.old.*; do
     remove "$old"
 done
 shopt -u nullglob

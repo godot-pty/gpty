@@ -29,6 +29,67 @@ ok()    { printf "  ${GREEN}OK${NC} %s\n" "$1"; }
 warn()  { printf "  ${YELLOW}NOTE${NC} %s\n" "$1"; }
 die()   { printf "  ${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
 
+STAGE=""
+INSTALL_ACTIVE=0
+INSTALL_PHASE=""
+INSTALL_STAGE=""
+INSTALL_DIST=""
+INSTALL_BACKUP=""
+INSTALLED_NAMES=""
+
+# Undo an in-progress staged install (a returned failure, or the EXIT trap after
+# a signal). The state lives in globals because an EXIT trap runs after the
+# installing function's frame - and its locals - are gone.
+restore_installed_state() {
+    local failed=0 path name dest
+    if [ "${INSTALL_ACTIVE:-0}" != "1" ]; then
+        return 0
+    fi
+    if [ "${INSTALL_PHASE:-}" = "install" ] && [ -n "${INSTALLED_NAMES:-}" ]; then
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            dest="$INSTALL_DIST/$name"
+            [ -e "$dest" ] || [ -L "$dest" ] || continue
+            if ! mv -f "$dest" "$INSTALL_STAGE/$name"; then
+                warn "rollback could not move $dest back to $INSTALL_STAGE/$name"
+                failed=1
+            fi
+        done <<< "$INSTALLED_NAMES"
+    fi
+    if [ -d "$INSTALL_BACKUP" ]; then
+        for path in "$INSTALL_BACKUP"/*; do
+            [ -e "$path" ] || [ -L "$path" ] || continue
+            dest="$INSTALL_DIST/$(basename "$path")"
+            if ! mv -f "$path" "$dest"; then
+                warn "rollback could not restore $dest from $path"
+                failed=1
+            fi
+        done
+        if [ "$failed" -eq 0 ]; then
+            rmdir "$INSTALL_BACKUP" 2>/dev/null || failed=1
+        fi
+    fi
+    INSTALL_ACTIVE=0
+    INSTALL_PHASE=""
+    return "$failed"
+}
+
+cleanup_build() {
+    local status=$?
+    trap - EXIT INT TERM
+    if [ "${INSTALL_ACTIVE:-0}" = "1" ]; then
+        if restore_installed_state; then
+            warn "interrupted during install; the previous build was restored"
+        else
+            warn "interrupted during install; rollback was incomplete — previous artifacts remain in ${INSTALL_BACKUP:-dist}"
+        fi
+    fi
+    if [ -n "${STAGE:-}" ]; then
+        rm -rf "$STAGE" 2>/dev/null || true
+    fi
+    exit "$status"
+}
+
 # ── Atomic install ──────────────────────────────────────────────────────
 # Put a finished artifact in place by renaming it, never by writing over the
 # live one. A process that already mapped the old inode keeps it, so a build
@@ -59,8 +120,11 @@ install_atomic() {
             # still have its files mapped. Move it aside as trash instead.
             local trash
             trash="$(dirname "$dst")/.trash"
-            mkdir -p "$trash" 2>/dev/null || true
-            mv -f "$old" "$trash/$(basename "$dst").old.$$" 2>/dev/null || true
+            if ! mkdir -p "$trash"; then
+                warn "could not create $trash; kept the previous directory at $old"
+            elif ! mv -f "$old" "$trash/$(basename "$dst").old.$$"; then
+                warn "could not move $old into $trash; kept it in place"
+            fi
         fi
         return 0
     fi
@@ -205,7 +269,9 @@ step "Export $EXPORT_PRESET"
 # failed export leaves the previous build untouched.
 mkdir -p dist
 STAGE="$(mktemp -d "$REPO_ROOT/dist/.stage.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
+trap cleanup_build EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 "$GODOT_BIN" --headless --path godot --export-release "$EXPORT_PRESET" "$STAGE/$EXPORT_NAME"
 ok "$STAGE/$EXPORT_NAME"
 
@@ -232,12 +298,33 @@ case "$PLATFORM" in
 esac
 ok "media runtime beside the export"
 
+# Keep the last few replaced-artifact sets in .trash so repeated builds do not
+# grow the tree without bound. Every process that already mapped an old file
+# still owns its inode; pruning the path is safe (and a locked file on Windows
+# just fails the removal with a warning).
+prune_trash() {
+    local trash="$1" keep="${GPTY_BUILD_TRASH_KEEP:-3}" entry count=0
+    case "$keep" in
+        ''|*[!0-9]*|0) keep=3 ;;
+    esac
+    [ -d "$trash" ] || return 0
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        count=$((count + 1))
+        if [ "$count" -gt "$keep" ]; then
+            rm -rf -- "$trash/$entry" || warn "could not prune $trash/$entry"
+        fi
+    done < <(ls -1t "$trash" 2>/dev/null || true)
+}
+
 # Return the expected export artifact names for this platform, one per line.
 expected_artifacts() {
     case "$PLATFORM" in
         linux)   printf '%s\n' gpty gpty.pck ;;
         macos)   printf '%s\n' gpty.zip ;;
-        windows) printf '%s\n' gpty.exe gpty.pck gpty_gdext.windows.x86_64.dll ;;
+        # Windows Desktop embeds the PCK (export_presets.cfg
+        # binary_format/embed_pck=true), so there is no sibling gpty.pck.
+        windows) printf '%s\n' gpty.exe gpty_gdext.windows.x86_64.dll ;;
     esac
 }
 
@@ -252,7 +339,7 @@ validate_stage() {
 
 # Install the staged artifact set as one transaction. Old entries (including a
 # previous build's different library set) move to dist/.trash/ so their inodes
-# stay alive; a failed install restores every previous entry.
+# stay alive; a failed or interrupted install restores every previous entry.
 install_stage() {
     local stage="$1" dist="$2"
     local manifest="$dist/.gpty-artifacts"
@@ -260,8 +347,7 @@ install_stage() {
     local trash="$dist/.trash"
     local -a entries=()
     local -a previous=()
-    local -a installed=()
-    local path name
+    local path name restore_rc
 
     shopt -s nullglob
     for path in "$stage"/*; do
@@ -277,58 +363,98 @@ install_stage() {
     fi
 
     mkdir -p "$backup"
+    INSTALL_ACTIVE=1
+    INSTALL_PHASE=backup
+    INSTALL_STAGE="$stage"
+    INSTALL_DIST="$dist"
+    INSTALL_BACKUP="$backup"
+    INSTALLED_NAMES=""
+
     # Move colliding entries and entries retired by a changed artifact set
     # aside first; this is also the rollback copy.
     for name in ${previous[@]+"${previous[@]}"} ${entries[@]+"${entries[@]}"}; do
         [ -n "$name" ] || continue
         [ -e "$dist/$name" ] || [ -L "$dist/$name" ] || continue
         if ! mv -f "$dist/$name" "$backup/$name"; then
-            for path in "$backup"/*; do
-                [ -e "$path" ] || [ -L "$path" ] || continue
-                mv -f "$path" "$dist/$(basename "$path")" 2>/dev/null || true
-            done
-            rmdir "$backup" 2>/dev/null || true
+            restore_rc=0
+            restore_installed_state || restore_rc=$?
+            if [ "$restore_rc" -ne 0 ]; then
+                warn "rollback incomplete; previous artifacts remain in $backup"
+                return 2
+            fi
             return 1
         fi
     done
 
+    INSTALL_PHASE=install
     for path in "$stage"/*; do
         name="$(basename "$path")"
         if ! install_atomic "$path" "$dist/$name"; then
-            if [ "${#installed[@]}" -gt 0 ]; then
-                for name in "${installed[@]}"; do
-                    [ -e "$dist/$name" ] || [ -L "$dist/$name" ] || continue
-                    mv -f "$dist/$name" "$stage/$name" 2>/dev/null || true
-                done
+            restore_rc=0
+            restore_installed_state || restore_rc=$?
+            if [ "$restore_rc" -ne 0 ]; then
+                warn "rollback incomplete; previous artifacts remain in $backup"
+                return 2
             fi
-            for path in "$backup"/*; do
-                [ -e "$path" ] || [ -L "$path" ] || continue
-                mv -f "$path" "$dist/$(basename "$path")" 2>/dev/null || true
-            done
-            rmdir "$backup" 2>/dev/null || true
             return 1
         fi
-        installed+=("$name")
+        if [ -n "$INSTALLED_NAMES" ]; then
+            INSTALLED_NAMES="$INSTALLED_NAMES
+$name"
+        else
+            INSTALLED_NAMES="$name"
+        fi
         ok "dist/$name"
     done
 
+    if ! printf '%s\n' "${entries[@]}" >"$manifest.new.$$"; then
+        rm -f "$manifest.new.$$" 2>/dev/null || true
+        restore_rc=0
+        restore_installed_state || restore_rc=$?
+        if [ "$restore_rc" -ne 0 ]; then
+            warn "rollback incomplete; previous artifacts remain in $backup"
+            return 2
+        fi
+        return 1
+    fi
+    if ! mv -f "$manifest.new.$$" "$manifest"; then
+        rm -f "$manifest.new.$$" 2>/dev/null || true
+        restore_rc=0
+        restore_installed_state || restore_rc=$?
+        if [ "$restore_rc" -ne 0 ]; then
+            warn "rollback incomplete; previous artifacts remain in $backup"
+            return 2
+        fi
+        return 1
+    fi
+
+    # The new set is committed. An interruption after this point leaves the
+    # backup in .trash or .backup, never a dist/ without the new artifacts.
+    INSTALL_ACTIVE=0
+    INSTALL_PHASE=""
     if [ -d "$backup" ]; then
         if [ -n "$(ls -A "$backup" 2>/dev/null || true)" ]; then
-            mkdir -p "$trash" 2>/dev/null || true
-            mv -f "$backup" "$trash/previous.$$" 2>/dev/null || true
+            if ! mkdir -p "$trash"; then
+                warn "could not create $trash; kept the previous artifacts in $backup"
+            elif ! mv -f "$backup" "$trash/previous.$$"; then
+                warn "could not move $backup into $trash; kept it in place"
+            fi
         else
             rmdir "$backup" 2>/dev/null || true
         fi
     fi
-
-    printf '%s\n' "${entries[@]}" >"$manifest.new.$$"
-    mv -f "$manifest.new.$$" "$manifest"
+    prune_trash "$trash"
 }
 
 step "Install the export into dist/"
 validate_stage "$STAGE"
-install_stage "$STAGE" "$REPO_ROOT/dist" \
-    || die "installing the staged artifacts failed; the previous build was restored"
+install_rc=0
+install_stage "$STAGE" "$REPO_ROOT/dist" || install_rc=$?
+if [ "$install_rc" -eq 1 ]; then
+    die "installing the staged artifacts failed; the previous build was restored"
+elif [ "$install_rc" -ne 0 ]; then
+    die "installing the staged artifacts failed; rollback was incomplete — inspect $REPO_ROOT/dist/"
+fi
 
 # ── Summary ────────────────────────────────────────────────────────────
 printf "\n${GREEN}${BOLD}Build complete.${NC}\n"

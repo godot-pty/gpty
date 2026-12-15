@@ -330,7 +330,7 @@ check_build_template_dirs_fixture() {
             echo '    case $state in'
             echo '        0) [ "$a" = "--export-release" ] && state=1 ;;'
             echo '        1) state=2 ;;'
-            echo '        2) mkdir -p "$(dirname "$a")" && : > "$a" && : > "$(dirname "$a")/gpty.pck"; state=0 ;;'
+            echo '        2) mkdir -p "$(dirname "$a")" && : > "$a"; case "$(basename "$a")" in gpty) : > "$(dirname "$a")/gpty.pck" ;; esac; state=0 ;;'
             echo '    esac'
             echo 'done'
             echo 'exit 0'
@@ -863,14 +863,15 @@ check_bundle_media_zip_fixture() {
     local base="$tmp/bundle-zip" bm
     bm="$(pwd)/scripts/bundle-media"
     rm -rf "$base"
-    mkdir -p "$base/fake/gpty.app/Contents/MacOS" "$base/ffmpeg/lib" "$base/run"
+    mkdir -p "$base/fake/gpty.app/Contents/MacOS" "$base/ffmpeg/lib" "$base/run" "$base/tmp1" "$base/tmp2"
     echo fake >"$base/fake/gpty.app/Contents/MacOS/gpty"
     echo dummy >"$base/ffmpeg/lib/libavcodec.63.63.100.dylib"
     (cd "$base/fake" && zip -qry "$base/gpty-macos.zip" gpty.app)
     cp "$base/gpty-macos.zip" "$base/run/gpty-macos.zip"
     # 1. A relative path: the rebuilt archive must land at the caller's
-    #    location, valid and carrying the injected runtime.
-    if ! (cd "$base/run" && "$bm" macos-zip gpty-macos.zip "$base/ffmpeg" >"$base/case1.log" 2>&1); then
+    #    location, valid and carrying the injected runtime. The work directory
+    #    must be cleaned up on exit.
+    if ! (cd "$base/run" && TMPDIR="$base/tmp1" "$bm" macos-zip gpty-macos.zip "$base/ffmpeg" >"$base/case1.log" 2>&1); then
         echo "the relative-path rebuild failed"
         tail -4 "$base/case1.log"
         return 1
@@ -879,17 +880,35 @@ check_bundle_media_zip_fixture() {
     unzip -tq "$base/run/gpty-macos.zip" >/dev/null 2>&1 || { echo "the rebuilt archive is not a valid zip"; return 1; }
     unzip -l "$base/run/gpty-macos.zip" 2>/dev/null | grep -q "libavcodec.63.63.100.dylib" \
         || { echo "the rebuilt archive lacks the injected runtime"; return 1; }
+    if [ -n "$(find "$base/tmp1" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        echo "the macos-zip work directory was not cleaned up"
+        find "$base/tmp1" -mindepth 1 -maxdepth 1 -print
+        return 1
+    fi
     # 2. A failing zip: the original must survive byte-identical.
     cp "$base/gpty-macos.zip" "$base/case2.zip"
     cp "$base/case2.zip" "$base/case2.orig"
     mkdir -p "$base/failbin"
-    printf '#!/bin/sh\nexit 1\n' >"$base/failbin/zip"
+    cat > "$base/failbin/zip" <<'SH'
+#!/bin/sh
+out="$2"
+[ -n "$out" ] && : > "$out"
+exit 1
+SH
     chmod +x "$base/failbin/zip"
-    if PATH="$base/failbin:$PATH" "$bm" macos-zip "$base/case2.zip" "$base/ffmpeg" >"$base/case2.log" 2>&1; then
+    if PATH="$base/failbin:$PATH" TMPDIR="$base/tmp2" "$bm" macos-zip "$base/case2.zip" "$base/ffmpeg" >"$base/case2.log" 2>&1; then
         echo "a failing zip was accepted"
         return 1
     fi
     cmp -s "$base/case2.zip" "$base/case2.orig" || { echo "the failing rebuild destroyed the original"; return 1; }
+    if [ -n "$(find "$base" -maxdepth 1 -name 'case2.zip.rebuild.*' -print -quit)" ]; then
+        echo "the failing rebuild left its temporary archive behind"
+        return 1
+    fi
+    if [ -n "$(find "$base/tmp2" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        echo "the failing rebuild left its work directory behind"
+        return 1
+    fi
     # 3. The absolute path still rebuilds in place (the pre-fix behavior).
     cp "$base/gpty-macos.zip" "$base/case3.zip"
     if ! "$bm" macos-zip "$base/case3.zip" "$base/ffmpeg" >"$base/case3.log" 2>&1; then
