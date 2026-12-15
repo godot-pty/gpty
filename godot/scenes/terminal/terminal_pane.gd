@@ -868,7 +868,7 @@ func _notification(what):
 	match what:
 		NOTIFICATION_RESIZED: _on_resize()
 		NOTIFICATION_VISIBILITY_CHANGED:
-			if not is_visible_in_tree():
+			if not is_visible_in_tree() and not _aura_pinned:
 				_aura_phase = 0.0
 				_aura_accum = 0.0
 				_repaint_overlay()
@@ -1787,13 +1787,15 @@ func _aura_gate(aura_on: bool, motion_on: bool, state: String, visible: bool,
 		and visible and not pane_focused and window_focused and not minimized
 
 func _aura_allowed() -> bool:
-	if _aura_pinned:
+	if _aura_pinned or not SettingsManager.cfg_agent_aura or not UiMotion.enabled():
+		return false
+	if _badge_state != "working" and _badge_state != "needs-attention":
 		return false
 	var win := get_window()
 	var window_focused := win != null and win.has_focus()
 	var minimized := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED
-	return _aura_gate(SettingsManager.cfg_agent_aura, UiMotion.enabled(), _badge_state,
-		is_visible_in_tree(), has_focus(), window_focused, minimized)
+	return _aura_gate(true, true, _badge_state, is_visible_in_tree(), has_focus(),
+		window_focused, minimized)
 
 ## Whether the overlay paints the aura: the live clock's gate, or a pinned
 ## capture frame that still obeys the switch, Motion and badge state.

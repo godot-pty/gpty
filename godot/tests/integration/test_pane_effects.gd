@@ -430,6 +430,12 @@ func test_hiding_resets_the_aura_phase():
 	assert_eq(_probe._aura_phase, 0.0, "hiding resets the phase")
 	assert_eq(_probe._aura_accum, 0.0, "and the accumulator")
 	_probe.show()
+	_probe._badge_state = "working"
+	_probe.pin_agent_aura(0.5)
+	_probe.hide()
+	assert_almost_eq(_probe._aura_phase, 0.5, 0.0001,
+		"a pinned capture frame keeps its phase across visibility changes")
+	_probe.show()
 
 func test_pin_agent_aura_freezes_a_deterministic_phase():
 	_probe._badge_state = "working"
