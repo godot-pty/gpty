@@ -12,7 +12,7 @@ Use when running free/offline review passes over a codebase and verifying low si
 ## Model Selection & API Quirks
 
 - **Thinking vs. instruct models:** Some local reasoning models ignore `"think": false` on `/api/chat` and exhaust `num_predict` inside `message.thinking`, returning empty `content` (`done_reason=length`). Test one tiny slice before a full sweep; omit `think` for non-reasoning models and always set `"stream": false`.
-- **Context sizing:** Keep slices well under the model's effective context window (typically ~60–100 KB / ~20–30K tokens) so room remains for structured JSON output.
+- **Context sizing:** Keep slices well under the model's effective context window (typically ~60–100 KB / ~20–30K tokens) so room remains for structured JSON output. Files over ~4k lines, or a file that fails a local scan with `context compression exceeded its threshold`, go to the default hosted provider (or are split into line-range slices); do not retry the whole file on the local model.
 - **Personal model lists:** Read any gitignored `.agents/skills/personal-*/SKILL.md` or `AGENTS.local.md` if present for machine-specific model names and timings.
 
 ## Recipe
@@ -32,6 +32,7 @@ Use when running free/offline review passes over a codebase and verifying low si
    - Confirm file path resolves, symbol appears in the file, and ≥1 backticked identifier from `evidence` exists in that file.
    - Read the cited code for every survivor and look for guards the model missed (caps, `size()` checks, `retain` on timeout, pre-allocation checks, tests driving the behavior through a higher-level API).
 7. **Deduplicate against `ROADMAP.md`** (grep symbols/titles) before proposing new rows.
+8. **Bulk classification vs agentic verification:** For dedup, true/false-positive triage, severity/category tagging, clustering, and reproduction-recipe drafting over many findings, use one-shot batch calls (`./scripts/ocr-triage --input ... --instructions ... --output ...`) instead of an agent loop per finding; the 2026-12-14 run took ~30s for 38 findings that way versus hours for 8 agentic verifier batches. Reserve agentic local verifier passes for correctness-critical findings where slowness is acceptable, and resolve disagreements with the hosted model rather than trusting a single verifier verdict.
 
 ## Common False-Positive Modes
 
