@@ -1564,9 +1564,7 @@ func _on_effect_scope_selected(idx: int) -> void:
 	_preview.refresh()
 	_preview.play_effect()
 
-## Read the stored effect and intensity into their pickers. Called on build, on
-## a picker change and whenever the panel is shown: the panel outlives a visit,
-## and a reset or a test may have moved the settings.
+## The Agent aura toggle is immediate: the user judges it by looking at a pane.
 func _on_agent_aura_toggled(on: bool) -> void:
 	SettingsManager.cfg_agent_aura = on
 	SettingsManager.save_settings()
@@ -1575,6 +1573,9 @@ func _sync_agent_aura_row() -> void:
 	if _agent_aura_cb != null:
 		_agent_aura_cb.set_pressed_no_signal(SettingsManager.cfg_agent_aura)
 
+## Read the stored effect and intensity into their pickers. Called on build, on
+## a picker change and whenever the panel is shown: the panel outlives a visit,
+## and a reset or a test may have moved the settings.
 func _sync_effect_rows() -> void:
 	_sync_agent_aura_row()
 	if _effect_opt == null or _effect_intensity_opt == null:

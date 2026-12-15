@@ -105,7 +105,11 @@ Shape (the v0.8.8 close-out plan is the reference):
 Commit strategy (roadmap sessions): one commit per row, Conventional scope, `Roadmap: <ID>` trailer,
 `Signed-off-by:` last (DCO hook), `Cause: <class>` for fixes; the ledger closes via
 `./scripts/roadmap close <ID>` after each row's code commit. Docs and captures that
-belong to a row ride in that row's commit. Join: push with `scripts/pr push` -
+belong to a row ride in that row's commit. Before the Join push run
+`./scripts/ocr-review --from origin/main` over the session diff and triage every
+HIGH/CRITICAL finding (fix it or record the concrete reason); if `ocr` or the local
+Basalt endpoint is unavailable, say so out loud rather than skipping silently - the
+pre-commit hook is staged-only and advisory. Join: push with `scripts/pr push` -
 never a raw `git push`: the ruleset requires the bot as the last pusher of a PR
 branch, the pre-push guard refuses the hand push, and `scripts/pr push --reclaim`
 undoes one that got through (BUILD-177). Stop at the pushed branch: run
