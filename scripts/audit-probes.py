@@ -488,7 +488,11 @@ def probe_paste_early_close() -> None:
     try:
         ensure_ready(smoke)
         code, out = godot_script(smoke, PASTE_SCRIPT)
-        if "PROBE_PASTE_LOAD=failed" in out or code != 0 and "PROBE_BRACKETED_HEX" not in out:
+        if (
+            "PROBE_PASTE_LOAD=failed" in out
+            or code != 0
+            or "PROBE_BRACKETED_HEX" not in out
+        ):
             raise SmokeFailure(
                 f"loading res://scenes/terminal/terminal_pane.gd from a script failed "
                 f"(godot exit {code})",

@@ -1882,4 +1882,47 @@ check "pre-push refs" check_pre_push_refs
 check "ci-changes fixture" check_ci_changes_fixture
 check "codeql-gate fixture" check_codeql_gate
 
+# The paste probe must reject a non-zero Godot exit even when both hex fields
+# were printed (BUILD-190): `A or B and C` precedence used to accept it.
+check_audit_probes_paste_fixture() {
+    python3 - "$PWD/scripts/audit-probes.py" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("audit_probes", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+class FakeSmoke:
+    def require(self, condition, message, detail=""):
+        if not condition:
+            raise mod.SmokeFailure(message, detail)
+
+
+mod.Smoke = lambda: FakeSmoke()
+mod.ensure_ready = lambda smoke: None
+mod.finish = lambda smoke: None
+
+plain = b"safe[201~rm -rf /x"
+bracketed = b"\x1b[200~" + plain + b"\x1b[201~"
+valid_out = (
+    "PROBE_BRACKETED_HEX=%s\nPROBE_PLAIN_HEX=%s\n"
+    % (bracketed.hex(), plain.hex())
+)
+
+mod.godot_script = lambda smoke, source: (1, valid_out)
+try:
+    mod.probe_paste_early_close()
+except mod.SmokeFailure:
+    pass
+else:
+    raise SystemExit("a non-zero Godot exit with hex output was accepted")
+
+mod.godot_script = lambda smoke, source: (0, valid_out)
+mod.probe_paste_early_close()
+PY
+}
+check "audit-probes paste fixture" check_audit_probes_paste_fixture
+
 exit "$fail"
