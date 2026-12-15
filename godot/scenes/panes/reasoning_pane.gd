@@ -12,6 +12,8 @@ class_name ReasoningPane
 var max_turns: int = 16
 var max_turn_bytes: int = 65536
 const TURN_SCHEMA := 1
+## The most tool chips a turn card draws before folding the rest into `+N`.
+const MAX_TOOL_CHIPS := 8
 
 @export var source_attachment_id := "agent-terminal"
 
@@ -276,6 +278,14 @@ func receive_agent_event(envelope: Dictionary, source_id: String):
 					_note_debug_delta(text)
 				_append_live_text(text)
 				_status.text = "Reasoning…"
+		"tool.call":
+			if _session_ended:
+				_bind_session(incoming, _event_ms(event))
+			_record_tool_call(event, _event_ms(event))
+		"tool.finished":
+			if _session_ended:
+				_bind_session(incoming, _event_ms(event))
+			_record_tool_finished(event)
 		"agent.settled":
 			var had_live := (
 				not _live_turn().is_empty()
@@ -441,7 +451,7 @@ func _view_for(rec: Dictionary) -> MarkdownView:
 	var fold := _fold_for(rec)
 	if fold == null:
 		return null
-	return fold.get_node_or_null("Display") as MarkdownView
+	return fold.find_child("Display", true, false) as MarkdownView
 
 func _fold_at(index: int) -> FoldableContainer:
 	if index < 0 or index >= _turns.size():
@@ -465,12 +475,18 @@ func _fold_title(rec: Dictionary) -> String:
 func _sync_fold_title(rec: Dictionary):
 	var fold := _fold_for(rec)
 	if fold:
-		fold.title = _fold_title(rec)
+		var title := _fold_title(rec)
+		fold.title = title
+		var card := fold.find_child("Card", true, false) as PanelContainer
+		var heading := UiWidgets.card_title(card)
+		if heading:
+			heading.text = title
 
 func _make_turn(started_at_ms: int) -> Dictionary:
 	var idx := _next_turn_index
 	_next_turn_index += 1
 	var sid := _omp_session_id if _omp_session_id != "" else "unknown"
+	var tools: Array[Dictionary] = []
 	return {
 		"schema": TURN_SCHEMA,
 		"id": "%s-%d" % [sid, idx],
@@ -484,6 +500,7 @@ func _make_turn(started_at_ms: int) -> Dictionary:
 		# to learn its size.
 		"text_bytes": 0,
 		"truncated": false,
+		"tools": tools,
 		"synced_width": -1,
 	}
 
@@ -502,6 +519,11 @@ func _start_turn(started_at_ms: int):
 	_turns.append(rec)
 	_live_index = _turns.size() - 1
 	_add_fold(rec)
+	var fold := _fold_for(rec)
+	if fold != null:
+		# The turn arrives alpha-only: a position rise inside the turn list's
+		# container would fight its layout.
+		UiMotion.arrive(fold, UiMotion.ARRIVAL_MS, 0.0)
 
 func _add_fold(rec: Dictionary):
 	if _turn_list == null:
@@ -513,6 +535,19 @@ func _add_fold(rec: Dictionary):
 	fold.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fold.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	fold.folding_changed.connect(func(_is_folded): _on_fold_expanded_changed())
+
+	var card := UiWidgets.turn_card(_fold_title(rec))
+	card.name = "Card"
+	var content := UiWidgets.card_content(card)
+	# `turn_card` always builds its Content body; a null content is a broken
+	# builder contract and the next add_child fails loudly instead of silently
+	# dropping the chips or the view.
+	var chips := HFlowContainer.new()
+	chips.name = "ToolChips"
+	chips.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chips.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chips.visible = false
+	content.add_child(chips)
 
 	var view := MarkdownView.new()
 	view.name = "Display"
@@ -529,16 +564,100 @@ func _add_fold(rec: Dictionary):
 	view.resized.connect(_queue_layout_refresh)
 	view.add_theme_font_size_override("normal_font_size", font_size)
 	view.add_theme_font_size_override("mono_font_size", font_size)
-	fold.add_child(view)
+	content.add_child(view)
+	fold.add_child(card)
 
 	_turn_list.add_child(fold)
 	_fold_by_id[str(rec["id"])] = fold
+	_render_tool_chips(rec)
 
 	var text := str(rec.get("text", ""))
 	if text != "":
 		if bool(rec.get("truncated", false)):
 			_show_truncation_notice(view)
 		view.render_now(text)
+	_queue_layout_refresh()
+
+## A `tool.call` belongs to the live streaming turn; one that arrives with no
+## live turn opens one so the call is not lost, and a later `agent.started`
+## reuses that empty live turn. `tool_call_id` is the identity: a repeated call
+## replaces the entry rather than appending a duplicate.
+func _record_tool_call(event: Dictionary, event_ms: int):
+	var rec := _live_turn()
+	if rec.is_empty() or str(rec.get("status", "")) != "streaming":
+		_start_turn(event_ms)
+		rec = _live_turn()
+	if rec.is_empty():
+		return
+	var id := str(event.get("tool_call_id", ""))
+	var tool_name := str(event.get("tool_name", ""))
+	var tools: Array[Dictionary] = rec["tools"]
+	# An id-less event has no identity to dedupe on: append it rather than
+	# overwriting whichever earlier id-less chip happens to sit at index 0.
+	if id != "":
+		for i in tools.size():
+			if str(tools[i].get("id", "")) == id:
+				tools[i]["name"] = tool_name
+				tools[i]["state"] = "running"
+				_render_tool_chips(rec)
+				return
+	tools.append({"id": id, "name": tool_name, "state": "running"})
+	rec["tools"] = tools
+	_render_tool_chips(rec)
+
+## A `tool.finished` matches its call id, newest turn first, and flips that
+## chip's state; it never touches the Markdown text or re-renders a view.
+func _record_tool_finished(event: Dictionary):
+	var id := str(event.get("tool_call_id", ""))
+	if id == "":
+		# No id means no chip can be matched safely; leave every chip alone.
+		return
+	var state := "error" if bool(event.get("is_error", false)) else "done"
+	var event_name := str(event.get("tool_name", ""))
+	for idx in range(_turns.size() - 1, -1, -1):
+		var rec: Dictionary = _turns[idx]
+		var tools: Array[Dictionary] = rec["tools"]
+		for i in tools.size():
+			if str(tools[i].get("id", "")) != id:
+				continue
+			tools[i]["state"] = state
+			if str(tools[i].get("name", "")) == "" and event_name != "":
+				tools[i]["name"] = event_name
+			_render_tool_chips(rec)
+			return
+
+## The chips row above a turn's Markdown: at most MAX_TOOL_CHIPS chips, with a
+## muted `+N` label for the rest. Rebuilding the row never re-parses the view.
+func _render_tool_chips(rec: Dictionary):
+	var fold := _fold_for(rec)
+	if fold == null:
+		return
+	var chips := fold.find_child("ToolChips", true, false) as HFlowContainer
+	if chips == null:
+		return
+	for child in chips.get_children():
+		chips.remove_child(child)
+		child.free()
+	var tools: Array = rec.get("tools", [])
+	if tools.is_empty():
+		chips.visible = false
+		return
+	chips.visible = true
+	var shown := mini(tools.size(), MAX_TOOL_CHIPS)
+	for i in shown:
+		var tool: Dictionary = tools[i]
+		chips.add_child(UiWidgets.tool_chip(
+			str(tool.get("name", "")),
+			str(tool.get("state", "running")),
+			str(tool.get("id", ""))))
+	if tools.size() > MAX_TOOL_CHIPS:
+		var more := Label.new()
+		more.name = "MoreTools"
+		more.text = "+%d" % (tools.size() - MAX_TOOL_CHIPS)
+		more.theme_type_variation = UiTheme.MUTED_LABEL
+		more.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
+		more.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		chips.add_child(more)
 	_queue_layout_refresh()
 
 func _append_live_text(delta: String):

@@ -61,6 +61,8 @@ func test_every_builder_stamps_the_factory_meta():
 		UiWidgets.radio_group(["a", "b"], 0, Callable()),
 		UiWidgets.setting_field("Font size:", UiWidgets.number_field(14.0)),
 		UiWidgets.group_card(_cards, "Group"),
+		UiWidgets.turn_card("Turn 1"),
+		UiWidgets.tool_chip("bash", "running"),
 	]
 	for control in cases:
 		assert_true((control as Control).has_meta(UiWidgets.META),
@@ -378,6 +380,50 @@ func test_a_group_card_is_the_raised_surface():
 		assert_eq(heading.theme_type_variation, UiTheme.MUTED_LABEL)
 	var plain := UiWidgets.group_card(_cards)
 	assert_eq(plain.get_child_count(), 0, "a card without a title has no empty label")
+
+
+## A turn card is the raised surface with one caption title row and a content
+## body the caller fills through the accessor, not a guessed node path.
+func test_turn_card_is_the_raised_surface_with_a_title_and_body():
+	var card := UiWidgets.turn_card("Turn 1 · Reasoning…")
+	assert_eq(card.theme_type_variation, UiTheme.RAISED_PANEL)
+	assert_eq(card.mouse_filter, Control.MOUSE_FILTER_IGNORE,
+		"a card must not eat the wheel from its scroller")
+	var title := UiWidgets.card_title(card)
+	assert_not_null(title, "the card carries its title label")
+	if title != null:
+		assert_eq(title.text, "Turn 1 · Reasoning…")
+		assert_eq(title.theme_type_variation, UiTheme.MUTED_LABEL,
+			"the caption takes the muted role")
+	var content := UiWidgets.card_content(card)
+	assert_not_null(content, "the card carries a content body")
+	if content != null:
+		var child := Label.new()
+		content.add_child(child)
+		assert_eq(child.get_parent(), content, "content goes in the body")
+
+
+## A tool chip maps its state to the role pair and names itself for a screen
+## reader; the call id is the hover text.
+func test_tool_chip_maps_state_to_role_and_names_itself():
+	var states := {
+		"running": [UiTheme.TOOL_CHIP_RUNNING, UiTheme.ACCENT_LABEL],
+		"done": [UiTheme.TOOL_CHIP_DONE, UiTheme.SUCCESS_LABEL],
+		"error": [UiTheme.TOOL_CHIP_ERROR, UiTheme.DANGER_LABEL],
+	}
+	for state in states:
+		var chip := UiWidgets.tool_chip("bash", state, "call-7")
+		assert_eq(chip.theme_type_variation, states[state][0], "%s chip role" % state)
+		assert_eq(chip.accessibility_name, "Tool bash, %s" % state)
+		assert_eq(chip.tooltip_text, "call-7", "the tooltip carries the call id")
+		var label := chip.find_child("ChipLabel", true, false) as Label
+		assert_not_null(label)
+		if label != null:
+			assert_eq(label.text, "bash", "the visible chip text is the tool name")
+			assert_eq(label.theme_type_variation, states[state][1])
+	var fallback := UiWidgets.tool_chip("x", "unknown")
+	assert_eq(fallback.theme_type_variation, UiTheme.TOOL_CHIP_RUNNING,
+		"an unknown state falls back to running")
 
 
 # ── The master toggle ──────────────────────────────────────────────────

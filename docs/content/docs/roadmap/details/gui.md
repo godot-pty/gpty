@@ -4993,29 +4993,48 @@ Commits: a1df3b1
 
 ## GUI-203
 
-**Reasoning and Inspector turns read as cards, with tool chips and an arrival** - a turn is one flat
-`MarkdownView` inside a `FoldableContainer`; a `tool.call` is currently ignored by
-`ReasoningPane.receive_agent_event`, so the agent's tool use never reaches the GUI, and Inspector's
-thinking is a bare second `MarkdownView`. Add two shared builders to `UiWidgets`: `turn_card(title:
-String) -> PanelContainer` (the `RAISED_PANEL` surface, one title row, a content body) and
-`tool_chip(name: String, state: String) -> PanelContainer` (state "running"/"done"/"error" maps to
-ACCENT/SUCCESS/DANGER; accessible name "Tool <name>, <state>"; tooltip carries the call id).
+**Reasoning and Inspector turns read as cards, with tool chips and an arrival** - shipped
+2026-12-15. `UiWidgets.turn_card(title)` is the `RAISED_PANEL` surface with a `TitleRow` caption
+label (`FS_CAPTION`, muted role) and a `Content` body, read through `card_title`/`card_content`;
+`UiWidgets.tool_chip(name, state, call_id := "")` maps running/done/error to the
+`TOOL_CHIP_RUNNING`/`TOOL_CHIP_DONE`/`TOOL_CHIP_ERROR` theme variations (ACCENT/SUCCESS/DANGER
+border and a new `SUCCESS_LABEL` role), sets `accessibility_name = "Tool <name>, <state>"` and the
+call id as `tooltip_text`.
 
-Reasoning: the turn record gains `tools: Array[Dictionary]` (`id`, `name`, `state`).
-`receive_agent_event` handles `tool.call` (append or replace by `tool_call_id`, state "running") and
-`tool.finished` (match the id, state "error" or "done"); tool calls never join the Markdown text
-stream. The fold's content becomes a `turn_card` with a `HFlowContainer` of chips above the
-`MarkdownView`, capped at 8 chips plus a "+N" label; the live turn's card title carries the existing
-status. `_start_turn` calls `UiMotion.arrive(fold, UiMotion.ARRIVAL_MS, 0.0)` (alpha only; a
-position rise inside a `Container` would fight layout); captures pin it with `pin_arrival`.
+Reasoning turn records gain `tools: Array[Dictionary]` (`id`, `name`, `state`).
+`receive_agent_event` handles `tool.call` (append or replace by `tool_call_id`, state `running`,
+opening a live turn if absent) and `tool.finished` (newest-first id match, state `error` or `done`
+from `is_error`, ignored when unmatched); tool calls never join the Markdown stream. Each fold's
+content is a `turn_card` with a `ToolChips` `HFlowContainer` above the `MarkdownView`, capped at 8
+chips plus a muted `+N` (`MAX_TOOL_CHIPS`); rebuilding chips never touches the view. `_start_turn`
+calls `UiMotion.arrive(fold, UiMotion.ARRIVAL_MS, 0.0)`. `UiMotion._play_arrival` now writes
+`position.y` only when `rise > 0`, so pinning an alpha-only arrival inside a Container no longer
+snaps it to a stale `base_y` over its sibling (found by the Inspector capture; pinned by the motion
+test).
 
-Inspector: `_thinking_display` is wrapped in a `turn_card("Thinking")`, hidden when empty, and the
-answer's `MarkdownView` gets the same alpha-only arrival on `_start_turn`. Tests:
-`test_reasoning_pane` feeds `tool.call`/`tool.finished`/`agent.settled` envelopes and asserts chip
-text/state, the id match and the 8-chip cap; `test_inspector_pane` asserts the thinking card's
-visibility and title; captures `reasoning-tools`, `reasoning-turn-live`, `inspector-thinking`.
-Acceptance: a tool call appears as a chip while it runs and flips to its result without re-parsing
-the completed turns' Markdown.
+Inspector's `_thinking_display` lives inside `_thinking_card = turn_card("Thinking")`, hidden while
+empty (reset/empty `answer_started`) and shown on thinking text; `_start_turn` gives `_display` the
+same alpha-only arrival.
+
+Tests: `test_reasoning_pane` (`test_tool_calls_render_as_chips_and_flip_by_call_id`,
+`test_tool_calls_stay_out_of_markdown_and_never_rerender_a_completed_turn`,
+`test_eight_tool_chips_are_shown_plus_an_overflow_label`,
+`test_a_new_turn_card_arrives_alpha_only_and_pins`), `test_inspector_pane`
+(`test_thinking_is_a_titled_card_visible_only_while_thinking_exists`,
+`test_a_new_inspector_turn_arrives_alpha_only`), `test_ui_widgets`
+(`test_turn_card_is_the_raised_surface_with_a_title_and_body`,
+`test_tool_chip_maps_state_to_role_and_names_itself`), `test_ui_theme`
+(`test_tool_chip_variations_carry_the_role_border`) and `test_ui_motion`
+(`test_an_alpha_only_arrival_never_writes_a_container_position`). GUT: 29/29 reasoning, 15/15
+inspector, 27/27 ui_widgets, 27/27 ui_theme, 13/13 ui_motion. Captures `reasoning-tools` (9 calls ->
+8 chips + `+1`, arrival pinned 1.0), `reasoning-turn-live` (arrival pinned 0.5) and
+`inspector-thinking` (mock turn, arrival pinned 1.0) pass `ui-capture-check`; `ui-capture --list`
+loads 125 states. Full `ci-check --summary` passed. Commit: `347f657433`.
+
+Screenshot: *Reasoning and Inspector turns as cards, with tool chips and an arrival*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 347f657
 
 ## GUI-204
 
@@ -5040,21 +5059,27 @@ stopping redraws; capture `media-audio` uses `pin_peaks`, never a decode. Accept
 
 ## GUI-205
 
-**A workspace switch arrives instead of cutting** - `_switch_workspace` calls
-`_apply_active_workspace_view`, which shows the new grid and hides the old one in one frame; every
-other spatial change has a transition, but Ctrl+1..9 still hard-cuts. End `_switch_workspace(idx)`
-with `UiMotion.arrive(_grid, 90.0, 0.0)` when `UiMotion.enabled()`; the outgoing grid is hidden in
-the same frame (a true crossfade would render two live grids for 90 ms and double the switch's frame
-cost). At Motion Off the arrival is one frame. No transition on the first view (there is no previous
-grid), and the current guard/order stays: the arrival is a display-only tween after the layout.
+**A workspace switch arrives instead of cutting** - shipped 2026-12-15.
+`Workspace._switch_workspace(idx)` captures whether a previous workspace was active and the outgoing
+grid; when the outgoing grid carries `UiMotion.ARRIVAL_META` it settles it with
+`UiMotion.arrive(previous_grid, 0.0, 0.0)` so a switch mid-arrival kills the old tween and leaves
+alpha 1. After the existing `_apply_active_workspace_view()` (which hides the outgoing grid in the
+same frame and disables its process mode), a switch with a previous grid and `UiMotion.enabled()`
+calls `UiMotion.arrive(_grid, 90.0, 0.0)`: an alpha-only 90 ms fade on the incoming grid,
+display-only after the layout. Motion Off leaves the incoming grid at alpha 1 immediately; the first
+view (`_active < 0`) records no arrival; no crossfade.
 
-Pin: `UiMotion.pin_arrival(_grid, progress)`; capture `workspace-arrival` with two workspaces at
-0.5. `switch_bench` still measures the switch after the layout; the tween must not block it or keep
-the old grid processing. Tests: a workspace test asserts only the active grid is visible, the new
-grid carries the arrival meta, Motion Off leaves modulate 1 immediately, and a switch during an
-arrival kills the old tween. Acceptance: a Ctrl+1..9 switch fades the new grid in over 90 ms with
-the terminal text still; a second switch mid-arrival settles the previous tween before starting the
-next.
+Tests: `godot/tests/integration/test_workspace_switch_arrival.gd` (4 tests: arrival meta and
+duration 0.09/rise 0, Motion Off full alpha with no record, mid-arrival switch kills the outgoing
+tween and settles alpha 1, first view has no arrival); `test_workspace_settings` 51/51 and
+`test_startup_focus` 3/3 pass unchanged. Capture `workspace-arrival` (two workspaces, Subtle motion,
+incoming grid pinned at 0.5) passes `ui-capture-check`; `ui-capture --list` loads 125 states. Full
+`ci-check --summary` passed. Commit: `a4c41616ff`.
+
+Screenshot: *A workspace switch arrives instead of cutting*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: a4c4161
 
 ## GUI-206
 

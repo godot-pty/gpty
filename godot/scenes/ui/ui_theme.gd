@@ -22,6 +22,7 @@ class_name UiTheme
 const MUTED_LABEL := &"MutedLabel"
 const DANGER_LABEL := &"DangerLabel"
 const WARNING_LABEL := &"WarningLabel"
+const SUCCESS_LABEL := &"SuccessLabel"
 ## A link-style button: the sidebar's active row and its accent glyphs.
 const ACCENT_BUTTON := &"AccentButton"
 ## An icon-only Button: the glyph alone at rest, an accent-tinted hover/pressed
@@ -42,6 +43,12 @@ const SELECTED_ROW := &"SelectedRow"
 ## opaque but carries no padding, and a `ScrollContainer` has no panel of its
 ## own, so live terminal text read through both.
 const RAISED_PANEL := &"RaisedPanel"
+## Tool-call chips (`UiWidgets.tool_chip`): the role colour is the border and
+## ink while the plate stays `SURFACE_RAISED`, the surface the palette's
+## contrast pairs grade every role against.
+const TOOL_CHIP_RUNNING := &"ToolChipRunning"
+const TOOL_CHIP_DONE := &"ToolChipDone"
+const TOOL_CHIP_ERROR := &"ToolChipError"
 ## A toast's surface. The level is a 3 px leading edge plus the border, so
 ## severity does not rest on the label's ink alone.
 const TOAST_PANEL := &"ToastPanel"
@@ -179,6 +186,11 @@ static func build() -> Theme:
 	t.set_type_variation(RAISED_PANEL, "PanelContainer")
 	t.set_stylebox("panel", RAISED_PANEL,
 		_padded(_flat(p.SURFACE_RAISED, p.BORDER, 1), UiTokens.SPACE_SM))
+	for role in [[TOOL_CHIP_RUNNING, p.ACCENT], [TOOL_CHIP_DONE, p.SUCCESS],
+			[TOOL_CHIP_ERROR, p.DANGER]]:
+		t.set_type_variation(role[0], "PanelContainer")
+		t.set_stylebox("panel", role[0],
+			_padded(_flat(p.SURFACE_RAISED, role[1], 1), UiTokens.SPACE_SM))
 
 	# The titlebar's workspace pill: the raised surface, no border, no shadow.
 	# It sits on the bar, not above the page, so it gets no elevation and no
@@ -274,6 +286,7 @@ static func build() -> Theme:
 	for role in [[MUTED_LABEL, "Label", p.TEXT_MUTED],
 			[DANGER_LABEL, "Label", p.DANGER],
 			[WARNING_LABEL, "Label", p.WARNING],
+			[SUCCESS_LABEL, "Label", p.SUCCESS],
 			[ACCENT_LABEL, "Label", p.ACCENT]]:
 		t.set_type_variation(role[0], role[1])
 		t.set_color("font_color", role[0], role[2])

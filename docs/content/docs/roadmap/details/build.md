@@ -3907,3 +3907,18 @@ existing results by id and skips completed items) so a crash or timeout resumes 
 missing id, keeping the id-validation contract; extend the `scripts/tooling-smoke` fixture that
 already runs `ocr-triage --help` to cover resume. Found 2026-12-15 during the OCR medium/low triage
 session.
+
+## BUILD-194
+
+**A `.gd` commit without its `.uid` sidecar passes every local gate** - found 2026-12-15 during
+GUI-205. `godot --headless --path godot --import` created
+`godot/tests/integration/test_workspace_switch_arrival.gd.uid`, but the commit namespace landed only
+the `.gd` and reported the sidecar as Unrecorded, so the commit needed an amend. The rule is
+prose-only (`skill://commit` says `.uid` files MUST be committed, and `skill://gpty-feature-wrap-up`
+says every new `.gd` pairs with its `.uid`; the warning names v0.8.8 shipping one broken) and
+`BUILD-159` mentions an earlier `docs/commit-uid-companions` side branch that left no script on
+main. Today 338 tracked `.gd` files all have a `.gd.uid`, with one orphan
+`godot/addons/gut/menu_manager.gd.uid`. Fix direction: add `scripts/check-uid-pairs` (or extend the
+test-guards check) that fails an added/changed `.gd` without its `.gd.uid` and names orphan
+sidecars, run it in `ci-check` fast/full and the commit hook, register it in the gate tables, and
+clean or justify the orphan.

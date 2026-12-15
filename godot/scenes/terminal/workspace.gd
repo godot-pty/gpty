@@ -1977,6 +1977,13 @@ func _switch_workspace(idx: int):
 	if _workspaces.is_empty() or idx < 0 or idx >= _workspaces.size() or idx == _active:
 		return
 	_save_workspaces_to_store()
+	var had_previous := _active >= 0 and _active < _workspaces.size()
+	var previous_grid: Control = _grid
+	if had_previous and previous_grid != null \
+			and previous_grid.has_meta(UiMotion.ARRIVAL_META):
+		# A switch during an arrival settles the outgoing grid: the hidden
+		# grid keeps no live tween and returns at full alpha next time.
+		UiMotion.arrive(previous_grid, 0.0, 0.0)
 	_active = idx
 	# A view change only. Every setting already reached the hidden workspaces'
 	# panes through `_on_settings_changed`; re-applying them here pushed the
@@ -1984,6 +1991,12 @@ func _switch_workspace(idx: int):
 	# a window-server round trip on every switch (the measured second in
 	# "A workspace switch costs about a second on the daily-use set").
 	_apply_active_workspace_view()
+	if had_previous and _grid != null and UiMotion.enabled():
+		# Display-only after the layout: the outgoing grid is hidden and its
+		# process mode disabled, so there is no crossfade and no second live
+		# grid - only the incoming grid fades in (alpha only; a rise in a
+		# full-rect grid would fight its anchors).
+		UiMotion.arrive(_grid, 90.0, 0.0)
 
 func _add_workspace():
 	_close_sidebar_flyout()

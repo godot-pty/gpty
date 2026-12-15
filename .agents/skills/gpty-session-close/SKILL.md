@@ -14,9 +14,10 @@ plan and its contingencies are the retro's inputs, and they exist nowhere else.
 
 ## 1. Pre-push state
 
-- Handoff chain answered before any push: `skill://gpty-feature-wrap-up` has run
-  (mirrors walked, threads queued), and `skill://gpty-session-retro` has run or the
-  session was too short for one - say which in the end-state report (§6). A PR
+- Handoff chain answered before the PR opens (the session-plan join may already have
+  pushed the branch; this page pushes any later commit): `skill://gpty-feature-wrap-up`
+  has run (mirrors walked, threads queued), and `skill://gpty-session-retro` has run
+  or the session was too short for one - say which in the end-state report (§6). A PR
   opened first strands retro findings that belong on the branch.
 - `git status --porcelain` empty: no scratch scripts, probes, seeded stores, plan docs
   or screenshots left in the tree (`TEMP/` is gitignored - scratch belongs there or
