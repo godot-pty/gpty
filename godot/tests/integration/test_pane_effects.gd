@@ -19,6 +19,8 @@ func before_each():
 	SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_reactive_effects = {}
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	_probe = ProbePane.new()
 
 func after_each():
@@ -30,6 +32,8 @@ func after_each():
 	SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_reactive_effects = {}
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	MockAutoloads.teardown()
 
 ## A synthetic packed cache: the layer order and the row-run decision do not
@@ -344,6 +348,90 @@ func test_corner_flare_is_a_48px_radial_bloom():
 		assert_eq(texture.fill, GradientTexture2D.FILL_RADIAL)
 	assert_almost_eq(_probe._effects._flare_alpha, 1.0, 0.001)
 
+
+# ── Agent aura (GUI-202) ───────────────────────────────────────────────
+
+func test_every_aura_gate_stops_the_clock():
+	assert_true(_probe._aura_gate(true, true, "working", true, false, true, false),
+		"all gates open allows the aura clock")
+	assert_false(_probe._aura_gate(false, true, "working", true, false, true, false),
+		"the setting off")
+	assert_false(_probe._aura_gate(true, false, "working", true, false, true, false),
+		"Motion off")
+	assert_false(_probe._aura_gate(true, true, "completed", true, false, true, false),
+		"an inactive badge state")
+	assert_false(_probe._aura_gate(true, true, "working", false, false, true, false),
+		"a hidden pane")
+	assert_false(_probe._aura_gate(true, true, "working", true, true, true, false),
+		"a focused pane")
+	assert_false(_probe._aura_gate(true, true, "working", true, false, false, false),
+		"an unfocused window")
+	assert_false(_probe._aura_gate(true, true, "working", true, false, true, true),
+		"a minimized window")
+	assert_true(_probe._aura_gate(true, true, "needs-attention", true, false, true, false))
+	_probe._aura_pinned = false
+	_probe._aura_phase = 0.5
+	_probe._aura_accum = 0.02
+	_probe._advance_aura(0.01, false)
+	assert_eq(_probe._aura_phase, 0.0, "a closed gate resets the phase")
+	assert_eq(_probe._aura_accum, 0.0, "and the accumulator")
+
+func test_aura_clock_accumulates_at_thirty_hz_and_resets():
+	_probe._aura_pinned = false
+	_probe._aura_phase = 0.0
+	_probe._aura_accum = 0.0
+	_probe._advance_aura(1.0 / 30.0, true)
+	assert_almost_eq(_probe._aura_phase, 1.0 / 30.0, 0.0001)
+	assert_almost_eq(_probe._aura_accum, 0.0, 0.0001,
+		"one period is consumed by the redraw")
+	_probe._advance_aura(1.0 / 60.0, true)
+	assert_almost_eq(_probe._aura_phase, 1.0 / 20.0, 0.0001)
+	assert_almost_eq(_probe._aura_accum, 1.0 / 60.0, 0.0001)
+	_probe._advance_aura(1.0 / 60.0, true)
+	assert_almost_eq(_probe._aura_accum, 0.0, 0.0001,
+		"two half-periods accumulate into one 30 Hz step")
+
+func test_aura_off_and_inactive_states_draw_nothing():
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_probe._badge_state = "working"
+	_probe.pin_agent_aura(0.5)
+	assert_true(_probe._aura_visible(), "an active pinned aura draws")
+	SettingsManager.cfg_agent_aura = false
+	assert_false(_probe._aura_visible(), "the setting Off draws nothing")
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.OFF
+	assert_false(_probe._aura_visible(), "Motion Off draws nothing")
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_probe._badge_state = "completed"
+	assert_false(_probe._aura_visible(), "a static badge state draws no aura")
+	_probe._badge_state = "idle"
+	assert_false(_probe._aura_visible(), "idle draws no aura")
+	_probe._badge_state = "needs-attention"
+	assert_true(_probe._aura_visible())
+
+func test_pin_agent_aura_freezes_a_deterministic_phase():
+	_probe._badge_state = "working"
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_probe.pin_agent_aura(0.25)
+	assert_true(_probe._aura_pinned)
+	assert_almost_eq(_probe._aura_phase, 0.25, 0.0001)
+	assert_false(_probe._aura_allowed(), "a pinned aura stops the live clock")
+	_probe._advance_aura(0.1, true)
+	assert_almost_eq(_probe._aura_phase, 0.25, 0.0001, "the phase stays pinned")
+	assert_almost_eq(_probe._aura_border_alpha("working", 0.0), 0.18, 0.0001)
+	assert_almost_eq(_probe._aura_border_alpha("working", 0.5), 0.35, 0.0001)
+	assert_almost_eq(_probe._aura_border_alpha("needs-attention", 0.0), 0.45, 0.0001)
+	assert_almost_eq(_probe._aura_border_alpha("needs-attention", 1.0 / 4.8), 0.8, 0.0001)
+	_probe._badge_state = "needs-attention"
+	_probe.pin_agent_aura(0.2083)
+	assert_not_null(_probe._aura_flare_texture,
+		"attention pins the corner flare texture")
+	if _probe._aura_flare_texture != null:
+		assert_eq(_probe._aura_flare_texture.width, 24)
+		assert_eq(_probe._aura_flare_texture.height, 24)
+		assert_eq(_probe._aura_flare_texture.fill, GradientTexture2D.FILL_RADIAL)
 
 # ── The Motion setting ─────────────────────────────────────────────────
 

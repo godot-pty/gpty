@@ -165,6 +165,7 @@ var _effects_master: CheckButton = null
 ## The reactive half's own switch: ambient intensity and reactive firing are
 ## independent, so each master sweeps only its own rows.
 var _reactive_master: CheckButton = null
+var _agent_aura_cb: CheckButton = null
 var _effect_opt: Container = null
 var _effect_intensity_opt: Container = null
 ## The two grids that spread three-across above the compact threshold and
@@ -1494,12 +1495,27 @@ func _add_effects_section(v: SettingBands) -> Callable:
 	UiWidgets.reapply_master(master)
 	reactive_master.set_meta(UiWidgets.MASTER_CHILDREN, rkids)
 	UiWidgets.reapply_master(reactive_master)
+	# The agent aura is neither ambient nor reactive: it owns its own check so
+	# neither master disables it.
+	var aura_cb := UiWidgets.toggle("Agent aura", SettingsManager.cfg_agent_aura)
+	aura_cb.name = "AgentAuraCb"
+	aura_cb.accessibility_name = "Agent aura"
+	aura_cb.toggled.connect(_on_agent_aura_toggled)
+	v.block(aura_cb)
+	_agent_aura_cb = aura_cb
+	var aura_hint := Label.new()
+	aura_hint.name = "AgentAuraHint"
+	aura_hint.text = "A border breath while an agent works, and an amber pulse when it needs attention; off at Motion Off."
+	aura_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	aura_hint.theme_type_variation = UiTheme.MUTED_LABEL
+	v.block(aura_hint)
 	_effect_last_intensity = maxi(UiEffects.level(), UiEffects.SUBTLE)
 	_sync_effect_rows()
 	_sync_reactive_rows()
 	return func():
 		_effect_last_intensity = UiEffects.SUBTLE
 		SettingsManager.cfg_reactive_effects_enabled = true
+		SettingsManager.cfg_agent_aura = true
 		_sync_effect_rows()
 		_sync_reactive_rows()
 
@@ -1551,7 +1567,16 @@ func _on_effect_scope_selected(idx: int) -> void:
 ## Read the stored effect and intensity into their pickers. Called on build, on
 ## a picker change and whenever the panel is shown: the panel outlives a visit,
 ## and a reset or a test may have moved the settings.
+func _on_agent_aura_toggled(on: bool) -> void:
+	SettingsManager.cfg_agent_aura = on
+	SettingsManager.save_settings()
+
+func _sync_agent_aura_row() -> void:
+	if _agent_aura_cb != null:
+		_agent_aura_cb.set_pressed_no_signal(SettingsManager.cfg_agent_aura)
+
 func _sync_effect_rows() -> void:
+	_sync_agent_aura_row()
 	if _effect_opt == null or _effect_intensity_opt == null:
 		return
 	SettingsManager.cfg_effect = UiEffects.sanitize_ambient(str(SettingsManager.cfg_effect))

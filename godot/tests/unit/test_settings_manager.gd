@@ -26,6 +26,7 @@ func after_each():
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_effect_scope = UiEffects.SCOPE_PANES
 	SettingsManager.cfg_reactive_effects = {}
+	SettingsManager.cfg_agent_aura = true
 	SettingsManager.cfg_backdrop = SettingsManager.BACKDROP_FLAT
 	SettingsManager.cfg_wiki_graph_theme = "default"
 	SettingsManager.system_is_dark = func() -> bool:
@@ -308,6 +309,25 @@ func test_the_effect_and_its_intensity_survive_a_restart():
 		{"shape": "tint", "tone": "DANGER"})
 	assert_eq(SettingsManager.cfg_reactive_effects.get("cargo_check", {}),
 		{"shape": "particles", "tone": "SUCCESS"})
+
+func test_agent_aura_defaults_true_and_survives_a_restart():
+	SettingsManager.cfg_agent_aura = false
+	SettingsManager.save_settings()
+	SettingsManager.cfg_agent_aura = true
+	SettingsManager.load_settings()
+	assert_false(SettingsManager.cfg_agent_aura,
+		"the agent aura choice must survive a restart")
+
+func test_a_non_bool_agent_aura_loads_as_true():
+	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"agent_aura": "no"})
+	SettingsManager.load_settings()
+	assert_true(SettingsManager.cfg_agent_aura, "a wrong-typed store defaults on")
+	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"agent_aura": 0})
+	SettingsManager.load_settings()
+	assert_true(SettingsManager.cfg_agent_aura, "an int is not a bool")
+	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {"agent_aura": false})
+	SettingsManager.load_settings()
+	assert_false(SettingsManager.cfg_agent_aura, "a stored false loads off")
 
 func test_an_unknown_stored_effect_loads_as_the_default():
 	MockAutoloads.set_store(SettingsManager.SETTINGS_FILE, {

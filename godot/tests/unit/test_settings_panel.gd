@@ -35,6 +35,7 @@ func after_each():
 	SettingsManager.cfg_effect = UiEffects.DEFAULT_AMBIENT
 	SettingsManager.cfg_effect_intensity = UiEffects.OFF
 	SettingsManager.cfg_reactive_effects = {}
+	SettingsManager.cfg_agent_aura = true
 	SettingsManager.cfg_backdrop = SettingsManager.BACKDROP_FLAT
 	SettingsManager.cfg_wiki_graph_theme = "default"
 	SettingsManager.apply_appearance()
@@ -1395,6 +1396,7 @@ func test_the_appearance_reset_restores_the_effect_defaults():
 	SettingsManager.cfg_reactive_effects = {
 		"cat_command": {"shape": "tint", "tone": "DANGER"}}
 	SettingsManager.cfg_reactive_effects_enabled = false
+	SettingsManager.cfg_agent_aura = false
 	SettingsManager.cfg_window_opacity = 70
 	_panel._sync_effect_rows()
 
@@ -1408,6 +1410,13 @@ func test_the_appearance_reset_restores_the_effect_defaults():
 		"the reset clears the reactive mapping too")
 	assert_true(SettingsManager.cfg_reactive_effects_enabled,
 		"the reset turns the reactive switch back on")
+	assert_true(SettingsManager.cfg_agent_aura,
+		"the reset turns Agent aura back on")
+	var aura_cb := _panel.find_child("AgentAuraCb", true, false) as CheckButton
+	assert_not_null(aura_cb)
+	if aura_cb != null:
+		assert_true(aura_cb.button_pressed,
+			"the Agent aura checkbox follows the reset")
 	assert_eq(SettingsManager.cfg_window_opacity, SettingsManager.OPACITY_DEFAULT,
 		"the row moved with the window chrome: the Appearance reset restores it")
 	var opacity_opt := _panel.find_child("WindowOpacityOpt", true, false) as OptionButton
@@ -1424,6 +1433,42 @@ func test_the_appearance_reset_restores_the_effect_defaults():
 		0, "the intensity radios read Subtle while the master is off")
 	var master := _panel.find_child("EffectMaster", true, false) as CheckButton
 	assert_false(master.button_pressed, "the reset turns Effects off")
+
+func test_effects_offers_agent_aura_toggle_and_hint():
+	var cb := _panel.find_child("AgentAuraCb", true, false) as CheckButton
+	assert_not_null(cb, "Effects carries the Agent aura check button")
+	if cb == null:
+		return
+	assert_true(cb.button_pressed, "Agent aura is on by default")
+	assert_eq(cb.text, "Agent aura")
+	var hint := _panel.find_child("AgentAuraHint", true, false) as Label
+	assert_not_null(hint, "the Agent aura hint sits beside the toggle")
+	if hint != null:
+		assert_eq(hint.text,
+			"A border breath while an agent works, and an amber pulse when it needs attention; off at Motion Off.")
+	cb.button_pressed = false
+	assert_false(SettingsManager.cfg_agent_aura, "the toggle writes the setting")
+	var stored: Dictionary = MockAutoloads.get_store(SettingsManager.SETTINGS_FILE)
+	assert_eq(stored.get("agent_aura", true), false, "the toggle saves the setting")
+	cb.button_pressed = true
+	assert_true(SettingsManager.cfg_agent_aura)
+
+func test_atmosphere_presets_leave_agent_aura_untouched():
+	SettingsManager.cfg_agent_aura = false
+	_panel._sync_effect_rows()
+	var cb := _panel.find_child("AgentAuraCb", true, false) as CheckButton
+	for preset in SettingsPanel.ATMOSPHERE_PRESETS:
+		var btn := _panel.find_child(
+			"Atmosphere%sBtn" % str(preset["id"]).capitalize(), true, false) as Button
+		assert_not_null(btn)
+		if btn == null:
+			continue
+		btn.pressed.emit()
+		assert_false(SettingsManager.cfg_agent_aura,
+			"%s does not touch Agent aura" % str(preset["id"]))
+		if cb != null:
+			assert_false(cb.button_pressed,
+				"the checkbox keeps the user's choice")
 
 ## GUI-142: the Motion master is the only Off, and it owns every child.
 func test_motion_master_off_saves_off_and_disables_children():

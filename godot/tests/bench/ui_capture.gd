@@ -810,6 +810,14 @@ const STATES := {
 		"size": DEFAULT_SIZE, "panes": 4,
 		"settings": {"cfg_window_mode": 1, "cfg_title_bar_bg": Color("d6d7dd")},
 	},
+	# GUI-202's agent aura: a synthetic badge state and a pinned phase on one
+	# pane, with the focus border pinned off so only the aura owns the frame.
+	"agent-aura-working": {"size": Vector2i(1280, 760), "panes": 1,
+		"agent_states": ["working"], "agent_aura_phase": 0.5,
+		"settings": {"cfg_agent_aura": true}},
+	"agent-aura-attention": {"size": Vector2i(1280, 760), "panes": 1,
+		"agent_states": ["needs-attention"], "agent_aura_phase": 0.2083,
+		"settings": {"cfg_agent_aura": true}},
 }
 ## Two side-by-side terminals with one divider between them: the resize states
 ## only need one line to grab, and each pane prints a line so the drag capture
@@ -1344,6 +1352,9 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 	if state.has("agent_states"):
 		if not await _apply_agent_states(state["agent_states"]):
 			return false
+	if state.has("agent_aura_phase"):
+		if not _pin_agent_aura(float(state["agent_aura_phase"])):
+			return false
 	if state.has("fold"):
 		for raw in state["fold"]:
 			# By node name, not `Sidebar.SECTION_NAMES`: this script is a `-s`
@@ -1836,11 +1847,31 @@ func _apply_agent_states(states: Array) -> bool:
 		# also stops its own frame work, because it animates on its own clock
 		# and stopping the pane no longer stops it.
 		var badge = tiles[i].wrapper.get_node_or_null("BodyVBox/TitleBar/StateBadge")
-		bodies[i]._apply_badge(str(states[i]))
+		bodies[i].on_agent_state_changed(str(states[i]))
 		if badge != null:
 			badge.set_process(false)
 		bodies[i].set_process(false)
 	return true
+
+## Freeze an agent-state aura frame: release the pane's focus, hide the focus
+## border and pin the aura phase through the pane's own capture seam. Untyped
+## `has_method` calls because this `-s` entry point compiles before autoloads.
+func _pin_agent_aura(phase: float) -> bool:
+	var pinned := false
+	for tile in _workspace._tm.tiles:
+		var body = _workspace._tm._find_body(tile.wrapper)
+		if body == null:
+			continue
+		if body.has_method("release_focus"):
+			body.release_focus()
+		if body.has_method("pin_focus_sweep"):
+			body.pin_focus_sweep(0.0)
+		if body.has_method("pin_agent_aura"):
+			body.pin_agent_aura(phase)
+			pinned = true
+	if not pinned:
+		_fail("the agent_aura_phase state did not find a terminal body")
+	return pinned
 
 ## Shift the one control that only this state shows, so a diff is attributable.
 func _perturb(state_name: String) -> void:
