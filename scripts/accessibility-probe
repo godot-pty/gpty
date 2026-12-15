@@ -330,41 +330,98 @@ def children_of(dest, path):
     return out
 
 
+def tree_has_name(dest_list, wanted):
+    """Cheap name-only walk used to wait for the pane before injecting."""
+    queue = [(dest, path, 0) for _, dest, path in dest_list]
+    seen = set()
+    count = 0
+    while queue and count < MAX_NODES:
+        dest, path, depth = queue.pop(0)
+        if (dest, path) in seen:
+            continue
+        seen.add((dest, path))
+        count += 1
+        if wanted in name_of(dest, path):
+            return True
+        if depth < MAX_DEPTH:
+            for child_dest, child_path in children_of(dest, path):
+                queue.append((child_dest, child_path, depth + 1))
+    return False
+
+
+def print_registry_timeout(apps):
+    for app_name, _, _ in apps:
+        print("a11y-app: %s" % app_name[:80])
+    print(
+        "a11y-fail: gpty's application node is not in the registry (%d applications; "
+        "if the adapter loaded, the app did not publish a tree)" % len(apps)
+    )
+    sys.exit(1)
+
+
 # The registry lists every application on the session (panels, tray, other
 # windows). Poll until gpty registers instead of sleeping a fixed guess; print
 # the list once found (or on timeout) so a run that cannot find it says why.
 apps = []
 selected = []
 while not selected:
+    if time.monotonic() >= deadline:
+        print_registry_timeout(apps)
     apps = []
     for app_dest, app_path in children_of(REG_DEST, REG_PATH):
         apps.append((name_of(app_dest, app_path), app_dest, app_path))
     selected = [app for app in apps if app[0] == "gpty"]
-    if not selected:
-        pause()
+    if selected:
+        break
+    if time.monotonic() >= deadline:
+        print_registry_timeout(apps)
+    time.sleep(min(RETRY_DELAY_S, max(0.0, deadline - time.monotonic())))
 for app_name, _, _ in apps:
     print("a11y-app: %s" % app_name[:80])
 
-# Make the pane say something only it can say: the grid's published text must
-# carry it. A refused inject is this probe's own failure, not a warning to
-# swallow — the sandbox trap cleans the app up either way. The repaint is
-# polled by the walk below rather than waited for with a fixed sleep.
+# The adapter publishes its registry entry before the terminal pane is built;
+# wait for T1's node before typing into it. The inject itself is bounded by the
+# same deadline and retried while the pane comes up, so a slow first launch
+# cannot hang the probe or fail as a regression.
 cli = os.environ.get("A11Y_CLI", "")
 if not cli:
     print("a11y-fail: no gpty CLI to inject the probe marker with")
     sys.exit(1)
-try:
-    inject = subprocess.run(
-        [cli, "inject", "--text", "echo A11Y_PROBE_MARKER", "T1"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-except OSError as error:
-    print("a11y-fail: the gpty CLI could not run (%s)" % error)
-    sys.exit(1)
-if inject.returncode != 0:
-    detail = (inject.stderr or inject.stdout or "").strip()
+pane_attempt = 0
+while not tree_has_name(selected, "T1: Terminal"):
+    pane_attempt += 1
+    if pane_attempt >= REQUIRED_ATTEMPTS:
+        break
+    pause()
+inject = None
+for inject_attempt in range(REQUIRED_ATTEMPTS):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        print("a11y-fail: timed out")
+        sys.exit(1)
+    try:
+        inject = subprocess.run(
+            [cli, "inject", "--text", "echo A11Y_PROBE_MARKER", "T1"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=max(0.05, remaining),
+        )
+    except subprocess.TimeoutExpired:
+        print("a11y-fail: timed out")
+        sys.exit(1)
+    except OSError as error:
+        print("a11y-fail: the gpty CLI could not run (%s)" % error)
+        sys.exit(1)
+    if inject.returncode == 0:
+        break
+    if inject_attempt + 1 >= REQUIRED_ATTEMPTS:
+        break
+    pause()
+if inject is None or inject.returncode != 0:
+    detail = ""
+    if inject is not None:
+        detail = (inject.stderr or inject.stdout or "").strip()
     print(
         "a11y-fail: the gpty CLI could not inject the probe marker%s"
         % (": %s" % detail if detail else "")

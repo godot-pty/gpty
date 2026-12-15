@@ -605,6 +605,14 @@ SH
     cat > "$base/bin/fake-cli" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$A11Y_TEST_CLI_LOG"
+if [ -n "${A11Y_TEST_CLI_HANG:-}" ]; then
+    exec sleep 30
+fi
+if [ -n "${A11Y_TEST_CLI_FAIL_STATE:-}" ] && [ ! -e "$A11Y_TEST_CLI_FAIL_STATE" ]; then
+    : > "$A11Y_TEST_CLI_FAIL_STATE"
+    echo "pane T1 is not ready" >&2
+    exit 1
+fi
 [ -z "${A11Y_TEST_MARKER_FILE:-}" ] || echo injected > "$A11Y_TEST_MARKER_FILE"
 exit 0
 SH
@@ -655,6 +663,11 @@ class BusConnection:
         if self.mode == "timeout":
             time.sleep(min(timeout if timeout and timeout > 0 else 1.0, 5.0))
             raise DBusException("timed out")
+        if self.mode == "no-registry":
+            if path == REG_PATH and method == "GetChildCount":
+                return 0
+            if path == REG_PATH and method == "GetChildAtIndex":
+                raise DBusException("no child")
         if path == REG_PATH and method == "GetChildCount":
             self.registry_scans += 1
             self.registry_ready = self.registry_scans > 1
@@ -793,19 +806,52 @@ check_accessibility_probe_timeout_fixture() {
     [ "$status" -ne 0 ] || { echo "a timed-out probe exited 0"; return 1; }
     grep -q 'a11y-fail: timed out' "$log" \
         || { echo "the probe did not report the deadline timeout"; cat "$log"; return 1; }
+    # A wedged CLI injection is bounded by the same deadline.
+    log="$base/cli-timeout.log"
+    waited=0
+    A11Y_TEST_CLI_HANG=1 \
+    A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+    A11Y_TEST_CLI_LOG="$base/cli.log" \
+    A11Y_TEST_MARKER_FILE="$base/marker" \
+    GPTY_A11Y_BIN="$base/bin/fake-app" \
+    GPTY_CLI="$base/bin/fake-cli" \
+    DISPLAY=":0" \
+    PATH="$base/bin:$PATH" \
+    PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+    A11Y_PROBE_TIMEOUT=2 \
+        bash "$base/repo/scripts/accessibility-probe" >"$log" 2>&1 &
+    probe_pid=$!
+    while kill -0 "$probe_pid" 2>/dev/null; do
+        sleep 0.1
+        waited=$((waited + 1))
+        if [ "$waited" -ge 100 ]; then
+            kill "$probe_pid" 2>/dev/null || true
+            wait "$probe_pid" 2>/dev/null || true
+            echo "the probe hung in the CLI inject past its timeout"
+            return 1
+        fi
+    done
+    set +e
+    wait "$probe_pid"
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] || { echo "a CLI-hung probe exited 0"; return 1; }
+    grep -q 'a11y-fail: timed out' "$log" \
+        || { echo "the CLI-hung probe did not report the deadline timeout"; cat "$log"; return 1; }
 }
 check "accessibility-probe timeout fixture" check_accessibility_probe_timeout_fixture
 
 # The probe polls registry registration and marker publication instead of fixed
 # sleeps, and re-checks the accessibility refusal log after the walk (BUILD-189).
 check_accessibility_probe_polling_fixture() {
-    local base="$tmp/a11y-poll" log late
+    local base="$tmp/a11y-poll" log late no_reg
     a11y_fixture_setup "$base"
     log="$base/probe.log"
     if ! env FAKE_A11Y_MODE=ok \
         A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
         A11Y_TEST_CLI_LOG="$base/cli.log" \
         A11Y_TEST_MARKER_FILE="$base/marker" \
+        A11Y_TEST_CLI_FAIL_STATE="$base/cli-failed" \
         GPTY_A11Y_BIN="$base/bin/fake-app" \
         GPTY_CLI="$base/bin/fake-cli" \
         DISPLAY=":0" \
@@ -820,6 +866,9 @@ check_accessibility_probe_polling_fixture() {
     grep -q 'a11y-probe: asserted' "$log" \
         || { echo "the probe did not assert the polled tree"; cat "$log"; return 1; }
     [ -s "$base/marker" ] || { echo "the probe never injected its marker"; return 1; }
+    [ -e "$base/cli-failed" ] || { echo "the probe did not retry a refused inject"; cat "$base/cli.log"; return 1; }
+    [ "$(grep -c . "$base/cli.log")" -ge 2 ] \
+        || { echo "the probe did not retry the CLI inject"; cat "$base/cli.log"; return 1; }
     rm -f "$base/busctl.log" "$base/cli.log" "$base/marker"
     late="$base/late.log"
     if env FAKE_A11Y_MODE=late-refusal \
@@ -839,6 +888,27 @@ check_accessibility_probe_polling_fixture() {
     fi
     grep -q 'Accessibility updates are only allowed' "$late" \
         || { echo "the late refusal was not reported"; cat "$late"; return 1; }
+    # A missing registry entry reports the application count on timeout.
+    no_reg="$base/no-registry.log"
+    if env FAKE_A11Y_MODE=no-registry \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        A11Y_TEST_MARKER_FILE="$base/marker" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/fake-cli" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=3 \
+        bash "$base/repo/scripts/accessibility-probe" >"$no_reg" 2>&1; then
+        echo "a probe with no gpty registry entry passed"
+        cat "$no_reg"
+        return 1
+    fi
+    grep -q "gpty's application node is not in the registry" "$no_reg" \
+        || { echo "a missing registry entry lost its explanation"; cat "$no_reg"; return 1; }
+    grep -q '0 applications' "$no_reg" \
+        || { echo "a missing registry entry lost its application count"; cat "$no_reg"; return 1; }
 }
 check "accessibility-probe polling fixture" check_accessibility_probe_polling_fixture
 
