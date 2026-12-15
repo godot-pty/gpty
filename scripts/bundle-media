@@ -150,15 +150,18 @@ macos_libs() {
     "$REPO_ROOT/scripts/check-macos-minos" --x86_64 10.13 --arm64 11.0 "$out"/lib/*.dylib
     # The extension itself must reference @rpath, not the build prefix, or the
     # pre-signed libraries above cannot satisfy it after the move.
-    local ext
+    local ext found=0
     for ext in "$arm"/libgpty_gdext*.dylib "$(dirname "$arm")"/libgpty_gdext*.dylib; do
         [ -f "$ext" ] || continue
+        found=$((found + 1))
         if otool -L "$ext" | tail -n +2 | awk '{print $1}' \
             | grep -E '^/.*lib(av|sw)[a-z]+[^/]*\.dylib$' >/dev/null; then
             die "$(basename "$ext") links FFmpeg by absolute path; rebuild with --install-name-dir=@rpath"
         fi
         "$REPO_ROOT/scripts/check-macos-minos" --x86_64 10.13 --arm64 11.0 "$ext"
     done
+    [ "$found" -gt 0 ] \
+        || die "no GDExtension library found beside $arm (looked in $arm and $(dirname "$arm"))"
     copy_licenses "$arm" "$out/licenses"
     step "Universal FFmpeg libraries in $out"
 }
