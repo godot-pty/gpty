@@ -2696,10 +2696,10 @@ check "ci-check cross missing-toolchain fixture" \
 # BUILD-201: the gdext build must be --locked and must link the platform's
 # library name from godot/gpty.gdextension, not a hardcoded Linux x86_64 path.
 check_ci_gdext_library_fixture() {
-    local root="$tmp/ci-gdext" out spec
+    local root="$tmp/ci-gdext" out spec tool
     local s_name arch src dst
     rm -rf "$root"
-    mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/bin"
+    mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/pathbin" "$root/tools"
     cp scripts/ci-check scripts/ci-classes.env "$root/repo/scripts/"
     # Exercise the tolerant [libraries] parser with padded `=` spacing.
     sed 's/ = /   =   /' godot/gpty.gdextension >"$root/repo/godot/gpty.gdextension"
@@ -2708,23 +2708,28 @@ check_ci_gdext_library_fixture() {
         printf '#!/bin/sh\nexit 0\n' >"$root/repo/scripts/$stub"
         chmod +x "$root/repo/scripts/$stub"
     done
-    cat >"$root/bin/cargo" <<'SH'
+    cat >"$root/pathbin/cargo" <<'SH'
 #!/bin/sh
-printf '%s\n' "$*" >>"$CARGO_LOG"
+printf '%s\n' "$*" >> "$CARGO_LOG"
 mkdir -p target/debug
 : > target/debug/libgpty_gdext.so
 : > target/debug/libgpty_gdext.dylib
 : > target/debug/gpty_gdext.dll
 exit 0
 SH
-    cat >"$root/bin/godot" <<'SH'
+    # GODOT points at this fake; PATH carries no godot at all, so the import
+    # step must use the resolved binary instead of a literal PATH lookup.
+    cat >"$root/tools/godot" <<'SH'
 #!/bin/sh
-printf '%s\n' "$*" >>"$GODOT_LOG"
+printf '%s\n' "$*" >> "$GODOT_LOG"
 exit 0
 SH
-    chmod +x "$root/bin/cargo" "$root/bin/godot"
+    chmod +x "$root/pathbin/cargo" "$root/tools/godot"
+    for tool in dirname sed mkdir ln head; do
+        ln -s "$(type -P "$tool")" "$root/pathbin/$tool"
+    done
     cat >"$root/run-ci" <<'SH'
-#!/usr/bin/env bash
+#!/bin/bash
 uname() {
     case "$1" in
         -s) printf '%s\n' "$FAKE_UNAME_S" ;;
@@ -2733,8 +2738,9 @@ uname() {
     esac
 }
 export -f uname
+export PATH="$PATHBIN"
 cd "$REPO" || exit 1
-exec bash scripts/ci-check --only gdext
+exec /bin/bash scripts/ci-check --only gdext
 SH
     chmod +x "$root/run-ci"
     for spec in \
@@ -2747,8 +2753,8 @@ SH
         : >"$root/godot.log"
         if ! out="$(env REPO="$root/repo" CI_CHECK_STAMP="$root/stamp" \
                 HOME="$root/repo/home" FAKE_UNAME_S="$s_name" FAKE_UNAME_M="$arch" \
-                GODOT="$root/bin/godot" CARGO_LOG="$root/cargo.log" \
-                GODOT_LOG="$root/godot.log" PATH="$root/bin:$PATH" \
+                GODOT="$root/tools/godot" CARGO_LOG="$root/cargo.log" \
+                GODOT_LOG="$root/godot.log" PATHBIN="$root/pathbin" \
                 bash "$root/run-ci" 2>&1)"; then
             printf 'ci-check gdext failed for %s/%s:\n%s\n' "$s_name" "$arch" "$out"
             return 1
