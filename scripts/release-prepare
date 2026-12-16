@@ -64,6 +64,31 @@ def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     )
 
 
+def target_paths() -> list[Path]:
+    paths: list[Path] = []
+    for pattern in TARGETS:
+        if any(ch in pattern for ch in "*?["):
+            paths.extend(sorted(ROOT.glob(pattern)))
+        else:
+            paths.append(ROOT / pattern)
+    return paths
+
+
+def snapshot_targets() -> dict[Path, bytes | None]:
+    snapshot: dict[Path, bytes | None] = {}
+    for path in target_paths():
+        snapshot[path] = path.read_bytes() if path.exists() else None
+    return snapshot
+
+
+def restore_targets(snapshot: dict[Path, bytes | None]) -> None:
+    for path, original in snapshot.items():
+        if original is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(original)
+
+
 def manifests() -> list[Path]:
     return sorted((ROOT / "crates").glob("*/Cargo.toml"))
 
@@ -378,14 +403,27 @@ def bump(raw_version: str, dry_run: bool) -> int:
     require_branch()
     require_clean_targets()
 
-    changed = bump_manifests(version)
-    changed.extend(bump_internal_tables(version))
-    bump_json(version)
-    refresh_lockfiles()
-    guard_lockfile_diff(version)
-
-    result = check()
+    snapshot = snapshot_targets()
+    try:
+        changed = bump_manifests(version)
+        changed.extend(bump_internal_tables(version))
+        bump_json(version)
+        refresh_lockfiles()
+        guard_lockfile_diff(version)
+        result = check()
+    except BaseException:
+        restore_targets(snapshot)
+        print(
+            "release-prepare: restored the release targets after the failed bump",
+            file=sys.stderr,
+        )
+        raise
     if result != 0:
+        restore_targets(snapshot)
+        print(
+            "release-prepare: restored the release targets after the failed bump",
+            file=sys.stderr,
+        )
         return result
     stat = git("diff", "--stat", "--", *TARGETS)
     print(stat.stdout, end="")
