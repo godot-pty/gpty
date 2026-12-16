@@ -627,11 +627,12 @@ cmd_status() {
 # Decide and act for one local branch. The merged test is `origin/main`, so the
 # delete cannot be `-d`: that tests HEAD, and HEAD may be a sibling whose
 # history predates the merge (BUILD-159). A branch checked out in any worktree
-# is kept, because `-D` refuses it anyway.
+# is kept, because `-D` refuses it anyway. `main`, the long-lived `dev` work
+# branch and the maintenance bases are never pruned.
 prune_branch() {
     local branch=$1 open_prs=$2 current=$3 worktrees=$4 dry=$5
     case "$branch" in
-        main|release/*) return 0 ;;
+        main|dev|release/*) return 0 ;;
     esac
     if [[ "$branch" == "$current" ]]; then
         echo "keep   $branch (checked out)"
@@ -1373,6 +1374,12 @@ STUB
     fixture_git rev-parse --verify --quiet refs/heads/sibling >/dev/null \
         || die 'selftest: the unmerged branch was deleted'
 
+    # The long-lived dev work branch is kept even when merged into origin/main.
+    fixture_git branch dev "$merge"
+    ( clean_git_env; cd "$dir" && prune_branch dev "" main "" false )
+    fixture_git rev-parse --verify --quiet refs/heads/dev >/dev/null \
+        || die 'selftest: the merged dev work branch was pruned'
+
     # BUILD-161: reclaim is a same-tree child, so the bot's push changes the
     # last-push marker and no file.
     local tree child hint
@@ -1536,7 +1543,7 @@ STUB
     [ "$(printf 'error: x\n  detail\n' | filter_gh_hints)" = "$(printf 'error: x\n  detail')" ] \
         || die 'selftest: the hint filter ate non-hint output'
 
-    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main, reclaim, last-pusher guard, refused bot push, status line, land refusals, checks report, wedged run, rerun-wedged, merged merge state, gh-stub document, conflict refusal, hint filter)\n'
+    printf 'pr: selftest passed (split, W==HEAD refusal, remote containment, prune against origin/main and dev skip, reclaim, last-pusher guard, refused bot push, status line, land refusals, checks report, wedged run, rerun-wedged, merged merge state, gh-stub document, conflict refusal, hint filter)\n'
 }
 
 case "${1:-}" in
