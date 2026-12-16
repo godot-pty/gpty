@@ -185,6 +185,54 @@ def indent_len(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
 
+def code_lines(lines: list[str]) -> list[str]:
+    """Lines with comments stripped and string contents blanked.
+
+    Signature matching runs on this view so a commented-out or docstring
+    `func` line cannot open a bogus function or move a boundary. Triple-quoted
+    strings are tracked across lines; single-line strings keep their quotes so
+    the line remains code-shaped but cannot look like a declaration.
+    """
+    out: list[str] = []
+    block_quote = ""
+    for line in lines:
+        chars: list[str] = []
+        i = 0
+        while i < len(line):
+            if block_quote:
+                if line.startswith(block_quote, i):
+                    block_quote = ""
+                    i += 3
+                else:
+                    i += 1
+                continue
+            ch = line[i]
+            if ch == "#":
+                break
+            if ch in ('"', "'") and line.startswith(ch * 3, i):
+                block_quote = ch * 3
+                i += 3
+                continue
+            if ch in ('"', "'"):
+                chars.append(ch)
+                i += 1
+                while i < len(line):
+                    c = line[i]
+                    if c == "\\" and i + 1 < len(line):
+                        i += 2
+                        continue
+                    if c == ch:
+                        chars.append(c)
+                        i += 1
+                        break
+                    i += 1
+                continue
+            chars.append(ch)
+            i += 1
+        out.append("".join(chars))
+    return out
+
+
 def functions(lines: list[str]) -> list[dict]:
     """Top-level and inner-class functions, by indentation.
 
@@ -194,13 +242,15 @@ def functions(lines: list[str]) -> list[dict]:
     """
     found = []
     current = None
-    for i, line in enumerate(lines):
+    code = code_lines(lines)
+    for i, line in enumerate(code):
         stripped = line.strip()
         if not stripped:
             continue
         m = FUNC.match(line)
         if m:
             if current is not None:
+                current["end"] = i - 1
                 found.append(current)
             current = {
                 "name": m.group("name"),

@@ -2983,4 +2983,45 @@ PY
 }
 check "gdscript-audit loop fixture" check_gdscript_audit_loop_fixture
 
+# BUILD-206: functions() matched FUNC on raw lines, so a commented-out or
+# docstring signature opened a bogus function and moved every boundary.
+check_gdscript_audit_functions_fixture() {
+    python3 - "$PWD/scripts/gdscript-audit" <<'PY'
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("gdscript_audit", str(script))
+spec = importlib.util.spec_from_loader("gdscript_audit", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+lines = [
+    "func real():",
+    '\tvar doc := """',
+    "func _process(delta):",
+    "\t\tawait x",
+    '"""',
+    "\t# func ghost():",
+    "# func top_level_comment():",
+    '\tvar s := "func fake():"',
+    "\tfor i in range(3):",
+    "\t\tpass",
+    "func second():",
+    "\tpass",
+]
+found = mod.functions(lines)
+names = [fn["name"] for fn in found]
+if names != ["real", "second"]:
+    raise SystemExit(f"bogus functions in the parsed list: {names}")
+if found[0]["end"] != 9:
+    raise SystemExit(f"real ended at line {found[0]['end']}, expected 9")
+if found[1]["start"] != 10:
+    raise SystemExit(f"second started at line {found[1]['start']}, expected 10")
+PY
+}
+check "gdscript-audit functions fixture" check_gdscript_audit_functions_fixture
+
 exit "$fail"
