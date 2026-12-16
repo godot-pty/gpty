@@ -554,12 +554,16 @@ runs on the default branch, and the documented dispatch is `--ref main`), so the
 saves stay main-scoped - the scope tag runs restore; a dispatch from another ref
 still builds `dev`'s head but saves nothing. The saved entries are keyed by the
 content hashes of `**/Cargo.lock`, `scripts/media-deps` and
-`crates/gpty-media/components.txt` (the vcpkg cache has no prefix fallback), and
-Cargo fingerprints plus `media-deps`'s `.stamp` rebuild a mismatched entry, so a
-cache derived from a `dev` tree costs time, never correctness. The called
-`release-build.yml` definition resolves from
+`crates/gpty-media/components.txt` (the vcpkg cache is keyed by the media-deps
+hash with no prefix fallback in `release-build.yml`, `ci.yml` or
+`cache-warm.yml`), and Cargo fingerprints plus `media-deps`'s `.stamp` rebuild a
+mismatched entry, so a cache derived from a `dev` tree costs time, never
+correctness. The called `release-build.yml` definition resolves from
 the run's ref (`main`), and the provenance attestation binds the workflow run
-(`main`'s head), not the built `dev` commit; the nightly notes name both.
+(`main`'s head), not the built `dev` commit; the nightly notes name both. Until
+`dev` lands on `main`, the nightly publishes unlanded work: `dev` pushes run
+only the maintainer's local pre-push gate (no push CI, no secret scan), and the
+PR matrix plus merge queue gate the landing.
 
 The release is created once and never deleted - assets are replaced with
 `gh release upload --clobber`, then the tag ref is force-moved and the notes
