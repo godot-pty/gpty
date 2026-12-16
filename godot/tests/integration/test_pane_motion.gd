@@ -363,6 +363,25 @@ func test_an_interrupted_sweep_leaves_one_tween():
 	await wait_seconds(0.25)
 	assert_almost_eq(body._focus_alpha, 0.0, 0.001)
 
+func test_a_window_focus_loss_hides_the_focus_border_without_dropping_pane_focus():
+	var ws = await _make_workspace()
+	var body = _terminal_body(ws)
+	body.grab_focus()
+	await wait_seconds(0.2)
+	body.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	assert_true(body.has_focus(), "precondition: the pane owns the keyboard")
+	assert_almost_eq(body._focus_alpha, 1.0, 0.001)
+	assert_true(body._focus_border_visible(),
+		"a focused pane in the active window wears the frame")
+	body.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	assert_false(body._focus_border_visible(),
+		"a backgrounded window hides the frame")
+	assert_true(body.has_focus(),
+		"the pane keeps keyboard focus across the window switch")
+	body.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	assert_true(body._focus_border_visible(),
+		"returning to the window restores the frame")
+
 func test_a_pinned_sweep_is_stable():
 	var ws = await _make_workspace()
 	var body = _terminal_body(ws)

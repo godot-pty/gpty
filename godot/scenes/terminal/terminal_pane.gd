@@ -38,6 +38,9 @@ var terminal_padding: int = PaneTypes.TERMINAL_PADDING_DEFAULT:
 ## a tile is being laid out.
 const MIN_SIZE_COLS := 4
 const FOCUS_BORDER_WIDTH = 2.0
+## Inner halo steps just inside the focus border, as alpha multipliers of the
+## border colour. Drawn as 1 px rings at half-pixel insets, inside the clip.
+const FOCUS_RIM_FALLOFF := [0.45, 0.20, 0.07]
 ## How long a focus gain fades the border in (and a loss fades it out). The
 ## border is drawn in the overlay layer, so a sweep never repaints a row.
 const FOCUS_SWEEP_S := 0.14
@@ -268,6 +271,9 @@ var _cursor_blink_timer: float = 0.0
 var _focus_alpha := 0.0
 var _focus_tween: Tween = null
 var _focus_pinned := false
+## Whether the application window holds the OS focus. Pane focus survives a
+## window switch, but a pane in a backgrounded window must not wear the border.
+var _app_focused := true
 ## The agent aura's own clock state (GUI-202): phase in seconds, the 30 Hz
 ## accumulator, the capture pin and the 24 px warning corner flare texture.
 var _aura_phase := 0.0
@@ -591,6 +597,8 @@ func _exit_tree():
 
 func _ready():
 	super._ready()
+	var win := get_window()
+	_app_focused = win == null or win.has_focus()
 	# The published text lives on the tile's title bar: a pane body is a leaf in
 	# the exposed tree (its own children are not published — measured on the
 	# 4.7.2 export, 2026-11-05), while the bar's children are.
@@ -872,6 +880,12 @@ func _notification(what):
 				_aura_phase = 0.0
 				_aura_accum = 0.0
 				_repaint_overlay()
+		NOTIFICATION_APPLICATION_FOCUS_OUT:
+			_app_focused = false
+			_repaint_overlay()
+		NOTIFICATION_APPLICATION_FOCUS_IN:
+			_app_focused = true
+			_repaint_overlay()
 		# The engine accepts `update_set_role`/`update_set_value` only while it
 		# is updating this element, so the queued value is written here, not at
 		# the call site (`A11y.set_text`).
@@ -1751,10 +1765,8 @@ func _draw_overlay(item: CanvasItem):
 		var baseline: float = _font.get_ascent(font_size)
 		# Focus border: an arrival, so it is drawn from its own alpha rather
 		# than from `has_focus()` (a lost focus keeps fading out).
-		if _focus_alpha > 0.0:
-			item.draw_rect(Rect2(0, 0, size.x, size.y),
-				Color(focus_border_color, focus_border_color.a * _focus_alpha),
-				false, FOCUS_BORDER_WIDTH)
+		if _focus_alpha > 0.0 and _focus_border_visible():
+			_draw_focus_border(item)
 		if _aura_visible():
 			_draw_agent_aura(item)
 		# Cursor
@@ -1777,6 +1789,30 @@ func _draw_overlay(item: CanvasItem):
 		# Search highlights
 		_draw_search_highlights(item, off)
 	_draw_ms += float(Time.get_ticks_usec() - t0) / 1000.0
+
+## Whether the overlay paints the focus border: the pinned capture seam, or a
+## focused pane in a focused application window.
+func _focus_border_visible() -> bool:
+	return _focus_pinned or _app_focused
+
+## The focused frame: a 2 px border inset by half its stroke so the clip cannot
+## halve it, plus a short inner accent rim so the pane reads as lit rather than
+## merely outlined. Both live inside the pane bounds and never cover text ink
+## beyond the thin edge cells.
+func _draw_focus_border(item: CanvasItem) -> void:
+	var alpha := focus_border_color.a * _focus_alpha
+	var inset := FOCUS_BORDER_WIDTH * 0.5
+	item.draw_rect(Rect2(inset, inset, size.x - FOCUS_BORDER_WIDTH,
+		size.y - FOCUS_BORDER_WIDTH),
+		Color(focus_border_color, alpha), false, FOCUS_BORDER_WIDTH)
+	for i in FOCUS_RIM_FALLOFF.size():
+		var edge := FOCUS_BORDER_WIDTH + 0.5 + float(i)
+		var band := Rect2(edge, edge, size.x - edge * 2.0, size.y - edge * 2.0)
+		if band.size.x <= 0.0 or band.size.y <= 0.0:
+			break
+		item.draw_rect(band,
+			Color(focus_border_color, alpha * float(FOCUS_RIM_FALLOFF[i])),
+			false, 1.0)
 
 ## The aura gate, pure so each false condition is assertable: the switch,
 ## Motion, an active badge state, visibility, no pane focus (the focus border
@@ -1821,12 +1857,14 @@ func _ensure_aura_flare_texture() -> void:
 func _draw_agent_aura(item: CanvasItem) -> void:
 	var p := UiPalette.active()
 	var alpha := _aura_border_alpha(_badge_state, _aura_phase)
+	# A centered 1 px stroke on the pane's exact bounds loses its outer half to
+	# `clip_contents`, and a half-covered row/column rasterizes away on the top
+	# and left edges. Inset by half a pixel so all four edges paint inside.
+	var frame := Rect2(Vector2(0.5, 0.5), size - Vector2.ONE)
 	if _badge_state == "working":
-		item.draw_rect(Rect2(0, 0, size.x, size.y),
-			Color(p.ACCENT, alpha), false, 1.0)
+		item.draw_rect(frame, Color(p.ACCENT, alpha), false, 1.0)
 	elif _badge_state == "needs-attention":
-		item.draw_rect(Rect2(0, 0, size.x, size.y),
-			Color(p.WARNING, alpha), false, 1.0)
+		item.draw_rect(frame, Color(p.WARNING, alpha), false, 1.0)
 		_ensure_aura_flare_texture()
 		item.draw_texture_rect(_aura_flare_texture,
 			Rect2(size.x - AURA_FLARE_SIZE, 0.0, AURA_FLARE_SIZE, AURA_FLARE_SIZE),
