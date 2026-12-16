@@ -183,8 +183,6 @@ summarize "$out"
 # carry back), .gd renamed to .py so the selector admits it.
 mapfile -t gd_files < <(diff_files | grep -E '\.gd$' || true)
 if [[ ${#gd_files[@]} -gt 0 ]]; then
-	mirror="$(mktemp -d "${TMPDIR:-/tmp}/ocr-gd-XXXXXX")"
-	cleanup_paths+=("$mirror")
 	if [[ "$mode" == commit ]]; then
 		mirror_base="${target}^"
 	elif [[ "$mode" == staged ]]; then
@@ -195,6 +193,10 @@ if [[ ${#gd_files[@]} -gt 0 ]]; then
 			gd_files=()
 		}
 	fi
+fi
+if [[ ${#gd_files[@]} -gt 0 ]]; then
+	mirror="$(mktemp -d "${TMPDIR:-/tmp}/ocr-gd-XXXXXX")"
+	cleanup_paths+=("$mirror")
 	mirror_base_show() {
 		if [[ "$mode" == staged ]]; then
 			git show "HEAD:$1" 2>/dev/null || true
