@@ -38,7 +38,8 @@
 # `prune` deletes a local branch only after `git merge-base` proves it merged
 # into `origin/main` - the delete is `-D`, because `-d` tests HEAD, which may be
 # a sibling that predates the merge; a branch checked out in any worktree is
-# kept.
+# kept, and `main`, the long-lived `dev` work branch and `release/*` are never
+# pruned.
 #
 # The script never force-pushes, never approves as the bot, and never bypasses
 # a hook. Tokens are passed through GIT_ASKPASS files, never argv.
