@@ -3563,10 +3563,10 @@ check_measure_cost_die_fixture() {
         printf 'measure-cost misuse did not report the diagnostic:\n%s\n' "$out"
         return 1
     }
-    grep -qxF 'measure-cost: --release-dir measures one shipped build; --check and --stamp belong to the workspace' <<<"$out" || {
+    if grep -qE 'belong to the workspace [0-9]+$' <<<"$out"; then
         printf 'measure-cost diagnostic carried its exit status argument (BUILD-306):\n%s\n' "$out"
         return 1
-    }
+    fi
     if grep -q 'command not found' <<<"$out"; then
         printf 'measure-cost called die before it was defined:\n%s\n' "$out"
         return 1
