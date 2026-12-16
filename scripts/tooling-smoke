@@ -2627,4 +2627,46 @@ SH
 check "check-github-settings repo validation fixture" \
     check_github_settings_repo_validation_fixture
 
+# BUILD-200: missing Windows/BSD cross-check toolchains are a local SKIP but a
+# CI failure (skip_gate); warn let a CI run go green without cross-checking.
+check_ci_cross_missing_toolchain_fixture() {
+    local repo="$tmp/ci-cross" out
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/home"
+    cp scripts/ci-check scripts/ci-classes.env "$repo/scripts/"
+    local stub
+    for stub in media-deps release-prepare; do
+        printf '#!/bin/sh\nexit 0\n' >"$repo/scripts/$stub"
+        chmod +x "$repo/scripts/$stub"
+    done
+    if out="$(cd "$repo" && env CI=1 CI_CHECK_STAMP="$repo/stamp" HOME="$repo/home" \
+        bash scripts/ci-check --only cross 2>&1)"; then
+        echo "ci-check cross passed in CI mode without the cross toolchains"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'FAIL.*windows cross-check.*CI: a missing gate is a failure' <<<"$out" || {
+        printf 'the Windows cross-check did not fail in CI mode:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'FAIL.*BSD cross-check.*CI: a missing gate is a failure' <<<"$out" || {
+        printf 'the BSD cross-check did not fail in CI mode:\n%s\n' "$out"
+        return 1
+    }
+    if ! out="$(cd "$repo" && env -u CI -u GITHUB_ACTIONS \
+        CI_CHECK_STAMP="$repo/stamp" HOME="$repo/home" \
+        bash scripts/ci-check --only cross 2>&1)"; then
+        echo "ci-check cross failed locally when the toolchains are missing"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'SKIP.*windows cross-check' <<<"$out" \
+        && grep -q 'SKIP.*BSD cross-check' <<<"$out" || {
+        printf 'the local cross-check did not skip cleanly:\n%s\n' "$out"
+        return 1
+    }
+}
+check "ci-check cross missing-toolchain fixture" \
+    check_ci_cross_missing_toolchain_fixture
+
 exit "$fail"

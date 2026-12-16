@@ -890,7 +890,7 @@ if rustup target list --installed 2>/dev/null | grep -q "^${WIN_TARGET}$" \
         check_failed
     fi
 else
-    warn "windows cross-check — needs: rustup target add ${WIN_TARGET}; clang-cl + llvm-lib; xwin splat into ~/.xwin; ./scripts/media-deps for ${HOST_MEDIA_PREFIX} (enforced by CI job rust-windows)"
+    skip_gate "windows cross-check — needs: rustup target add ${WIN_TARGET}; clang-cl + llvm-lib; xwin splat into ~/.xwin; ./scripts/media-deps for ${HOST_MEDIA_PREFIX}"
 fi
 # ── Step 3.7: peer-credential cross-check (BSD) ────────────────────────
 # The peer-credential functions are selected by `cfg(target_os)`, so the arms
@@ -909,7 +909,7 @@ if rustup target list --installed 2>/dev/null | grep -q "^${BSD_TARGET}$"; then
         check_failed
     fi
 else
-    warn "BSD cross-check — needs: rustup target add ${BSD_TARGET} (enforced by the rust-tests CI job)"
+    skip_gate "BSD cross-check — needs: rustup target add ${BSD_TARGET}"
 fi
 
 # ── Step 3.6: uniform crate versions ───────────────────────────────────
