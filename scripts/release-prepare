@@ -345,7 +345,11 @@ def guard_lockfile_diff(version: str) -> None:
         path = ROOT / relative
         original = git("show", f"HEAD:{relative}", check=False)
         if original.returncode != 0:
-            continue
+            detail = (original.stderr or "").strip().splitlines()
+            message = detail[-1].strip() if detail else f"git show exited {original.returncode}"
+            fail(
+                f"cannot read {relative} from HEAD to validate the bump: {message}"
+            )
         import tomllib
 
         before = tomllib.loads(original.stdout)
