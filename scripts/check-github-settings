@@ -74,6 +74,14 @@ RELEASE_RULES = {"deletion", "non_fast_forward", "required_signatures", "pull_re
 # excluded from the match by condition (not by a bypass actor, which would expose every tag
 # to every workflow). Every other tag, all `v*` releases included, stays immutable.
 TAG_RULES = {"update", "deletion", "non_fast_forward", "required_signatures"}
+REPO_SHAPE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def valid_repo(repo: str) -> bool:
+    """OWNER/REPO with no path segments that change the API endpoint."""
+    if not REPO_SHAPE.match(repo):
+        return False
+    return all(part not in (".", "..") for part in repo.split("/"))
 
 
 class ApiError(RuntimeError):
@@ -149,6 +157,12 @@ def main() -> int:
         repo = args.repo or default_repo()
     except ApiError as exc:
         print(f"check-github-settings: {exc}", file=sys.stderr)
+        return 2
+    if not valid_repo(repo):
+        print(
+            f"check-github-settings: invalid repository {repo!r}; expected OWNER/REPO",
+            file=sys.stderr,
+        )
         return 2
 
     failures: list[str] = []

@@ -2586,4 +2586,45 @@ SH
 }
 check "check-github-settings API failure fixture" check_github_settings_api_failure_fixture
 
+# BUILD-199: --repo and GH_REPO are interpolated into repos/{repo}/...; a
+# path-shaped or dot-segment value must be refused before any gh call.
+check_github_settings_repo_validation_fixture() {
+    local root="$tmp/github-settings-repo" bin="$root/bin" log="$root/calls.log" out rc=0
+    rm -rf "$root"
+    mkdir -p "$bin"
+    cat >"$bin/gh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$GH_LOG"
+echo '{}'
+SH
+    chmod +x "$bin/gh"
+    : >"$log"
+    for repo in "owner/repo/extra" "owner/repo?x=1" "../repo"; do
+        rc=0
+        if [ "$repo" = "../repo" ]; then
+            out="$(GH_LOG="$log" GH_REPO="$repo" PATH="$bin:$PATH" \
+                ./scripts/check-github-settings 2>&1)" || rc=$?
+        else
+            out="$(GH_LOG="$log" PATH="$bin:$PATH" \
+                ./scripts/check-github-settings --repo "$repo" 2>&1)" || rc=$?
+        fi
+        if [ "$rc" -ne 2 ]; then
+            echo "check-github-settings accepted $repo (exit $rc, expected 2)"
+            printf '%s\n' "$out"
+            return 1
+        fi
+        grep -q 'invalid repository' <<<"$out" || {
+            printf 'the refusal for %s did not name the invalid repository:\n%s\n' "$repo" "$out"
+            return 1
+        }
+    done
+    if [ -s "$log" ]; then
+        echo "check-github-settings called gh for an invalid repository:"
+        cat "$log"
+        return 1
+    fi
+}
+check "check-github-settings repo validation fixture" \
+    check_github_settings_repo_validation_fixture
+
 exit "$fail"
