@@ -41,6 +41,7 @@ import re
 import shutil
 import sys
 import tempfile
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -199,7 +200,10 @@ def crate_packages(path: Path) -> list[dict]:
             license_id,
             f"pkg:cargo/{name}@{version}",
             concluded="NOASSERTION",
-            spdx_id=f"SPDXRef-Package-cargo-{slug(name)}-{slug(version)}",
+            spdx_id=(
+                f"SPDXRef-Package-cargo-{slug(name)}-{slug(version)}-"
+                f"{hashlib.sha256(f'{name}@{version}'.encode('utf-8')).hexdigest()[:12]}"
+            ),
         )
         for (name, version), license_id in sorted(seen.items())
     ]
@@ -303,7 +307,7 @@ def build(stage: Path, version: str, crates: Path | None = None) -> dict:
     packages[0]["downloadLocation"] = f"https://github.com/godot-pty/gpty/releases/tag/{version}"
 
     ids = [spec["SPDXID"] for spec in packages] + [entry["SPDXID"] for entry in files]
-    duplicates = sorted({item for item in ids if ids.count(item) > 1})
+    duplicates = sorted(item for item, count in Counter(ids).items() if count > 1)
     if duplicates:
         fail("duplicate SPDX identifiers: " + ", ".join(duplicates))
 
@@ -414,6 +418,8 @@ def self_test() -> None:
             "old-crate v0.2.0|Apache-2.0/MIT\n"
             "bitflags v1.3.2|MIT OR Apache-2.0\n"
             "bitflags v2.6.0|MIT OR Apache-2.0\n"
+            "foo-bar v1.0.0|MIT\n"
+            "foo_bar v1.0.0|MIT\n"
             "broken v0.3.0|not a licence!\n"
             "gpty-core v0.0.0 (/repo/crates/gpty-core)|GPL-3.0-or-later\n",
             encoding="utf-8",
