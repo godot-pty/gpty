@@ -2531,10 +2531,10 @@ check "check-capabilities malformed fixture" check_capabilities_malformed_fixtur
 check_secrets_git_error_fixture() {
     local d="$tmp/secrets-git-error" out rc=0
     rm -rf "$d"
-    mkdir -p "$d"
-    cp scripts/check-secrets "$d/check-secrets"
-    chmod +x "$d/check-secrets"
-    out="$(cd "$d" && ./check-secrets 2>&1)" || rc=$?
+    mkdir -p "$d/bin"
+    cp scripts/check-secrets "$d/bin/check-secrets"
+    chmod +x "$d/bin/check-secrets"
+    out="$(cd "$d" && env GIT_CEILING_DIRECTORIES="$tmp" ./bin/check-secrets 2>&1)" || rc=$?
     if [ "$rc" -ne 2 ]; then
         echo "check-secrets exited $rc on a git grep failure, expected 2"
         printf '%s\n' "$out"
