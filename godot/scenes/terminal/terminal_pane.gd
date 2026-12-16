@@ -1925,6 +1925,9 @@ func _aura_focus_presence() -> float:
 	return _focus_alpha if _focus_border_visible() else 0.0
 
 ## Capture only: freeze the aura phase and repaint one deterministic frame.
+## The focus border keeps its own sweep (the ring ignores it once the aura is
+## pinned); a caller needing the whole overlay static also calls
+## `pin_focus_sweep()`.
 func pin_agent_aura(phase: float) -> void:
 	_aura_pinned = true
 	_aura_phase = phase
