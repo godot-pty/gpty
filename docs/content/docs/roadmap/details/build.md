@@ -5877,3 +5877,16 @@ round starts; and `--rounds 0` stops when a stub round yields `queue_empty`. `sc
 --dry-run` on a clean checkout prints the head row and the exact round command without invoking a
 model. `python3 scripts/docs-check` and `./scripts/roadmap audit` pass after the doc edits;
 `./scripts/build-docs` keeps `godot/docs.json` current.
+
+## BUILD-308
+
+**The Windows vcpkg FFmpeg port moved to 9.1 while media-deps pins 9.0.2, so a cold CI build fails** - found
+2026-12-16 while landing PR #168: dropping the `vcpkg-ffmpeg-<os>-` restore-key fallback on the
+Windows vcpkg cache forced a cold install, the runner's vcpkg installed `ffmpeg:x64-windows@9.1#3`
+after a 20-minute source build (job 153764636488), and `scripts/media-deps` died with `vcpkg
+installed ffmpeg 9.1, expected 9.0.2`. `scripts/media-deps` pins `VERSION="9.0.2"` and the
+Linux/macOS FFmpeg tarballs are pinned to the same release. Prior Windows runs passed only because
+they restored the cached `vcpkg-ffmpeg-Windows-9.0.2` tree, so cache eviction (or any key change)
+breaks the cold Windows build today. Fix direction: pin the vcpkg FFmpeg port/baseline to 9.0.2 (or
+reconcile `VERSION`, the Linux/macOS pins and the license/SBOM records on the new version) and
+verify the `windows` job on a cold vcpkg cache.

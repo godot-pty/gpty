@@ -552,13 +552,13 @@ than three days, and its publish job renames the three archives to
 checks out `dev`'s head while the run itself stays on `main` (a schedule event
 runs on the default branch, and the documented dispatch is `--ref main`), so the
 saves stay main-scoped - the scope tag runs restore; a dispatch from another ref
-still builds `dev`'s head but saves nothing. The saved entries are keyed by the
-content hashes of `**/Cargo.lock`, `scripts/media-deps` and
-`crates/gpty-media/components.txt` (the vcpkg cache is keyed by the media-deps
-hash with no prefix fallback in `release-build.yml`, `ci.yml` or
-`cache-warm.yml`), and Cargo fingerprints plus `media-deps`'s `.stamp` rebuild a
-mismatched entry, so a cache derived from a `dev` tree costs time, never
-correctness. The called `release-build.yml` definition resolves from
+still builds `dev`'s head but saves nothing. The Cargo and FFmpeg-prefix entries
+are keyed by the content hashes of `**/Cargo.lock`, `scripts/media-deps` and
+`crates/gpty-media/components.txt`; the vcpkg cache is keyed by its pinned
+FFmpeg version with no prefix fallback in `release-build.yml`, `ci.yml` or
+`cache-warm.yml`; and Cargo fingerprints plus `media-deps`'s `.stamp` and
+installed-version check rebuild or reject a mismatched entry, so a cache
+derived from a `dev` tree costs time, never correctness. The called `release-build.yml` definition resolves from
 the run's ref (`main`), and the provenance attestation binds the workflow run
 (`main`'s head), not the built `dev` commit; the nightly notes name both. Until
 `dev` lands on `main`, the nightly publishes unlanded work: `dev` pushes run
