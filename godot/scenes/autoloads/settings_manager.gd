@@ -533,10 +533,11 @@ func save_settings():
 ## sidebar fold has no part in.
 func _save_settings_file():
 	var d = {"cursor_shape": cfg_cursor_shape, "cursor_blink": cfg_cursor_blink, "cursor_blink_speed": cfg_cursor_blink_speed, "scroll_lines": cfg_scroll_lines, "default_rows": cfg_default_rows, "default_cols": cfg_default_cols, "beam_width": cfg_beam_width, "underline_height": cfg_underline_height, "wrapper_bg": cfg_wrapper_bg.to_html(), "title_bar_bg": cfg_title_bar_bg.to_html(), "wrapper_border": cfg_wrapper_border.to_html(), "sidebar_bg": cfg_sidebar_bg.to_html(), "focus_border": cfg_focus_border.to_html(), "selection": cfg_selection.to_html(), "scrollback_indicator": cfg_scrollback_indicator.to_html(), "max_fps": cfg_max_fps, "font_path": cfg_font_path, "font_size": cfg_font_size, "window_opacity": cfg_window_opacity, "terminal_padding": cfg_terminal_padding, "shell_command": cfg_shell_command, "shell_env": cfg_shell_env, "show_titlebar": cfg_show_titlebar, "window_mode": cfg_window_mode, "window_position": {"x": cfg_window_position.x, "y": cfg_window_position.y}, "window_size": {"x": cfg_window_size.x, "y": cfg_window_size.y}}
-	d["agent_working"] = cfg_agent_working.to_html()
-	d["agent_attention"] = cfg_agent_attention.to_html()
-	d["agent_completed"] = cfg_agent_completed.to_html()
-	d["agent_failed"] = cfg_agent_failed.to_html()
+	# to_html(true): the alpha is the aura cap, so it must survive the store.
+	d["agent_working"] = cfg_agent_working.to_html(true)
+	d["agent_attention"] = cfg_agent_attention.to_html(true)
+	d["agent_completed"] = cfg_agent_completed.to_html(true)
+	d["agent_failed"] = cfg_agent_failed.to_html(true)
 	d["reasoning_max_turns"] = cfg_reasoning_max_turns
 	d["reasoning_max_turn_bytes"] = cfg_reasoning_max_turn_bytes
 	d["check_updates"] = cfg_check_updates

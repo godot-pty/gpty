@@ -226,15 +226,16 @@ func test_agent_state_colours_roundtrip_and_follow_the_palette():
 	SettingsManager.cfg_agent_completed = Color.BLACK
 	SettingsManager.cfg_agent_failed = Color.BLACK
 	SettingsManager.load_settings()
-	assert_eq(SettingsManager.cfg_agent_working.to_html(),
-		Color(0.2, 0.3, 0.4, 0.5).to_html(),
+	assert_eq(SettingsManager.cfg_agent_working.to_html(true),
+		Color(0.2, 0.3, 0.4, 0.5).to_html(true),
 		"the working colour and its alpha survive a restart")
-	assert_eq(SettingsManager.cfg_agent_attention.to_html(),
-		Color(0.5, 0.4, 0.3, 0.6).to_html())
-	assert_eq(SettingsManager.cfg_agent_completed.to_html(),
-		Color(0.1, 0.7, 0.2, 1.0).to_html())
-	assert_eq(SettingsManager.cfg_agent_failed.to_html(),
-		Color(0.8, 0.1, 0.1, 1.0).to_html())
+	assert_eq(SettingsManager.cfg_agent_attention.to_html(true),
+		Color(0.5, 0.4, 0.3, 0.6).to_html(true),
+		"the attention colour and its alpha survive a restart")
+	assert_eq(SettingsManager.cfg_agent_completed.to_html(true),
+		Color(0.1, 0.7, 0.2, 1.0).to_html(true))
+	assert_eq(SettingsManager.cfg_agent_failed.to_html(true),
+		Color(0.8, 0.1, 0.1, 1.0).to_html(true))
 
 	# An untouched value still follows a palette switch; a picked one stays.
 	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_DARK

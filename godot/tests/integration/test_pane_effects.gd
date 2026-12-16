@@ -464,11 +464,14 @@ func test_hiding_resets_the_aura_phase():
 	_probe.show()
 
 func test_pin_agent_aura_freezes_a_deterministic_phase():
+	_probe._focus_pinned = false
 	_probe._badge_state = "working"
 	SettingsManager.cfg_agent_aura = true
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	_probe.pin_agent_aura(0.25)
 	assert_true(_probe._aura_pinned)
+	assert_true(_probe._focus_pinned, "pinning the aura pins the focus sweep too")
+	assert_eq(_probe._focus_alpha, 0.0, "the pinned ring sits at the outer 0.5 px edge")
 	assert_almost_eq(_probe._aura_phase, 0.25, 0.0001)
 	assert_false(_probe._aura_allowed(), "a pinned aura stops the live clock")
 	_probe._advance_aura(0.1, true)

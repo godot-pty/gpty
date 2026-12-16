@@ -64,6 +64,12 @@ func test_every_state_tint_is_graded_on_the_plate():
 				found = true
 		assert_true(found, "%s must be graded against %s" % [role, AgentBadge.PLATE_ROLE])
 
+func test_every_badge_state_resolves_a_visible_agent_colour():
+	for state in AgentBadge.STATES:
+		var colour: Color = SettingsManager.agent_state_color(state)
+		assert_true(colour.a > 0.0,
+			"%s must resolve in agent_state_color to a non-transparent colour" % state)
+
 
 ## The pulse is a plate scale (GUI-213): the ink stays at full alpha, so the
 ## state's contrast against the plate is the graded pair at every phase, and the

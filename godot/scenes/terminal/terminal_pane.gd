@@ -1918,11 +1918,16 @@ func _advance_aura(delta: float, allowed: bool) -> void:
 		_aura_accum = 0.0
 		_repaint_overlay()
 
-## Capture only: freeze the aura phase and repaint one deterministic frame.
+## Capture only: freeze the aura phase and the focus sweep (unless the caller
+## already pinned one) and repaint one deterministic frame.
 func pin_agent_aura(phase: float) -> void:
 	_aura_pinned = true
 	_aura_phase = phase
 	_aura_accum = 0.0
+	# The aura ring slides with the focus sweep, so a pinned frame pins the
+	# sweep too unless the caller already chose one.
+	if not _focus_pinned:
+		pin_focus_sweep(0.0)
 	if _badge_state == "needs-attention":
 		_ensure_aura_flare_texture()
 	_repaint_overlay()
