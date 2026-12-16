@@ -4055,7 +4055,7 @@ check_render_capabilities_fixture() {
         printf 'malformed catalogue exited %s, expected 1:\n%s\n' "$rc" "$out"
         return 1
     }
-    grep -q 'status' <<<"$out" || {
+    grep -q '`status` must be a non-empty string' <<<"$out" || {
         printf 'the refusal did not name the malformed field:\n%s\n' "$out"
         return 1
     }
@@ -4067,6 +4067,37 @@ check_render_capabilities_fixture() {
         printf 'malformed catalogue destroyed the existing vault:\n%s\n' "$out"
         return 1
     }
+    printf '[1, 2]\n' >"$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/out" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'must be a JSON object' <<<"$out" || {
+        printf 'a non-object catalogue was not refused cleanly:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'a non-object catalogue raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    printf '{"capabilities": []}\n' >"$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/out" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q '`area` must be a non-empty string' <<<"$out" || {
+        printf 'a catalogue without area was not refused cleanly:\n%s\n' "$out"
+        return 1
+    }
+    [ -f "$root/out/keep.txt" ] || {
+        printf 'a malformed catalogue destroyed the existing vault:\n%s\n' "$out"
+        return 1
+    }
+    printf '{"area":"TERM","capabilities":[]}\n' >"$root/docs/data/capabilities/TERM.json"
+    printf '{"area":"TERM","capabilities":[]}\n' >"$root/docs/data/capabilities/IPC.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --public 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'duplicate area name' <<<"$out" || {
+        printf 'duplicate area names were not refused:\n%s\n' "$out"
+        return 1
+    }
+    rm -f "$root/docs/data/capabilities/IPC.json"
     # BUILD-224: an unknown status is refused before any table output or vault
     # write, naming the vocabulary.
     printf '{"area":"TERM","capabilities":[{"id":"term.x","statement":"x","status":"bogus"}]}\n' \
