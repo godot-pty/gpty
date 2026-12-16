@@ -3995,211 +3995,147 @@ clean or justify the orphan.
 
 ## BUILD-195
 
-**Bug: Unhandled crash on malformed JSON files.** - found 2026-12-11 by the OCR sweep of `scripts/`
-(open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified against the
-cited code by a second model pass). `scripts/check-capabilities`:169 [high/bug]: **Bug: Unhandled
-crash on malformed JSON files.** `check_file()` may detect invalid JSON, a non-object top level, or
-a missing/non-list `capabilities` key, and returns early with zeroed counts. However, line 169
-unconditionally re-reads and re-parses the same file to print the record count. If the file is
-invalid JSON, `json.loads()` here will raise an unhandled `JSONDecodeError`. If `capabilities` is
-missing or not a list, `len(...)` will raise `KeyError` or `TypeError`. Additionally, re-reading and
-re-parsing a file that was already fully processed is wasteful. Consider having `check_file()`
-return the record count (or total) alongside its current return value, and using that here instead.
+**Bug: Unhandled crash on malformed JSON files.** - fixed 2026-12-15. `check_file()` now returns
+`(counts, total)` so `main()` prints the record count without re-reading and re-parsing a file it
+already rejected; malformed JSON, a non-object top level and a non-list `capabilities` reach the
+problem list and exit 1 instead of raising `JSONDecodeError`/`TypeError`/`KeyError`. Reproduced
+before the fix: feeding a temp capability directory with `{not json` raised `JSONDecodeError` out of
+`main()`. Test: `check-capabilities malformed fixture` in `scripts/tooling-smoke` runs `main()` over
+malformed and non-list-shape files and asserts exit 1 with both problems named;
+`./scripts/check-capabilities` still reports 132 capabilities in 4 areas.
 
-Verification: check_file may add problems and return non-empty counts for some edge cases, masking
-the re-parse crash.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: 76a7b27
 
 ## BUILD-196
 
-**Fail-open on git grep errors.** - found 2026-12-11 by the OCR sweep of `scripts/`
-(open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified against the
-cited code by a second model pass). `scripts/check-secrets`:60-68 [high/security]: Fail-open on git
-grep errors. `git grep` exits 1 for "no matches" but 128/2 for real failures (not a git work tree,
-unreadable index, bad pathspec, etc.). Because stderr is sent to /dev/null and any non-zero exit
-simply leaves `status` at 0, a broken environment silently reports "clean" and lets secrets through.
-Note also that the default path (`cd` to the script's parent) never verifies the directory is a git
-work tree, unlike the `--root` branch. Capture the exit status and treat anything >1 as a hard
-error.
+**Fail-open on git grep errors.** - fixed 2026-12-15. `scripts/check-secrets` captures `git grep`'s
+exit status per rule: 0 reports hits, 1 means no match, and anything above 1 exits 2 with `git grep
+failed (exit N)` while keeping git's stderr visible. Reproduced before the fix: a copy of the script
+run in a non-git temp directory exited 0 (PASS) despite `git grep` failing with 128; after the fix
+it exits 2 naming the failure, and the repo scan still passes. Test: `check-secrets git error
+fixture` in `scripts/tooling-smoke`; the planted-key fixture still refuses a `sk_live_` token and
+clean indexes pass.
 
-Verification: git grep exit codes 2/128 (real errors) are indistinguishable from exit 1 (no
-matches); stderr is suppressed.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+Commits: 4498e5e, ad3134f
 
 ## BUILD-197
 
-**`slug()` collapses every non-alphanumeric run into a single `-`** - found 2026-12-11 by the OCR
-sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/bundle-sbom`:265 [high/bug]:
-`slug()` collapses every non-alphanumeric run into a single `-`, so two distinct paths map to the
-same `SPDXID`: `payload/a-b/x` and `payload/a/b-x` both become `SPDXRef-File-payload-a-b-x`, and
-`lib/libfoo.so` vs `lib/libfoo-so` collide as well. An SPDX-2.3 document with duplicate SPDXIDs is
-rejected by every validator, so a legitimate release can fail to publish. Derive file ids from
-something collision-free (e.g. append a short digest of the path, or hash the relative path) and
-assert uniqueness over the emitted ids before returning the document.
+**`slug()` collapses every non-alphanumeric run into a single `-`** - fixed 2026-12-15. File SPDX
+ids now append a 12-hex SHA-256 of the stage-relative path (`SPDXRef-File-<slug>-<digest>`), and
+`build()` refuses to return a document whose package and file SPDXIDs are not unique. Reproduced
+before the fix: `slug("payload/a-b/x") == slug("payload/a/b-x") == "payload-a-b-x"`; self-test now
+stages those two colliding paths and asserts every file id is distinct. Test: `bundle-sbom
+--self-test` (run as `bundle-sbom self-test` in `scripts/tooling-smoke`) passes.
 
-Verification: slug() deterministically collapses '-' and '/' identically, making distinct paths
-collide to same SPDXID.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: 7bb1819, 14ccbbe
 
 ## BUILD-198
 
-**The early API calls abort the whole script on any endpoint error** - found 2026-12-11 by the OCR
-sweep of `scripts/` (open-code-review v1.14.11, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/check-github-settings`:150-151
-[high/bug]: The early API calls abort the whole script on any endpoint error, so a single unreadable
-resource hides all other findings. `branches/main/protection` is the most fragile: classic branch
-protection commonly does not exist when only rulesets are configured, and `gh api` exits non-zero
-with an empty body in that case, so the script prints `gh api repos/…/branches/main/protection
-failed: ` with no detail and exits 2 — indistinguishable from a transient API error, and colliding
-with the documented exit-code contract. Suggest a helper that surfaces the HTTP status/exit context
-(e.g. `gh api --include`) and records "endpoint unavailable" (404 on optional endpoints) as a
-reported check failure instead of propagating `ApiError` before the remaining checks run.
+**The early API calls abort the whole script on any endpoint error** - fixed 2026-12-15.
+`check-github-settings` fetches each endpoint separately through `fetch()`: an unavailable resource
+becomes a reported `FAIL` check with its HTTP status (or `exit N` from gh) and the remaining
+endpoints still run; a 404 on classic `branches/main/protection` is a failed check rather than an
+immediate exit 2, and missing ruleset names likewise fail the check. Reproduced before the fix: a
+fake gh returning `HTTP 404` for every endpoint aborted after `rulesets` with exit 2; after the fix
+it requests all five endpoints, reports five failures including the classic-protection one, and
+exits 1. Test: `check-github-settings API failure fixture` in `scripts/tooling-smoke`.
 
-Verification: All API calls are in one try block; a 404 on optional endpoint aborts before any
-check() runs.. Consequence inferred, not reproduced. Fix direction: repair as described; reproduce
-the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is the natural
-home where the script is smoke-covered.
+Commits: cbfd393, caf3bce
 
 ## BUILD-199
 
-**`repo` is interpolated straight into `repos/{repo}/...` with no validation.** - found 2026-12-11
-by the OCR sweep of `scripts/` (open-code-review v1.14.11, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/check-github-
-settings`:98-101 [high/bug]: `repo` is interpolated straight into `repos/{repo}/...` with no
-validation. A value such as `owner/repo/extra`, an owner containing `?`/`#`, or a leading `/`
-silently resolves to a different endpoint (e.g. another repository or a subresource), and the script
-then compares the wrong repository's policy and prints "OK". Since `GH_REPO` and `--repo` are user-
-supplied, validate the shape explicitly before issuing requests.
+**`repo` is interpolated straight into `repos/{repo}/...` with no validation.** - fixed 2026-12-15.
+`valid_repo()` requires `OWNER/REPO` and rejects `.`/`..` path segments before any `gh` call;
+`--repo` and `GH_REPO` both pass through it and invalid values exit 2 naming the offending value.
+Test: `check-github-settings repo validation fixture` in `scripts/tooling-smoke` fakes `gh`, tries
+`owner/repo/extra`, `owner/repo?x=1` and `GH_REPO=../repo`, and asserts exit 2 with `invalid
+repository` and an empty gh call log.
 
-Verification: No validation of repo format before string interpolation into API endpoint; wrong repo
-can be silently checked.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: 71d9f79, fa2d2e6
 
 ## BUILD-200
 
-**Windows and BSD cross-check gates only warn when a toolchain is missing** - found 2026-12-11 by
-the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/ci-check`:865 [high/bug]:
-The Windows and BSD cross-check gates both use `warn` when a required toolchain is missing (rustup
-target / clang-cl + llvm-lib / xwin splat / media prefix, and the `x86_64-unknown-freebsd` target).
-The header comment and `skip_gate` state that a missing gate must FAIL in CI mode, so a CI run can
-go green having cross-checked neither Windows nor BSD, letting either `cfg(target_os)` arm regress
-unnoticed. Use `skip_gate` for both so the CI policy applies consistently.
+**Windows and BSD cross-check gates only warn when a toolchain is missing** - fixed 2026-12-15. Both
+missing-toolchain branches of `step_cross` now call `skip_gate` instead of `warn`, so a local run
+still prints SKIP while CI records FAIL and the gate exits nonzero. Test: `ci-check cross
+missing-toolchain fixture` in `scripts/tooling-smoke` copies the gate with stubbed
+`media-deps`/`release-prepare`, runs `--only cross` under CI=1 (expects both FAIL lines and exit 1)
+and without CI (expects both SKIPs and exit 0).
 
-Verification: warn() is used instead of skip_gate() for the Windows toolchain gate; CI mode won't
-enforce it.. Consequence inferred, not reproduced. Fix direction: repair as described; reproduce the
-failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is the natural
-home where the script is smoke-covered.
+Commits: e644f6b, 9853d25
 
 ## BUILD-201
 
-**The gpty-gdext build is the only one without --locked** - found 2026-12-11 by the OCR sweep of
-`scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/ci-check`:977-980 [high/bug]: Two issues
-here: (1) `cargo build -p gpty-gdext` is the only build in the file without `--locked`, so it can
-re-resolve and rewrite the very Cargo.lock that `step_lock` just validated (and that later steps
-audit); (2) the symlink target is hardcoded to `libgpty_gdext.linux.x86_64.so`, so on macOS
-(`libgpty_gdext.dylib`) or Windows the GDExtension is never wired up — the failure is only recorded
-via `check_failed` and the GUT/smoke steps then run against a missing/stale library. Derive the
-library name/prefix from `uname -s`/`uname -m` (or let the Godot project resolve it) and add
-`--locked`.
+**The gpty-gdext build is the only one without --locked** - fixed 2026-12-15.
+`prepare_godot_runtime` now runs `cargo build --locked -p gpty-gdext` and derives the library
+destination from the `platform.arch` entry in `godot/gpty.gdextension` (linux/macos/windows platform
+from `uname -s`, arch from `uname -m`), linking the platform source name (`libgpty_gdext.so`,
+`libgpty_gdext.dylib`, `gpty_gdext.dll`) instead of the hardcoded Linux symlink. Test: `ci-check
+gdext library fixture` in `scripts/tooling-smoke` runs the gdext step for Linux/x86_64, Darwin/arm64
+and MINGW64/x86_64, asserting `--locked` in the cargo log, the expected symlink target and the
+import step. The fixture also exposed `ci-check` invoking literal `godot` for import while honouring
+`GODOT=<path>` elsewhere; filed as BUILD-304.
 
-Verification: cargo build lacks --locked, and symlink target is hardcoded .linux.x86_64.so ignoring
-platform prefix/suffix.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: 1a3bae1, 2693519
 
 ## BUILD-202
 
-**The ffmpeg stdin write loop is not protected against mid-stream encoder failure.** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass). `scripts/demo-
-compose`:345-346 [high/bug]: The ffmpeg stdin write loop is not protected against mid-stream encoder
-failure. `assert proc.stdin is not None` is the only guard (and asserts are stripped under `python
--O`), and if ffmpeg exits early (bad codec/flags, disk full) every subsequent
-`proc.stdin.write(...)` raises an unhandled `BrokenPipeError` traceback instead of the clean `mp4
-encode failed (exit N)` message used for the normal `rc != 0` path. Check `proc.poll()` inside the
-loop and/or wrap the write in `try/except BrokenPipeError`, then `proc.wait()` and report the exit
-code so both failure modes produce the same tidy diagnostic.
+**The ffmpeg stdin write loop is not protected against mid-stream encoder failure.** - fixed
+2026-12-15. `compose_video` checks stdin explicitly (no assert stripped by `-O`), catches
+`BrokenPipeError`/`OSError` on frame writes and close, waits for the encoder and returns its code
+with the tidy `mp4 encode failed (exit N)` diagnostic instead of a traceback. Reproduced before the
+fix: a fake stdin raising `BrokenPipeError` produced an unhandled exception; after the fix
+`compose_video` returns 1 with the diagnostic. Test: `demo-compose broken pipe fixture` in
+`scripts/tooling-smoke` stubs Pillow and Popen and asserts the return code and stderr text.
 
-Verification: No BrokenPipeError guard or proc.poll() check in the frame-write loop; early ffmpeg
-exit causes raw traceback.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+Commits: c4ee689, 239eb24
 
 ## BUILD-203
 
-**Alpha is silently dropped here.** - found 2026-12-11 by the OCR sweep of `scripts/`
-(open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified against the
-cited code by a second model pass). `scripts/demo-compose`:383-384 [high/bug]: Alpha is silently
-dropped here. The progress bar is drawn directly onto the RGBA canvas with `fill=(*ACCENT, 145)` and
-the frame is later passed through `.convert("RGB")`, which discards the alpha channel entirely — so
-the intended ~57% translucent accent line renders as a fully opaque bright line, unlike the
-rim/footer strip which correctly use `alpha_composite`. Draw it into an overlay layer (or a 1-px-
-wide RGBA layer) and composite it instead.
+**Alpha is silently dropped here.** - fixed 2026-12-15. `draw_progress()` builds a 2 px RGBA strip
+filled `(*ACCENT, 145)` and `alpha_composite`s it at `(0, canvas_h - 2)` instead of drawing onto the
+RGBA frame before `convert("RGB")` discarded alpha. Test: `demo-compose progress alpha fixture` in
+`scripts/tooling-smoke` checks the composited pixel is strictly between accent and background and
+stays inside the 2 px strip (or, when Pillow is absent, that a translucent RGBA strip is
+alpha_composited).
 
-Verification: ImageDraw.Draw ignores alpha on RGBA; convert('RGB') discards it, so intended
-translucency is lost.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: afdf63b, 8a8c175
 
 ## BUILD-204
 
-**`check()` always calls `range_args(args, everything=True)`** - found 2026-12-11 by the OCR sweep
-of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/fix-forensics`:404 [high/bug]: `check()`
-always calls `range_args(args, everything=True)`, which returns `[]` unconditionally — so `--since`
-and `--limit` are silently ignored in check mode. The module docstring and the parser epilog both
-document `./scripts/fix-forensics --check --since v0.8.3` as a release gate, but that invocation
-actually scans the entire history. Either honor the explicitly-passed `--since`/`--limit` (use
-`everything=True` only as the default when neither is given), or reject the combination with a clear
-error instead of silently widening the range.
+**`check()` always calls `range_args(args, everything=True)`** - fixed 2026-12-15. `check()` now
+passes `everything=True` only when neither `--since` nor `--limit` was given, so explicit ranges
+bound the commits it inspects while a bare `--check` still sees all history. Reproduced before the
+fix: `./scripts/fix-forensics --check --limit 1` still reported the full history scan (`401 before
+2026-11-15 skipped`, `declared causes: 154/154`); after the fix the throwaway-history fixture proves
+`--limit 1` passes while `--limit 2`, `--since HEAD~2` and bare `--check` find the older undeclared
+fix. Test: `fix-forensics check range fixture` in `scripts/tooling-smoke`.
 
-Verification: Line 404 hard-codes everything=True with no conditional on --since/--limit being
-provided.. Consequence inferred, not reproduced. Fix direction: repair as described; reproduce the
-failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is the natural
-home where the script is smoke-covered.
+Commits: a3aed9e, 12bbabd
 
 ## BUILD-205
 
-**Loop-header lines are not treated as in-loop, mis-scoring loop-body findings** - found 2026-12-11
-by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/gdscript-audit`:250
-[high/bug]: Two accuracy problems here: 1. `in_loop` is False for the `for`/`while` header line
-itself (`indent_len(raw) > loops[-1]` is false at equal indent), so `for i in range(...)` never gets
-the 2x loop multiplier even though it is definitionally inside its own loop. 2. The header match
-only looks at line *starts*, so a one-line body (`for i in n: text += "x"`), a multi-line `for`
-header split across lines, and `while cond:` continuations are all mis-scoped — which directly
-changes the score and whether `string-append`/`container-write-in-loop` are reported at all. At
-minimum treat a line matching a loop header as in-loop, and note the one-line/multi-line limitations
-in the docstring so reviewers know the loop flag is approximate.
+**Loop-header lines are not treated as in-loop, mis-scoring loop-body findings** - fixed 2026-12-15.
+A line matching a `for`/`while` header is now marked `in_loop`, so the header's `range-in-loop` gets
+the 2x score and a one-line body (`for i in n: text += "x"`) yields its `string-append` hit; the
+module docstring notes that multi-line headers/continuations remain an approximation. Test:
+`gdscript-audit loop fixture` in `scripts/tooling-smoke` asserts the header's `range-in-loop` has
+`in_loop: true`/score 2 and the one-line body's `string-append` has score 6.
 
-Verification: Strict > at equal indent excludes the header line; regex only matches line-start,
-missing one-line bodies.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+Commits: 7565987
 
 ## BUILD-206
 
-**`functions()` matches `FUNC` on the raw line, before any comment or string handling.** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass).
-`scripts/gdscript-audit`:196-197 [high/bug]: `functions()` matches `FUNC` on the raw line, before
-any comment or string handling. A commented-out signature (`# func _process(delta):`), an `@export`
-continuation line, or the literal word `func ...(` inside a docstring/multiline string will open a
-bogus function, shift every following boundary, and change both the printed function name and the
-`await-hot` allowlist decision (`fn["name"] in ("_process", ...)`). Run the line through
-`code_part()` and skip comment-only lines before matching.
+**`functions()` matches `FUNC` on the raw line, before any comment or string handling.** - fixed
+2026-12-15. `code_lines()` strips comments and blanks single-line and triple-quoted string contents
+(tracking block quotes across lines), and `functions()` matches signatures/boundaries on that view;
+a signature inside a docstring no longer opens a bogus function, comments do not close one, and
+adjacent signatures close the previous function at `i - 1`. Test: `gdscript-audit functions fixture`
+in `scripts/tooling-smoke` places a docstring `func _process(delta):`, a commented-out signature and
+a string literal alongside two real functions and asserts only `real` and `second` parse at lines
+0..9/10..11.
 
-Verification: FUNC.match runs on raw line; comment-only lines and string literals with 'func ' are
-not filtered.. Consequence inferred, not reproduced. Fix direction: repair as described; reproduce
-the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is the natural
-home where the script is smoke-covered.
+Commits: 4ddb1bc, 78cd1d4
 
 ## BUILD-207
 
@@ -5813,3 +5749,31 @@ libav/libsw paths are rewritten intact, non-FFmpeg deps are ignored, and a faili
 `macos-libs`).
 
 Commits: dc8e871
+
+## BUILD-304
+
+**`ci-check` imports with PATH `godot` instead of the resolved `GODOT` binary** - found 2026-12-15
+while testing BUILD-201. `prepare_godot_runtime()` resolves `GODOT="${GODOT:-$(command -v godot
+...)}"` and passes `GODOT="$GODOT"` to `ui-capture --check`, `record-demo --check`, `gut-check` and
+`smoke_pane_api.py`, and `docs/content/docs/agents/testing.md` promises `ci-check` honours
+`GODOT=<path>` when set, but the import step runs literal `godot --headless --path godot --import`
+(`scripts/ci-check:1056`). A host with `GODOT=/custom/godot` and either no `godot` on PATH or a
+different PATH Godot therefore fails `command not found` or imports the wrong engine version.
+Observed during BUILD-201's fixture: setting `GODOT` to a fake path still ran the host's real Godot
+because the import call used PATH. Fix direction: run `"$GODOT" --headless --path godot --import`
+and extend the `ci-check gdext library fixture` to place no `godot` on PATH while `GODOT` points at
+the fake, asserting the fake receives `--import`.
+
+## BUILD-305
+
+**`check-github-settings` crashes on non-object or null API payloads** - found 2026-12-15 during the
+batch-1 OCR review of BUILD-198. Only the `rulesets` response (and now its entries) is type-guarded:
+`main`, `release`, `tag`, `classic`, `environment`, `actions` and `repo_info` are dereferenced
+through `.get()` chains, and nested fields use `.get(key, {})` which still returns `None` when the
+API sends `"conditions": null`. A list/string/null payload or a null field raises
+`AttributeError`/`TypeError` and aborts the script with a traceback instead of a reported check
+failure. Fix direction: guard every fetched payload (`isinstance(..., dict)` before section checks)
+and replace `.get(k, {})` chains with `(... or {})` or a small nested-get helper so malformed
+payloads stay reported FAILs. Test: extend `check-github-settings API failure fixture` with fake gh
+returning a non-object payload and a null conditions field, asserting exit 1 with named failures and
+no traceback. See also BUILD-245 (the existing reviewer/ruleset payload items).

@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -73,10 +74,20 @@ RELEASE_RULES = {"deletion", "non_fast_forward", "required_signatures", "pull_re
 # excluded from the match by condition (not by a bypass actor, which would expose every tag
 # to every workflow). Every other tag, all `v*` releases included, stays immutable.
 TAG_RULES = {"update", "deletion", "non_fast_forward", "required_signatures"}
+REPO_SHAPE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def valid_repo(repo: str) -> bool:
+    """OWNER/REPO with no path segments that change the API endpoint."""
+    if not REPO_SHAPE.match(repo):
+        return False
+    return all(part not in (".", "..") for part in repo.split("/"))
 
 
 class ApiError(RuntimeError):
-    pass
+    def __init__(self, message: str, fatal: bool = False):
+        super().__init__(message)
+        self.fatal = fatal
 
 
 def gh(*args: str) -> str:
@@ -88,10 +99,13 @@ def gh(*args: str) -> str:
             text=True,
         )
     except FileNotFoundError as exc:
-        raise ApiError("the `gh` CLI is not installed") from exc
+        raise ApiError("the `gh` CLI is not installed", fatal=True) from exc
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
-        raise ApiError(f"gh {' '.join(args)} failed: {detail}")
+        match = re.search(r"\bHTTP (\d{3})\b", detail)
+        status = int(match.group(1)) if match else None
+        context = f"HTTP {status}" if status is not None else f"exit {proc.returncode}"
+        raise ApiError(f"gh {' '.join(args)} failed ({context}): {detail or 'no output'}")
     return proc.stdout
 
 
@@ -112,7 +126,8 @@ def default_repo() -> str:
         return gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     except ApiError as exc:
         raise ApiError(
-            "cannot determine the repository; pass --repo OWNER/REPO or set GH_REPO"
+            "cannot determine the repository; pass --repo OWNER/REPO or set GH_REPO",
+            fatal=True,
         ) from exc
 
 
@@ -138,21 +153,14 @@ def main() -> int:
 
     try:
         repo = args.repo or default_repo()
-        rulesets = api(repo, "rulesets")
-        by_name = {item["name"]: item["id"] for item in rulesets}
-        missing = {"main protection", "release branch protection", "tag"} - set(by_name)
-        if missing:
-            raise ApiError(f"missing ruleset(s): {', '.join(sorted(missing))}")
-
-        main = api(repo, f"rulesets/{by_name['main protection']}")
-        release = api(repo, f"rulesets/{by_name['release branch protection']}")
-        tag = api(repo, f"rulesets/{by_name['tag']}")
-        classic = api(repo, "branches/main/protection")
-        environment = api(repo, "environments/release")
-        actions = api(repo, "actions/permissions")
-        repo_info = api(repo, "")
     except ApiError as exc:
         print(f"check-github-settings: {exc}", file=sys.stderr)
+        return 2
+    if not valid_repo(repo):
+        print(
+            f"check-github-settings: invalid repository {repo!r}; expected OWNER/REPO",
+            file=sys.stderr,
+        )
         return 2
 
     failures: list[str] = []
@@ -170,147 +178,206 @@ def main() -> int:
     def rules(rs: dict) -> dict[str, dict]:
         return {rule["type"]: rule for rule in rs.get("rules", [])}
 
+    def fetch(label: str, path: str = ""):
+        """GET one endpoint; a failure is a reported check, not an abort."""
+        try:
+            return api(repo, path)
+        except ApiError as exc:
+            if exc.fatal:
+                raise
+            check(label, False, str(exc))
+            return None
+
+    try:
+        rulesets = fetch("rulesets: endpoint readable", "rulesets")
+        by_name: dict[str, int] = {}
+        if rulesets is not None:
+            if not isinstance(rulesets, list):
+                check("rulesets: response is a list", False, repr(type(rulesets).__name__))
+            else:
+                by_name = {
+                    item["name"]: item["id"]
+                    for item in rulesets
+                    if isinstance(item, dict) and "name" in item and "id" in item
+                }
+            missing = {"main protection", "release branch protection", "tag"} - set(by_name)
+            check(
+                "rulesets: expected names present",
+                not missing,
+                f"missing {', '.join(sorted(missing))}" if missing else "",
+            )
+
+        def ruleset(name: str):
+            if name not in by_name:
+                return None
+            return fetch(f"{name}: endpoint readable", f"rulesets/{by_name[name]}")
+
+        main = ruleset("main protection")
+        release = ruleset("release branch protection")
+        tag = ruleset("tag")
+        classic = fetch("main classic: protection readable", "branches/main/protection")
+        environment = fetch("release environment: endpoint readable", "environments/release")
+        actions = fetch("actions: endpoint readable", "actions/permissions")
+        repo_info = fetch("repository: endpoint readable", "")
+    except ApiError as exc:
+        print(f"check-github-settings: {exc}", file=sys.stderr)
+        return 2
+
     # ── main protection ────────────────────────────────────────────────
-    check("main: target is branch", main.get("target") == "branch", repr(main.get("target")))
-    check("main: enforcement active", main.get("enforcement") == "active", repr(main.get("enforcement")))
-    equal("main: no bypass actors", main.get("bypass_actors"), [])
-    equal(
-        "main: covers the default branch",
-        main.get("conditions", {}).get("ref_name", {}),
-        {"include": ["~DEFAULT_BRANCH"], "exclude": []},
-    )
-    main_rules = rules(main)
-    equal("main: rule types", set(main_rules), MAIN_RULES)
-    check("main: signed commits", "required_signatures" in main_rules)
-    pr = params(main_rules.get("pull_request"))
-    equal("main: merge commits only", pr.get("allowed_merge_methods"), ["merge"])
-    equal("main: one approving review", pr.get("required_approving_review_count"), 1)
-    check("main: code-owner review", pr.get("require_code_owner_review") is True)
-    check("main: last-push approval", pr.get("require_last_push_approval") is True)
-    check("main: stale reviews dismissed", pr.get("dismiss_stale_reviews_on_push") is True)
-    check(
-        "main: review threads resolved",
-        pr.get("required_review_thread_resolution") is True,
-    )
-    checks = params(main_rules.get("required_status_checks"))
-    contexts = sorted(item["context"] for item in checks.get("required_status_checks", []))
-    equal("main: required checks", contexts, sorted(MAIN_CHECKS))
-    check(
-        "main: strict required checks",
-        checks.get("strict_required_status_checks_policy") is False,
-    )
-    queue = params(main_rules.get("merge_queue"))
-    equal("main: merge queue method", queue.get("merge_method"), "MERGE")
-    equal("main: merge queue grouping", queue.get("grouping_strategy"), "ALLGREEN")
-    equal("main: merge queue build cap", queue.get("max_entries_to_build"), 5)
-    equal("main: merge queue merge cap", queue.get("max_entries_to_merge"), 5)
-    equal("main: merge queue minimum", queue.get("min_entries_to_merge"), 1)
-    equal("main: merge queue wait", queue.get("min_entries_to_merge_wait_minutes"), 5)
+    if main is not None:
+        check("main: target is branch", main.get("target") == "branch", repr(main.get("target")))
+        check("main: enforcement active", main.get("enforcement") == "active", repr(main.get("enforcement")))
+        equal("main: no bypass actors", main.get("bypass_actors"), [])
+        equal(
+            "main: covers the default branch",
+            main.get("conditions", {}).get("ref_name", {}),
+            {"include": ["~DEFAULT_BRANCH"], "exclude": []},
+        )
+        main_rules = rules(main)
+        equal("main: rule types", set(main_rules), MAIN_RULES)
+        check("main: signed commits", "required_signatures" in main_rules)
+        pr = params(main_rules.get("pull_request"))
+        equal("main: merge commits only", pr.get("allowed_merge_methods"), ["merge"])
+        equal("main: one approving review", pr.get("required_approving_review_count"), 1)
+        check("main: code-owner review", pr.get("require_code_owner_review") is True)
+        check("main: last-push approval", pr.get("require_last_push_approval") is True)
+        check("main: stale reviews dismissed", pr.get("dismiss_stale_reviews_on_push") is True)
+        check(
+            "main: review threads resolved",
+            pr.get("required_review_thread_resolution") is True,
+        )
+        checks = params(main_rules.get("required_status_checks"))
+        contexts = sorted(item["context"] for item in checks.get("required_status_checks", []))
+        equal("main: required checks", contexts, sorted(MAIN_CHECKS))
+        check(
+            "main: strict required checks",
+            checks.get("strict_required_status_checks_policy") is False,
+        )
+        queue = params(main_rules.get("merge_queue"))
+        equal("main: merge queue method", queue.get("merge_method"), "MERGE")
+        equal("main: merge queue grouping", queue.get("grouping_strategy"), "ALLGREEN")
+        equal("main: merge queue build cap", queue.get("max_entries_to_build"), 5)
+        equal("main: merge queue merge cap", queue.get("max_entries_to_merge"), 5)
+        equal("main: merge queue minimum", queue.get("min_entries_to_merge"), 1)
+        equal("main: merge queue wait", queue.get("min_entries_to_merge_wait_minutes"), 5)
 
     # ── release branch protection ──────────────────────────────────────
-    check(
-        "release: target is branch",
-        release.get("target") == "branch",
-        repr(release.get("target")),
-    )
-    check(
-        "release: enforcement active",
-        release.get("enforcement") == "active",
-        repr(release.get("enforcement")),
-    )
-    equal("release: no bypass actors", release.get("bypass_actors"), [])
-    equal(
-        "release: covers release/v* branches",
-        release.get("conditions", {}).get("ref_name", {}),
-        {"include": ["refs/heads/release/v*"], "exclude": []},
-    )
-    release_rules = rules(release)
-    equal("release: rule types", set(release_rules), RELEASE_RULES)
-    check("release: signed commits", "required_signatures" in release_rules)
-    release_pr = params(release_rules.get("pull_request"))
-    equal("release: merge commits only", release_pr.get("allowed_merge_methods"), ["merge"])
-    equal("release: one approving review", release_pr.get("required_approving_review_count"), 1)
-    check("release: code-owner review", release_pr.get("require_code_owner_review") is True)
-    check("release: last-push approval", release_pr.get("require_last_push_approval") is True)
-    check(
-        "release: stale reviews dismissed",
-        release_pr.get("dismiss_stale_reviews_on_push") is True,
-    )
-    check(
-        "release: review threads resolved",
-        release_pr.get("required_review_thread_resolution") is True,
-    )
-    check(
-        "release: extra approval for unattributed commits",
-        release_pr.get("require_extra_approval_for_unattributed_changes") is True,
-    )
-    check("release: no required status checks", "required_status_checks" not in release_rules)
+    if release is not None:
+        check(
+            "release: target is branch",
+            release.get("target") == "branch",
+            repr(release.get("target")),
+        )
+        check(
+            "release: enforcement active",
+            release.get("enforcement") == "active",
+            repr(release.get("enforcement")),
+        )
+        equal("release: no bypass actors", release.get("bypass_actors"), [])
+        equal(
+            "release: covers release/v* branches",
+            release.get("conditions", {}).get("ref_name", {}),
+            {"include": ["refs/heads/release/v*"], "exclude": []},
+        )
+        release_rules = rules(release)
+        equal("release: rule types", set(release_rules), RELEASE_RULES)
+        check("release: signed commits", "required_signatures" in release_rules)
+        release_pr = params(release_rules.get("pull_request"))
+        equal("release: merge commits only", release_pr.get("allowed_merge_methods"), ["merge"])
+        equal("release: one approving review", release_pr.get("required_approving_review_count"), 1)
+        check("release: code-owner review", release_pr.get("require_code_owner_review") is True)
+        check("release: last-push approval", release_pr.get("require_last_push_approval") is True)
+        check(
+            "release: stale reviews dismissed",
+            release_pr.get("dismiss_stale_reviews_on_push") is True,
+        )
+        check(
+            "release: review threads resolved",
+            release_pr.get("required_review_thread_resolution") is True,
+        )
+        check(
+            "release: extra approval for unattributed commits",
+            release_pr.get("require_extra_approval_for_unattributed_changes") is True,
+        )
+        check("release: no required status checks", "required_status_checks" not in release_rules)
 
     # ── tag protection ─────────────────────────────────────────────────
-    check("tag: target is tag", tag.get("target") == "tag", repr(tag.get("target")))
-    check("tag: enforcement active", tag.get("enforcement") == "active", repr(tag.get("enforcement")))
-    equal("tag: no bypass actors", tag.get("bypass_actors"), [])
-    equal(
-        "tag: covers every tag but the rolling nightly",
-        tag.get("conditions", {}).get("ref_name", {}),
-        {"include": ["~ALL"], "exclude": ["refs/tags/nightly"]},
-    )
-    equal("tag: rule types", set(rules(tag)), TAG_RULES)
+    if tag is not None:
+        check("tag: target is tag", tag.get("target") == "tag", repr(tag.get("target")))
+        check("tag: enforcement active", tag.get("enforcement") == "active", repr(tag.get("enforcement")))
+        equal("tag: no bypass actors", tag.get("bypass_actors"), [])
+        equal(
+            "tag: covers every tag but the rolling nightly",
+            tag.get("conditions", {}).get("ref_name", {}),
+            {"include": ["~ALL"], "exclude": ["refs/tags/nightly"]},
+        )
+        equal("tag: rule types", set(rules(tag)), TAG_RULES)
 
     # ── classic protection (required signatures, admins, contexts) ─────
-    check("main classic: admins enforced", classic.get("enforce_admins", {}).get("enabled") is True)
-    check(
-        "main classic: signed commits",
-        classic.get("required_signatures", {}).get("enabled") is True,
-    )
-    check(
-        "main classic: force pushes denied",
-        classic.get("allow_force_pushes", {}).get("enabled") is False,
-    )
-    check(
-        "main classic: deletions denied",
-        classic.get("allow_deletions", {}).get("enabled") is False,
-    )
-    reviews = classic.get("required_pull_request_reviews") or {}
-    check("main classic: one approving review", reviews.get("required_approving_review_count") == 1)
-    check("main classic: code-owner review", reviews.get("require_code_owner_reviews") is True)
-    check("main classic: last-push approval", reviews.get("require_last_push_approval") is True)
-    check("main classic: stale reviews dismissed", reviews.get("dismiss_stale_reviews") is True)
-    status = classic.get("required_status_checks") or {}
-    equal("main classic: required checks", sorted(status.get("contexts", [])), sorted(CLASSIC_CHECKS))
-    check("main classic: strict required checks", status.get("strict") is False)
+    if classic is not None:
+        check("main classic: admins enforced", classic.get("enforce_admins", {}).get("enabled") is True)
+        check(
+            "main classic: signed commits",
+            classic.get("required_signatures", {}).get("enabled") is True,
+        )
+        check(
+            "main classic: force pushes denied",
+            classic.get("allow_force_pushes", {}).get("enabled") is False,
+        )
+        check(
+            "main classic: deletions denied",
+            classic.get("allow_deletions", {}).get("enabled") is False,
+        )
+        reviews = classic.get("required_pull_request_reviews") or {}
+        check("main classic: one approving review", reviews.get("required_approving_review_count") == 1)
+        check("main classic: code-owner review", reviews.get("require_code_owner_reviews") is True)
+        check("main classic: last-push approval", reviews.get("require_last_push_approval") is True)
+        check("main classic: stale reviews dismissed", reviews.get("dismiss_stale_reviews") is True)
+        status = classic.get("required_status_checks") or {}
+        equal(
+            "main classic: required checks",
+            sorted(status.get("contexts", [])),
+            sorted(CLASSIC_CHECKS),
+        )
+        check("main classic: strict required checks", status.get("strict") is False)
 
     # ── release environment ───────────────────────────────────────────
-    review_rules = [
-        rule
-        for rule in environment.get("protection_rules", [])
-        if rule.get("type") == "required_reviewers"
-    ]
-    reviewers = {
-        reviewer.get("reviewer", {}).get("login")
-        for rule in review_rules
-        for reviewer in rule.get("reviewers", [])
-    }
-    check(
-        "release: required reviewer",
-        args.reviewer in reviewers,
-        f"expected {args.reviewer!r}, got {sorted(reviewers)}",
-    )
-    check(
-        "release: self-review allowed (the reviewer is the maintainer)",
-        all(rule.get("prevent_self_review") is False for rule in review_rules),
-    )
-    equal("release: no deployment branch policy", environment.get("deployment_branch_policy"), None)
+    if environment is not None:
+        review_rules = [
+            rule
+            for rule in environment.get("protection_rules", [])
+            if rule.get("type") == "required_reviewers"
+        ]
+        reviewers = {
+            reviewer.get("reviewer", {}).get("login")
+            for rule in review_rules
+            for reviewer in rule.get("reviewers", [])
+        }
+        check(
+            "release: required reviewer",
+            args.reviewer in reviewers,
+            f"expected {args.reviewer!r}, got {sorted(reviewers)}",
+        )
+        check(
+            "release: self-review allowed (the reviewer is the maintainer)",
+            all(rule.get("prevent_self_review") is False for rule in review_rules),
+        )
+        equal("release: no deployment branch policy", environment.get("deployment_branch_policy"), None)
 
     # ── repository and Actions policy ─────────────────────────────────
-    check("actions: enabled", actions.get("enabled") is True)
-    check("actions: all actions allowed", actions.get("allowed_actions") == "all")
-    check("actions: SHA pinning required", actions.get("sha_pinning_required") is True)
-    check("repository: web sign-off required", repo_info.get("web_commit_signoff_required") is True)
-    check("repository: default branch is main", repo_info.get("default_branch") == "main")
-    check("repository: auto-merge enabled", repo_info.get("allow_auto_merge") is True)
-    check("repository: head branches deleted on merge", repo_info.get("delete_branch_on_merge") is True)
-    check("repository: merge commits allowed", repo_info.get("allow_merge_commit") is True)
+    if actions is not None:
+        check("actions: enabled", actions.get("enabled") is True)
+        check("actions: all actions allowed", actions.get("allowed_actions") == "all")
+        check("actions: SHA pinning required", actions.get("sha_pinning_required") is True)
+    if repo_info is not None:
+        check("repository: web sign-off required", repo_info.get("web_commit_signoff_required") is True)
+        check("repository: default branch is main", repo_info.get("default_branch") == "main")
+        check("repository: auto-merge enabled", repo_info.get("allow_auto_merge") is True)
+        check(
+            "repository: head branches deleted on merge",
+            repo_info.get("delete_branch_on_merge") is True,
+        )
+        check("repository: merge commits allowed", repo_info.get("allow_merge_commit") is True)
 
     if failures:
         print(f"check-github-settings: {len(failures)} check(s) failed", file=sys.stderr)

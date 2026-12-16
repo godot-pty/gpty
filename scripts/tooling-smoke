@@ -2488,4 +2488,648 @@ PY
 }
 check "audit-probes paste fixture" check_audit_probes_paste_fixture
 
+# BUILD-195: check_file already rejects invalid JSON and a non-list
+# `capabilities`; main() then re-read the file and crashed with an unhandled
+# exception instead of reporting the problems.
+check_capabilities_malformed_fixture() {
+    python3 - "$PWD/scripts/check-capabilities" "$tmp/capabilities-malformed" <<'PY'
+import importlib.machinery
+import importlib.util
+import io
+import sys
+from contextlib import redirect_stdout
+from pathlib import Path
+
+script = Path(sys.argv[1])
+data = Path(sys.argv[2])
+data.mkdir(parents=True, exist_ok=True)
+(data / "bad.json").write_text("{not json", encoding="utf-8")
+(data / "shape.json").write_text(
+    '{"area": "shape", "capabilities": {}}', encoding="utf-8"
+)
+
+loader = importlib.machinery.SourceFileLoader("check_capabilities", str(script))
+spec = importlib.util.spec_from_loader("check_capabilities", loader)
+mod = importlib.util.module_from_spec(spec)
+sys.path.insert(0, str(script.parent))
+loader.exec_module(mod)
+mod.DATA = data
+out = io.StringIO()
+with redirect_stdout(out):
+    rc = mod.main()
+text = out.getvalue()
+if rc != 1:
+    raise SystemExit(f"malformed capability files exited {rc}, expected 1")
+if "not JSON" not in text or "capabilities` must be a list" not in text:
+    raise SystemExit(f"the problems were not reported:\n{text}")
+PY
+}
+check "check-capabilities malformed fixture" check_capabilities_malformed_fixture
+
+# BUILD-196: git grep exits 1 for "no match" and >1 for a broken environment;
+# treating every nonzero exit as clean let a non-git directory report PASS.
+check_secrets_git_error_fixture() {
+    local d="$tmp/secrets-git-error" out rc=0
+    rm -rf "$d"
+    mkdir -p "$d/bin"
+    cp scripts/check-secrets "$d/bin/check-secrets"
+    chmod +x "$d/bin/check-secrets"
+    out="$(cd "$d" && env GIT_CEILING_DIRECTORIES="$tmp" ./bin/check-secrets 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "check-secrets exited $rc on a git grep failure, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'git grep failed' <<<"$out" || {
+        printf 'check-secrets did not report the git grep failure:\n%s\n' "$out"
+        return 1
+    }
+}
+check "check-secrets git error fixture" check_secrets_git_error_fixture
+
+# BUILD-198: one failing endpoint must be a reported check failure and must not
+# hide the other endpoints' findings; an unavailable classic protection
+# endpoint is a failure of that check, not an immediate exit 2.
+check_github_settings_api_failure_fixture() {
+    local root="$tmp/github-settings-fail"
+    local bin="$root/bin" log="$root/calls.log" out rc=0
+    rm -rf "$root"
+    mkdir -p "$bin"
+    cat >"$bin/gh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$GH_LOG"
+echo 'gh: Not Found (HTTP 404)' >&2
+exit 1
+SH
+    chmod +x "$bin/gh"
+    : >"$log"
+    out="$(GH_LOG="$log" PATH="$bin:$PATH" ./scripts/check-github-settings --repo owner/repo 2>&1)" \
+        || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "check-github-settings exited $rc on endpoint failures, expected 1"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'HTTP 404' <<<"$out" || {
+        printf 'the API failure did not carry the HTTP status:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'main classic: protection readable' <<<"$out" || {
+        printf 'the classic protection failure was not reported:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'actions/permissions' "$log" \
+        && grep -q 'environments/release' "$log" \
+        && grep -q 'repos/owner/repo$' "$log" || {
+        printf 'the script aborted before reading the remaining endpoints:\n%s\n' "$(cat "$log")"
+        return 1
+    }
+    local py empty="$root/empty"
+    py="$(command -v python3)"
+    mkdir -p "$empty"
+    rc=0
+    out="$(env PATH="$empty" "$py" "$PWD/scripts/check-github-settings" \
+        --repo owner/repo 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "check-github-settings exited $rc with gh missing, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'CLI is not installed' <<<"$out" || {
+        printf 'the missing gh environment error was not reported:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'endpoint readable' <<<"$out"; then
+        printf 'a missing gh CLI was reported as endpoint failures:\n%s\n' "$out"
+        return 1
+    fi
+}
+check "check-github-settings API failure fixture" check_github_settings_api_failure_fixture
+
+# BUILD-199: --repo and GH_REPO are interpolated into repos/{repo}/...; a
+# path-shaped or dot-segment value must be refused before any gh call.
+check_github_settings_repo_validation_fixture() {
+    local root="$tmp/github-settings-repo"
+    local bin="$root/bin" log="$root/calls.log" out rc=0
+    rm -rf "$root"
+    mkdir -p "$bin"
+    cat >"$bin/gh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$GH_LOG"
+echo '{}'
+SH
+    chmod +x "$bin/gh"
+    : >"$log"
+    for repo in "owner/repo/extra" "owner/repo?x=1" "../repo"; do
+        rc=0
+        if [ "$repo" = "../repo" ]; then
+            out="$(GH_LOG="$log" GH_REPO="$repo" PATH="$bin:$PATH" \
+                ./scripts/check-github-settings 2>&1)" || rc=$?
+        else
+            out="$(GH_LOG="$log" PATH="$bin:$PATH" \
+                ./scripts/check-github-settings --repo "$repo" 2>&1)" || rc=$?
+        fi
+        if [ "$rc" -ne 2 ]; then
+            echo "check-github-settings accepted $repo (exit $rc, expected 2)"
+            printf '%s\n' "$out"
+            return 1
+        fi
+        grep -q 'invalid repository' <<<"$out" || {
+            printf 'the refusal for %s did not name the invalid repository:\n%s\n' "$repo" "$out"
+            return 1
+        }
+    done
+    if [ -s "$log" ]; then
+        echo "check-github-settings called gh for an invalid repository:"
+        cat "$log"
+        return 1
+    fi
+}
+check "check-github-settings repo validation fixture" \
+    check_github_settings_repo_validation_fixture
+
+# BUILD-200: missing Windows/BSD cross-check toolchains are a local SKIP but a
+# CI failure (skip_gate); warn let a CI run go green without cross-checking.
+check_ci_cross_missing_toolchain_fixture() {
+    local repo="$tmp/ci-cross" out
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/home"
+    cp scripts/ci-check scripts/ci-classes.env "$repo/scripts/"
+    local stub
+    for stub in media-deps release-prepare; do
+        printf '#!/bin/sh\nexit 0\n' >"$repo/scripts/$stub"
+        chmod +x "$repo/scripts/$stub"
+    done
+    mkdir -p "$repo/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$repo/bin/rustup"
+    chmod +x "$repo/bin/rustup"
+    if out="$(cd "$repo" && env CI=1 CI_CHECK_STAMP="$repo/stamp" HOME="$repo/home" \
+        PATH="$repo/bin:$PATH" bash scripts/ci-check --only cross 2>&1)"; then
+        echo "ci-check cross passed in CI mode without the cross toolchains"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'FAIL.*windows cross-check.*CI: a missing gate is a failure' <<<"$out" || {
+        printf 'the Windows cross-check did not fail in CI mode:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'FAIL.*BSD cross-check.*CI: a missing gate is a failure' <<<"$out" || {
+        printf 'the BSD cross-check did not fail in CI mode:\n%s\n' "$out"
+        return 1
+    }
+    if ! out="$(cd "$repo" && env -u CI -u GITHUB_ACTIONS \
+        CI_CHECK_STAMP="$repo/stamp" HOME="$repo/home" PATH="$repo/bin:$PATH" \
+        bash scripts/ci-check --only cross 2>&1)"; then
+        echo "ci-check cross failed locally when the toolchains are missing"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'SKIP.*windows cross-check' <<<"$out" \
+        && grep -q 'SKIP.*BSD cross-check' <<<"$out" || {
+        printf 'the local cross-check did not skip cleanly:\n%s\n' "$out"
+        return 1
+    }
+}
+check "ci-check cross missing-toolchain fixture" \
+    check_ci_cross_missing_toolchain_fixture
+
+# BUILD-201: the gdext build must be --locked and must link the platform's
+# library name from godot/gpty.gdextension, not a hardcoded Linux x86_64 path.
+check_ci_gdext_library_fixture() {
+    local root="$tmp/ci-gdext" out spec
+    local s_name arch src dst
+    rm -rf "$root"
+    mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/bin"
+    cp scripts/ci-check scripts/ci-classes.env "$root/repo/scripts/"
+    # Exercise the tolerant [libraries] parser with padded `=` spacing.
+    sed 's/ = /   =   /' godot/gpty.gdextension >"$root/repo/godot/gpty.gdextension"
+    local stub
+    for stub in media-deps ui-capture record-demo; do
+        printf '#!/bin/sh\nexit 0\n' >"$root/repo/scripts/$stub"
+        chmod +x "$root/repo/scripts/$stub"
+    done
+    cat >"$root/bin/cargo" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$CARGO_LOG"
+mkdir -p target/debug
+: > target/debug/libgpty_gdext.so
+: > target/debug/libgpty_gdext.dylib
+: > target/debug/gpty_gdext.dll
+exit 0
+SH
+    cat >"$root/bin/godot" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$GODOT_LOG"
+exit 0
+SH
+    chmod +x "$root/bin/cargo" "$root/bin/godot"
+    cat >"$root/run-ci" <<'SH'
+#!/usr/bin/env bash
+uname() {
+    case "$1" in
+        -s) printf '%s\n' "$FAKE_UNAME_S" ;;
+        -m) printf '%s\n' "$FAKE_UNAME_M" ;;
+        *) command uname "$@" ;;
+    esac
+}
+export -f uname
+cd "$REPO" || exit 1
+exec bash scripts/ci-check --only gdext
+SH
+    chmod +x "$root/run-ci"
+    for spec in \
+        "Linux:x86_64:../../target/debug/libgpty_gdext.so:libgpty_gdext.linux.x86_64.so" \
+        "Darwin:arm64:../../target/debug/libgpty_gdext.dylib:libgpty_gdext.macos.arm64.dylib" \
+        "MINGW64_NT-10.0:x86_64:../../target/debug/gpty_gdext.dll:gpty_gdext.windows.x86_64.dll"; do
+        IFS=: read -r s_name arch src dst <<<"$spec"
+        rm -rf "$root/repo/godot/bin"
+        : >"$root/cargo.log"
+        : >"$root/godot.log"
+        if ! out="$(env REPO="$root/repo" CI_CHECK_STAMP="$root/stamp" \
+                HOME="$root/repo/home" FAKE_UNAME_S="$s_name" FAKE_UNAME_M="$arch" \
+                GODOT="$root/bin/godot" CARGO_LOG="$root/cargo.log" \
+                GODOT_LOG="$root/godot.log" PATH="$root/bin:$PATH" \
+                bash "$root/run-ci" 2>&1)"; then
+            printf 'ci-check gdext failed for %s/%s:\n%s\n' "$s_name" "$arch" "$out"
+            return 1
+        fi
+        grep -q -- '--locked' "$root/cargo.log" \
+            && grep -q -- '-p gpty-gdext' "$root/cargo.log" || {
+            printf 'cargo build was not locked for %s/%s:\n%s\n' \
+                "$s_name" "$arch" "$(cat "$root/cargo.log")"
+            return 1
+        }
+        if [ "$(readlink "$root/repo/godot/bin/$dst")" != "$src" ]; then
+            printf 'gdext link for %s/%s is %s, expected %s\n' \
+                "$s_name" "$arch" "$(readlink "$root/repo/godot/bin/$dst")" "$src"
+            return 1
+        fi
+        grep -q -- '--import' "$root/godot.log" || {
+            printf 'the import step did not run after linking for %s/%s\n' "$s_name" "$arch"
+            return 1
+        }
+    done
+}
+check "ci-check gdext library fixture" check_ci_gdext_library_fixture
+
+# BUILD-202: ffmpeg exiting mid-encode must produce the tidy mp4-encode
+# diagnostic instead of an unhandled BrokenPipeError traceback.
+check_demo_compose_broken_pipe_fixture() {
+    python3 - "$PWD/scripts/demo-compose" "$tmp/demo-broken-pipe" <<'PY'
+import importlib.machinery
+import importlib.util
+import io
+import json
+import sys
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+
+script = Path(sys.argv[1])
+work = Path(sys.argv[2])
+raw = work / "raw"
+(raw / "frames").mkdir(parents=True)
+(raw / "frames" / "f0.png").write_bytes(b"fake")
+(raw / "timeline.json").write_text(
+    json.dumps(
+        {
+            "width": 8,
+            "height": 8,
+            "fps": 20,
+            "duration": 0.1,
+            "frames": [{"t": 0.0, "file": "f0.png"}],
+        }
+    ),
+    encoding="utf-8",
+)
+
+loader = importlib.machinery.SourceFileLoader("demo_compose", str(script))
+spec = importlib.util.spec_from_loader("demo_compose", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+
+class FakeImage:
+    def convert(self, mode):
+        return self
+
+    def crop(self, box):
+        return self
+
+    def tobytes(self):
+        return b"\0" * 64
+
+    def save(self, *args, **kwargs):
+        pass
+
+
+class FakePILImage:
+    @staticmethod
+    def open(path):
+        return FakeImage()
+
+
+mod.Image = FakePILImage
+mod.load_font = lambda *args, **kwargs: object()
+
+
+class BrokenStdin:
+    def write(self, data):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    def close(self):
+        pass
+
+
+class FakeProc:
+    def __init__(self, wait_rc):
+        self.stdin = BrokenStdin()
+        self.wait_rc = wait_rc
+        self.terminated = False
+        self.waited = False
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return self.wait_rc
+
+
+def run_compose(proc):
+    mod.subprocess.Popen = lambda *args, **kwargs: proc
+    err = io.StringIO()
+    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+        rc = mod.compose_video(
+            SimpleNamespace(
+                raw_dir=str(raw),
+                out_base=str(work / "out"),
+                gif_width=100,
+                gif_fps=10,
+                no_frame=True,
+            )
+        )
+    return rc, err.getvalue()
+
+
+proc = FakeProc(1)
+rc, text = run_compose(proc)
+if rc != 1:
+    raise SystemExit(f"compose_video returned {rc}, expected 1 on a broken pipe")
+if "Traceback" in text or "mp4 encode failed (exit 1)" not in text:
+    raise SystemExit(
+        f"the broken pipe did not produce the tidy encode diagnostic:\n{text}"
+    )
+if not proc.waited:
+    raise SystemExit("the encoder child was not reaped after a broken pipe")
+
+proc = FakeProc(0)
+rc, text = run_compose(proc)
+if rc != 1 or "closed stdin before all frames" not in text or "exit 0" in text:
+    raise SystemExit(
+        f"a broken pipe with ffmpeg exiting 0 was not reported distinctly: rc={rc} {text!r}"
+    )
+
+
+class FailingPILImage:
+    @staticmethod
+    def open(path):
+        raise RuntimeError("decode broke")
+
+
+mod.Image = FailingPILImage
+proc = FakeProc(1)
+try:
+    run_compose(proc)
+except RuntimeError:
+    pass
+else:
+    raise SystemExit("a frame-loop exception was swallowed")
+if not proc.terminated or not proc.waited:
+    raise SystemExit("a frame-loop exception leaked the ffmpeg child")
+PY
+}
+check "demo-compose broken pipe fixture" check_demo_compose_broken_pipe_fixture
+
+# BUILD-203: the progress bar's RGBA fill was drawn straight onto the frame
+# and then converted to RGB, discarding alpha and painting an opaque accent.
+check_demo_compose_progress_alpha_fixture() {
+    python3 - "$PWD/scripts/demo-compose" <<'PY'
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("demo_compose", str(script))
+spec = importlib.util.spec_from_loader("demo_compose", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+try:
+    from PIL import Image as PILImage
+except ImportError:
+    PILImage = None
+
+if PILImage is not None:
+    mod._require_pil()
+    bg = (10, 20, 30, 255)
+    frame = PILImage.new("RGBA", (40, 20), bg)
+    bar = mod.progress_bar(40)
+    if bar.size != (40, mod.PROGRESS_H):
+        raise SystemExit(f"the progress bar has size {bar.size}")
+    if bar.getpixel((0, 0)) != (*mod.ACCENT, mod.PROGRESS_ALPHA):
+        raise SystemExit("the progress bar is not the translucent accent strip")
+    mod.draw_progress(frame, bar, 20, 20)
+    px = frame.getpixel((0, 18))
+    accent = mod.ACCENT
+    if px == (*accent, 255):
+        raise SystemExit("the progress bar painted an opaque accent pixel")
+    if px == bg:
+        raise SystemExit("the progress bar did not paint its pixel")
+    for got, src, dst in zip(px[:3], accent, bg[:3]):
+        if not (min(src, dst) < got < max(src, dst)):
+            raise SystemExit(f"the progress pixel {px} is not a blend of {accent} and {bg}")
+    if frame.getpixel((0, 17)) != bg or frame.getpixel((20, 18)) != bg:
+        raise SystemExit("the progress bar painted outside its 2 px strip")
+else:
+    class FakeImage:
+        @staticmethod
+        def new(mode, size, color):
+            return ("bar", mode, size, color)
+
+    class FakeFrame:
+        def __init__(self):
+            self.called = None
+
+        def alpha_composite(self, im, dest, source=(0, 0)):
+            self.called = (im, dest, source)
+
+    mod.Image = FakeImage
+    bar = mod.progress_bar(40)
+    expected_bar = ("bar", "RGBA", (40, mod.PROGRESS_H), (*mod.ACCENT, mod.PROGRESS_ALPHA))
+    if bar != expected_bar:
+        raise SystemExit(f"progress_bar did not build the translucent strip: {bar}")
+    frame = FakeFrame()
+    mod.draw_progress(frame, bar, 20, 20)
+    expected_dest = (0, 20 - mod.PROGRESS_H)
+    expected_source = (0, 0, 20, mod.PROGRESS_H)
+    if frame.called != (bar, expected_dest, expected_source):
+        raise SystemExit(f"draw_progress did not composite the strip region: {frame.called}")
+PY
+}
+check "demo-compose progress alpha fixture" check_demo_compose_progress_alpha_fixture
+
+# BUILD-204: --check hard-coded everything=True, so an explicitly passed
+# --since or --limit was silently ignored and the whole history was scanned.
+check_fix_forensics_check_range_fixture() {
+    local repo="$tmp/fix-forensics-range" out rc
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts"
+    cp scripts/fix-forensics "$repo/scripts/fix-forensics"
+    chmod +x "$repo/scripts/fix-forensics"
+    git -C "$repo" init -q
+    git -C "$repo" config user.name "Test"
+    git -C "$repo" config user.email "test@example.com"
+    git -C "$repo" config commit.gpgsign false
+    git -C "$repo" config core.hooksPath nohooks
+    git -C "$repo" add scripts/fix-forensics
+    GIT_AUTHOR_DATE="2026-11-30T12:00:00Z" GIT_COMMITTER_DATE="2026-11-30T12:00:00Z" \
+        git -C "$repo" commit -qm "chore: base"
+    GIT_AUTHOR_DATE="2026-12-01T12:00:00Z" GIT_COMMITTER_DATE="2026-12-01T12:00:00Z" \
+        git -C "$repo" commit --allow-empty -qm "fix(ci): missing cause"
+    GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+        git -C "$repo" commit --allow-empty -qm "chore: head"
+    out="$("$repo/scripts/fix-forensics" --check --limit 1 2>&1)" || {
+        printf '%s\n' '--check --limit 1 still scanned older fixes:' "$out"
+        return 1
+    }
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --since HEAD~2 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): missing cause' <<<"$out"; then
+        printf '%s\n' '--check --since HEAD~2 did not inspect the bounded range:' "$out"
+        return 1
+    fi
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --limit 2 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): missing cause' <<<"$out"; then
+        printf '%s\n' '--check --limit 2 did not inspect the bounded window:' "$out"
+        return 1
+    fi
+    local i
+    for ((i = 1; i <= 100; i++)); do
+        GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+            git -C "$repo" commit --allow-empty -qm "chore: filler $i"
+    done
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --limit 0 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'limit' <<<"$out"; then
+        printf '%s\n' '--check --limit 0 was accepted or not diagnosed:' "$out"
+        return 1
+    fi
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --since "" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): missing cause' <<<"$out"; then
+        printf '%s\n' '--check --since "" did not scan the full history:' "$out"
+        return 1
+    fi
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): missing cause' <<<"$out"; then
+        printf '%s\n' '--check without a range stopped inspecting older fixes:' "$out"
+        return 1
+    fi
+}
+check "fix-forensics check range fixture" check_fix_forensics_check_range_fixture
+
+# BUILD-205: a loop header line and a one-line loop body were mis-scoped as
+# not in-loop, changing the score and dropping string-append/container hits.
+check_gdscript_audit_loop_fixture() {
+    python3 - "$PWD/scripts/gdscript-audit" "$tmp/gdscript-audit-loop" <<'PY'
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("gdscript_audit", str(script))
+spec = importlib.util.spec_from_loader("gdscript_audit", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+path = Path(sys.argv[2])
+path.write_text(
+    "func f():\n"
+    "\tfor i in range(3):\n"
+    "\t\tpass\n"
+    "\tfor i in n: text += \"x\"\n"
+    '\t"""\n'
+    "\tfor i in range(3):\n"
+    '\t\ttext += "y"\n'
+    '\t"""\n',
+    encoding="utf-8",
+)
+found = mod.hits(path, "t.gd")
+by_line_atom = {(hit["line"], hit["atom"]): hit for hit in found}
+rng = by_line_atom.get((2, "range-in-loop"))
+if rng is None or not rng["in_loop"] or rng["score"] != 2:
+    raise SystemExit(f"the loop header was not scored in-loop: {rng}")
+append = by_line_atom.get((4, "string-append"))
+if append is None or not append["in_loop"] or append["score"] != 6:
+    raise SystemExit(f"the one-line loop body was not scored in-loop: {append}")
+if any(hit["line"] in (6, 7) for hit in found):
+    raise SystemExit(f"a docstring line produced a hit: {found}")
+if "approximat" not in mod.__doc__.lower():
+    raise SystemExit("the docstring does not note the loop flag is approximate")
+PY
+}
+check "gdscript-audit loop fixture" check_gdscript_audit_loop_fixture
+
+# BUILD-206: functions() matched FUNC on raw lines, so a commented-out or
+# docstring signature opened a bogus function and moved every boundary.
+check_gdscript_audit_functions_fixture() {
+    python3 - "$PWD/scripts/gdscript-audit" <<'PY'
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("gdscript_audit", str(script))
+spec = importlib.util.spec_from_loader("gdscript_audit", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+lines = [
+    "func real():",
+    '\tvar doc := """',
+    "func _process(delta):",
+    "\t\tawait x",
+    '"""',
+    "\t# func ghost():",
+    "# func top_level_comment():",
+    '\tvar s := "func fake():"',
+    "\tfor i in range(3):",
+    "\t\tpass",
+    "func second():",
+    "\tpass",
+]
+found = mod.functions(lines)
+names = [fn["name"] for fn in found]
+if names != ["real", "second"]:
+    raise SystemExit(f"bogus functions in the parsed list: {names}")
+if found[0]["end"] != 9:
+    raise SystemExit(f"real ended at line {found[0]['end']}, expected 9")
+if found[1]["start"] != 10:
+    raise SystemExit(f"second started at line {found[1]['start']}, expected 10")
+PY
+}
+check "gdscript-audit functions fixture" check_gdscript_audit_functions_fixture
+
 exit "$fail"

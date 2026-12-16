@@ -57,6 +57,8 @@ FOOTER_MUTED = (154, 160, 170)
 ACCENT = (127, 180, 255)
 KEYCAP_BG = (46, 46, 56, 240)
 KEYCAP_BORDER = (72, 78, 94, 255)
+PROGRESS_H = 2
+PROGRESS_ALPHA = 145
 
 PAD_X = 28
 PAD_TOP = 24
@@ -268,6 +270,42 @@ def find_frame_index(times: list[float], t: float) -> int:
     return max(0, min(idx, len(times) - 1))
 
 
+def progress_bar(canvas_w: int) -> Image.Image:
+    """The prebuilt translucent bottom progress strip for a studio canvas."""
+    return Image.new("RGBA", (canvas_w, PROGRESS_H), (*ACCENT, PROGRESS_ALPHA))
+
+
+def draw_progress(
+    frame_rgba: Image.Image, bar: Image.Image, canvas_h: int, prog_w: int
+) -> None:
+    """Composite the leading prog_w pixels of the bottom progress line."""
+    frame_rgba.alpha_composite(bar, (0, canvas_h - PROGRESS_H), (0, 0, prog_w, PROGRESS_H))
+
+
+def stop_encoder(proc: subprocess.Popen) -> None:
+    """Close stdin and terminate/reap the ffmpeg child."""
+    try:
+        if proc.stdin is not None:
+            proc.stdin.close()
+    except OSError:
+        pass
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def discard_outputs(*paths: Path) -> None:
+    for path in paths:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def compose_video(args: argparse.Namespace) -> int:
     raw_dir = Path(args.raw_dir)
     out_base = Path(args.out_base)
@@ -307,6 +345,7 @@ def compose_video(args: argparse.Namespace) -> int:
         stage_bg, mask, wx, wy = build_stage(win_w, win_h)
         draw_rim(stage_bg, wx, wy, win_w, win_h)
         canvas_w, canvas_h = stage_bg.size
+        bar_img = progress_bar(canvas_w)
 
     strip_cache: dict[tuple[str, str, str], Image.Image] = {}
     raw_cache: dict[int, Image.Image] = {}
@@ -343,56 +382,80 @@ def compose_video(args: argparse.Namespace) -> int:
         str(mp4_path),
     ]
     proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
-    assert proc.stdin is not None
+    if proc.stdin is None:
+        stop_encoder(proc)
+        print("demo-compose: ffmpeg stdin is unavailable", file=sys.stderr)
+        return 1
 
     total_ticks = max(1, int(round(duration * fps)))
     poster_tick = max(0, min(total_ticks - 1, int(round(poster_t * fps))))
+    write_failed = False
 
-    for tick in range(total_ticks):
-        t = tick / float(fps)
-        fidx = find_frame_index(frame_times, t)
-        win_img = get_raw(fidx)
+    try:
+        for tick in range(total_ticks):
+            t = tick / float(fps)
+            fidx = find_frame_index(frame_times, t)
+            win_img = get_raw(fidx)
 
-        if args.no_frame:
-            frame_rgba = win_img.crop((0, 0, canvas_w, canvas_h))
-        else:
-            frame_rgba = stage_bg.copy()
-            frame_rgba.paste(win_img, (wx, wy), mask)
+            if args.no_frame:
+                frame_rgba = win_img.crop((0, 0, canvas_w, canvas_h))
+            else:
+                frame_rgba = stage_bg.copy()
+                frame_rgba.paste(win_img, (wx, wy), mask)
 
-            cap_item, cap_alpha = active_item_at(captions, t)
-            key_item, key_alpha = active_item_at(keycaps, t)
-            cap_text = str(cap_item["text"]) if cap_item else ""
-            chord = str(key_item["chord"]) if key_item else ""
-            klabel = str(key_item.get("label", "")) if key_item else ""
+                cap_item, cap_alpha = active_item_at(captions, t)
+                key_item, key_alpha = active_item_at(keycaps, t)
+                cap_text = str(cap_item["text"]) if cap_item else ""
+                chord = str(key_item["chord"]) if key_item else ""
+                klabel = str(key_item.get("label", "")) if key_item else ""
 
-            if cap_text or chord:
-                alpha = min(cap_alpha if cap_text else 1.0, key_alpha if chord else 1.0)
-                if not cap_text:
-                    alpha = key_alpha
-                elif not chord:
-                    alpha = cap_alpha
-                strip = get_strip(cap_text, chord, klabel)
-                if alpha < 0.999:
-                    r, g, b, a = strip.split()
-                    a = a.point(lambda p, f=alpha: int(p * f))
-                    strip = Image.merge("RGBA", (r, g, b, a))
-                frame_rgba.alpha_composite(strip, (0, canvas_h - PAD_BOTTOM))
+                if cap_text or chord:
+                    alpha = min(cap_alpha if cap_text else 1.0, key_alpha if chord else 1.0)
+                    if not cap_text:
+                        alpha = key_alpha
+                    elif not chord:
+                        alpha = cap_alpha
+                    strip = get_strip(cap_text, chord, klabel)
+                    if alpha < 0.999:
+                        r, g, b, a = strip.split()
+                        a = a.point(lambda p, f=alpha: int(p * f))
+                        strip = Image.merge("RGBA", (r, g, b, a))
+                    frame_rgba.alpha_composite(strip, (0, canvas_h - PAD_BOTTOM))
 
-            # Subtle 2 px progress line at bottom of studio canvas
-            prog_w = max(2, int(round(canvas_w * ((tick + 1) / float(total_ticks)))))
-            pdraw = ImageDraw.Draw(frame_rgba)
-            pdraw.rectangle((0, canvas_h - 2, prog_w - 1, canvas_h - 1), fill=(*ACCENT, 145))
+                # Subtle 2 px progress line at bottom of studio canvas. Drawing
+                # the RGBA fill straight onto the frame and converting to RGB
+                # discarded the alpha, painting an opaque accent line.
+                prog_w = max(2, int(round(canvas_w * ((tick + 1) / float(total_ticks)))))
+                draw_progress(frame_rgba, bar_img, canvas_h, prog_w)
 
-        if tick == poster_tick:
-            frame_rgba.convert("RGB").save(poster_path, format="WEBP", quality=92, method=6)
+            if tick == poster_tick:
+                frame_rgba.convert("RGB").save(poster_path, format="WEBP", quality=92, method=6)
 
-        proc.stdin.write(frame_rgba.convert("RGB").tobytes())
+            try:
+                proc.stdin.write(frame_rgba.convert("RGB").tobytes())
+            except OSError:
+                write_failed = True
+                break
+    except BaseException:
+        stop_encoder(proc)
+        discard_outputs(mp4_path, poster_path)
+        raise
 
-    proc.stdin.close()
+    try:
+        proc.stdin.close()
+    except OSError:
+        pass
     rc = proc.wait()
-    if rc != 0:
-        print(f"demo-compose: mp4 encode failed (exit {rc})", file=sys.stderr)
-        return rc
+    if rc != 0 or write_failed:
+        discard_outputs(mp4_path, poster_path)
+        if rc != 0:
+            print(f"demo-compose: mp4 encode failed (exit {rc})", file=sys.stderr)
+            return rc
+        print(
+            "demo-compose: mp4 encode failed (ffmpeg closed stdin before all frames)",
+            file=sys.stderr,
+        )
+        return 1
 
     # Transcode WebM (VP9) and crisp GIF from the lossless-ish master MP4
     subprocess.run(

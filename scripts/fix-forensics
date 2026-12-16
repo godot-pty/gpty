@@ -222,9 +222,9 @@ def git(*args: str) -> str:
 def range_args(args: argparse.Namespace, everything: bool = False) -> list[str]:
     """The git log range: `--all`, a `--since` range, or a newest-first limit.
 
-    `everything` is for `--check`: a release gate must see the whole range it
-    was given, and defaulting to the last 100 commits would silently stop
-    enforcing the trailer on older ones.
+    `everything` is the default for `--check` when no explicit range is given:
+    a release gate must see the whole history then, while an explicitly
+    passed `--since` or `--limit` still bounds the commits it inspects.
     """
     if everything or args.all:
         return []
@@ -401,7 +401,8 @@ def no_test(args: argparse.Namespace) -> int:
 
 
 def check(args: argparse.Namespace) -> int:
-    commits = load_commits(range_args(args, everything=True))
+    explicit_range = bool(args.since) or args.limit is not None
+    commits = load_commits(range_args(args, everything=not explicit_range))
     fixes = [commit for commit in commits if commit.is_fix]
     before = sum(1 for commit in fixes if commit.date < TRAILER_FROM)
     recent = [commit for commit in fixes if commit.date >= TRAILER_FROM]
@@ -453,6 +454,16 @@ def classes_md() -> int:
     return 0
 
 
+def positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Count the defect classes gPTY's fix commits declare.",
@@ -463,7 +474,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--since", metavar="REV", help="exclusive lower bound, e.g. v0.8.3")
-    parser.add_argument("--limit", type=int, metavar="N", help="newest N commits (default 100)")
+    parser.add_argument(
+        "--limit", type=positive_int, metavar="N", help="newest N commits (default 100)"
+    )
     parser.add_argument("--all", action="store_true", help="every commit in history")
     parser.add_argument(
         "--infer",
