@@ -4001,7 +4001,7 @@ them.
 
 **A tuned look cannot be kept or shared: chrome is seven settings and the terminal palette is a separate CSV** - `UiPalette`
 is two literal sets of 18 tokens (`godot/scenes/ui/ui_palette.gd:22-62`) and the only user overrides
-are the seven `CHROME_COLOR_TOKENS` (`godot/scenes/autoloads/settings_manager.gd:14-22`) stored as
+are the `CHROME_COLOR_TOKENS` (`godot/scenes/autoloads/settings_manager.gd:14-22`) stored as
 flat settings; the terminal side is a 16-value hex CSV read by `terminal_pane.gd:463-474`, which
 gains foreground, background and cursor only through the colour-scheme import row in v0.8. Nothing
 writes the whole look to one artifact, so a tuned palette cannot be kept as a file, shared, or moved
@@ -4962,14 +4962,25 @@ Off." The toggle saves immediately, the Appearance reset turns it back on and sy
 and the three-entry `ATMOSPHERE_PRESETS` table does not touch it.
 
 `TerminalPane` draws the aura in the existing `_overlay` pass (beside the focus border): `working`
-is a 1 px ACCENT border with alpha `0.25 + 0.18 * sin(phase * TAU * 0.5)`; `needs-attention` is a 1
-px WARNING border with alpha `0.45 + 0.35 * sin(phase * TAU * 1.2)` plus a 24x24 WARNING radial
-`GradientTexture2D` corner flare at the top-right. Palette tokens are read at draw time; the aura
-never draws over text ink. A focused pane keeps its aura too: `_draw_agent_aura` slides the ring
-from the outer edge (0.5 px) to the first slot inside the 2 px focus border (2.5 px) with
-`_focus_alpha`, and the corner flare shifts inward by the same amount, so the focus frame's own
-prominence is unchanged while the working or attention state stays visible. `_aura_allowed()` gates
-the phase through `_aura_gate`: the setting, `UiMotion.enabled()`, `_badge_state` in
+is a 1 px agent-working border (default `ACCENT`) with alpha
+`0.25 + 0.18 * sin(phase * TAU * 0.5)`; `needs-attention` is a 1 px agent-attention border (default
+`WARNING`) with alpha `0.45 + 0.35 * sin(phase * TAU * 1.2)` plus a 24x24 attention radial
+`GradientTexture2D` corner flare at the top-right. The agent-state colours are user settings:
+`cfg_agent_working`, `cfg_agent_attention`, `cfg_agent_completed` and `cfg_agent_failed` persist
+as `agent_working`, `agent_attention`, `agent_completed` and `agent_failed`, default through
+`CHROME_COLOR_TOKENS` to `ACCENT`, `WARNING`, `SUCCESS` and `DANGER`, carry across dark/light
+switches until picked, and reset per row and with the Appearance tab. `TerminalPane` receives the
+two aura colours as exported properties (`agent_working_color`, `agent_attention_color`) through
+`apply_to_terminal`; `AgentBadge.tint` reads `SettingsManager.agent_state_color(state)` at draw
+time and repaints on `settings_changed`. A picked alpha caps the animated aura through
+`capped_aura_alpha` (`min(base_alpha, colour.a)`), while the badge ink stays opaque at the picked
+RGB; the default palette roles retain their 4.5:1 contrast on the badge plate. Overlay-only colour
+changes repaint the overlay without a full grid repaint (`OVERLAY_READ_SETTINGS`). The aura never
+draws over text ink. A focused pane keeps its aura too: `_draw_agent_aura` slides the ring from the
+outer edge (0.5 px) to the first slot inside the 2 px focus border (2.5 px) with `_focus_alpha`,
+and the corner flare shifts inward by the same amount, so the focus frame's own prominence is
+unchanged while the working or attention state stays visible. `_aura_allowed()` gates the phase
+through `_aura_gate`: the setting, `UiMotion.enabled()`, `_badge_state` in
 `["working", "needs-attention"]`, `is_visible_in_tree()`, `get_window().has_focus()` and
 `DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MINIMIZED`, plus not pinned. A 30 Hz
 accumulator (`AURA_PERIOD`) queues one overlay redraw while allowed and resets phase and accumulator
@@ -4984,7 +4995,13 @@ Tests: `test_settings_manager` (`test_agent_aura_defaults_true_and_survives_a_re
 `integration/test_pane_effects` (`test_every_aura_gate_stops_the_clock`,
 `test_aura_clock_accumulates_at_thirty_hz_and_resets`,
 `test_aura_off_and_inactive_states_draw_nothing`,
-`test_pin_agent_aura_freezes_a_deterministic_phase`). Captures `agent-aura-working` (phase 0.5,
+`test_pin_agent_aura_freezes_a_deterministic_phase`);
+`test_agent_state_colours_roundtrip_and_follow_the_palette`,
+`test_apply_to_terminal_passes_the_agent_aura_colours`,
+`test_a_picked_agent_colour_recolours_the_badge_ink`,
+`test_agent_state_color_rows_exist_and_reset`,
+`test_a_picked_aura_colour_alpha_caps_the_breath`; `test_ui_colors_apply_live_to_existing_wrappers`
+verifies live propagation. Captures `agent-aura-working` (phase 0.5,
 alpha 0.43) and `agent-aura-attention` (phase 0.2083, alpha 0.8) use synthetic badge states and the
 pinned aura phase with focus pinned off; `ui-capture --check` loads 121 states. Commit:
 `a1df3b1695`.
@@ -6428,3 +6445,27 @@ revisit only if the 2 px frame plus inner rim proves insufficient.
 layer order and elevation; no z-index change was made here.
 
 Commits: 0a20368
+
+## GUI-262
+
+**Pane focus and aura frames stop below the titlebar instead of enclosing the tile** - Found
+2026-12-16 while tuning the focused-pane aura after GUI-261. `TerminalPane._draw_focus_border`
+(`godot/scenes/terminal/terminal_pane.gd:1820`) and `_draw_agent_aura` (`:1880`) paint into the
+body's `_overlay`, which is clipped to the body rect; the titlebar is a sibling under `BodyVBox`
+(`godot/scenes/terminal/terminal_manager.gd:175`). The tile wrapper keeps its own 1 px
+`cfg_wrapper_border` around the whole tile (`godot/scenes/terminal/workspace.gd:426`), so the
+focused/aura frame stops below the titlebar while the neutral wrapper border still outlines the full
+tile. Decision 2026-12-16: one frame should encapsulate the titlebar and the pane, not separate
+titlebar/body accents.
+
+Fix direction: draw focus/aura from a tile-level overlay child of the wrapper after `BodyVBox`, with
+`mouse_filter = IGNORE`, fed the body's focus alpha, app-focus state, badge state, aura phase and
+agent-state colors; when `cfg_show_titlebar` is false the wrapper content rect equals the body so
+geometry matches today. Decide and record the scope (TerminalPane only versus a tile-frame contract
+for every pane type), avoid a double border against the wrapper's 1 px `cfg_wrapper_border`, keep
+the 24 px attention flare anchored to the terminal body's top-right below the titlebar so it does
+not cover the titlebar's buttons, and decide whether PaneEffects cue corners/sweeps follow the frame
+to the tile. Preserve the inset-stroke clip fix and the option-4 inner-aura slot. Acceptance: one
+accent/aura outline encloses titlebar and body in a focused tile, hidden titlebar matches today's
+rect, titlebar button hit-testing and keyboard focus are unchanged, and the capture shows the top
+edge above the titlebar without masking controls.
