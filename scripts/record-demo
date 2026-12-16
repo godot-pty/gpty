@@ -150,11 +150,22 @@ FPS="${DEMO_FPS:-20}"
 # shellcheck source=scripts/ui-sandbox
 . "$ROOT/scripts/ui-sandbox"
 
+if [[ -n "${GPTY_SANDBOX:-}" ]]; then
+    echo "record-demo: a ui-sandbox is already active ($GPTY_SANDBOX); run outside it" >&2
+    exit 1
+fi
+
 # Any failure after gpty_sandbox_init (cp, ffmpeg, demo-compose, the final ls)
-# must not leave the throwaway sandbox behind. gpty_sandbox_cleanup is a no-op
-# once the sandbox is gone, so the per-scenario cleanup and this trap can both
-# run (BUILD-217).
-trap 'gpty_sandbox_cleanup' EXIT
+# must not leave the throwaway sandbox behind. Only clean up a sandbox this
+# process created, and make the cleanup idempotent (BUILD-217, OCR follow-up).
+SANDBOX_OWNED=0
+cleanup() {
+    if [[ "$SANDBOX_OWNED" == 1 ]]; then
+        gpty_sandbox_cleanup
+        SANDBOX_OWNED=0
+    fi
+}
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -177,6 +188,7 @@ record_one() {
     esac
 
     gpty_sandbox_init
+    SANDBOX_OWNED=1
     local sandbox="$GPTY_SANDBOX"
     local raw_dir="$sandbox/raw"
     mkdir -p "$raw_dir"
@@ -240,7 +252,7 @@ RC
     if grep -qE 'SCRIPT ERROR|Failed to load script' "$dir_log" || [[ $dir_rc -ne 0 ]]; then
         echo "record-demo: director failed for '$sc' (exit $dir_rc)" >&2
         tail -25 "$dir_log" >&2
-        gpty_sandbox_cleanup
+        cleanup
         return 1
     fi
 
@@ -256,7 +268,7 @@ RC
         cp -r "$raw_dir" "$base.raw"
     fi
     ls -lh "$base".{gif,mp4,webm} "$base-poster.webp"
-    gpty_sandbox_cleanup
+    cleanup
 }
 
 failed=()

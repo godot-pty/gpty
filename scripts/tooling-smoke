@@ -4284,15 +4284,39 @@ check "screenshot-gpty xlib fixture" check_screenshot_gpty_xlib_fixture
 # sandbox, and `all` must continue past a failing scenario and report it.
 check_record_demo_failure_fixture() {
     local root="$tmp/record-demo-failure" sandboxes="$tmp/record-demo-failure/sandboxes"
-    local out rc=0 attempts
+    local out rc=0 attempts expected
     rm -rf "$root"
-    mkdir -p "$root/scripts" "$root/target/debug" "$sandboxes"
+    mkdir -p "$root/scripts" "$root/target/debug" "$sandboxes" "$root/bin"
     cp "$PWD/scripts/record-demo" "$root/scripts/record-demo"
     cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
     printf '#!/bin/sh\nexit 0\n' >"$root/target/debug/gpty"
-    chmod +x "$root/target/debug/gpty"
+    printf '#!/bin/sh\nexit 0\n' >"$root/bin/ffmpeg"
+    printf '#!/bin/sh\nexit 0\n' >"$root/bin/git"
+    printf '#!/bin/sh\nexit 0\n' >"$root/bin/python3"
+    chmod +x "$root/target/debug/gpty" "$root/bin/ffmpeg" "$root/bin/git" "$root/bin/python3"
+    expected="$(sed -n 's/^ALL_SCENARIOS=(\(.*\))$/\1/p' "$PWD/scripts/record-demo" | wc -w)"
+    [ "$expected" -gt 0 ] || {
+        printf 'could not read ALL_SCENARIOS from scripts/record-demo\n'
+        return 1
+    }
+    # An inherited sandbox must make record-demo fail before touching it.
+    mkdir -p "$sandboxes/preexisting"
+    printf 'keep me\n' >"$sandboxes/preexisting/keep.txt"
+    rc=0
+    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        GODOT=/bin/true GPTY_SANDBOX="$sandboxes/preexisting" \
+        "$root/scripts/record-demo" showcase "$root/out" 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] && grep -q 'ui-sandbox is already active' <<<"$out" || {
+        printf 'record-demo did not fail on an inherited sandbox:\n%s\n' "$out"
+        return 1
+    }
+    [ -f "$sandboxes/preexisting/keep.txt" ] || {
+        printf 'record-demo removed an inherited sandbox\n'
+        return 1
+    }
     # No scripts/demo/project: the cp fails right after gpty_sandbox_init.
-    out="$(TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
+    rc=0
+    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
         "$root/scripts/record-demo" showcase "$root/out" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || {
         printf 'record-demo succeeded without its demo project:\n%s\n' "$out"
@@ -4304,16 +4328,16 @@ check_record_demo_failure_fixture() {
         return 1
     fi
     rc=0
-    out="$(TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
+    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
         "$root/scripts/record-demo" all "$root/out" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || {
         printf 'record-demo all succeeded with failing scenarios:\n%s\n' "$out"
         return 1
     }
     attempts="$(grep -c '^=== recording: ' <<<"$out" || true)"
-    [ "$attempts" -eq 9 ] || {
-        printf 'record-demo all stopped after %s scenario(s), expected 9:\n%s\n' \
-            "$attempts" "$out"
+    [ "$attempts" -eq "$expected" ] || {
+        printf 'record-demo all stopped after %s scenario(s), expected %s:\n%s\n' \
+            "$attempts" "$expected" "$out"
         return 1
     }
     if find "$sandboxes" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
