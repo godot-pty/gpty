@@ -1815,13 +1815,13 @@ func _draw_focus_border(item: CanvasItem) -> void:
 			false, 1.0)
 
 ## The aura gate, pure so each false condition is assertable: the switch,
-## Motion, an active badge state, visibility, no pane focus (the focus border
-## owns the frame), window focus and a non-minimized window.
+## Motion, an active badge state, visibility, window focus and a non-minimized
+## window. A focused pane keeps its aura inside the focus frame.
 func _aura_gate(aura_on: bool, motion_on: bool, state: String, visible: bool,
-		pane_focused: bool, window_focused: bool, minimized: bool) -> bool:
+		window_focused: bool, minimized: bool) -> bool:
 	return aura_on and motion_on \
 		and (state == "working" or state == "needs-attention") \
-		and visible and not pane_focused and window_focused and not minimized
+		and visible and window_focused and not minimized
 
 func _aura_allowed() -> bool:
 	if _aura_pinned or not SettingsManager.cfg_agent_aura or not UiMotion.enabled():
@@ -1831,7 +1831,7 @@ func _aura_allowed() -> bool:
 	var win := get_window()
 	var window_focused := win != null and win.has_focus()
 	var minimized := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED
-	return _aura_gate(true, true, _badge_state, is_visible_in_tree(), has_focus(),
+	return _aura_gate(true, true, _badge_state, is_visible_in_tree(),
 		window_focused, minimized)
 
 ## Whether the overlay paints the aura: the live clock's gate, or a pinned
@@ -1845,7 +1845,7 @@ func _aura_visible() -> bool:
 ## The border alpha for a badge state and phase (seconds).
 func _aura_border_alpha(state: String, phase: float) -> float:
 	if state == "working":
-		return 0.18 + 0.17 * sin(phase * TAU * 0.5)
+		return 0.25 + 0.18 * sin(phase * TAU * 0.5)
 	if state == "needs-attention":
 		return 0.45 + 0.35 * sin(phase * TAU * 1.2)
 	return 0.0
@@ -1860,14 +1860,21 @@ func _draw_agent_aura(item: CanvasItem) -> void:
 	# A centered 1 px stroke on the pane's exact bounds loses its outer half to
 	# `clip_contents`, and a half-covered row/column rasterizes away on the top
 	# and left edges. Inset by half a pixel so all four edges paint inside.
-	var frame := Rect2(Vector2(0.5, 0.5), size - Vector2.ONE)
+	# While the focus frame is on screen, slide the ring from the outer edge
+	# (0.5 px) to the first slot inside the 2 px focus border (2.5 px) with the
+	# focus fade, so the focused pane keeps a breathing inner accent without
+	# changing the focus frame's own prominence.
+	var focus_presence := _focus_alpha if _focus_border_visible() else 0.0
+	var edge := lerpf(0.5, FOCUS_BORDER_WIDTH + 0.5, focus_presence)
+	var frame := Rect2(Vector2(edge, edge), size - Vector2(edge * 2.0, edge * 2.0))
 	if _badge_state == "working":
 		item.draw_rect(frame, Color(p.ACCENT, alpha), false, 1.0)
 	elif _badge_state == "needs-attention":
 		item.draw_rect(frame, Color(p.WARNING, alpha), false, 1.0)
 		_ensure_aura_flare_texture()
+		var shift := edge - 0.5
 		item.draw_texture_rect(_aura_flare_texture,
-			Rect2(size.x - AURA_FLARE_SIZE, 0.0, AURA_FLARE_SIZE, AURA_FLARE_SIZE),
+			Rect2(size.x - AURA_FLARE_SIZE - shift, shift, AURA_FLARE_SIZE, AURA_FLARE_SIZE),
 			false, Color(p.WARNING, alpha))
 
 ## The 30 Hz accumulator: one overlay redraw per elapsed period while allowed;

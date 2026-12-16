@@ -4962,12 +4962,15 @@ Off." The toggle saves immediately, the Appearance reset turns it back on and sy
 and the three-entry `ATMOSPHERE_PRESETS` table does not touch it.
 
 `TerminalPane` draws the aura in the existing `_overlay` pass (beside the focus border): `working`
-is a 1 px ACCENT border with alpha `0.18 + 0.17 * sin(phase * TAU * 0.5)`; `needs-attention` is a 1
+is a 1 px ACCENT border with alpha `0.25 + 0.18 * sin(phase * TAU * 0.5)`; `needs-attention` is a 1
 px WARNING border with alpha `0.45 + 0.35 * sin(phase * TAU * 1.2)` plus a 24x24 WARNING radial
 `GradientTexture2D` corner flare at the top-right. Palette tokens are read at draw time; the aura
-never draws over text ink. `_aura_allowed()` gates the phase through `_aura_gate`: the setting,
-`UiMotion.enabled()`, `_badge_state` in `["working", "needs-attention"]`, `is_visible_in_tree()`,
-`not has_focus()` (the focus border owns a focused pane), `get_window().has_focus()` and
+never draws over text ink. A focused pane keeps its aura too: `_draw_agent_aura` slides the ring
+from the outer edge (0.5 px) to the first slot inside the 2 px focus border (2.5 px) with
+`_focus_alpha`, and the corner flare shifts inward by the same amount, so the focus frame's own
+prominence is unchanged while the working or attention state stays visible. `_aura_allowed()` gates
+the phase through `_aura_gate`: the setting, `UiMotion.enabled()`, `_badge_state` in
+`["working", "needs-attention"]`, `is_visible_in_tree()`, `get_window().has_focus()` and
 `DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MINIMIZED`, plus not pinned. A 30 Hz
 accumulator (`AURA_PERIOD`) queues one overlay redraw while allowed and resets phase and accumulator
 to 0 when it stops; `NOTIFICATION_VISIBILITY_CHANGED` resets on hide. No Timer is created.
@@ -4982,7 +4985,7 @@ Tests: `test_settings_manager` (`test_agent_aura_defaults_true_and_survives_a_re
 `test_aura_clock_accumulates_at_thirty_hz_and_resets`,
 `test_aura_off_and_inactive_states_draw_nothing`,
 `test_pin_agent_aura_freezes_a_deterministic_phase`). Captures `agent-aura-working` (phase 0.5,
-alpha 0.35) and `agent-aura-attention` (phase 0.2083, alpha 0.8) use synthetic badge states and the
+alpha 0.43) and `agent-aura-attention` (phase 0.2083, alpha 0.8) use synthetic badge states and the
 pinned aura phase with focus pinned off; `ui-capture --check` loads 121 states. Commit:
 `a1df3b1695`.
 

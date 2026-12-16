@@ -381,23 +381,23 @@ func test_corner_flare_is_a_48px_radial_bloom():
 # ── Agent aura (GUI-202) ───────────────────────────────────────────────
 
 func test_every_aura_gate_stops_the_clock():
-	assert_true(_probe._aura_gate(true, true, "working", true, false, true, false),
+	assert_true(_probe._aura_gate(true, true, "working", true, true, false),
 		"all gates open allows the aura clock")
-	assert_false(_probe._aura_gate(false, true, "working", true, false, true, false),
+	assert_false(_probe._aura_gate(false, true, "working", true, true, false),
 		"the setting off")
-	assert_false(_probe._aura_gate(true, false, "working", true, false, true, false),
+	assert_false(_probe._aura_gate(true, false, "working", true, true, false),
 		"Motion off")
-	assert_false(_probe._aura_gate(true, true, "completed", true, false, true, false),
+	assert_false(_probe._aura_gate(true, true, "completed", true, true, false),
 		"an inactive badge state")
-	assert_false(_probe._aura_gate(true, true, "working", false, false, true, false),
+	assert_false(_probe._aura_gate(true, true, "working", false, true, false),
 		"a hidden pane")
-	assert_false(_probe._aura_gate(true, true, "working", true, true, true, false),
-		"a focused pane")
-	assert_false(_probe._aura_gate(true, true, "working", true, false, false, false),
+	assert_true(_probe._aura_gate(true, true, "working", true, true, false),
+		"a focused pane still shows its aura")
+	assert_false(_probe._aura_gate(true, true, "working", true, false, false),
 		"an unfocused window")
-	assert_false(_probe._aura_gate(true, true, "working", true, false, true, true),
+	assert_false(_probe._aura_gate(true, true, "working", true, true, true),
 		"a minimized window")
-	assert_true(_probe._aura_gate(true, true, "needs-attention", true, false, true, false))
+	assert_true(_probe._aura_gate(true, true, "needs-attention", true, true, false))
 	_probe._aura_pinned = false
 	_probe._aura_phase = 0.5
 	_probe._aura_accum = 0.02
@@ -465,8 +465,8 @@ func test_pin_agent_aura_freezes_a_deterministic_phase():
 	assert_false(_probe._aura_allowed(), "a pinned aura stops the live clock")
 	_probe._advance_aura(0.1, true)
 	assert_almost_eq(_probe._aura_phase, 0.25, 0.0001, "the phase stays pinned")
-	assert_almost_eq(_probe._aura_border_alpha("working", 0.0), 0.18, 0.0001)
-	assert_almost_eq(_probe._aura_border_alpha("working", 0.5), 0.35, 0.0001)
+	assert_almost_eq(_probe._aura_border_alpha("working", 0.0), 0.25, 0.0001)
+	assert_almost_eq(_probe._aura_border_alpha("working", 0.5), 0.43, 0.0001)
 	assert_almost_eq(_probe._aura_border_alpha("needs-attention", 0.0), 0.45, 0.0001)
 	assert_almost_eq(_probe._aura_border_alpha("needs-attention", 1.0 / 4.8), 0.8, 0.0001)
 	_probe._badge_state = "needs-attention"
