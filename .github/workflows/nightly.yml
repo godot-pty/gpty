@@ -14,11 +14,12 @@ name: Nightly
 #   and the documented dispatch is `--ref main`, so `release-build.yml`'s
 #   `github.ref == refs/heads/main` save gate fires and the caches stay
 #   main-scoped - the scope tag runs restore. The saved entries are keyed by the
-#   content hashes of `**/Cargo.lock` and `scripts/media-deps`,
-#   `crates/gpty-media/components.txt`, and Cargo fingerprints plus
-#   `media-deps`'s `.stamp` rebuild a mismatched entry, so a `dev`-derived cache
-#   costs time, never correctness. A dispatch from any other ref builds `dev`'s
-#   head but saves nothing. The called `release-build.yml` definition resolves
+#   content hashes of `**/Cargo.lock`, `scripts/media-deps` and
+#   `crates/gpty-media/components.txt` (vcpkg's too, with no prefix fallback),
+#   and Cargo fingerprints plus `media-deps`'s `.stamp` rebuild a mismatched
+#   entry, so a `dev`-derived cache costs time, never correctness. A dispatch
+#   from any other ref builds `dev`'s head but saves nothing. The called
+#   `release-build.yml` definition resolves
 #   from the run's ref (`main`), so a build-workflow change on `dev` only affects
 #   the nightly after it lands. The provenance attestation binds the workflow run
 #   (`main`'s head), not the built `dev` commit; the release notes name both.
@@ -125,8 +126,9 @@ jobs:
       contents: read
       actions: read
     # A call job cannot carry `timeout-minutes`; each job in the called
-    # workflow has its own. `artifact_retention_days: 1` is the nightly's only
-    # difference: its between-job artifacts are consumed once, in this run.
+    # workflow has its own. `artifact_retention_days: 1` (between-job artifacts
+    # consumed once, in this run) is the nightly's build-option difference;
+    # `ref` and `build_version` carry the gate's `dev` head and identity.
     uses: ./.github/workflows/release-build.yml
     with:
       ref: ${{ needs.gate.outputs.sha }}
