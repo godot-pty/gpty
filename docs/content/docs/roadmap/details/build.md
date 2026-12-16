@@ -4162,13 +4162,18 @@ version` inside the caller's download directory, and executed the binary before 
 Reproduced with a fake bundle: its source binary gained +x and ran, and a tarball needed no
 checksum. A `.tar.gz` now verifies against a sibling `SHA256SUMS` (or `--sha256sums FILE` /
 `--sha256 HEX`) before extraction; the version is read from `VERSION` metadata or a `gpty-vX.Y.Z-*`
-name; release bundles ship `VERSION`; only the installed copy is chmod-ed.
+name; release bundles ship `VERSION`; only the installed copy is chmod-ed. OCR follow-up: docs state
+the sibling checksum checks integrity, not authenticity, and point to `gh attestation verify`;
+`VERSION` is trimmed and accepts a leading `v`, falling back to the name when invalid; the installed
+binary must report the same `gpty X.Y.Z` version as the metadata/name before linking.
 
 Test: `install-cli version fixture` and `install-cli integrity fixture` cover refusal without a
-checksum, mismatch refusal, verified install, explicit `--sha256`, a no-execute metadata read and an
-untouched source directory (mode 0644, never executed in place).
+checksum, mismatch refusal, verified install, explicit `--sha256`/`--sha256sums`,
+missing/no-entry/malformed checksum guards, invalid digest, option exclusion, directory rejection, a
+mislabeled binary, a no-execute metadata read and an untouched source directory (mode 0644, never
+executed in place).
 
-Commits: 6c59e14
+Commits: 6c59e14, 7df0e37
 
 ## BUILD-209
 
@@ -4217,34 +4222,39 @@ Commits: e7663aa
 ## BUILD-212
 
 **sample_rss degrades /proc read failures to 0 without checking the app is alive** - closed
-2026-12-15: sampling fails loudly with the launch log.
+2026-12-15; OCR follow-up added parent-shell status propagation.
 
 `sample_rss` used `awk ... || echo 0`, turning a dead app or unreadable `/proc/$APP_PID/status` into
 a zero reading that polluted the median, README table, ledger and qualitative ratio checks.
 Reproduced against a dead PID (`0 0`, rc=0) and a live PID with a failing awk read. Each sample now
-checks `kill -0` and a non-empty `VmRSS` and dies with `APP_LOG` (set by `launch`) instead of
-recording zero.
+checks `kill -0` and a non-empty `VmRSS` and dies with `APP_LOG` (set by `launch`). The OCR review
+found the failure was still swallowed by `record ... "$(sample_rss)"` command substitution, so
+`sample_rss_into VAR` now captures the sample in the parent shell and exits with its status at every
+call site.
 
 Test: `measure-cost sample_rss fixture` covers dead PID, unreadable status with the launch-log path,
-and a live process returning a positive median.
+parent-shell propagation via `sample_rss_into`, and a live process returning a positive median
+(guarded where `/proc` is absent).
 
-Commits: cc8b0ee
+Commits: cc8b0ee, 252ab02
 
 ## BUILD-213
 
 **Rebuilds reuse `$PREFIX` without wiping it.** - closed 2026-12-15: both build branches start
-installs from an empty prefix.
+installs from an empty, validated prefix.
 
 `make install` only overwrites files a build still produces, so stale libraries, headers and
 pkgconfig from an earlier component list or VERSION survived in `$PREFIX`. Reproduced with a stubbed
 build into a prefix holding `libavcodec.so.63`, `avcodec.h` and `libavcodec.pc`: all survived the
 successful install. The Unix branch now removes and recreates `$PREFIX` before `make install`, and
-the Windows branch does the same before copying DLLs and licenses.
+the Windows branch does the same before copying DLLs and licenses. OCR follow-up added prefix guards
+before any delete: `GPTY_MEDIA_PREFIX` must be absolute, canonicalized, not `/`, not a parent of the
+repository, and must not overlap the FFmpeg `src`/`build` trees.
 
-Test: `media-deps stale prefix fixture` asserts stale files are gone and the fresh library is
-present after a rebuild.
+Test: `media-deps stale prefix fixture` asserts stale files are gone, the fresh library is present,
+and relative/ancestor/overlapping prefixes are refused without deleting the repository.
 
-Commits: ad3a0bf
+Commits: ad3a0bf, bc01ad3
 
 ## BUILD-214
 
@@ -4254,13 +4264,15 @@ Commits: ad3a0bf
 The vcpkg branch copied `$VCPKG_PREFIX/bin/*.dll` with an unchecked glob (a changed layout surfaced
 as a bare `cp` failure) and silently copied zero license files when `share/ffmpeg/copyright`,
 `LICENSE*` and `COPYING*` were absent, allowing a bundle without LGPLv3 notices. Reproduced with an
-empty DLL directory (bare cp error) and with a DLL but no license (rc=0, zero licenses). Both loops
-now count copied files and die with an expected-layout diagnostic.
+empty DLL directory (bare cp error) and with a DLL but no license (rc=0, zero licenses). OCR
+follow-up made the DLL and license arrays preflight before `rm -rf "$PREFIX"`, so a failed check
+leaves the existing install intact; both loops copy the validated files and fail with an
+expected-layout diagnostic when either set is empty.
 
-Test: `media-deps Windows checks fixture` covers missing DLLs, missing licenses, and a complete
-install whose stale files are wiped.
+Test: `media-deps Windows checks fixture` covers missing DLLs, missing licenses (both preserving the
+prior prefix sentinel), and a complete install whose stale files are wiped.
 
-Commits: 1b2e943
+Commits: 1b2e943, bc01ad3
 
 ## BUILD-215
 
@@ -4271,12 +4283,13 @@ the GDScript mirror uses the merge-base.
 once main advanced past the branch point shared GDScript files were mirrored against main's newer
 content instead of the base. Reproduced with a fixture repo where main changed `foo.gd` after the
 branch: the mirror base commit held `main-tip` rather than `base`. Range mode now uses `git
-merge-base "$target" "$head_ref"`; staged mode names HEAD.
+merge-base "$target" "$head_ref"`; staged mode names HEAD; a failed merge-base lookup skips mirror
+construction/review entirely.
 
 Test: `ocr-review merge-base fixture` reads the mirror's base commit and asserts the merge-base
 content `base`.
 
-Commits: c6e3577
+Commits: c6e3577, 41fa351
 
 ## BUILD-216
 
@@ -4287,12 +4300,12 @@ Commits: c6e3577
 workflow's skipped run, or neutral/action_required/stale, printed `a merge-group run failed` and
 aborted `land`. Reproduced with a gh stub returning a completed skipped run: `wait_pr` exited 1 on
 the first poll instead of reaching the merged state. The awk filter now matches only failure,
-cancelled, timed_out and startup_failure.
+cancelled, timed_out and startup_failure (with the GitHub conclusion enum named in the comment).
 
 Test: `pr selftest` loops skipped, neutral, action_required and stale through the merged state and
-asserts a failure still aborts with its refusal and conclusion.
+all four failure conclusions through the refusal with their conclusion.
 
-Commits: dfd9b2a
+Commits: dfd9b2a, dea3e66
 
 ## BUILD-217
 
@@ -5747,8 +5760,10 @@ godot, the step failed. The import now runs `"$GODOT" --headless --path godot --
 
 Test: `ci-check gdext library fixture` (`scripts/tooling-smoke`) runs with a minimal PATH that
 carries no godot at all, sets `GODOT` to a logging fake, and asserts the fake receives `--import`.
+OCR follow-up replaced hardcoded `/bin/bash` with the running `CI_BASH` and checks every symlinked
+tool resolves.
 
-Commits: c7c6aad
+Commits: c7c6aad, 6e45c41
 
 ## BUILD-305
 
@@ -5758,15 +5773,17 @@ fetched payload is type-checked and reported as a FAIL.
 A ruleset, classic protection, environment, actions or repository response that was a list, string
 or null, or a null nested field such as `conditions` or `protection_rules`, raised
 AttributeError/TypeError and aborted with a traceback; an all-null response could skip every section
-and report OK. `FETCH_FAILED` now separates an endpoint error from a JSON null, each section checks
-`isinstance(..., dict)`, and `field()`/`mapping()`/`listing()` guard nested chains and rule lists.
+and report OK. `FETCH_FAILED` separates an endpoint error from a JSON null, a distinct
+`RULESET_ABSENT` sentinel covers an absent ruleset, each section checks `isinstance(..., dict)` via
+one `object_response` helper, and `field()`/`mapping()`/`listing()` guard nested chains and rule
+lists.
 
 Test: `check-github-settings API failure fixture` drives a fake `gh` returning `[]`, `"oops"`,
 `null` and null nested fields, asserting exit 1, named FAILs (`main: covers the default branch`,
 `release: response is an object`, `tag: response is an object`, `main classic: response is an
 object`, `release: required reviewer`) and no traceback.
 
-Commits: 7e7ce90
+Commits: 7e7ce90, 1c11ac3
 
 ## BUILD-306
 
