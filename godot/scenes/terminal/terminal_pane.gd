@@ -1891,8 +1891,7 @@ func _draw_agent_aura(item: CanvasItem) -> void:
 	# (0.5 px) to the first slot inside the 2 px focus border (2.5 px) with the
 	# focus fade, so the focused pane keeps a breathing inner accent without
 	# changing the focus frame's own prominence.
-	var focus_presence := _focus_alpha if _focus_border_visible() else 0.0
-	var edge := lerpf(0.5, FOCUS_BORDER_WIDTH + 0.5, focus_presence)
+	var edge := lerpf(0.5, FOCUS_BORDER_WIDTH + 0.5, _aura_focus_presence())
 	var frame := Rect2(Vector2(edge, edge), size - Vector2(edge * 2.0, edge * 2.0))
 	item.draw_rect(frame, Color(colour, alpha), false, 1.0)
 	if attention:
@@ -1918,16 +1917,18 @@ func _advance_aura(delta: float, allowed: bool) -> void:
 		_aura_accum = 0.0
 		_repaint_overlay()
 
-## Capture only: freeze the aura phase and the focus sweep (unless the caller
-## already pinned one) and repaint one deterministic frame.
+## The aura ring's edge slides with the focus sweep, so a pinned aura frame
+## ignores the live sweep unless the caller pinned focus too.
+func _aura_focus_presence() -> float:
+	if _aura_pinned:
+		return _focus_alpha if _focus_pinned else 0.0
+	return _focus_alpha if _focus_border_visible() else 0.0
+
+## Capture only: freeze the aura phase and repaint one deterministic frame.
 func pin_agent_aura(phase: float) -> void:
 	_aura_pinned = true
 	_aura_phase = phase
 	_aura_accum = 0.0
-	# The aura ring slides with the focus sweep, so a pinned frame pins the
-	# sweep too unless the caller already chose one.
-	if not _focus_pinned:
-		pin_focus_sweep(0.0)
 	if _badge_state == "needs-attention":
 		_ensure_aura_flare_texture()
 	_repaint_overlay()
