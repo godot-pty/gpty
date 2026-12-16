@@ -4309,192 +4309,169 @@ Commits: dfd9b2a, dea3e66
 
 ## BUILD-217
 
-**Sandbox leak on any failure path** - found 2026-12-11 by the OCR sweep of `scripts/`
-(open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified against the
-cited code by a second model pass). `scripts/record-demo`:254-257 [high/bug]: Sandbox leak on any
-failure path: `gpty_sandbox_cleanup` is only called on the director-failure branch and at the very
-end of `record_one`. With `set -e`, a failure in `gpty_sandbox_init`, the seeding subshell, ffmpeg,
-`demo-compose`, or the final `ls` aborts the script and leaves the temp sandbox (HOME dir, private
-socket) behind; for `all`, one scenario failure also skips the remaining scenarios. Consider
-installing an EXIT/INT/TERM trap at the bottom of the script (e.g. `trap 'gpty_sandbox_cleanup' EXIT
-INT TERM`, guarded so a double cleanup is a no-op) and/or wrapping each `record_one` call with
-explicit failure handling (`if ! record_one "$sc"; then ...; continue/break; fi`) so a single bad
-scenario doesn't leak or halt the batch.
+**Sandbox leak on any failure path** - closed 2026-12-16: the sandbox is cleaned on every exit and
+`all` continues past failures.
 
-Verification: No EXIT/INT/TERM trap is installed; cleanup only runs on the success path at line 251.
-Any failure leaks the sandbox.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`record-demo` installs EXIT/INT/TERM traps that run the idempotent `gpty_sandbox_cleanup`, so a
+failure after `gpty_sandbox_init` (cp, ffmpeg, demo-compose, final ls) no longer leaves the
+throwaway HOME/socket behind. `all` runs each scenario as a child process of the script: the child
+keeps `set -e` inside `record_one`, a failing scenario does not stop the remaining ones, and the
+parent exits 1 naming the failed scenarios.
+
+Test: `record-demo failure fixture` forces a post-init failure and asserts no `gpty-ui.*` sandbox
+remains; it runs `all` with failing scenarios and asserts 9 attempts, exit 1, and no leftover
+sandbox.
+
+Commits: b4c64e2
 
 ## BUILD-218
 
-**The staleness gate fails open when a git history read errors.** - found 2026-12-11 by the OCR
-sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/release-preflight`:109-112
-[high/bug]: The staleness gate fails open when a git history read errors.
-`last_commit_ts`/`tag_time` collapse 'git errored' (corrupt repo, bad ref, non-zero exit) into
-`None`, so when the release IS tagged (boundary is not None) but `last_commit_ts(UI_PATHS, root,
-before=boundary)` fails for a reason other than 'no matching commit', `ui_ct` is None and the
-function returns [] — the gate silently PASSes a broken release instead of failing closed. Consider
-distinguishing an actual git error (e.g., inspect returncode/stderr for exit code 128) from 'no
-matching commit' and reporting an offender on read failure.
+**The staleness gate fails open when a git history read errors.** - closed 2026-12-16: a failed
+history read is an offender.
 
-Verification: When boundary is set but ui_ct is None (due to git error), line 112 returns [] — gate
-passes silently.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+`last_commit_ts`/`tag_time` now raise `GitReadError` on any non-zero git read (tag_time treats only
+`rev-parse --verify --quiet` rc 1 with empty stderr as untagged), and `stale_assets` returns a
+`cannot read the release history - the stale gate fails closed` offender instead of collapsing to
+None and returning [].
+
+Test: `release-preflight --selftest` adds a tagged-repo shim whose `--before` log exits 128 and an
+unreadable `.git` tree; both must report an offender.
+
+Commits: 0ccc1ce
 
 ## BUILD-219
 
-**No rollback: by the time `guard_lockfile_diff()` or `check()` can fail, every manifest** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass).
-`scripts/release-prepare`:381-389 [high/bug]: No rollback: by the time `guard_lockfile_diff()` or
-`check()` can fail, every manifest, `server.json`, `godot/project.godot` and both lockfiles have
-already been rewritten on disk. A failure here leaves the tree half-bumped with no way back except
-manual `git checkout`, and the error text from `guard_lockfile_diff` ("nothing was committed")
-actively misleads the operator into thinking the tree is clean. Snapshot the original bytes of
-`TARGETS` before editing and restore them on any failure path (or run `git checkout -- <targets>`
-and tell the user), then re-raise the diagnostic.
+**No rollback: by the time `guard_lockfile_diff()` or `check()` can fail, every manifest** - closed
+2026-12-16: a failed bump restores every target.
 
-Verification: No snapshot or restore logic exists around lines 381-389. A failure after bumping
-leaves files half-modified on disk.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`bump()` snapshots the bytes of every `TARGETS` file before editing. A `SystemExit` from the bump
+helpers or a non-zero `check()` restores the snapshot and reports `restored the release targets
+after the failed bump` before returning or re-raising, so the tree is no longer left half-bumped.
+
+Test: `release-prepare rollback fixture` triggers both a lockfile drift guard failure and a
+post-bump check failure against a stub tree and asserts all targets match their originals
+byte-for-byte.
+
+Commits: 24f3681
 
 ## BUILD-220
 
-**The dependency-drift guard silently disables when its git read fails** - found 2026-12-11 by the
-OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/release-prepare`:321-323
-[high/bug]: The only safety net against unrelated dependency drift is silently disabled whenever
-`git show HEAD:<lockfile>` fails (missing at HEAD, detached/shallow repo, git not found, transient
-error). `continue` means the bump proceeds unvalidated and the operator never learns the guard was
-skipped. At minimum print a loud warning to stderr, or better, `fail()` since a release bump on a
-tree where the lockfile is not in HEAD is exactly the case that needs review.
+**The dependency-drift guard silently disables when its git read fails** - closed 2026-12-16: an
+unreadable HEAD lockfile fails the bump.
 
-Verification: Silent `continue` on `git show` failure skips validation without warning. No stderr
-message or error is raised.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`guard_lockfile_diff()` used `continue` when `git show HEAD:<lockfile>` failed, skipping drift
+validation silently. It now fails naming the lockfile and the git error; the BUILD-219 rollback
+restores the tree.
+
+Test: `release-prepare lockfile guard fixture` runs with a git shim whose `show` exits 128 and
+asserts exit 1, the `cannot read Cargo.lock from HEAD` diagnostic, and restored targets.
+
+Commits: 74ae656
 
 ## BUILD-221
 
-**--ignore-missing turns missing archives into a checksum PASS** - found 2026-12-11 by the OCR sweep
-of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/release-watch`:483-488 [high/bug]: Two
-problems here: 1. `--ignore-missing` makes `sha256sum -c` report success when the archives listed in
-`SHA256SUMS` are absent. A partial/truncated `gh release download` (or a tag whose assets were
-filtered out by the `--pattern` set) is therefore recorded as a PASS for the checksums. Verify the
-listed files exist first (or drop `--ignore-missing` and pre-filter lines for files that are
-genuinely expected), so a missing archive fails instead of passing. 2. Unlike `archive_names`, this
-call has no `FileNotFoundError` guard, so on a host without coreutils the script raises a traceback
-instead of recording a FAIL.
+**--ignore-missing turns missing archives into a checksum PASS** - closed 2026-12-16: missing assets
+fail the checksum check.
 
-Verification: `--ignore-missing` lets missing archives pass checksum check; no FileNotFoundError
-guard around the subprocess call.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`release-watch audit` now runs `sha256sum -c SHA256SUMS` without `--ignore-missing`, so a truncated
+download or filtered asset set fails instead of reporting PASS for the files that arrived. A missing
+`sha256sum` binary is caught (`FileNotFoundError`) and recorded as a FAIL rather than raising a
+traceback.
+
+Test: `release-watch audit fixture` adds a skipped-archive download case asserting `FAIL checksums:`
+and a restricted PATH without `sha256sum` asserting the recorded FAIL with no traceback.
+
+Commits: e236691
 
 ## BUILD-222
 
-**The deployment approve path never validates the environment name** - found 2026-12-11 by the OCR
-sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/release-watch`:249-250
-[high/security]: This is a state-changing action, but the deployment's environment *name* is only
-printed — never validated. If the operator passes a stale/incorrect `--run` id, every pending
-deployment on that run is approved regardless of which environment protects it. Suggest asserting
-the environment name against an expected constant (e.g. `RELEASE_ENVIRONMENT = "gpty-release-dist"`)
-and refusing when it differs.
+**The deployment approve path never validates the environment name** - closed 2026-12-16: approve
+refuses any environment other than `release`.
 
-Verification: Environment name is printed but not validated against a constant; however, filtering
-may already occur upstream in fetching `pending`.. Consequence inferred, not reproduced. Fix
-direction: repair as described; reproduce the failure mode first. Test: a case that fails before the
-fix; scripts/tooling-smoke is the natural home where the script is smoke-covered.
+Added `RELEASE_ENVIRONMENT = "release"` (the deployment environment in release.yml and
+mcp-registry.yml; `gpty-release-dist` is the artifact name). `approve` checks every pending
+deployment's environment name before printing the prompt or POSTing and refuses a mismatch naming
+both names.
+
+Test: `release-watch approve fixture` adds a `staging` pending deployment case asserting refusal, no
+prompt, and no POST body.
+
+Commits: 1548d58
 
 ## BUILD-223
 
-**The vault is mutated before any of its content is validated** - found 2026-12-11 by the OCR sweep
-of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/render-capabilities`:155 [high/bug]: The
-vault is mutated (rmtree + marker write) before any of its content is validated or even rendered, so
-a single bad record aborts the run half-way and leaves a partially-written directory whose marker
-the next run will happily overwrite. Validate all input up front (unknown `status`, duplicate IDs,
-path-unsafe area/ID values) and build the note strings before touching the filesystem; at minimum
-wrap the write phase so a failure reports the documented exit-code-1 message instead of a traceback.
+**The vault is mutated before any of its content is validated** - closed 2026-12-16: validation and
+note building happen before the target is touched.
 
-Verification: No up-front validation; rmtree + marker write precede any content check or rendering..
-Consequence inferred, not reproduced. Fix direction: repair as described; reproduce the failure mode
-first. Test: a case that fails before the fix; scripts/tooling-smoke is the natural home where the
-script is smoke-covered.
+`render-capabilities` now validates the catalogue up front (record shape, non-empty
+id/statement/status strings, duplicate ids), builds every note in memory via `vault_files()` before
+`rmtree`/`mkdir`/marker writes, catches catalogue load errors, and wraps build/write failures into
+exit-1 messages instead of tracebacks.
+
+Test: `render-capabilities fixture` feeds a record missing `status` with an existing generated vault
+and asserts exit 1, a diagnostic naming the field, no traceback, and the existing vault files
+preserved.
+
+Commits: d1630b5
 
 ## BUILD-224
 
-**`count()` silently tolerates any status (`totals.get(record["status"], 0)`)** - found 2026-12-11
-by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/render-capabilities`:69-71
-[high/bug]: `count()` silently tolerates any status (`totals.get(record["status"], 0)`), but every
-sort key below uses `STATUS_ORDER.index(...)`, which raises `ValueError` for a status outside the
-five hard-coded values. The failure therefore only surfaces after some output has already been
-produced (or, in `vault()`, after the target directory has been deleted). Reject unknown statuses
-explicitly with a clear message, or use `STATUS_ORDER.index(s) if s in STATUS_ORDER else
-len(STATUS_ORDER)` in the sort key.
+**`count()` silently tolerates any status (`totals.get(record["status"], 0)`)** - closed 2026-12-16:
+unknown statuses are rejected before any output.
 
-Verification: count() silently accepts unknown statuses but sort keys using STATUS_ORDER.index()
-will raise ValueError.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+`validate()` rejects a status outside `STATUS_ORDER` naming the vocabulary; `count()` raises the
+same explicit `RenderError` and both sort sites use `status_rank()`, so table mode prints no partial
+output and vault mode writes nothing before refusing.
+
+Test: `render-capabilities fixture` runs both `--public` and `--vault` on a `bogus` status,
+asserting exit 1, the vocabulary in the message, no partial table, no traceback, and an existing
+vault preserved.
+
+Commits: 1c54706
 
 ## BUILD-225
 
-**Catalogue fields are concatenated into filesystem paths without validation** - found 2026-12-11 by
-the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/render-capabilities`:211
-[high/security]: `area['area']` and `record['id']` from the JSON catalogue are concatenated straight
-into filesystem paths, so a value such as `"../evil"`, `"sub/dir"` or `".hidden"` writes outside the
-vault (or clobbers another note / a dotfile). Note names should be sanitised and the resulting path
-checked to stay inside `target` (e.g. `resolved.is_relative_to(target.resolve())`) before writing;
-the same applies to the area index note.
+**Catalogue fields are concatenated into filesystem paths without validation** - closed 2026-12-16:
+note paths are confined to the vault.
 
-Verification: area['area'] and record['id'] are used unsanitized in path construction with no
-containment check.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+`area`, capability `id` and `row` fields must match one safe single-segment name
+(`^[A-Za-z0-9][A-Za-z0-9._-]*$`); the reserved capability id `index` is rejected, duplicate note
+paths raise `RenderError`, and each resolved output path is checked with `is_relative_to(target)`
+before writing.
+
+Test: `render-capabilities fixture` feeds `../evil` area names, `../../evil` ids and `../../evil`
+row ids and asserts exit 1, no files outside the vault, and no target directory created.
+
+Commits: 7df434c
 
 ## BUILD-226
 
-**The panel maximums are hard-coded constants** - found 2026-12-11 by the OCR sweep of `scripts/`
-(open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified against the
-cited code by a second model pass). `scripts/render-cost-chart`:166 [high/bug]: The panel maximums
-are hard-coded constants, but nothing validates the ledger against them. The committed ledger
-already overflows: `IDLE_MAX = 800` while v0.8.9 records `idle_forward: 810`, and `COLD_MAX = 1200`
-while `cold` is recorded as 1226/1228/1230. Because the y mapping is `bottom - value / ymax *
-height`, any value above `ymax` yields `y < top`, so the point/label is drawn outside its panel
-(over the neighbouring panel or off the canvas) with no clipping and no diagnostic. Either derive
-`ymax` from the data (rounded up to a nice step) or fail loudly when a value exceeds the declared
-maximum.
+**The panel maximums are hard-coded constants** - closed 2026-12-16: panel axes scale from the
+ledger.
 
-Verification: No clamping or validation against ymax; values exceeding it produce coordinates
-outside the panel.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+`render-cost-chart` derives each panel's y-axis maximum and grid step from its series values via
+`panel_scale()`/`nice_step()` over five intervals, replacing the fixed
+`IDLE_MAX=800`/`COLD_MAX=1200` that the live ledger (idle 810, cold 1230) overflowed.
+`docs/static/images/cost-history.svg` was regenerated: idle 810 -> 1000/200, cold 1230 -> 1250/250.
+
+Test: `render-cost-chart panel fixture` renders both a synthetic peak ledger and the live ledger and
+asserts every point stays within `[64, 236]`; `render-cost-chart --check --require-current` passes.
+
+Commits: 6daaf8a
 
 ## BUILD-227
 
-**The window-id lookup assignment kills the script under set -e** - found 2026-12-11 by the OCR
-sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/screenshot-gpty`:106 [high/bug]:
-`WID="$(... python3 ... 2>/dev/null)"` is a plain assignment, so under `set -e` a non-zero exit from
-the Python heredoc terminates the whole script instantly. If `python3-xlib` is not installed (only
-`python3` is checked up front) the heredoc raises ImportError, exits non-zero, stderr is swallowed
-by `2>/dev/null`, and the script dies silently with no diagnostic — contradicting the documented
-"missing tool" (exit 3) path and the comment about not spending the full window wait. Either verify
-the module explicitly or make the substitution non-fatal.
+**The window-id lookup assignment kills the script under set -e** - closed 2026-12-16: missing
+python3-xlib exits 3 with a diagnostic and a failed lookup is non-fatal.
 
-Verification: Under set -e, a non-zero exit from command substitution in a plain assignment
-terminates the script.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+`screenshot-gpty` checks `python3 -c 'import Xlib'` up front and exits 3 naming `python3-xlib`, and
+makes the WID assignment non-fatal (`|| WID=""`) so a lookup failure reaches the existing exit-4
+`gpty window not found` path instead of dying silently.
+
+Test: `screenshot-gpty xlib fixture` stubs python3 missing Xlib (asserts exit 3 and message) and a
+failing heredoc lookup (asserts exit 4, not-found message, and no leaked sandbox).
+
+Commits: dbecdd2
 
 ## BUILD-228
 
@@ -5787,17 +5764,17 @@ Commits: 7e7ce90, 1c11ac3
 
 ## BUILD-306
 
-**`measure-cost` `die` prints its exit-status argument in the diagnostic** - found 2026-12-15 while
-adding the BUILD-211 fixture.
+**`measure-cost` `die` prints its exit-status argument in the diagnostic** - closed 2026-12-16:
+`die` prints only its message.
 
-`die() { echo "measure-cost: $*" >&2; exit "${2:-1}"; }` (`scripts/measure-cost:97-100`) expands
-`$*`, so every call passing a status prints that status after the message: `measure-cost --check
---release-dir DIR` outputs `measure-cost: --release-dir measures one shipped build; --check and
---stamp belong to the workspace 2` instead of the intended diagnostic, and the same trailing `3`/`5`
-appears on the Linux/display/app-exit paths. Reproduce: `./scripts/measure-cost --check
---release-dir /tmp`. Fix direction: print `$1` only (`echo "measure-cost: $1" >&2`), keep `exit
-"${2:-1}"`, and extend the `measure-cost die fixture` to assert the diagnostic ends at the message
-(no trailing exit status).
+`die()` expanded `$*`, so every call passing a status appended it to the diagnostic (`measure-cost:
+--release-dir measures one shipped build; --check and --stamp belong to the workspace 2`). It now
+prints `$1` and keeps `exit "${2:-1}"`. Reproduced with `./scripts/measure-cost --check
+--release-dir /tmp` (exit 2, diagnostic ends at `workspace`).
+
+Test: `measure-cost die fixture` asserts the exact diagnostic line with no trailing status.
+
+Commits: 98bd5b4
 
 ## BUILD-307
 
