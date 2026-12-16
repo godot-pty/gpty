@@ -5882,3 +5882,146 @@ they restored the cached `vcpkg-ffmpeg-Windows-9.0.2` tree, so cache eviction (o
 breaks the cold Windows build today. Fix direction: pin the vcpkg FFmpeg port/baseline to 9.0.2 (or
 reconcile `VERSION`, the Linux/macOS pins and the license/SBOM records on the new version) and
 verify the `windows` job on a cold vcpkg cache.
+
+## BUILD-309
+
+**scripts/build mis-parses two-component engine versions** - measured 2026-12-16:
+`scripts/build:213` reads the editor version with `cut -d. -f1-4`. Godot 4.8's `--version` is
+two-component (`4.8.stable.official.<hash>`; the local Arch build prints
+`4.8.stable.arch_linux.6b1d9928d`), so the cut yields `4.8.stable.official` or
+`4.8.stable.arch_linux` where the export-template directory is named `4.8.stable` (built by
+`scripts/install-godot`'s `install_templates` at `:138-150` as `f"{version}.{release}"`). The
+template check then looks in a non-existent directory and `./scripts/build` fails on any 4.8 editor.
+Latent today (the pin 4.7.2 is three-component; `cut -f1-4` yields `4.7.2.stable` correctly) and it
+manifests at the 4.8 bump.
+
+Fix: replace the cut at `scripts/build:213` with `awk -F. '{out=$1; for(i=2;i<=NF;i++){out=out"."$i;
+if($i ~ /^(stable|beta|rc|dev|alpha)/) break} print out}'`, which yields `4.7.2.stable` for
+`4.7.2.stable.official.<hash>` and `4.8.stable` for `4.8.stable.official.<hash>` and
+`4.8.stable.arch_linux.<hash>`. The downstream `GODOT_RELEASE="${GODOT_VERSION/.stable/-stable}"`
+(`:234`) then produces `4.8-stable`. Update the example comments at `:209` and `:233` to 4.8.
+
+Test: in `scripts/tooling-smoke`, the stub godot's `--version` in
+`check_build_template_dirs_fixture` (`:288`) and `check_build_artifacts_fixture` (`:433`) currently
+echoes bare `$ver`; change it to echo `"$ver.official.stub"` and run each fixture over both
+`ver=4.7.2.stable` and `ver=4.8.stable`, asserting the resolved template directory equals `$ver`.
+The bare-version stub hides the bug (a 3-field `4.8.stable` survives `cut -f1-4`); the metadata
+suffix exposes it.
+
+Acceptance: `./scripts/tooling-smoke` passes with both version legs; after the bump row installs 4.8
+templates, `GODOT=<4.8 editor> ./scripts/build` reaches the export with `GODOT_VERSION=4.8.stable`.
+
+## BUILD-310
+
+**Bump the pinned Godot engine to 4.8** - the uplift's pin change. `scripts/godot-version.json` is
+the single source (`scripts/install-godot`, the CI jobs at `ci.yml:293,450,533` and
+`release-build.yml:461,464`, and `scripts/bundle-sbom` read it; no workflow hardcodes a version).
+Set `version` to `4.8`, `release` to `stable`, and the four archives to the 4.8-stable assets under
+`https://github.com/godotengine/godot-builds/releases/download/4.8-stable/`, with the SHA512 values
+from the official `SHA512-SUMS.txt` captured 2026-12-16: linux-x86_64
+`Godot_v4.8-stable_linux.x86_64.zip` executable `Godot_v4.8-stable_linux.x86_64` sha512
+3b56f9fe8f0ea24c9af9ed820d6f7897664aef4aa0fba5fa8cfc2ed6022782bba1a7a1ca69b940e680b0e942b3e154c651db1609c9eb9c96f31f2fad8352193b;
+windows-x86_64 `Godot_v4.8-stable_win64.exe.zip` executable `Godot_v4.8-stable_win64.exe` sha512
+77434f7784af1cdec189904028a8ba1fe491c101d95eed480f9fe09d960eb33c06bd1115b03f5ad70a644315973b869296eb1cc9b8be45940b0acce4a0dd9b7a;
+macos-arm64 `Godot_v4.8-stable_macos.arm64.zip` (4.8 split the universal archive into arm64 and
+x86_64) executable `Godot.app/Contents/MacOS/Godot` sha512
+3df1db4f3b3ecfaf9d759166e3129881a3cf88e3c2ad9190cbd6d7831c42826aa13aa468e71d83c27368c6fabd0f5689b6902ce3ce350e60a04ac081ae8991b5;
+export-templates `Godot_v4.8-stable_export_templates.tpz` sha512
+1a9f118018565249d83751c9278940b08c1c00bf5c02951a55741a122cefed497fe7178832ec3818b3887f7adab03b0e4f07b0526080325292d2a08679f7e307.
+Verify the macOS inner executable path by listing the zip after download and adjust the `executable`
+field if 4.8 renamed it.
+
+`godot/project.godot`: set `config/features=PackedStringArray("4.8")` at `:17`; under `[display]`
+add `window/size/enable_toggle_fullscreen_shortcut=false` (4.8's built-in Alt+Enter and Ctrl+Cmd+F
+fullscreen action would swallow a chord that must reach terminal panes; gPTY owns F11 and
+Ctrl+Shift+M at `workspace.gd:307-308`); add a `[gui]` section with `common/auto_focus_strategy=0`
+(Legacy) to make the pre-4.8 focus behavior explicit (the engine default for existing projects is
+already Legacy=0; Balloon=1 is only the new-project template default, GH-120631, hint
+Legacy,Balloon). Update the renderer-chain comment's "official 4.7.2 template" to 4.8 once the audit
+row confirms the ANGLE static link.
+
+No dependency bumps: gdext stays `godot 0.5.6` with `api-4-4` (runtime >= API guarantee; the
+extension loads on 4.8 - the GUT suite ran with only the two app-side failures), GUT stays 9.7.1
+(latest, ran on 4.8). Confirm a headless 4.8 launch stderr is free of GDExtension "already has
+member" shadowing errors (4.8 GH-122751) and that no `godot/**/*.gd` calls the changed APIs
+(`Image.compress` and `compress_from_channels` astc_format to profile, `ClassDB.can_instantiate`
+global-class semantics, `DisplayServer.orientation_changed` int to enum) - grep found none
+2026-12-16.
+
+Doc mirrors in the same commit: `AGENTS.md:33` "Godot (4.7, ...)" to 4.8 (CLAUDE.md is a symlink);
+`repo-map.md:160` "Godot 4.7 project" to 4.8; `CONTRIBUTING.md:6` "Godot 4.4+ (tested with 4.7.2)"
+to "Godot 4.8 (tested with 4.8.stable)"; `./README.md:123` stack-table Godot 4.7.2 to 4.8;
+`docs/content/wiki/gpty/contributing.md:50` template example 4.7.2 to 4.8 (rebuild the knowledge
+bundle); `docs/content/docs/agents/testing.md:36` rewrite the pin note (the system Godot now matches
+the pin; drop the 4.8-workaround clause once the two test-failure rows land);
+`.agents/skills/gpty-session-plan/SKILL.md` Phase 0 drop the "set GODOT to the pinned 4.7.2 when the
+system is 4.8" workaround. Dated "measured on 4.7.2" records stay as history.
+
+Depends on the scripts/build version-parse row, the test_app_dialog row and the test_wiki_pane row
+(the gate must be green on 4.8). Acceptance: `./scripts/install-godot --print-version` prints 4.8;
+`./scripts/ci-check --summary` all pass on 4.8 with no GODOT override; `./scripts/build` exports
+with the 4.8.stable templates; `python3 scripts/docs-check`, `./scripts/build-docs --check` and
+`./scripts/roadmap audit` OK.
+
+## BUILD-311
+
+**Audit gPTY's engine surfaces on the 4.8 export** - post-bump verification of the surfaces a
+headless suite cannot answer; depends on the engine bump row (needs the 4.8 export and templates).
+
+AccessKit: run `./scripts/build` then `scripts/accessibility-probe` against the 4.8 export and read
+the `a11y-values:` line (`text-interfaces`, `value-interfaces`, `marker-in-value`, `role-names`).
+This answers the engine gate of future row TERM-55 ("an engine newer than 4.7.2 whose adapter
+exposes a value or role path"). Pre-decided branch: if 4.8 carries a value or role path,
+`./scripts/roadmap move TERM-55 v0.8.12` (the follow-up is to stop publishing text nodes where the
+value now reaches AT) and update the `gpty-ui-review` skill's a11y-values note; if not,
+`./scripts/roadmap record TERM-55 --append` a dated "4.8 tested, still not carried" paragraph and
+leave it in future.md.
+
+Windows renderer chain: list the 4.8 `export_templates.tpz` windows-template contents and confirm
+ANGLE is still statically linked with no prefixed runtime DLLs (`libEGL`, `libGLESv2`, `D3D12Core`,
+`d3d12SDKLayers`), so `application/export_angle` and `application/export_d3d12` stay 0. The windows
+CI job's `smoke_pane_api.py --renderer-smoke d3d12 opengl3_angle` proves the Vulkan, D3D12/WARP,
+OpenGL 3, ANGLE chain on 4.8. Update the `project.godot` renderer comment and the
+`gpty-rendering-and-perf` skill if the template facts changed.
+
+GDExtension: confirm the 4.8 export launches with no shadowing or member errors and the pane-API
+smoke passes on all three platforms. Any new defect gets its own row (thread rule).
+
+Acceptance: probe report recorded; TERM-55 moved or annotated; renderer-smoke green on the windows
+job.
+
+## BUILD-312
+
+**Re-baseline the cost and GDScript perf ledger on 4.8** - the README cost table and the perf guides
+are published claims tied to the measured engine; depends on the engine bump row (the 4.8 build).
+
+Run `scripts/measure-cost` on the 4.8 build (GPU session, this machine's RTX 5070 Ti) and append the
+new entry to `docs/data/cost-history.json` (the newest measured build owns the README figures);
+update the `./README.md:128` cost-table environment and figures and the
+`docs/content/docs/agents/testing.md:77` UI/UX figures where changed.
+
+Run `godot --headless --path godot -s res://tests/bench/gdscript_probe.gd` on 4.8; update the
+`gdscript-performance.md` numbers table (measured on 4.7.2 arch_linux 2026-11-15) where the 4.8
+numbers differ, and the `gpty-rendering-and-perf` skill's "4.7.2-Verified" hot-path rules. Keep
+4.7.2 numbers as dated history where they are records; the live "what costs" table takes the 4.8
+measurement.
+
+Acceptance: `scripts/measure-cost` rows recorded; `./scripts/render-cost-chart --check
+--require-current` OK; `python3 scripts/docs-check` and `./scripts/build-docs --check` OK; the
+README table matches the newest cost-history entry.
+
+## BUILD-313
+
+**Bump gPTY's oss-scanner enrolment to Godot 4.8** - the anthropics/oss-scanner enrolment
+(`projects/gpty/Dockerfile`, external repository) pins Godot 4.7.2 with its SHA512 and is not synced
+from this repository; depends on the engine bump row for the 4.8 hashes.
+
+Per `.agents/skills/gpty-external-scanners/SKILL.md`: update the Dockerfile's Godot version and
+SHA512 to the 4.8-stable linux archive `Godot_v4.8-stable_linux.x86_64.zip` sha512
+3b56f9fe8f0ea24c9af9ed820d6f7897664aef4aa0fba5fa8cfc2ed6022782bba1a7a1ca69b940e680b0e942b3e154c651db1609c9eb9c96f31f2fad8352193b,
+validate with `python3 tools/validate.py` in a clone, open a PR carrying the byte-exact OSS Scanner
+terms acceptance line, satisfy the Terms, CLA, checklist and trusted-reporter checks, and confirm
+the Build workflow's `tools/check --no-shell gpty` verdict. oss-fuzz needs no change (Rust-only, no
+Godot pin). Update the skill's "pinned Godot 4.7.2 (SHA512 from ci.yml)" note to 4.8.
+
+Acceptance: the external PR's Build workflow passes; the skill note matches.

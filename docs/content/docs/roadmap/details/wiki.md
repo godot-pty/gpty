@@ -1364,3 +1364,22 @@ a stale hover ring, pointing-hand cursor (set at 676-678) and a drag write for a
 Recipe: Hover a note, then re-query the wiki graph so that note is removed; the hover ring and
 pointing-hand cursor persist until the pointer crosses another node. Consequence inferred, not
 reproduced.
+
+## WIKI-60
+
+**test_wiki_pane fails under Godot 4.8** - measured and documented:
+`godot/tests/unit/test_wiki_pane.gd`, the 2337-line vault-browser suite, fails on the system Godot
+4.8 and passes on the pinned 4.7.2; recorded in `docs/content/docs/agents/testing.md:36`
+(2026-12-16). The failing assertion was not captured in the ledger - reproduce first:
+`./scripts/gut-check test_wiki_pane.gd` with the system 4.8 on PATH (no `GODOT` override).
+
+Inferred (confirm on reproduction): a 4.8 behavior change in a surface the suite exercises -
+RichTextLabel rendering or scroll, focus traversal, or a deferred-signal timing. The changed
+focus-strategy default does not apply to existing projects (the engine default stays Legacy), so
+focus is unlikely; read the failure.
+
+Fix direction: fix the source (`wiki_pane.gd` or the owning abstraction) for an intentional engine
+change; update the test only if the pinned behavior is no longer the contract, documented in the
+commit body. A `fix` commit carries a `Cause:` trailer.
+
+Acceptance: `./scripts/gut-check test_wiki_pane.gd` green on 4.8 and on 4.7.2.
