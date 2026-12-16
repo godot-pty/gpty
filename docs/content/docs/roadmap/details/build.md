@@ -4175,18 +4175,17 @@ scripts/tooling-smoke is the natural home where the script is smoke-covered.
 
 ## BUILD-209
 
-**The macOS godot alias symlink points at a target that does not exist** - found 2026-12-11 by the
-OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/install-godot`:105 [high/bug]: The
-macOS config entry has `executable = "Godot.app/Contents/MacOS/Godot"` (see
-scripts/godot-version.json), so the relative symlink target is wrong: `alias.symlink_to("Godot")`
-creates `<dest>/godot -> <dest>/Godot`, which does not exist. Use a path relative to the alias
-directory.
+**The macOS godot alias symlink points at a target that does not exist** - refuted 2026-12-15 while
+working the batch; dropped as a false positive.
 
-Verification: executable.name returns 'Godot' not 'Godot.app/Contents/MacOS/Godot', creating a
-broken relative symlink on macOS.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+**Dropped as a false positive**, not a defect. `ensure_alias` creates the alias at
+`executable.parent / "godot"` (`scripts/install-godot:94`), not at `<dest>/godot`. For the macOS
+archive entry `Godot.app/Contents/MacOS/Godot` (`scripts/godot-version.json`), that is
+`<dest>/Godot.app/Contents/MacOS/godot -> Godot`, a sibling of the real executable: it resolves to
+`<dest>/Godot.app/Contents/MacOS/Godot`, which exists. Reproduced by importing the module and
+calling `ensure_alias` on a temp `Godot.app/Contents/MacOS/Godot`: `alias.is_symlink()` true,
+`alias.exists()` true, `resolve()` the executable. The Linux layout likewise resolves `godot ->
+Godot_v4.7.2-stable_linux.x86_64`. No code change remains.
 
 ## BUILD-210
 
