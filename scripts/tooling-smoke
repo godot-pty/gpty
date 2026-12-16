@@ -2547,4 +2547,43 @@ check_secrets_git_error_fixture() {
 }
 check "check-secrets git error fixture" check_secrets_git_error_fixture
 
+# BUILD-198: one failing endpoint must be a reported check failure and must not
+# hide the other endpoints' findings; an unavailable classic protection
+# endpoint is a failure of that check, not an immediate exit 2.
+check_github_settings_api_failure_fixture() {
+    local root="$tmp/github-settings-fail" bin="$root/bin" log="$root/calls.log" out rc=0
+    rm -rf "$root"
+    mkdir -p "$bin"
+    cat >"$bin/gh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$GH_LOG"
+echo 'gh: Not Found (HTTP 404)' >&2
+exit 1
+SH
+    chmod +x "$bin/gh"
+    : >"$log"
+    out="$(GH_LOG="$log" PATH="$bin:$PATH" ./scripts/check-github-settings --repo owner/repo 2>&1)" \
+        || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "check-github-settings exited $rc on endpoint failures, expected 1"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'HTTP 404' <<<"$out" || {
+        printf 'the API failure did not carry the HTTP status:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'main classic: protection readable' <<<"$out" || {
+        printf 'the classic protection failure was not reported:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'actions/permissions' "$log" \
+        && grep -q 'environments/release' "$log" \
+        && grep -q 'repos/owner/repo$' "$log" || {
+        printf 'the script aborted before reading the remaining endpoints:\n%s\n' "$(cat "$log")"
+        return 1
+    }
+}
+check "check-github-settings API failure fixture" check_github_settings_api_failure_fixture
+
 exit "$fail"
