@@ -131,16 +131,18 @@ else
     esac
 fi
 
-for tool in ffmpeg python3 git; do
-    command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 3; }
-done
-[[ -n "$GODOT_BIN" ]] || { echo "record-demo: godot not found on PATH (set GODOT=<path>)" >&2; exit 3; }
-python3 -c 'import PIL' 2>/dev/null || { echo "missing python3-pillow (PIL)" >&2; exit 3; }
-[[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || {
-    echo "no DISPLAY/WAYLAND_DISPLAY — the Godot director needs a display driver" >&2
-    exit 3
-}
-[[ -x "$ROOT/target/debug/gpty" ]] || { echo "build first: cargo build --workspace" >&2; exit 3; }
+if [[ "${RECORD_DEMO_CHILD:-}" != 1 ]]; then
+    for tool in ffmpeg python3 git; do
+        command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 3; }
+    done
+    [[ -n "$GODOT_BIN" ]] || { echo "record-demo: godot not found on PATH (set GODOT=<path>)" >&2; exit 3; }
+    python3 -c 'import PIL' 2>/dev/null || { echo "missing python3-pillow (PIL)" >&2; exit 3; }
+    [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || {
+        echo "no DISPLAY/WAYLAND_DISPLAY — the Godot director needs a display driver" >&2
+        exit 3
+    }
+    [[ -x "$ROOT/target/debug/gpty" ]] || { echo "build first: cargo build --workspace" >&2; exit 3; }
+fi
 
 SIZE="${DEMO_SIZE:-1280x760}"
 WIN_W="${SIZE%x*}"
@@ -275,8 +277,9 @@ failed=()
 for sc in "${TARGETS[@]}"; do
     if [[ "$SCENARIO" == "all" ]]; then
         # Each scenario runs in its own process so the child keeps set -e
-        # inside record_one and one bad scenario does not stop the batch.
-        if ! "$ROOT/scripts/record-demo" "$sc" "$OUT_DIR"; then
+        # inside record_one, runs after the parent's preflight, and one bad
+        # scenario does not stop the batch.
+        if ! RECORD_DEMO_CHILD=1 "$ROOT/scripts/record-demo" "$sc" "$OUT_DIR"; then
             echo "record-demo: scenario '$sc' failed" >&2
             failed+=("$sc")
         fi
