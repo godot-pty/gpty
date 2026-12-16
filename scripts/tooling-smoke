@@ -4030,6 +4030,56 @@ check_release_prepare_lockfile_guard_fixture() {
 }
 check "release-prepare lockfile guard fixture" check_release_prepare_lockfile_guard_fixture
 
+# A minimal capability catalogue tree for render-capabilities fixtures.
+make_render_capabilities_tree() {
+    local root="$1"
+    rm -rf "$root"
+    mkdir -p "$root/scripts" "$root/docs/data/capabilities"
+    cp "$PWD/scripts/render-capabilities" "$root/scripts/render-capabilities"
+    cp "$PWD/scripts/roadmap_lib.py" "$root/scripts/roadmap_lib.py"
+}
+
+check_render_capabilities_fixture() {
+    local root="$tmp/render-capabilities" out rc=0
+    make_render_capabilities_tree "$root"
+    # BUILD-223: malformed input is refused before an existing generated vault
+    # is deleted or replaced.
+    printf '{"area":"TERM","capabilities":[{"id":"term.x","statement":"x"}]}\n' \
+        >"$root/docs/data/capabilities/TERM.json"
+    mkdir -p "$root/out"
+    printf 'Written by scripts/render-capabilities --vault. Safe to delete.\n' \
+        >"$root/out/.generated"
+    printf 'keep me\n' >"$root/out/keep.txt"
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/out" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] || {
+        printf 'malformed catalogue exited %s, expected 1:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'status' <<<"$out" || {
+        printf 'the refusal did not name the malformed field:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'malformed catalogue raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    [ -f "$root/out/keep.txt" ] || {
+        printf 'malformed catalogue destroyed the existing vault:\n%s\n' "$out"
+        return 1
+    }
+    printf '{"area":"TERM","capabilities":[{"id":"term.x","statement":"x","status":"done"}]}\n' \
+        >"$root/docs/data/capabilities/TERM.json"
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/valid" 2>&1)" || {
+        printf 'valid catalogue failed to render:\n%s\n' "$out"
+        return 1
+    }
+    [ -f "$root/valid/TERM/index.md" ] && [ -f "$root/valid/TERM/term.x.md" ] || {
+        printf 'valid catalogue did not write its notes:\n%s\n' "$out"
+        return 1
+    }
+}
+check "render-capabilities fixture" check_render_capabilities_fixture
+
 # BUILD-217: a failure after gpty_sandbox_init must remove the throwaway
 # sandbox, and `all` must continue past a failing scenario and report it.
 check_record_demo_failure_fixture() {
