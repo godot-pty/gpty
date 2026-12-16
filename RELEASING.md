@@ -640,7 +640,7 @@ gh release download vX.Y.Z --pattern 'SHA256SUMS' --dir /tmp/gpty-release
 gh release download vX.Y.Z --pattern 'gpty-vX.Y.Z-*' --dir /tmp/gpty-release
 gh release download vX.Y.Z --pattern 'gpty-vX.Y.Z.spdx.json' --dir /tmp/gpty-release
 cd /tmp/gpty-release
-sha256sum -c --ignore-missing SHA256SUMS
+sha256sum -c SHA256SUMS
 ```
 
 The release page lists exactly six assets: the three archives, `SHA256SUMS`, the
