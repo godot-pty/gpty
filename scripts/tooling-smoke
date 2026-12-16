@@ -2660,8 +2660,11 @@ check_ci_cross_missing_toolchain_fixture() {
         printf '#!/bin/sh\nexit 0\n' >"$repo/scripts/$stub"
         chmod +x "$repo/scripts/$stub"
     done
+    mkdir -p "$repo/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$repo/bin/rustup"
+    chmod +x "$repo/bin/rustup"
     if out="$(cd "$repo" && env CI=1 CI_CHECK_STAMP="$repo/stamp" HOME="$repo/home" \
-        bash scripts/ci-check --only cross 2>&1)"; then
+        PATH="$repo/bin:$PATH" bash scripts/ci-check --only cross 2>&1)"; then
         echo "ci-check cross passed in CI mode without the cross toolchains"
         printf '%s\n' "$out"
         return 1
@@ -2675,7 +2678,7 @@ check_ci_cross_missing_toolchain_fixture() {
         return 1
     }
     if ! out="$(cd "$repo" && env -u CI -u GITHUB_ACTIONS \
-        CI_CHECK_STAMP="$repo/stamp" HOME="$repo/home" \
+        CI_CHECK_STAMP="$repo/stamp" HOME="$repo/home" PATH="$repo/bin:$PATH" \
         bash scripts/ci-check --only cross 2>&1)"; then
         echo "ci-check cross failed locally when the toolchains are missing"
         printf '%s\n' "$out"
