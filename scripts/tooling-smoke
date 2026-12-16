@@ -3500,7 +3500,9 @@ check_media_deps_stale_prefix_fixture() {
     printf 'stale pc\n' > "$base/prefix/lib/pkgconfig/libavcodec.pc"
     printf 'fake tarball\n' > "$base/fake.tar"
     h="$(sha256sum "$base/fake.tar" | cut -d' ' -f1)"
-    sed -i "s/^SHA256=.*/SHA256=\"$h\"/" "$repo/scripts/media-deps"
+    sed "s/^SHA256=.*/SHA256=\"$h\"/" "$repo/scripts/media-deps" \
+        > "$base/media-deps.tmp"
+    mv "$base/media-deps.tmp" "$repo/scripts/media-deps"
     cat > "$base/bin/curl" <<'SH'
 #!/bin/sh
 while [ $# -gt 0 ]; do
@@ -3539,7 +3541,7 @@ SH
     chmod +x "$base/bin/curl" "$base/bin/tar" "$base/bin/make"
     out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
         GPTY_MEDIA_PREFIX="$base/prefix" PATH="$base/bin:$PATH" \
-        /usr/bin/bash "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ]; then
         echo "media-deps fixture failed (rc=$rc):"
         printf '%s\n' "$out"
@@ -3557,6 +3559,25 @@ SH
         find "$base/prefix" -type f -print
         return 1
     }
+
+    # Prefix validation happens before any delete: relative paths, an ancestor
+    # of the repository and an FFmpeg work-tree overlap are refused.
+    local bad
+    for bad in relative/prefix "$base" "$repo/dist/ffmpeg"; do
+        rc=0
+        out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+            GPTY_MEDIA_PREFIX="$bad" PATH="$base/bin:$PATH" \
+            "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q 'GPTY_MEDIA_PREFIX' <<<"$out"; then
+            echo "media-deps accepted unsafe GPTY_MEDIA_PREFIX '$bad' (rc=$rc):"
+            printf '%s\n' "$out"
+            return 1
+        fi
+    done
+    if [ ! -e "$base/repo/scripts/media-deps" ]; then
+        echo "an unsafe prefix guard deleted the repository"
+        return 1
+    fi
 }
 check "media-deps stale prefix fixture" check_media_deps_stale_prefix_fixture
 
@@ -3577,7 +3598,7 @@ check_media_deps_windows_checks_fixture() {
 case "$1" in
     -s) printf 'MINGW64_NT-10.0\n' ;;
     -m) printf 'x86_64\n' ;;
-    *) exec /usr/bin/uname "$@" ;;
+    *) exit 1 ;;
 esac
 SH
     cat > "$base/vcpkg/vcpkg" <<'SH'
@@ -3589,28 +3610,38 @@ printf 'Package: ffmpeg\nVersion: 9.0.2\nPort-Version: 1\n\n' \
 SH
     chmod +x "$base/bin/uname" "$base/vcpkg/vcpkg"
 
-    # No DLLs: fail with a layout diagnostic, not a bare cp error.
+    # No DLLs: fail with a layout diagnostic, not a bare cp error; the old
+    # prefix must survive the failed preflight.
+    mkdir -p "$base/prefix1"
+    : > "$base/prefix1/sentinel"
     printf 'license\n' > "$base/vcpkg/installed/x64-windows/share/ffmpeg/copyright"
     rc=0
     out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix1" \
         VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
-        /usr/bin/bash "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'no FFmpeg runtime DLLs' <<<"$out"; then
         echo "missing vcpkg DLLs were not diagnosed (rc=$rc):"
         printf '%s\n' "$out"
         return 1
     fi
 
-    # DLLs but no license file: refuse to report a licensed-ready prefix.
+    # DLLs but no license file: refuse to report a licensed-ready prefix, and
+    # leave the existing one untouched.
+    mkdir -p "$base/prefix2"
+    : > "$base/prefix2/sentinel"
     printf 'dll\n' > "$base/vcpkg/installed/x64-windows/bin/ffmpeg.dll"
     rm -f "$base/vcpkg/installed/x64-windows/share/ffmpeg/copyright"
     rc=0
     out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix2" \
         VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
-        /usr/bin/bash "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'no FFmpeg license file' <<<"$out"; then
         echo "missing vcpkg license files were not diagnosed (rc=$rc):"
         printf '%s\n' "$out"
+        return 1
+    fi
+    if [ ! -f "$base/prefix1/sentinel" ] || [ ! -f "$base/prefix2/sentinel" ]; then
+        echo "a failed Windows preflight wiped the existing prefix"
         return 1
     fi
 
@@ -3621,7 +3652,7 @@ SH
     rc=0
     out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix3" \
         VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
-        /usr/bin/bash "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ]; then
         echo "the complete Windows fixture failed (rc=$rc):"
         printf '%s\n' "$out"

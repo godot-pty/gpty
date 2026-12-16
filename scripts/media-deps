@@ -60,7 +60,25 @@ case "$(uname -m)" in
 esac
 
 PREFIX="${GPTY_MEDIA_PREFIX:-$REPO_ROOT/dist/ffmpeg/$PLATFORM-$ARCH}"
+case "$PREFIX" in
+    /*) ;;
+    *) die "GPTY_MEDIA_PREFIX must be an absolute path (got '$PREFIX')" ;;
+esac
 mkdir -p "$PREFIX"
+PREFIX="$(cd "$PREFIX" && pwd -P)"
+[ "$PREFIX" != "/" ] || die "refusing to use / as GPTY_MEDIA_PREFIX"
+case "$REPO_ROOT/" in
+    "$PREFIX/"*) die "refusing to use a parent of the repository as GPTY_MEDIA_PREFIX: $PREFIX" ;;
+esac
+for guarded in "$REPO_ROOT/dist/ffmpeg/src" \
+               "$REPO_ROOT/dist/ffmpeg/build-$PLATFORM-$ARCH"; do
+    case "$guarded/" in
+        "$PREFIX/"*) die "refusing a GPTY_MEDIA_PREFIX that overlaps the FFmpeg work tree ($guarded): $PREFIX" ;;
+    esac
+    case "$PREFIX/" in
+        "$guarded/"*) die "refusing a GPTY_MEDIA_PREFIX inside the FFmpeg work tree ($guarded): $PREFIX" ;;
+    esac
+done
 
 # What a built prefix was built *by*: the pinned version, the component list, the
 # platform, whether an assembler was available - and this script's own checksum,
@@ -181,27 +199,32 @@ if [ "$PLATFORM" = "windows" ]; then
     # repo prefix carries the runtime DLLs and licenses that bundle-media
     # copies beside the exported app. Start from an empty prefix so a prior
     # build's files cannot survive the install.
-    rm -rf -- "$PREFIX"
-    mkdir -p "$PREFIX/bin" "$PREFIX/licenses"
-    dll_count=0
+    dlls=()
     for dll in "$VCPKG_PREFIX"/bin/*.dll; do
-        [ -f "$dll" ] || continue
-        cp "$dll" "$PREFIX/bin/"
-        dll_count=$((dll_count + 1))
+        if [ -f "$dll" ]; then
+            dlls+=("$dll")
+        fi
     done
-    [ "$dll_count" -gt 0 ] \
+    ((${#dlls[@]} > 0)) \
         || die "no FFmpeg runtime DLLs under $VCPKG_PREFIX/bin (expected *.dll; the vcpkg port layout changed)"
-    license_count=0
+    licenses=()
     for license in "$VCPKG_PREFIX"/share/ffmpeg/copyright \
                    "$VCPKG_PREFIX"/share/ffmpeg/LICENSE* \
                    "$VCPKG_PREFIX"/share/ffmpeg/COPYING*; do
         if [ -f "$license" ]; then
-            cp "$license" "$PREFIX/licenses/"
-            license_count=$((license_count + 1))
+            licenses+=("$license")
         fi
     done
-    [ "$license_count" -gt 0 ] \
+    ((${#licenses[@]} > 0)) \
         || die "no FFmpeg license file under $VCPKG_PREFIX/share/ffmpeg (expected copyright, LICENSE* or COPYING*; refusing a bundle without licenses)"
+    rm -rf -- "$PREFIX"
+    mkdir -p "$PREFIX/bin" "$PREFIX/licenses"
+    for dll in "${dlls[@]}"; do
+        cp "$dll" "$PREFIX/bin/"
+    done
+    for license in "${licenses[@]}"; do
+        cp "$license" "$PREFIX/licenses/"
+    done
     {
         printf 'source = vcpkg ffmpeg %s#%s (runner baseline)\n' "$VERSION" "${installed_port:-0}"
         printf 'features = avcodec,avdevice,avfilter,avformat,swresample,swscale\n'
