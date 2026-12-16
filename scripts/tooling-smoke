@@ -4306,6 +4306,7 @@ if [ "${1:-}" = "-c" ]; then
     exit 0
 fi
 if [ "$mode" = missing ] || [ "$mode" = lookup-fail ]; then
+    echo "stub python3: lookup failed ($mode)" >&2
     exit 1
 fi
 exit 0
@@ -4333,6 +4334,10 @@ SH
     }
     grep -q 'gpty window not found' <<<"$out" || {
         printf 'failed window lookup did not reach the not-found path:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'stub python3: lookup failed' <<<"$out" || {
+        printf 'failed window lookup did not surface the lookup error:\n%s\n' "$out"
         return 1
     }
     if find "$sandboxes" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then

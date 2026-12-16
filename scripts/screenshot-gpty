@@ -107,7 +107,7 @@ APP_PID=$!
 
 WID=""
 for _ in $(seq 1 40); do
-    WID="$(APP_PID="$APP_PID" python3 - <<'PY' 2>/dev/null
+    WID="$(APP_PID="$APP_PID" python3 - <<'PY' 2>"$TMP/wid.err"
 import os, sys
 from Xlib import display
 target_pid = int(os.environ["APP_PID"])
@@ -148,6 +148,10 @@ done
 [[ -n "$WID" ]] || {
     echo "gpty window not found (XWayland required). App log tail:" >&2
     tail -20 "$TMP/app.log" >&2
+    if [[ -s "$TMP/wid.err" ]]; then
+        echo "window lookup errors:" >&2
+        tail -5 "$TMP/wid.err" >&2
+    fi
     exit 4
 }
 
