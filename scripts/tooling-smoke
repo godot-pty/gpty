@@ -1515,6 +1515,29 @@ PY
         return 1
     }
     [ ! -e "$state/posted.json" ] || printf 'refusal left the earlier body\n' >&2
+    # A pending deployment on any environment other than the release one must
+    # be refused before the prompt and without a POST.
+    printf '[{"id": 11, "environment": {"id": 43, "name": "staging"}}]\n' \
+        >"$state/pending.json"
+    rm -f "$state/posted.json"
+    if out="$(printf 'approve\n' | env PATH="$bin:$PATH" GH_REPO=fixture/repo \
+        STUB_STATE="$state" STUB_AFTER="$state/after.json" \
+        "$PWD/scripts/release-watch" approve --run 7 2>&1)"; then
+        printf 'approve accepted a deployment on another environment:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q "environment 'staging', expected 'release'" <<<"$out" || {
+        printf 'the environment refusal did not name both environments:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q "type 'approve'" <<<"$out"; then
+        printf 'approve prompted before refusing a foreign environment:\n%s\n' "$out"
+        return 1
+    fi
+    [ ! -e "$state/posted.json" ] || {
+        printf 'a foreign environment POSTed an approval\n' >&2
+        return 1
+    }
     return 0
 }
 check "release-watch approve fixture" check_release_watch_approve_fixture

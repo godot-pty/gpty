@@ -46,6 +46,10 @@ import urllib.request
 from pathlib import Path
 
 WORKFLOW = "release.yml"
+# The GitHub deployment environment protecting the release publish jobs
+# (release.yml publish/publish-crates and mcp-registry.yml). Not the
+# gpty-release-dist run artifact.
+RELEASE_ENVIRONMENT = "release"
 CRATES = ("gpty-core", "gpty-ipc", "gpty-plugin", "gpty")
 SBOM_PREDICATE = "https://spdx.dev/Document"
 CRATES_UA = "gpty-release (https://github.com/godot-pty/gpty)"
@@ -243,11 +247,17 @@ def cmd_approve(args: argparse.Namespace) -> int:
     environment_ids: list[int] = []
     for deployment in pending:
         environment = deployment.get("environment") or {}
+        env_name = environment.get("name")
+        if env_name != RELEASE_ENVIRONMENT:
+            return fail(
+                f"pending deployment is on environment {env_name!r}, expected "
+                f"{RELEASE_ENVIRONMENT!r} - refusing to approve another run's environment"
+            )
         env_id = environment_id(deployment)
         if env_id is None:
             return fail("a pending deployment carries no integer environment id")
         environment_ids.append(env_id)
-        print(f"  {environment.get('name', '?')} (environment id {env_id})")
+        print(f"  {env_name} (environment id {env_id})")
     print(
         "release-watch: review the gpty-release-dist artifact (three archives, "
         "the SBOM and SHA256SUMS) before approving."
