@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -43,6 +44,8 @@ DATA = ROOT / "docs" / "data" / "capabilities"
 MARKER = ".generated"
 
 STATUS_ORDER = ["planned", "partial", "undecided", "done", "rejected"]
+# Every catalogue field used as a filename must be one path component.
+SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def roadmap_titles() -> dict[str, str]:
@@ -76,6 +79,8 @@ def validate(areas: list[dict]) -> list[str]:
         name = area.get("area")
         if not isinstance(name, str) or not name:
             problems.append(f"{where}: `area` must be a non-empty string")
+        elif not SAFE_COMPONENT.fullmatch(name):
+            problems.append(f"{where}: area name {name!r} is not a safe path component")
         else:
             where = name
         records = area.get("capabilities")
@@ -90,6 +95,15 @@ def validate(areas: list[dict]) -> list[str]:
             cid = record.get("id")
             if isinstance(cid, str) and cid:
                 rwhere = f"{where}/{cid}"
+                if not SAFE_COMPONENT.fullmatch(cid):
+                    problems.append(f"{rwhere}: id {cid!r} is not a safe path component")
+                elif cid == "index":
+                    problems.append(
+                        f"{rwhere}: id 'index' would collide with the area index note"
+                    )
+            row = record.get("row")
+            if isinstance(row, str) and row and not SAFE_COMPONENT.fullmatch(row):
+                problems.append(f"{rwhere}: row {row!r} is not a safe path component")
             for key in ("id", "statement", "status"):
                 if not isinstance(record.get(key), str) or not record.get(key):
                     problems.append(f"{rwhere}: `{key}` must be a non-empty string")
@@ -298,6 +312,7 @@ def vault(areas: list[dict], target: Path) -> int:
     except (KeyError, TypeError, ValueError, RenderError) as exc:
         print(f"render-capabilities: cannot build the vault: {exc}")
         return 1
+    base = target.resolve()
     if target.exists():
         shutil.rmtree(target)
     try:
@@ -307,6 +322,8 @@ def vault(areas: list[dict], target: Path) -> int:
         )
         for relative, content in files.items():
             path = target / relative
+            if not path.resolve().is_relative_to(base):
+                raise RenderError(f"refusing to write outside the vault: {relative}")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
     except (OSError, RenderError) as exc:

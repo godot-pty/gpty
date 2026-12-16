@@ -4103,6 +4103,43 @@ check_render_capabilities_fixture() {
         printf 'unknown status destroyed the existing vault:\n%s\n' "$out"
         return 1
     }
+    # BUILD-225: catalogue fields used as paths must stay inside the vault.
+    printf '{"area":"../evil","capabilities":[{"id":"term.x","statement":"x","status":"done"}]}\n' \
+        >"$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/escape-area" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'not a safe path component' <<<"$out" || {
+        printf 'a traversal area name was not refused:\n%s\n' "$out"
+        return 1
+    }
+    [ ! -e "$root/escape-area" ] && [ ! -e "$root/evil" ] || {
+        printf 'a traversal area name wrote outside the vault:\n%s\n' "$out"
+        return 1
+    }
+    printf '{"area":"TERM","capabilities":[{"id":"../../evil","statement":"x","status":"done"}]}\n' \
+        >"$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/escape-id" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'not a safe path component' <<<"$out" || {
+        printf 'a traversal capability id was not refused:\n%s\n' "$out"
+        return 1
+    }
+    [ ! -e "$root/escape-id" ] && [ ! -e "$root/evil.md" ] || {
+        printf 'a traversal capability id wrote outside the vault:\n%s\n' "$out"
+        return 1
+    }
+    printf '{"area":"TERM","capabilities":[{"id":"term.x","statement":"x","status":"done","row":"../../evil"}]}\n' \
+        >"$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/escape-row" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'not a safe path component' <<<"$out" || {
+        printf 'a traversal roadmap row was not refused:\n%s\n' "$out"
+        return 1
+    }
+    [ ! -e "$root/escape-row" ] && [ ! -e "$root/evil.md" ] || {
+        printf 'a traversal roadmap row wrote outside the vault:\n%s\n' "$out"
+        return 1
+    }
     printf '{"area":"TERM","capabilities":[{"id":"term.x","statement":"x","status":"done"}]}\n' \
         >"$root/docs/data/capabilities/TERM.json"
     out="$(python3 "$root/scripts/render-capabilities" --vault "$root/valid" 2>&1)" || {
