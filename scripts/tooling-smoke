@@ -4192,6 +4192,63 @@ PY
 }
 check "render-cost-chart panel fixture" check_render_cost_chart_panel_fixture
 
+# BUILD-227: screenshot-gpty checks python3-xlib up front with exit 3, and a
+# failed window lookup is non-fatal instead of killing the script under set -e.
+check_screenshot_gpty_xlib_fixture() {
+    local root="$tmp/screenshot-gpty" sandboxes="$tmp/screenshot-gpty/sandboxes"
+    local bin="$tmp/screenshot-gpty/bin" out rc=0
+    rm -rf "$root"
+    mkdir -p "$root/scripts" "$bin" "$sandboxes"
+    cp "$PWD/scripts/screenshot-gpty" "$root/scripts/screenshot-gpty"
+    cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
+    printf '#!/bin/sh\nexit 0\n' >"$bin/import"
+    chmod +x "$bin/import"
+    cat >"$bin/python3" <<'SH'
+#!/usr/bin/env bash
+mode="${STUB_PY_MODE:?}"
+if [ "${1:-}" = "-c" ]; then
+    if [ "$mode" = missing ]; then
+        exit 1
+    fi
+    exit 0
+fi
+if [ "$mode" = missing ] || [ "$mode" = lookup-fail ]; then
+    exit 1
+fi
+exit 0
+SH
+    chmod +x "$bin/python3"
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import STUB_PY_MODE=missing \
+        "$root/scripts/screenshot-gpty" "$root/out.png" /bin/true 2>&1)" || rc=$?
+    [ "$rc" -eq 3 ] || {
+        printf 'missing python3-xlib exited %s, expected 3:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'missing tool: python3-xlib' <<<"$out" || {
+        printf 'missing python3-xlib did not name the tool:\n%s\n' "$out"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import STUB_PY_MODE=lookup-fail \
+        "$root/scripts/screenshot-gpty" "$root/out.png" /bin/true 2>&1)" || rc=$?
+    [ "$rc" -eq 4 ] || {
+        printf 'failed window lookup exited %s, expected 4:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'gpty window not found' <<<"$out" || {
+        printf 'failed window lookup did not reach the not-found path:\n%s\n' "$out"
+        return 1
+    }
+    if find "$sandboxes" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        printf 'screenshot-gpty leaked its sandbox\n'
+        return 1
+    fi
+}
+check "screenshot-gpty xlib fixture" check_screenshot_gpty_xlib_fixture
+
 # BUILD-217: a failure after gpty_sandbox_init must remove the throwaway
 # sandbox, and `all` must continue past a failing scenario and report it.
 check_record_demo_failure_fixture() {

@@ -48,6 +48,10 @@ fi
 }
 
 command -v python3 >/dev/null || { echo "missing tool: python3 (need python3-xlib)" >&2; exit 3; }
+python3 -c 'import Xlib' 2>/dev/null || {
+    echo "missing tool: python3-xlib (python3 cannot import Xlib)" >&2
+    exit 3
+}
 # A backend is *tried*, not trusted: ffmpeg's `x11grab -window_id` hangs rather
 # than failing when it cannot attach to the window (measured on an XWayland
 # session: no output for 30 s, where `import` produced the frame at once), and
@@ -133,7 +137,7 @@ def walk(w):
 walk(root)
 print(hex(found[0]) if found[0] else "")
 PY
-)"
+)" || WID=""
     [[ -n "$WID" ]] && break
     # A staging failure exits the app; do not spend the full window wait on a
     # process that is already gone.
