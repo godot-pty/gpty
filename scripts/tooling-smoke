@@ -3183,4 +3183,49 @@ PY
 }
 check "gdscript-audit functions fixture" check_gdscript_audit_functions_fixture
 
+# BUILD-207: the version read from a bundle becomes a path segment; the loose
+# glob accepted traversal and pre-release suffixes, so only strict X.Y.Z is
+# allowed and prune_versions uses the same pattern.
+check_install_cli_version_fixture() {
+    local base="$tmp/install-cli-version" out
+    rm -rf "$base"
+    mkdir -p "$base/bad" "$base/good" "$base/suffix"
+    {
+        grep '^VERSION_RE=' scripts/install-cli
+        sed -n '/^bundle_version() {/,/^}/p' scripts/install-cli
+    } > "$base/fn.sh"
+    [ -s "$base/fn.sh" ] || { echo "could not extract bundle_version from scripts/install-cli"; return 1; }
+    cat > "$base/bad/gpty" <<'SH'
+#!/bin/sh
+printf 'gpty 1.0.0/../../../../tmp/escaped-version\n'
+SH
+    cat > "$base/suffix/gpty" <<'SH'
+#!/bin/sh
+printf 'gpty 1.2.3-rc1\n'
+SH
+    cat > "$base/good/gpty" <<'SH'
+#!/bin/sh
+printf 'gpty 1.2.3\n'
+SH
+    chmod +x "$base/bad/gpty" "$base/suffix/gpty" "$base/good/gpty"
+    cat > "$base/run.sh" <<'SH'
+#!/usr/bin/bash
+set -euo pipefail
+. "$1/fn.sh"
+if bundle_version "$1/bad" >/dev/null 2>&1; then
+    echo "a traversal version was accepted"; exit 1
+fi
+if bundle_version "$1/suffix" >/dev/null 2>&1; then
+    echo "a non-X.Y.Z suffix version was accepted"; exit 1
+fi
+out="$(bundle_version "$1/good")"
+[ "$out" = "1.2.3" ] || { echo "valid version returned '$out'"; exit 1; }
+SH
+    if ! out="$(/usr/bin/bash "$base/run.sh" "$base" 2>&1)"; then
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "install-cli version fixture" check_install_cli_version_fixture
+
 exit "$fail"
