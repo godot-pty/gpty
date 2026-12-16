@@ -2326,6 +2326,37 @@ YAML
         printf 'lint-workflows did not name the unknown needs entry:\n%s\n' "$out"
         return 1
     }
+    # BUILD-210: ci-gate.needs uses the same type guard as the per-job loop;
+    # an integer must be a lint error, not a TypeError traceback, and a mapping
+    # must not silently coerce to its keys.
+    local bad_int="$tmp/lint-graph-bad-int" bad_map="$tmp/lint-graph-bad-map"
+    mkdir -p "$bad_int" "$bad_map"
+    sed 's/needs: \[a, b\]/needs: 5/' "$graph/good/probe.yml" > "$bad_int/probe.yml"
+    sed 's/needs: \[a, b\]/needs: {a: 1}/' "$graph/good/probe.yml" > "$bad_map/probe.yml"
+    out="$(env GPTY_WORKFLOW_DIR="$bad_int" ./scripts/lint-workflows 2>&1)" && {
+        printf 'an integer ci-gate.needs passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'an integer ci-gate.needs raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'needs must be a job name or a list of them' <<<"$out" || {
+        printf 'lint-workflows did not name the invalid ci-gate.needs type:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$bad_map" ./scripts/lint-workflows 2>&1)" && {
+        printf 'a mapping ci-gate.needs passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'needs must be a job name or a list of them' <<<"$out" || {
+        printf 'lint-workflows did not name the mapping ci-gate.needs:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'needs does not list' <<<"$out"; then
+        printf 'a mapping ci-gate.needs was silently coerced to its keys:\n%s\n' "$out"
+        return 1
+    fi
 }
 
 check "lint-workflows action fixtures" check_lint_workflows_fixture
