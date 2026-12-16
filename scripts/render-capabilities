@@ -87,15 +87,21 @@ def validate(areas: list[dict]) -> list[str]:
             if not isinstance(record, dict):
                 problems.append(f"{rwhere}: must be an object")
                 continue
-            for key in ("id", "statement", "status"):
-                if not isinstance(record.get(key), str) or not record.get(key):
-                    problems.append(f"{rwhere}: `{key}` must be a non-empty string")
-            for key in ("mechanism", "evidence", "spec", "row"):
-                if key in record and not isinstance(record[key], str):
-                    problems.append(f"{rwhere}: `{key}` must be a string")
             cid = record.get("id")
             if isinstance(cid, str) and cid:
                 rwhere = f"{where}/{cid}"
+            for key in ("id", "statement", "status"):
+                if not isinstance(record.get(key), str) or not record.get(key):
+                    problems.append(f"{rwhere}: `{key}` must be a non-empty string")
+            status = record.get("status")
+            if isinstance(status, str) and status and status not in STATUS_ORDER:
+                problems.append(
+                    f"{rwhere}: status {status!r} is not one of {', '.join(STATUS_ORDER)}"
+                )
+            for key in ("mechanism", "evidence", "spec", "row"):
+                if key in record and not isinstance(record[key], str):
+                    problems.append(f"{rwhere}: `{key}` must be a string")
+            if isinstance(cid, str) and cid:
                 if cid in seen_ids:
                     problems.append(f"{rwhere}: duplicate id (also in {seen_ids[cid]})")
                 else:
@@ -108,10 +114,23 @@ def cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
 
 
+def status_rank(status: str) -> int:
+    if status not in STATUS_ORDER:
+        raise RenderError(
+            f"unknown capability status {status!r} (expected one of {', '.join(STATUS_ORDER)})"
+        )
+    return STATUS_ORDER.index(status)
+
+
 def count(records: list[dict]) -> dict[str, int]:
     totals = {s: 0 for s in STATUS_ORDER}
     for record in records:
-        totals[record["status"]] = totals.get(record["status"], 0) + 1
+        status = record.get("status")
+        if status not in totals:
+            raise RenderError(
+                f"unknown capability status {status!r} (expected one of {', '.join(STATUS_ORDER)})"
+            )
+        totals[status] += 1
     return totals
 
 
@@ -123,7 +142,7 @@ def table(areas: list[dict], public: bool) -> str:
     out.append(f"{len(every)} capabilities in {len(areas)} area(s): {summary}")
     out.append("")
     for area in areas:
-        records = sorted(area["capabilities"], key=lambda r: (STATUS_ORDER.index(r["status"]), r["id"]))
+        records = sorted(area["capabilities"], key=lambda r: (status_rank(r["status"]), r["id"]))
         out.append(f"## {area['area']}")
         out.append("")
         if public:
@@ -227,7 +246,7 @@ def vault_files(areas: list[dict], titles: dict[str, str]) -> dict[str, str]:
 
     for area in areas:
         name = area["area"]
-        records = sorted(area["capabilities"], key=lambda r: (STATUS_ORDER.index(r["status"]), r["id"]))
+        records = sorted(area["capabilities"], key=lambda r: (status_rank(r["status"]), r["id"]))
         lines = [
             "---",
             f"area: {name}",

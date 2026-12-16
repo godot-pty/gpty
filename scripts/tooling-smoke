@@ -4067,6 +4067,42 @@ check_render_capabilities_fixture() {
         printf 'malformed catalogue destroyed the existing vault:\n%s\n' "$out"
         return 1
     }
+    # BUILD-224: an unknown status is refused before any table output or vault
+    # write, naming the vocabulary.
+    printf '{"area":"TERM","capabilities":[{"id":"term.x","statement":"x","status":"bogus"}]}\n' \
+        >"$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --public 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] || {
+        printf 'unknown status exited %s, expected 1:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q "status 'bogus' is not one of" <<<"$out" || {
+        printf 'unknown status did not name the vocabulary:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q '^0 capabilities in' <<<"$out"; then
+        printf 'unknown status printed a partial table:\n%s\n' "$out"
+        return 1
+    fi
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/out" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] || {
+        printf 'unknown status vault exited %s, expected 1:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q "status 'bogus' is not one of" <<<"$out" || {
+        printf 'unknown status vault did not name the vocabulary:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'unknown status raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    [ -f "$root/out/keep.txt" ] || {
+        printf 'unknown status destroyed the existing vault:\n%s\n' "$out"
+        return 1
+    }
     printf '{"area":"TERM","capabilities":[{"id":"term.x","statement":"x","status":"done"}]}\n' \
         >"$root/docs/data/capabilities/TERM.json"
     out="$(python3 "$root/scripts/render-capabilities" --vault "$root/valid" 2>&1)" || {
