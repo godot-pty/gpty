@@ -3183,31 +3183,28 @@ PY
 }
 check "gdscript-audit functions fixture" check_gdscript_audit_functions_fixture
 
-# BUILD-207: the version read from a bundle becomes a path segment; the loose
-# glob accepted traversal and pre-release suffixes, so only strict X.Y.Z is
-# allowed and prune_versions uses the same pattern.
+# BUILD-207/208: the version becomes a path segment and comes from VERSION
+# metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.
 check_install_cli_version_fixture() {
     local base="$tmp/install-cli-version" out
     rm -rf "$base"
-    mkdir -p "$base/bad" "$base/good" "$base/suffix"
+    mkdir -p "$base/bad" "$base/suffix" "$base/good/gpty-v9.9.9-linux-x86_64" \
+        "$base/named/gpty-v2.4.6-linux-x86_64" \
+        "$base/noexec/gpty-v3.4.5-linux-x86_64"
     {
-        grep '^VERSION_RE=' scripts/install-cli
+        grep -E '^(VERSION_RE|BUNDLE_NAME_RE)=' scripts/install-cli
         sed -n '/^bundle_version() {/,/^}/p' scripts/install-cli
     } > "$base/fn.sh"
     [ -s "$base/fn.sh" ] || { echo "could not extract bundle_version from scripts/install-cli"; return 1; }
-    cat > "$base/bad/gpty" <<'SH'
+    printf '1.0.0/../../../../tmp/escaped-version\n' > "$base/bad/VERSION"
+    printf '1.2.3-rc1\n' > "$base/suffix/VERSION"
+    printf '1.2.3\n' > "$base/good/gpty-v9.9.9-linux-x86_64/VERSION"
+    cat > "$base/noexec/gpty-v3.4.5-linux-x86_64/gpty" <<'SH'
 #!/bin/sh
-printf 'gpty 1.0.0/../../../../tmp/escaped-version\n'
+: > "$EXEC_MARKER"
+printf 'gpty 9.9.9\n'
 SH
-    cat > "$base/suffix/gpty" <<'SH'
-#!/bin/sh
-printf 'gpty 1.2.3-rc1\n'
-SH
-    cat > "$base/good/gpty" <<'SH'
-#!/bin/sh
-printf 'gpty 1.2.3\n'
-SH
-    chmod +x "$base/bad/gpty" "$base/suffix/gpty" "$base/good/gpty"
+    chmod +x "$base/noexec/gpty-v3.4.5-linux-x86_64/gpty"
     cat > "$base/run.sh" <<'SH'
 #!/usr/bin/bash
 set -euo pipefail
@@ -3218,14 +3215,142 @@ fi
 if bundle_version "$1/suffix" >/dev/null 2>&1; then
     echo "a non-X.Y.Z suffix version was accepted"; exit 1
 fi
-out="$(bundle_version "$1/good")"
-[ "$out" = "1.2.3" ] || { echo "valid version returned '$out'"; exit 1; }
+out="$(bundle_version "$1/good/gpty-v9.9.9-linux-x86_64")"
+[ "$out" = "1.2.3" ] || { echo "VERSION metadata did not win: '$out'"; exit 1; }
+out="$(bundle_version "$1/named/gpty-v2.4.6-linux-x86_64")"
+[ "$out" = "2.4.6" ] || { echo "named bundle returned '$out'"; exit 1; }
+out="$(bundle_version "$1/noexec/gpty-v3.4.5-linux-x86_64")"
+[ "$out" = "3.4.5" ] || { echo "noexec bundle returned '$out'"; exit 1; }
+if [ -e "$1/marker" ]; then
+    echo "bundle_version executed the bundle binary"; exit 1
+fi
 SH
-    if ! out="$(/usr/bin/bash "$base/run.sh" "$base" 2>&1)"; then
+    if ! out="$(EXEC_MARKER="$base/marker" /usr/bin/bash "$base/run.sh" "$base" 2>&1)"; then
         printf '%s\n' "$out"
         return 1
     fi
 }
 check "install-cli version fixture" check_install_cli_version_fixture
+
+# BUILD-208: a downloaded archive is verified before extraction, the source
+# bundle is neither chmod-ed nor executed in place, and the version comes from
+# VERSION metadata.
+check_install_cli_integrity_fixture() {
+    local base="$tmp/install-cli-integrity" src out rc sum
+    rm -rf "$base"
+    src="$base/src/gpty-v1.2.3-linux-x86_64"
+    mkdir -p "$src" "$base/archive" "$base/badsign" "$base/good" "$base/bin3" \
+        "$base/dir/bundle" "$base/bin4" "$base/explicit" "$base/bin5"
+    printf '1.2.3\n' > "$src/VERSION"
+    cat > "$src/gpty" <<'SH'
+#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> "$EXEC_LOG"
+if [ "${1:-}" = mcp ]; then
+    IFS= read -r _ || true
+    printf '{"jsonrpc":"2.0","id":1,"result":{}}\n'
+    exit 0
+fi
+if [ "${1:-}" = version ]; then
+    printf 'gpty 1.2.3\n'
+    exit 0
+fi
+exit 1
+SH
+    chmod 0755 "$src/gpty"
+    tar -czf "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" \
+        -C "$base/src" gpty-v1.2.3-linux-x86_64
+
+    # No checksum at all: refuse before extraction and never run the binary.
+    : > "$base/exec1.log"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root1" GPTY_BIN_DIR="$base/bin1" \
+        EXEC_LOG="$base/exec1.log" PATH="$base/bin1:$PATH" \
+        ./scripts/install-cli "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'without a checksum' <<<"$out"; then
+        echo "an unverified archive was not refused (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ -s "$base/exec1.log" ]; then
+        echo "an unverified archive executed a binary"
+        return 1
+    fi
+
+    # A sibling SHA256SUMS with the wrong digest is a mismatch, not a warning.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/badsign/"
+    printf '%064d  gpty-v1.2.3-linux-x86_64.tar.gz\n' 0 > "$base/badsign/SHA256SUMS"
+    : > "$base/exec2.log"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root2" GPTY_BIN_DIR="$base/bin2" \
+        EXEC_LOG="$base/exec2.log" PATH="$base/bin2:$PATH" \
+        ./scripts/install-cli "$base/badsign/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'SHA-256 mismatch' <<<"$out"; then
+        echo "a checksum mismatch was not refused (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ -s "$base/exec2.log" ]; then
+        echo "a mismatched archive executed a binary"
+        return 1
+    fi
+
+    # The sibling SHA256SUMS is the default, and a verified install succeeds.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/good/"
+    ( cd "$base/good" && sha256sum gpty-v1.2.3-linux-x86_64.tar.gz > SHA256SUMS )
+    : > "$base/exec3.log"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root3" GPTY_BIN_DIR="$base/bin3" \
+        EXEC_LOG="$base/exec3.log" PATH="$base/bin3:$PATH" \
+        ./scripts/install-cli "$base/good/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "a verified archive failed to install (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    [ -L "$base/root3/current" ] && [ "$(readlink "$base/root3/current")" = "1.2.3" ] \
+        && [ -x "$base/bin3/gpty" ] || {
+        echo "the verified archive did not produce the 1.2.3 link"
+        return 1
+    }
+
+    # --sha256 accepts an explicit digest without a checksum file.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/explicit/"
+    sum="$(sha256sum "$base/explicit/gpty-v1.2.3-linux-x86_64.tar.gz" | cut -d' ' -f1)"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root5" GPTY_BIN_DIR="$base/bin5" \
+        EXEC_LOG="$base/exec5.log" PATH="$base/bin5:$PATH" \
+        ./scripts/install-cli --sha256 "$sum" \
+        "$base/explicit/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "--sha256 did not verify the archive (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+
+    # A bundle directory: version from VERSION, source binary untouched and
+    # never executed in place.
+    cp "$src/VERSION" "$base/dir/bundle/VERSION"
+    cp "$src/gpty" "$base/dir/bundle/gpty"
+    chmod 0644 "$base/dir/bundle/gpty"
+    : > "$base/exec4.log"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root4" GPTY_BIN_DIR="$base/bin4" \
+        EXEC_LOG="$base/exec4.log" PATH="$base/bin4:$PATH" \
+        ./scripts/install-cli "$base/dir/bundle" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "a bundle directory failed to install (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ -x "$base/dir/bundle/gpty" ]; then
+        echo "install-cli chmod-ed the source bundle binary"
+        return 1
+    fi
+    if grep -qF "$base/dir/bundle/gpty" "$base/exec4.log"; then
+        echo "install-cli executed the source bundle binary"
+        return 1
+    fi
+}
+check "install-cli integrity fixture" check_install_cli_integrity_fixture
 
 exit "$fail"

@@ -487,6 +487,7 @@ jobs:
           # this job and keeps +x; restore the CLI's mode before tarring.
           chmod 0755 "$B/gpty"
           cp LICENSE LICENSE-EXCEPTIONS.md "$B/"
+          printf '%s\n' "${VERSION#v}" > "$B/VERSION"
           ./scripts/bundle-media linux "$B" gdext-artifacts/gpty-linux-x86_64/ffmpeg
           tar -czf "$GITHUB_WORKSPACE/dist/gpty-${VERSION}-linux-x86_64.tar.gz" -C "$GITHUB_WORKSPACE/dist" "gpty-${VERSION}-linux-x86_64"
 
@@ -498,6 +499,7 @@ jobs:
           cp godot/bin/gpty_gdext.windows.x86_64.dll "$B/"
           cp gdext-artifacts/gpty-windows-x86_64/gpty.exe "$B/"
           cp LICENSE LICENSE-EXCEPTIONS.md "$B/"
+          printf '%s\n' "${VERSION#v}" > "$B/VERSION"
           ./scripts/bundle-media windows "$B" gdext-artifacts/gpty-windows-x86_64/ffmpeg
           cd "$GITHUB_WORKSPACE/dist" && zip -r "gpty-${VERSION}-windows-x86_64.zip" "gpty-${VERSION}-windows-x86_64"
 
@@ -509,8 +511,9 @@ jobs:
           test -s "$GITHUB_WORKSPACE/dist/gpty-${VERSION}-macos.zip" || { echo "macOS export produced no archive"; exit 1; }
           # The bundle keeps its own name (the preset decides it); the CLI lands
           # next to it, and the CLI discovers the app under /Applications too.
+          printf '%s\n' "${VERSION#v}" > "$RUNNER_TEMP/VERSION"
           zip -j "$GITHUB_WORKSPACE/dist/gpty-${VERSION}-macos.zip" LICENSE LICENSE-EXCEPTIONS.md \
-            gdext-artifacts/gpty-macos-arm64/gpty
+            "$RUNNER_TEMP/VERSION" gdext-artifacts/gpty-macos-arm64/gpty
           ./scripts/bundle-media macos-zip \
             "$GITHUB_WORKSPACE/dist/gpty-${VERSION}-macos.zip" \
             "gdext-artifacts/gpty-macos-ffmpeg"
