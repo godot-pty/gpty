@@ -25,7 +25,10 @@ merge queue is the up-to-date guarantee that replaced the strict
 "branches must be up to date" setting. The `release branch protection` ruleset
 covers `refs/heads/release/v*` with a pull request, a review and signed
 commits, but no required-check list (the archived trees carry different job
-sets). When a job is added or renamed, update `ci-gate`'s needs list; when the
+sets). The `dev protection` ruleset covers the long-lived `dev` work branch with
+signed commits, no deletion and no force-push, but no pull request, check or
+merge-queue rule: direct commits land there and only `main` is the gated trunk.
+When a job is added or renamed, update `ci-gate`'s needs list; when the
 gate context or the queue parameters change, update this file in the same
 change. `ci-gate` fails every result other than success/skipped, including an
 abandoned queued job: a platform proof that never ran is not a pass. The one
@@ -67,6 +70,10 @@ MAIN_RULES = {
 # would leave every old-line PR waiting on a context that tree cannot produce.
 # Their CI still runs on pull requests, and RELEASING.md requires it green.
 RELEASE_RULES = {"deletion", "non_fast_forward", "required_signatures", "pull_request"}
+# The `dev` work branch takes direct commits, so its ruleset keeps only ref
+# integrity and signatures: no pull request, required-check or merge-queue rule.
+DEV_RULES = {"deletion", "non_fast_forward", "required_signatures"}
+
 # `creation` is deliberately absent: it restricts ref creation to bypass actors, and this
 # ruleset has none, so a tag could never be pushed at all. Signatures protect a tag; the
 # update/deletion rules keep a bad one from being repaired or removed.
@@ -234,7 +241,7 @@ def main() -> int:
                     for item in rulesets
                     if isinstance(item, dict) and "name" in item and "id" in item
                 }
-            missing = {"main protection", "release branch protection", "tag"} - set(by_name)
+            missing = {"main protection", "release branch protection", "dev protection", "tag"} - set(by_name)
             check(
                 "rulesets: expected names present",
                 not missing,
@@ -248,6 +255,7 @@ def main() -> int:
 
         main = ruleset("main protection")
         release = ruleset("release branch protection")
+        dev = ruleset("dev protection")
         tag = ruleset("tag")
         classic = fetch("main classic: protection readable", "branches/main/protection")
         environment = fetch("release environment: endpoint readable", "environments/release")
@@ -340,6 +348,31 @@ def main() -> int:
             release_pr.get("require_extra_approval_for_unattributed_changes") is True,
         )
         check("release: no required status checks", "required_status_checks" not in release_rules)
+
+    # ── dev protection ─────────────────────────────────────────────────
+    if dev not in SKIPPED:
+        dev = object_response("dev", dev)
+        check(
+            "dev: target is branch",
+            dev.get("target") == "branch",
+            repr(dev.get("target")),
+        )
+        check(
+            "dev: enforcement active",
+            dev.get("enforcement") == "active",
+            repr(dev.get("enforcement")),
+        )
+        equal("dev: no bypass actors", dev.get("bypass_actors"), [])
+        equal(
+            "dev: covers refs/heads/dev",
+            field(dev, "conditions", "ref_name"),
+            {"include": ["refs/heads/dev"], "exclude": []},
+        )
+        dev_rules = rules(dev)
+        equal("dev: rule types", set(dev_rules), DEV_RULES)
+        check("dev: signed commits", "required_signatures" in dev_rules)
+        for absent in ("pull_request", "required_status_checks", "merge_queue"):
+            check(f"dev: no {absent} rule", absent not in dev_rules, f"found {absent}")
 
     # ── tag protection ─────────────────────────────────────────────────
     if tag not in SKIPPED:

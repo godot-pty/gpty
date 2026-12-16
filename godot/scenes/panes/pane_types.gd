@@ -573,6 +573,8 @@ const TERMINAL_SETTINGS := {
 	"focus_border_color": {"kind": "color", "file": false},
 	"selection_color": {"kind": "color", "file": false},
 	"scrollback_indicator_color": {"kind": "color", "file": false},
+	"agent_working_color": {"kind": "color", "file": false},
+	"agent_attention_color": {"kind": "color", "file": false},
 }
 
 ## The code viewer's two closed vocabularies, shared by its settings UI and its

@@ -22,8 +22,8 @@ const BACKDROP_FLAT := 0
 const BACKDROP_GRADIENT := 1
 const BACKDROP_LABELS := ["Flat", "Gradient"]
 const BACKDROP_HINT := "Flat paints the scheme's background behind the grid. Gradient moves the top stop 6 % toward white (dark ground) or black (light ground) and falls back to the exact background at the bottom; Gradient carries under an ambient effect, which adds its tint above it. Text, selection and coloured cells keep their exact colours."
-## The chrome colour settings that default to a token, keyed by settings key.
-## A stored value equal to either set's default has never been customised, so a
+## The UI colour settings that default to a token, keyed by settings key. A
+## stored value equal to either set's default has never been customised, so a
 ## palette switch carries it instead of pinning the surface it was saved from.
 const CHROME_COLOR_TOKENS := {
 	"wrapper_bg": "BG",
@@ -33,6 +33,10 @@ const CHROME_COLOR_TOKENS := {
 	"focus_border": "TERMINAL_FOCUS",
 	"selection": "SELECTION",
 	"scrollback_indicator": "SCROLLBACK_INDICATOR",
+	"agent_working": "ACCENT",
+	"agent_attention": "WARNING",
+	"agent_completed": "SUCCESS",
+	"agent_failed": "DANGER",
 }
 ## The UI-scale steps the Appearance picker offers, in percent. 100 is the
 ## layout every measurement and screenshot was taken at; the ceiling matches the
@@ -107,6 +111,13 @@ var cfg_sidebar_bg: Color = _chrome_default("sidebar_bg")
 var cfg_focus_border: Color = _chrome_default("focus_border")
 var cfg_selection: Color = _chrome_default("selection")
 var cfg_scrollback_indicator: Color = _chrome_default("scrollback_indicator")
+## The agent-state colours drive the title-bar badge, the pane aura and the
+## attention flare together; a picked alpha caps the animated aura while the
+## badge ink stays opaque.
+var cfg_agent_working: Color = _chrome_default("agent_working")
+var cfg_agent_attention: Color = _chrome_default("agent_attention")
+var cfg_agent_completed: Color = _chrome_default("agent_completed")
+var cfg_agent_failed: Color = _chrome_default("agent_failed")
 ## The terminal colour scheme the resolved appearance selects. Two slots
 ## rather than one: `Dark`/`Light`/`Follow system` already decides the chrome,
 ## and the terminal joins that decision instead of carrying a second switch.
@@ -426,6 +437,10 @@ func load_settings():
 	cfg_focus_border = _color_from_hex(_as_string(d, "focus_border", ""), _chrome_default("focus_border"))
 	cfg_selection = _color_from_hex(_as_string(d, "selection", ""), _chrome_default("selection"))
 	cfg_scrollback_indicator = _color_from_hex(_as_string(d, "scrollback_indicator", ""), _chrome_default("scrollback_indicator"))
+	cfg_agent_working = _color_from_hex(_as_string(d, "agent_working", ""), _chrome_default("agent_working"))
+	cfg_agent_attention = _color_from_hex(_as_string(d, "agent_attention", ""), _chrome_default("agent_attention"))
+	cfg_agent_completed = _color_from_hex(_as_string(d, "agent_completed", ""), _chrome_default("agent_completed"))
+	cfg_agent_failed = _color_from_hex(_as_string(d, "agent_failed", ""), _chrome_default("agent_failed"))
 	# `color_scheme` is the pre-0.8.6 single-path key: read it once as the dark
 	# slot, so an existing choice survives the upgrade; the next save writes the
 	# pair and drops the old key.
@@ -518,6 +533,11 @@ func save_settings():
 ## sidebar fold has no part in.
 func _save_settings_file():
 	var d = {"cursor_shape": cfg_cursor_shape, "cursor_blink": cfg_cursor_blink, "cursor_blink_speed": cfg_cursor_blink_speed, "scroll_lines": cfg_scroll_lines, "default_rows": cfg_default_rows, "default_cols": cfg_default_cols, "beam_width": cfg_beam_width, "underline_height": cfg_underline_height, "wrapper_bg": cfg_wrapper_bg.to_html(), "title_bar_bg": cfg_title_bar_bg.to_html(), "wrapper_border": cfg_wrapper_border.to_html(), "sidebar_bg": cfg_sidebar_bg.to_html(), "focus_border": cfg_focus_border.to_html(), "selection": cfg_selection.to_html(), "scrollback_indicator": cfg_scrollback_indicator.to_html(), "max_fps": cfg_max_fps, "font_path": cfg_font_path, "font_size": cfg_font_size, "window_opacity": cfg_window_opacity, "terminal_padding": cfg_terminal_padding, "shell_command": cfg_shell_command, "shell_env": cfg_shell_env, "show_titlebar": cfg_show_titlebar, "window_mode": cfg_window_mode, "window_position": {"x": cfg_window_position.x, "y": cfg_window_position.y}, "window_size": {"x": cfg_window_size.x, "y": cfg_window_size.y}}
+	# to_html(true): the alpha is the aura cap, so it must survive the store.
+	d["agent_working"] = cfg_agent_working.to_html(true)
+	d["agent_attention"] = cfg_agent_attention.to_html(true)
+	d["agent_completed"] = cfg_agent_completed.to_html(true)
+	d["agent_failed"] = cfg_agent_failed.to_html(true)
 	d["reasoning_max_turns"] = cfg_reasoning_max_turns
 	d["reasoning_max_turn_bytes"] = cfg_reasoning_max_turn_bytes
 	d["check_updates"] = cfg_check_updates
@@ -618,6 +638,8 @@ func apply_to_terminal(body: Control):
 		"focus_border_color": cfg_focus_border,
 		"selection_color": cfg_selection,
 		"scrollback_indicator_color": cfg_scrollback_indicator,
+		"agent_working_color": cfg_agent_working,
+		"agent_attention_color": cfg_agent_attention,
 		"color_scheme_path": active_scheme_path(),
 		"font_path": cfg_font_path,
 		"font_size": cfg_font_size,
@@ -686,7 +708,22 @@ func apply_ui_scale() -> void:
 func _on_window_resized() -> void:
 	apply_ui_scale()
 
-## A chrome colour's default from the active palette, by settings key. The field
+## The user's colour for an agent badge/aura state (`Color.TRANSPARENT` for a
+## state that has none). Its alpha caps the animated aura; badge ink stays
+## opaque.
+func agent_state_color(state: String) -> Color:
+	match state:
+		"working":
+			return cfg_agent_working
+		"needs-attention":
+			return cfg_agent_attention
+		"completed":
+			return cfg_agent_completed
+		"failed":
+			return cfg_agent_failed
+	return Color.TRANSPARENT
+
+## A UI colour's default from the active palette, by settings key. The field
 ## initializers and `load_settings`' fallbacks both go through it, so one table
 ## says which token a setting defaults to and no initializer reads the palette
 ## directly (which would pin the mode it was created under --

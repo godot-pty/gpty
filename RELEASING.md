@@ -13,14 +13,18 @@ the merge result. `main` is the trunk: feature pull requests land there.
 
 ## Branches
 
-`main` is the trunk. Every change lands through a pull request against it;
-feature branches are short-lived.
+`main` is the trunk: the only gated branch, and every change lands through a
+pull request against it. Feature branches are short-lived. The long-lived `dev`
+work branch accumulates direct commits (signed, no PR rule of its own) and
+lands through a `dev→main` pull request; after each landing or release,
+`origin/main` is merged back into `dev`, and `dev` freezes while its PR is
+queued. Short-lived branches off `main` remain for urgent fixes and release-prep.
 
 A line that has stopped receiving features has a long-lived maintenance branch
 `release/vX.Y`, created from `main` at the line's last release commit (the
 `vX.Y.Z` tag) when development moves to the next minor. It receives only
-cherry-picked fixes. It is never a development branch, and the active line's
-tags come from `main`.
+cherry-picked fixes, never feature work or the `dev` work branch, and the
+active line's tags come from `main`.
 
 The remote is the inventory; nothing needs to list the branches by hand:
 
@@ -544,7 +548,22 @@ same build call with three differences: `build_version` carries
 `artifact_retention_days: 1` keeps the between-job artifacts overnight rather
 than three days, and its publish job renames the three archives to
 `gpty-<platform>` before uploading. It is the only writer of the release caches:
-`release-build.yml` saves on `refs/heads/main`, and a tag run restores.
+`release-build.yml` saves on `refs/heads/main`, and a tag run restores. The gate
+checks out `dev`'s head while the run itself stays on `main` (a schedule event
+runs on the default branch, and the documented dispatch is `--ref main`), so the
+saves stay main-scoped - the scope tag runs restore; a dispatch from another ref
+still builds `dev`'s head but saves nothing. The Cargo and FFmpeg-prefix entries
+are keyed by the content hashes of `**/Cargo.lock`, `scripts/media-deps` and
+`crates/gpty-media/components.txt`; the vcpkg cache is keyed by its pinned
+FFmpeg version with no prefix fallback in `release-build.yml`, `ci.yml` or
+`cache-warm.yml`; and Cargo fingerprints plus `media-deps`'s `.stamp` and
+installed-version check rebuild or reject a mismatched entry, so a cache
+derived from a `dev` tree costs time, never correctness. The called `release-build.yml` definition resolves from
+the run's ref (`main`), and the provenance attestation binds the workflow run
+(`main`'s head), not the built `dev` commit; the nightly notes name both. Until
+`dev` lands on `main`, the nightly publishes unlanded work: `dev` pushes run
+only the maintainer's local pre-push gate (no push CI, no secret scan), and the
+PR matrix plus merge queue gate the landing.
 
 The release is created once and never deleted - assets are replaced with
 `gh release upload --clobber`, then the tag ref is force-moved and the notes
@@ -560,10 +579,12 @@ cron is the fallback rather than a punctual clock. Keep the workflow's
 `workflow_dispatch` trigger and let an external clock call
 `gh workflow run nightly.yml --ref main` (or `POST
 /repos/OWNER/REPO/actions/workflows/nightly.yml/dispatches` with a fine-grained
-token holding Actions: Read and write). The gate checks out `main` when it runs,
+token holding Actions: Read and write). The gate checks out `dev` when it runs,
 compares that head with the release's `targetCommitish`, and passes the chosen
 commit to every build job and publish call, so a late or duplicate run skips
-when main has not moved and builds the current head when it has.
+when `dev` has not moved and builds the current head when it has. Using
+`--ref main` for a dispatch keeps the cache saves on: the run ref, not the
+checked-out commit, decides the cache scope.
 
 The publish job runs no project code and has no checkout, so every `gh`
 release call resolves its repository from `GH_REPO: ${{ github.repository }}`
@@ -754,11 +775,13 @@ when several subjects are attested at once. Confirm each upload with
 - **`gh run watch` can fail on a transient API error** while the run is still
   going. Confirm with `gh run view <id> --json status,conclusion` before
   calling a run failed.
-- **No long-lived development branches.** `main` is the trunk; feature branches
-  are short-lived and PR to `main`. `release/vX.Y` is maintenance-only, created
-  at stabilization; it receives cherry-picked fixes, never feature work. An
-  archived line's tag is the shipped tree; its branch may carry a later
-  CI-trigger commit.
+- **No second integration trunk.** `main` is the only gated branch; the
+  long-lived `dev` work branch takes direct commits and its PRs land through the
+  queue, but it carries no merge queue or required checks of its own. Short-lived
+  branches off `main` are for urgent fixes and release-prep. `release/vX.Y` is
+  maintenance-only, created at stabilization; it receives cherry-picked fixes,
+  never feature work. An archived line's tag is the shipped tree; its branch may
+  carry a later CI-trigger commit.
 - **A release-prep branch never edits a workflow.** `scripts/pr push` hands the
   workflow commit to the maintainer and the final commit to the app, which
   cannot create or update `.github/workflows/**`; land a workflow change in its

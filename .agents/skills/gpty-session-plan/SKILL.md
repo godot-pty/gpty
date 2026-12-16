@@ -1,6 +1,6 @@
 ---
 name: gpty-session-plan
-description: "Start a gpty work session - a roadmap row set or an ad-hoc task: create the branch off the latest main, for roadmap work pick the next row and judge which adjacent open rows share its context, write the disposable plan in TEMP/, and set the thread-logging and quality rules the session will follow. Use when starting any work session: told to proceed with the next task of a release, to pick up the ROADMAP, or to work an ad-hoc (non-roadmap) task."
+description: "Start a gpty work session - a roadmap row set or an ad-hoc task: continue on the long-lived dev work branch (or create a short-lived branch off the latest main when required), for roadmap work pick the next row and judge which adjacent open rows share its context, write the disposable plan in TEMP/, and set the thread-logging and quality rules the session will follow. Use when starting any work session: told to proceed with the next task of a release, to pick up the ROADMAP, or to work an ad-hoc (non-roadmap) task."
 ---
 
 # gpty session plan
@@ -25,7 +25,21 @@ Ad-hoc (non-roadmap) sessions take the same shape without the row language: *"Wo
 <task> - branch first (§1), plan per §4, and the thread rule (§5) and quality lens
 (§6) apply unchanged."*
 
-## 1. Branch first, always from a current main
+## 1. Branch: continue on `dev`, or cut a short-lived branch off current `main`
+
+Day-to-day work accumulates on the long-lived `dev` work branch. Start there by default:
+
+```
+git fetch origin
+git switch dev
+git merge --ff-only origin/dev
+```
+
+`dev` freezes while its `dev→main` PR is queued (a push dismisses the approval); if `dev` has
+an open PR, wait for the landing or ask the maintainer before committing.
+
+Cut a short-lived branch off current `main` when the task is an urgent fix, release-prep, or
+the maintainer calls for one:
 
 ```
 git fetch origin
@@ -34,7 +48,7 @@ git merge --ff-only origin/main
 git switch -c <type>/<slug>        # feat|fix|docs|chore + a kebab slug
 ```
 
-If `--ff-only` refuses, diagnose first: local `main` holding commits the remote lacks is a
+If `--ff-only` refuses, diagnose first: a local branch holding commits the remote lacks is a
 stop-and-report (nothing may be discarded), but a dirty tree whose uncommitted edits overlap
 the incoming changes is not - `git stash push`, ff-merge, `git switch -c`, `git stash pop`,
 and resolve an overlap by hand keeping both sides (measured 2026-12-11: an incoming skill
@@ -111,15 +125,19 @@ Commit strategy (roadmap sessions): one commit per row, Conventional scope, `Roa
 `Signed-off-by:` last (DCO hook), `Cause: <class>` for fixes; the ledger closes via
 `./scripts/roadmap close <ID>` after each row's code commit. Docs and captures that
 belong to a row ride in that row's commit. Before the Join push run
-`./scripts/ocr-review --from origin/main` over the session diff and triage every
-HIGH/CRITICAL finding (fix it or record the concrete reason); if `ocr` or the local
-Basalt endpoint is unavailable, say so out loud rather than skipping silently - the
-pre-commit hook is staged-only and advisory. Join: push with `scripts/pr push` -
+`./scripts/ocr-review --from origin/dev` over the session's new commits (fall back to
+`--from origin/main` when `origin/dev` does not exist yet; a short-lived branch off `main`
+keeps `--from origin/main`) and triage every HIGH/CRITICAL finding (fix it or record the
+concrete reason); if `ocr` or the local Basalt endpoint is unavailable, say so out loud
+rather than skipping silently - the pre-commit hook is staged-only and advisory. The one
+full `--from origin/main` pass over the whole `dev` diff runs when the maintainer calls a
+landing and the `dev→main` PR opens (`skill://gpty-session-close` §1). Join: push with `scripts/pr push` -
 never a raw `git push`: the ruleset requires the bot as the last pusher of a PR
 branch, the pre-push guard refuses the hand push, and `scripts/pr push --reclaim`
 undoes one that got through (BUILD-177). Stop at the pushed branch: run
 `skill://gpty-feature-wrap-up` and `skill://gpty-session-retro` first, and let
-`skill://gpty-session-close` open the PR and watch its checks - opening the PR in
+`skill://gpty-session-close` push `dev` and, when the maintainer calls a landing,
+open the PR and watch its checks - opening the PR in
 the plan's last phase runs the lifecycle backwards and puts a wrap-up commit on an
 already-open branch (measured 2026-12-15: PR #162 was opened with the plan's last
 phase, then the wrap-up commit needed a second bot push). A branch with an
@@ -169,7 +187,7 @@ transcripts before the join could re-run).
 
 ## 8. Acceptance for this skill
 
-On a named branch off current `origin/main`, `TEMP/<slug>_PLAN.md` exists with a phase
+On `dev` or a named short-lived branch off current `origin/main`, `TEMP/<slug>_PLAN.md` exists with a phase
 per row (ad-hoc sessions: per phase of the task), verification commands with expected
 outputs, the thread rule restated, and todos seeded. Report the chosen set and the
 remainder (roadmap sessions), then execute - the plan is disposable working memory,

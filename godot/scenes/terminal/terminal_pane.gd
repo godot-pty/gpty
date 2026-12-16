@@ -38,6 +38,9 @@ var terminal_padding: int = PaneTypes.TERMINAL_PADDING_DEFAULT:
 ## a tile is being laid out.
 const MIN_SIZE_COLS := 4
 const FOCUS_BORDER_WIDTH = 2.0
+## Inner halo steps just inside the focus border, as alpha multipliers of the
+## border colour. Drawn as 1 px rings at half-pixel insets, inside the clip.
+const FOCUS_RIM_FALLOFF := [0.45, 0.20, 0.07]
 ## How long a focus gain fades the border in (and a loss fades it out). The
 ## border is drawn in the overlay layer, so a sweep never repaints a row.
 const FOCUS_SWEEP_S := 0.14
@@ -104,11 +107,15 @@ class Layer extends Node2D:
 @export var focus_border_color: Color
 @export var selection_color: Color
 @export var scrollback_indicator_color: Color
+@export var agent_working_color: Color
+@export var agent_attention_color: Color
 
 func _init() -> void:
 	focus_border_color = UiPalette.active().TERMINAL_FOCUS
 	selection_color = UiPalette.active().SELECTION
 	scrollback_indicator_color = UiPalette.active().SCROLLBACK_INDICATOR
+	agent_working_color = UiPalette.active().ACCENT
+	agent_attention_color = UiPalette.active().WARNING
 ## The global scheme the resolved appearance selected (pushed by
 ## `SettingsManager.apply_to_terminal`). A pane's own scheme
 ## (`PaneSchemeStore`, keyed by `attachment_id`) wins while it is set.
@@ -268,6 +275,9 @@ var _cursor_blink_timer: float = 0.0
 var _focus_alpha := 0.0
 var _focus_tween: Tween = null
 var _focus_pinned := false
+## Whether the application window holds the OS focus. Pane focus survives a
+## window switch, but a pane in a backgrounded window must not wear the border.
+var _app_focused := true
 ## The agent aura's own clock state (GUI-202): phase in seconds, the 30 Hz
 ## accumulator, the capture pin and the 24 px warning corner flare texture.
 var _aura_phase := 0.0
@@ -591,6 +601,8 @@ func _exit_tree():
 
 func _ready():
 	super._ready()
+	var win := get_window()
+	_app_focused = win == null or win.has_focus()
 	# The published text lives on the tile's title bar: a pane body is a leaf in
 	# the exposed tree (its own children are not published — measured on the
 	# 4.7.2 export, 2026-11-05), while the bar's children are.
@@ -872,6 +884,12 @@ func _notification(what):
 				_aura_phase = 0.0
 				_aura_accum = 0.0
 				_repaint_overlay()
+		NOTIFICATION_APPLICATION_FOCUS_OUT:
+			_app_focused = false
+			_repaint_overlay()
+		NOTIFICATION_APPLICATION_FOCUS_IN:
+			_app_focused = true
+			_repaint_overlay()
 		# The engine accepts `update_set_role`/`update_set_value` only while it
 		# is updating this element, so the queued value is written here, not at
 		# the call site (`A11y.set_text`).
@@ -918,13 +936,24 @@ func _get_layout_state() -> Dictionary:
 const DRAW_READ_SETTINGS := [
 	"cursor_shape", "cursor_blink", "cursor_blink_speed",
 	"beam_cursor_width", "underline_cursor_height",
-	"focus_border_color", "selection_color", "scrollback_indicator_color",
 	"effect", "effect_intensity", "backdrop",
+]
+
+## The overlay-only draw keys: a change here repaints the overlay, not the grid.
+const OVERLAY_READ_SETTINGS := [
+	"focus_border_color", "selection_color", "scrollback_indicator_color",
+	"agent_working_color", "agent_attention_color",
 ]
 
 func _draw_read_values() -> Array:
 	var out := []
 	for key in DRAW_READ_SETTINGS:
+		out.append(get(key))
+	return out
+
+func _overlay_read_values() -> Array:
+	var out := []
+	for key in OVERLAY_READ_SETTINGS:
 		out.append(get(key))
 	return out
 
@@ -942,12 +971,15 @@ func apply_settings(settings: Dictionary):
 	# makes the second broadcast of an appearance change (the appearance
 	# listener's loop, then `_on_settings_changed`'s) a no-op.
 	var before := _draw_read_values()
+	var before_overlay := _overlay_read_values()
 	super.apply_settings(settings)
 	if _draw_read_values() != before:
 		_repaint_all()
+	elif _overlay_read_values() != before_overlay:
+		_repaint_overlay()
 
 func _restore_color_strings(dict: Dictionary):
-	for key in ["default_fg", "default_bg", "cursor_color", "focus_border_color", "selection_color", "scrollback_indicator_color"]:
+	for key in ["default_fg", "default_bg", "cursor_color", "focus_border_color", "selection_color", "scrollback_indicator_color", "agent_working_color", "agent_attention_color"]:
 		var v = dict.get(key)
 		if not (v is String): continue
 		var s: String = v.strip_edges()
@@ -1751,10 +1783,8 @@ func _draw_overlay(item: CanvasItem):
 		var baseline: float = _font.get_ascent(font_size)
 		# Focus border: an arrival, so it is drawn from its own alpha rather
 		# than from `has_focus()` (a lost focus keeps fading out).
-		if _focus_alpha > 0.0:
-			item.draw_rect(Rect2(0, 0, size.x, size.y),
-				Color(focus_border_color, focus_border_color.a * _focus_alpha),
-				false, FOCUS_BORDER_WIDTH)
+		if _focus_alpha > 0.0 and _focus_border_visible():
+			_draw_focus_border(item)
 		if _aura_visible():
 			_draw_agent_aura(item)
 		# Cursor
@@ -1778,14 +1808,38 @@ func _draw_overlay(item: CanvasItem):
 		_draw_search_highlights(item, off)
 	_draw_ms += float(Time.get_ticks_usec() - t0) / 1000.0
 
+## Whether the overlay paints the focus border: the pinned capture seam, or a
+## focused pane in a focused application window.
+func _focus_border_visible() -> bool:
+	return _focus_pinned or _app_focused
+
+## The focused frame: a 2 px border inset by half its stroke so the clip cannot
+## halve it, plus a short inner accent rim so the pane reads as lit rather than
+## merely outlined. Both live inside the pane bounds and never cover text ink
+## beyond the thin edge cells.
+func _draw_focus_border(item: CanvasItem) -> void:
+	var alpha := focus_border_color.a * _focus_alpha
+	var inset := FOCUS_BORDER_WIDTH * 0.5
+	item.draw_rect(Rect2(inset, inset, size.x - FOCUS_BORDER_WIDTH,
+		size.y - FOCUS_BORDER_WIDTH),
+		Color(focus_border_color, alpha), false, FOCUS_BORDER_WIDTH)
+	for i in FOCUS_RIM_FALLOFF.size():
+		var edge := FOCUS_BORDER_WIDTH + 0.5 + float(i)
+		var band := Rect2(edge, edge, size.x - edge * 2.0, size.y - edge * 2.0)
+		if band.size.x <= 0.0 or band.size.y <= 0.0:
+			break
+		item.draw_rect(band,
+			Color(focus_border_color, alpha * float(FOCUS_RIM_FALLOFF[i])),
+			false, 1.0)
+
 ## The aura gate, pure so each false condition is assertable: the switch,
-## Motion, an active badge state, visibility, no pane focus (the focus border
-## owns the frame), window focus and a non-minimized window.
+## Motion, an active badge state, visibility, window focus and a non-minimized
+## window. A focused pane keeps its aura inside the focus frame.
 func _aura_gate(aura_on: bool, motion_on: bool, state: String, visible: bool,
-		pane_focused: bool, window_focused: bool, minimized: bool) -> bool:
+		window_focused: bool, minimized: bool) -> bool:
 	return aura_on and motion_on \
 		and (state == "working" or state == "needs-attention") \
-		and visible and not pane_focused and window_focused and not minimized
+		and visible and window_focused and not minimized
 
 func _aura_allowed() -> bool:
 	if _aura_pinned or not SettingsManager.cfg_agent_aura or not UiMotion.enabled():
@@ -1795,7 +1849,7 @@ func _aura_allowed() -> bool:
 	var win := get_window()
 	var window_focused := win != null and win.has_focus()
 	var minimized := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED
-	return _aura_gate(true, true, _badge_state, is_visible_in_tree(), has_focus(),
+	return _aura_gate(true, true, _badge_state, is_visible_in_tree(),
 		window_focused, minimized)
 
 ## Whether the overlay paints the aura: the live clock's gate, or a pinned
@@ -1809,7 +1863,7 @@ func _aura_visible() -> bool:
 ## The border alpha for a badge state and phase (seconds).
 func _aura_border_alpha(state: String, phase: float) -> float:
 	if state == "working":
-		return 0.18 + 0.17 * sin(phase * TAU * 0.5)
+		return 0.25 + 0.18 * sin(phase * TAU * 0.5)
 	if state == "needs-attention":
 		return 0.45 + 0.35 * sin(phase * TAU * 1.2)
 	return 0.0
@@ -1818,19 +1872,34 @@ func _ensure_aura_flare_texture() -> void:
 	if _aura_flare_texture == null:
 		_aura_flare_texture = UiEffects.radial_texture(int(AURA_FLARE_SIZE))
 
+## A picked colour's alpha caps the animated aura, never brightens it past the
+## chosen opacity. Pure so the cap is assertable without drawing.
+static func capped_aura_alpha(base_alpha: float, colour: Color) -> float:
+	return minf(base_alpha, colour.a)
+
 func _draw_agent_aura(item: CanvasItem) -> void:
-	var p := UiPalette.active()
-	var alpha := _aura_border_alpha(_badge_state, _aura_phase)
-	if _badge_state == "working":
-		item.draw_rect(Rect2(0, 0, size.x, size.y),
-			Color(p.ACCENT, alpha), false, 1.0)
-	elif _badge_state == "needs-attention":
-		item.draw_rect(Rect2(0, 0, size.x, size.y),
-			Color(p.WARNING, alpha), false, 1.0)
+	var working := _badge_state == "working"
+	var attention := _badge_state == "needs-attention"
+	if not working and not attention:
+		return
+	var colour: Color = agent_working_color if working else agent_attention_color
+	var alpha := capped_aura_alpha(_aura_border_alpha(_badge_state, _aura_phase), colour)
+	# A centered 1 px stroke on the pane's exact bounds loses its outer half to
+	# `clip_contents`, and a half-covered row/column rasterizes away on the top
+	# and left edges. Inset by half a pixel so all four edges paint inside.
+	# While the focus frame is on screen, slide the ring from the outer edge
+	# (0.5 px) to the first slot inside the 2 px focus border (2.5 px) with the
+	# focus fade, so the focused pane keeps a breathing inner accent without
+	# changing the focus frame's own prominence.
+	var edge := lerpf(0.5, FOCUS_BORDER_WIDTH + 0.5, _aura_focus_presence())
+	var frame := Rect2(Vector2(edge, edge), size - Vector2(edge * 2.0, edge * 2.0))
+	item.draw_rect(frame, Color(colour, alpha), false, 1.0)
+	if attention:
 		_ensure_aura_flare_texture()
+		var shift := edge - 0.5
 		item.draw_texture_rect(_aura_flare_texture,
-			Rect2(size.x - AURA_FLARE_SIZE, 0.0, AURA_FLARE_SIZE, AURA_FLARE_SIZE),
-			false, Color(p.WARNING, alpha))
+			Rect2(size.x - AURA_FLARE_SIZE - shift, shift, AURA_FLARE_SIZE, AURA_FLARE_SIZE),
+			false, Color(colour, alpha))
 
 ## The 30 Hz accumulator: one overlay redraw per elapsed period while allowed;
 ## when it stops, the phase resets to 0 and the frame clears.
@@ -1848,7 +1917,17 @@ func _advance_aura(delta: float, allowed: bool) -> void:
 		_aura_accum = 0.0
 		_repaint_overlay()
 
+## The aura ring's edge slides with the focus sweep, so a pinned aura frame
+## ignores the live sweep unless the caller pinned focus too.
+func _aura_focus_presence() -> float:
+	if _aura_pinned:
+		return _focus_alpha if _focus_pinned else 0.0
+	return _focus_alpha if _focus_border_visible() else 0.0
+
 ## Capture only: freeze the aura phase and repaint one deterministic frame.
+## The focus border keeps its own sweep (the ring ignores it once the aura is
+## pinned); a caller needing the whole overlay static also calls
+## `pin_focus_sweep()`.
 func pin_agent_aura(phase: float) -> void:
 	_aura_pinned = true
 	_aura_phase = phase

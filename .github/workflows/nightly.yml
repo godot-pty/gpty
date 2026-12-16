@@ -1,15 +1,32 @@
 name: Nightly
 
-# One rolling prerelease of whatever main carries, rebuilt once a day and on
+# One rolling prerelease of whatever dev carries, rebuilt once a day and on
 # demand. The download URL is the contract: `releases/download/nightly/<asset>`
 # with version-free names, so a bug report and a `curl` line keep working after
 # tonight's build replaces today's.
 #
 # Three properties this file exists to guarantee, each one a decision:
-# - The build is the day's main. The gate checks out `main` when it runs and
-#   passes that commit to every build job, so a late schedule or a dispatch still
-#   builds what main carries now; a quiet day is skipped by comparing that head
-#   to the release's current target, which costs one job.
+# - The build is `dev`'s head. The gate checks out `dev` when it runs and passes
+#   that commit to every build job, so a late schedule or a dispatch still builds
+#   what `dev` carries now; a quiet day is skipped by comparing that head to the
+#   release's current target, which costs one job. The run itself stays on the
+#   default branch (`main`): a schedule event always runs on the default branch,
+#   and the documented dispatch is `--ref main`, so `release-build.yml`'s
+#   `github.ref == refs/heads/main` save gate fires and the caches stay
+#   main-scoped - the scope tag runs restore. The saved entries are keyed by the
+#   content hashes of `**/Cargo.lock` and `scripts/media-deps` /
+#   `crates/gpty-media/components.txt`; the vcpkg tree is keyed by its pinned
+#   FFmpeg version with no prefix fallback; and Cargo fingerprints plus
+#   `media-deps`'s `.stamp` and installed-version check rebuild or reject a
+#   mismatched entry, so a `dev`-derived cache costs time, never correctness. A
+#   dispatch from any other ref builds `dev`'s head but saves nothing. The
+#   called `release-build.yml` definition resolves
+#   from the run's ref (`main`), so a build-workflow change on `dev` only affects
+#   the nightly after it lands. The provenance attestation binds the workflow run
+#   (`main`'s head), not the built `dev` commit; the release notes name both.
+#   Until `dev` lands on `main`, the nightly publishes unlanded work: `dev` has
+#   no push-triggered CI or secret scan (only the maintainer's local pre-push
+#   gate runs on a push), and the PR matrix plus merge queue gate the landing.
 # - The old nightly survives a failure. `publish` needs `build`, so a failed
 #   platform leaves the previous night's release untouched - never a delete and
 #   recreate, whose window is the 404 every rolling-release project lives with.
@@ -23,7 +40,8 @@ name: Nightly
 #
 # This is also the writer of the release caches a tag only restores:
 # `release-build.yml` gates every save on `github.ref == 'refs/heads/main'`, and a
-# scheduled or dispatched run here is on main. The version input stays a plain
+# scheduled or `--ref main` run here is on main even though the gate checks out
+# `dev`. The version input stays a plain
 # `vX.Y.Z` because `export` asserts it against the crate and because the macOS
 # `CFBundleShortVersionString` must be numeric; only the asset names are
 # version-free, and the binaries report the stamped identity.
@@ -33,7 +51,8 @@ on:
     # schedule queue is best-effort and can create the run hours late or drop a
     # slot; keep this as the fallback and let an external clock call
     # `gh workflow run nightly.yml --ref main` (or the dispatches REST API) for
-    # a punctual run. The gate is idempotent, so a duplicate skips.
+    # a punctual run; the run ref must stay `main` for the cache saves (the gate
+    # checks out `dev`). The gate is idempotent, so a duplicate skips.
     - cron: "17 3 * * *"
       timezone: "America/New_York"
   workflow_dispatch:
@@ -46,7 +65,7 @@ permissions:
 
 concurrency:
   # A cancel mid-publish is the corruption to avoid; a queued run rebuilds the
-  # same day's main, which the skip in `gate` then makes free.
+  # same day's dev, which the skip in `gate` then makes free.
   group: nightly
   cancel-in-progress: false
 
@@ -54,7 +73,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # ── Decide whether main moved ────────────────────────────────────────
+  # ── Decide whether dev moved ─────────────────────────────────────────
   gate:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -69,13 +88,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Resolve main at execution: a delayed schedule event can carry a
-          # stale head, and this gate decides what the build should ship.
-          ref: main
+          # Resolve dev at execution: a delayed schedule event can carry a
+          # stale head, and this gate decides what the build should ship. The
+          # run stays on main (schedule default / `--ref main`), so the
+          # main-gated cache saves still fire.
+          ref: dev
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Decide whether main moved
+      - name: Decide whether dev moved
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,7 +104,7 @@ jobs:
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] \
               && [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
-            echo "::warning::nightly builds main's head; dispatching from ${GITHUB_REF} still builds main (cache saves stay off for non-main refs)"
+            echo "::warning::nightly builds dev's head; dispatching from ${GITHUB_REF} still builds dev (cache saves stay off for non-main refs)"
           fi
           head="$(git rev-parse HEAD)"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
@@ -107,8 +128,9 @@ jobs:
       contents: read
       actions: read
     # A call job cannot carry `timeout-minutes`; each job in the called
-    # workflow has its own. `artifact_retention_days: 1` is the nightly's only
-    # difference: its between-job artifacts are consumed once, in this run.
+    # workflow has its own. `artifact_retention_days: 1` (between-job artifacts
+    # consumed once, in this run) is the nightly's build-option difference;
+    # `ref` and `build_version` carry the gate's `dev` head and identity.
     uses: ./.github/workflows/release-build.yml
     with:
       ref: ${{ needs.gate.outputs.sha }}
@@ -203,12 +225,13 @@ jobs:
             echo "the nightly release exists; replacing its assets"
             exit 0
           fi
+          notes="$(printf 'Rolling development build of `dev`.\n\nBuilt commit: %s\nWorkflow run commit: %s' "$SHA" "$GITHUB_SHA")"
           gh release create nightly \
             --prerelease \
             --latest=false \
             --title "Nightly" \
             --target "$SHA" \
-            --notes 'Rolling development build of `main`.'
+            --notes "$notes"
 
       - name: Replace the assets
         env:
@@ -224,8 +247,8 @@ jobs:
           set -euo pipefail
           gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
             -f sha="$SHA" -F force=true
-          printf 'Rolling development build of `main`.\n\nCommit: %s\nBuilt: %s\n\nEvery asset is listed in `SHA256SUMS`, the SBOM is `gpty-nightly.spdx.json`, and the provenance bundle is `gpty-nightly.intoto.jsonl`. The archives are unsigned, so macOS 15+ quarantines a browser download - use `curl`.\n\n```bash\nsha256sum -c SHA256SUMS\ngh attestation verify <asset> --repo %s\n```\n' \
-            "$SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+          printf 'Rolling development build of `dev`.\n\nBuilt commit: %s\nWorkflow run commit: %s\nBuilt: %s\n\nThe provenance attestation binds this workflow run (`main` head), not the built `dev` commit. Every asset is listed in `SHA256SUMS`, the SBOM is `gpty-nightly.spdx.json`, and the provenance bundle is `gpty-nightly.intoto.jsonl`. The archives are unsigned, so macOS 15+ quarantines a browser download - use `curl`.\n\n```bash\nsha256sum -c SHA256SUMS\ngh attestation verify <asset> --repo %s\n```\n' \
+            "$SHA" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
           gh release edit nightly \
             --prerelease \
             --latest=false \

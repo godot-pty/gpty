@@ -2642,11 +2642,12 @@ SH
 #!/bin/sh
 case "$2" in
     repos/owner/repo/rulesets)
-        printf '[{"name":"main protection","id":1},{"name":"release branch protection","id":2},{"name":"tag","id":3}]\n' ;;
+        printf '[{"name":"main protection","id":1},{"name":"release branch protection","id":2},{"name":"tag","id":3},{"name":"dev protection","id":4}]\n' ;;
     repos/owner/repo/rulesets/1)
         printf '{"target":"branch","enforcement":"active","bypass_actors":[],"conditions":null,"rules":null}\n' ;;
     repos/owner/repo/rulesets/2) printf '[]\n' ;;
     repos/owner/repo/rulesets/3) printf '"oops"\n' ;;
+    repos/owner/repo/rulesets/4) printf '[]\n' ;;
     repos/owner/repo/branches/main/protection) printf 'null\n' ;;
     repos/owner/repo/environments/release)
         printf '{"protection_rules":null,"deployment_branch_policy":null}\n' ;;
@@ -2671,6 +2672,8 @@ SH
     for label in \
         'FAIL main: covers the default branch' \
         'FAIL release: response is an object' \
+        'FAIL dev: response is an object' \
+        'FAIL dev: covers refs/heads/dev' \
         'FAIL tag: response is an object' \
         'FAIL main classic: response is an object' \
         'FAIL release: required reviewer'; do

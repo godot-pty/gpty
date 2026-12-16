@@ -54,9 +54,10 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
   like the UI scale) write the `cfg_` and call `SettingsManager.save_settings()` on selection -
   `settings_changed` is what applies it - and need no debounce line
 - A control whose default is not a fixed value takes a *provider* instead of a captured colour:
-  the seven chrome-colour rows reset through `func() -> Color: return UiPalette.active().color(token)`,
+  the chrome and agent-state colour rows reset through `func() -> Color: return UiPalette.active().color(token)`,
   and `appearance_changed` re-points their swatches. A captured default silently restores the
-  palette the panel was built under
+  palette the panel was built under. Agent-state colour picks also cap the animated aura through
+  their alpha while their badge ink stays opaque
 - A cost tag on a row is the impact-badge vocabulary (GUI-189): `UiWidgets.setting_field(label,
   control, wide, badge)` stamps a muted `Label` after the control and registers it as
   `BADGE_META`; `_apply_band_compact` hides the tags below the compact threshold. Never give the
@@ -93,7 +94,11 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
 - In `_on_settings_changed()`, add logic to apply the new setting
 - A setting a terminal consumes (font size, the inner padding) goes in
   `SettingsManager.apply_to_terminal`'s dictionary instead: `_on_settings_changed` broadcasts it to every
-  terminal in every workspace, and the pane's property setter does the live work
+  terminal in every workspace, and the pane's property setter does the live work. A colour that only
+  the overlay draws (focus/selection/scrollback, agent aura) belongs in `OVERLAY_READ_SETTINGS`,
+  not `DRAW_READ_SETTINGS`, so its change calls `_repaint_overlay()` instead of repainting every
+  row; an `AgentBadge` colour can be read from `SettingsManager` at draw time, since the badge
+  repaints on `settings_changed`
 - A setting that switches a whole surface (the chrome palette) gets its own signal and listener
   rather than living in `_on_settings_changed`: `SettingsManager.apply_appearance()` resolves the
   mode and emits `appearance_changed`, and `Workspace._on_appearance_changed()` rebuilds the
