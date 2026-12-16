@@ -148,7 +148,7 @@ def field(value, *keys):
     return value
 
 
-def params(rule: dict | None) -> dict:
+def params(rule) -> dict:
     return mapping(mapping(rule).get("parameters"))
 
 
@@ -192,6 +192,15 @@ def main() -> int:
     def equal(label: str, actual, expected) -> None:
         check(label, actual == expected, f"expected {expected!r}, got {actual!r}")
 
+    def object_response(label: str, value) -> dict:
+        """Report a non-object payload, then hand back a dict to work on."""
+        check(
+            f"{label}: response is an object",
+            isinstance(value, dict),
+            repr(type(value).__name__),
+        )
+        return mapping(value)
+
     def rules(rs: dict) -> dict[str, dict]:
         return {
             rule["type"]: rule
@@ -200,6 +209,8 @@ def main() -> int:
         }
 
     FETCH_FAILED = object()
+    RULESET_ABSENT = object()
+    SKIPPED = (FETCH_FAILED, RULESET_ABSENT)
 
     def fetch(label: str, path: str = ""):
         """GET one endpoint; a failure is a reported check, not an abort."""
@@ -232,7 +243,7 @@ def main() -> int:
 
         def ruleset(name: str):
             if name not in by_name:
-                return FETCH_FAILED
+                return RULESET_ABSENT
             return fetch(f"{name}: endpoint readable", f"rulesets/{by_name[name]}")
 
         main = ruleset("main protection")
@@ -247,9 +258,8 @@ def main() -> int:
         return 2
 
     # ── main protection ────────────────────────────────────────────────
-    if main is not FETCH_FAILED:
-        check("main: response is an object", isinstance(main, dict), repr(type(main).__name__))
-        main = mapping(main)
+    if main not in SKIPPED:
+        main = object_response("main", main)
         check("main: target is branch", main.get("target") == "branch", repr(main.get("target")))
         check("main: enforcement active", main.get("enforcement") == "active", repr(main.get("enforcement")))
         equal("main: no bypass actors", main.get("bypass_actors"), [])
@@ -291,13 +301,8 @@ def main() -> int:
         equal("main: merge queue wait", queue.get("min_entries_to_merge_wait_minutes"), 5)
 
     # ── release branch protection ──────────────────────────────────────
-    if release is not FETCH_FAILED:
-        check(
-            "release: response is an object",
-            isinstance(release, dict),
-            repr(type(release).__name__),
-        )
-        release = mapping(release)
+    if release not in SKIPPED:
+        release = object_response("release", release)
         check(
             "release: target is branch",
             release.get("target") == "branch",
@@ -337,9 +342,8 @@ def main() -> int:
         check("release: no required status checks", "required_status_checks" not in release_rules)
 
     # ── tag protection ─────────────────────────────────────────────────
-    if tag is not FETCH_FAILED:
-        check("tag: response is an object", isinstance(tag, dict), repr(type(tag).__name__))
-        tag = mapping(tag)
+    if tag not in SKIPPED:
+        tag = object_response("tag", tag)
         check("tag: target is tag", tag.get("target") == "tag", repr(tag.get("target")))
         check("tag: enforcement active", tag.get("enforcement") == "active", repr(tag.get("enforcement")))
         equal("tag: no bypass actors", tag.get("bypass_actors"), [])
@@ -351,13 +355,8 @@ def main() -> int:
         equal("tag: rule types", set(rules(tag)), TAG_RULES)
 
     # ── classic protection (required signatures, admins, contexts) ─────
-    if classic is not FETCH_FAILED:
-        check(
-            "main classic: response is an object",
-            isinstance(classic, dict),
-            repr(type(classic).__name__),
-        )
-        classic = mapping(classic)
+    if classic not in SKIPPED:
+        classic = object_response("main classic", classic)
         check(
             "main classic: admins enforced",
             field(classic, "enforce_admins", "enabled") is True,
@@ -388,13 +387,8 @@ def main() -> int:
         check("main classic: strict required checks", status.get("strict") is False)
 
     # ── release environment ───────────────────────────────────────────
-    if environment is not FETCH_FAILED:
-        check(
-            "release environment: response is an object",
-            isinstance(environment, dict),
-            repr(type(environment).__name__),
-        )
-        environment = mapping(environment)
+    if environment not in SKIPPED:
+        environment = object_response("release environment", environment)
         review_rules = [
             rule
             for rule in listing(environment.get("protection_rules"))
@@ -418,19 +412,13 @@ def main() -> int:
         equal("release: no deployment branch policy", environment.get("deployment_branch_policy"), None)
 
     # ── repository and Actions policy ─────────────────────────────────
-    if actions is not FETCH_FAILED:
-        check("actions: response is an object", isinstance(actions, dict), repr(type(actions).__name__))
-        actions = mapping(actions)
+    if actions not in SKIPPED:
+        actions = object_response("actions", actions)
         check("actions: enabled", actions.get("enabled") is True)
         check("actions: all actions allowed", actions.get("allowed_actions") == "all")
         check("actions: SHA pinning required", actions.get("sha_pinning_required") is True)
-    if repo_info is not FETCH_FAILED:
-        check(
-            "repository: response is an object",
-            isinstance(repo_info, dict),
-            repr(type(repo_info).__name__),
-        )
-        repo_info = mapping(repo_info)
+    if repo_info not in SKIPPED:
+        repo_info = object_response("repository", repo_info)
         check("repository: web sign-off required", repo_info.get("web_commit_signoff_required") is True)
         check("repository: default branch is main", repo_info.get("default_branch") == "main")
         check("repository: auto-merge enabled", repo_info.get("allow_auto_merge") is True)
