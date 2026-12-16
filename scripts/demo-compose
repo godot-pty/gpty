@@ -268,6 +268,12 @@ def find_frame_index(times: list[float], t: float) -> int:
     return max(0, min(idx, len(times) - 1))
 
 
+def draw_progress(frame_rgba: Image.Image, canvas_h: int, prog_w: int) -> None:
+    """Composite the translucent 2 px bottom progress line onto the RGBA frame."""
+    bar = Image.new("RGBA", (prog_w, 2), (*ACCENT, 145))
+    frame_rgba.alpha_composite(bar, (0, canvas_h - 2))
+
+
 def compose_video(args: argparse.Namespace) -> int:
     raw_dir = Path(args.raw_dir)
     out_base = Path(args.out_base)
@@ -382,10 +388,11 @@ def compose_video(args: argparse.Namespace) -> int:
                     strip = Image.merge("RGBA", (r, g, b, a))
                 frame_rgba.alpha_composite(strip, (0, canvas_h - PAD_BOTTOM))
 
-            # Subtle 2 px progress line at bottom of studio canvas
+            # Subtle 2 px progress line at bottom of studio canvas. Drawing
+            # the RGBA fill straight onto the frame and converting to RGB
+            # discarded the alpha, painting an opaque accent line.
             prog_w = max(2, int(round(canvas_w * ((tick + 1) / float(total_ticks)))))
-            pdraw = ImageDraw.Draw(frame_rgba)
-            pdraw.rectangle((0, canvas_h - 2, prog_w - 1, canvas_h - 1), fill=(*ACCENT, 145))
+            draw_progress(frame_rgba, canvas_h, prog_w)
 
         if tick == poster_tick:
             frame_rgba.convert("RGB").save(poster_path, format="WEBP", quality=92, method=6)

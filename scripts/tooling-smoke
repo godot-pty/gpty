@@ -2844,4 +2844,63 @@ PY
 }
 check "demo-compose broken pipe fixture" check_demo_compose_broken_pipe_fixture
 
+# BUILD-203: the progress bar's RGBA fill was drawn straight onto the frame
+# and then converted to RGB, discarding alpha and painting an opaque accent.
+check_demo_compose_progress_alpha_fixture() {
+    python3 - "$PWD/scripts/demo-compose" <<'PY'
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("demo_compose", str(script))
+spec = importlib.util.spec_from_loader("demo_compose", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+try:
+    from PIL import Image as PILImage
+except ImportError:
+    PILImage = None
+
+if PILImage is not None:
+    mod._require_pil()
+    bg = (10, 20, 30, 255)
+    frame = PILImage.new("RGBA", (40, 20), bg)
+    mod.draw_progress(frame, 20, 20)
+    px = frame.getpixel((0, 18))
+    accent = mod.ACCENT
+    if px == (*accent, 255):
+        raise SystemExit("the progress bar painted an opaque accent pixel")
+    if px == bg:
+        raise SystemExit("the progress bar did not paint its pixel")
+    for got, src, dst in zip(px[:3], accent, bg[:3]):
+        if not (min(src, dst) < got < max(src, dst)):
+            raise SystemExit(f"the progress pixel {px} is not a blend of {accent} and {bg}")
+    if frame.getpixel((0, 17)) != bg or frame.getpixel((20, 18)) != bg:
+        raise SystemExit("the progress bar painted outside its 2 px strip")
+else:
+    class FakeImage:
+        @staticmethod
+        def new(mode, size, color):
+            return ("bar", mode, size, color)
+
+    class FakeFrame:
+        def __init__(self):
+            self.called = None
+
+        def alpha_composite(self, bar, dest):
+            self.called = (bar, dest)
+
+    mod.Image = FakeImage
+    frame = FakeFrame()
+    mod.draw_progress(frame, 20, 20)
+    expected = ("bar", "RGBA", (20, 2), (127, 180, 255, 145))
+    if frame.called != (expected, (0, 18)):
+        raise SystemExit(f"draw_progress did not composite a translucent strip: {frame.called}")
+PY
+}
+check "demo-compose progress alpha fixture" check_demo_compose_progress_alpha_fixture
+
 exit "$fail"
