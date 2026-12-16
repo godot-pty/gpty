@@ -261,6 +261,7 @@ CLI="$ROOT/target/release/gpty"
 . "$ROOT/scripts/ui-sandbox"
 
 APP_PID=""
+APP_LOG=""
 cleanup() {
     stop_app
     if [[ -n "${MEASURE_KEEP_SANDBOX:-}" ]]; then
@@ -364,8 +365,9 @@ launch() {
     if [[ -n "${MEASURE_KEEP_SANDBOX:-}" ]] && command -v stdbuf >/dev/null 2>&1; then
         launcher=(setsid stdbuf -oL -eL)
     fi
+    APP_LOG="$GPTY_SANDBOX/$label.log"
     pushd "$APP_DIR" >/dev/null
-    "${launcher[@]}" "$@" "${extra[@]}" >"$GPTY_SANDBOX/$label.log" 2>&1 &
+    "${launcher[@]}" "$@" "${extra[@]}" >"$APP_LOG" 2>&1 &
     APP_PID=$!
     popd >/dev/null
     wait_ready "$label"
@@ -378,9 +380,14 @@ launch() {
 # Median of SAMPLES readings after SETTLE, in MiB, and the spread across them.
 sample_rss() {
     sleep "$SETTLE"
-    local readings=()
+    local readings=() status="/proc/$APP_PID/status" value
     for _ in $(seq 1 "$SAMPLES"); do
-        readings+=("$(awk '/^VmRSS:/{printf "%d", $2/1024}' "/proc/$APP_PID/status" 2>/dev/null || echo 0)")
+        kill -0 "$APP_PID" 2>/dev/null \
+            || die "the app exited during the RSS sample (log: ${APP_LOG:-launch log unknown})" 5
+        value="$(awk '/^VmRSS:/{printf "%d", $2/1024}' "$status" 2>/dev/null || true)"
+        [[ -n "$value" ]] \
+            || die "could not read VmRSS from $status (pid $APP_PID, log: ${APP_LOG:-launch log unknown})" 5
+        readings+=("$value")
         sleep 1
     done
     printf '%s\n' "${readings[@]}" | sort -n | awk '

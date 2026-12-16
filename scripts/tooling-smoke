@@ -3407,4 +3407,68 @@ check_measure_cost_die_fixture() {
 }
 check "measure-cost die fixture" check_measure_cost_die_fixture
 
+# BUILD-212: a dead app or an unreadable /proc status must not become a zero
+# reading; sample_rss dies with the launch log path and a live app still works.
+check_measure_cost_sample_rss_fixture() {
+    local base="$tmp/measure-cost-sample-rss" out
+    rm -rf "$base"
+    mkdir -p "$base/bin"
+    {
+        sed -n '/^die() {/,/^}/p' scripts/measure-cost
+        sed -n '/^sample_rss() {/,/^}/p' scripts/measure-cost
+    } > "$base/fn.sh"
+    [ -s "$base/fn.sh" ] || { echo "could not extract sample_rss from scripts/measure-cost"; return 1; }
+    cat > "$base/bin/awk" <<'SH'
+#!/bin/sh
+case "$*" in
+    *VmRSS*) exit 1 ;;
+    *) exec /usr/bin/awk "$@" ;;
+esac
+SH
+    chmod +x "$base/bin/awk"
+    cat > "$base/run.sh" <<'SH'
+#!/usr/bin/bash
+set -euo pipefail
+. "$1/fn.sh"
+SETTLE=0 SAMPLES=1
+if ( APP_PID=999999 APP_LOG="$1/launch.log" sample_rss ) >"$1/out1" 2>"$1/err1"; then
+    echo "sample_rss accepted a dead app"; exit 1
+fi
+grep -q 'exited during the RSS sample' "$1/err1" || {
+    echo "dead-app diagnostic missing:"; cat "$1/err1"; exit 1
+}
+grep -q "$1/launch.log" "$1/err1" || {
+    echo "dead-app diagnostic lost the launch log:"; cat "$1/err1"; exit 1
+}
+if [ -s "$1/out1" ]; then
+    echo "a dead app printed a median:"; cat "$1/out1"; exit 1
+fi
+if ( PATH="$1/bin:$PATH" APP_PID="$$" APP_LOG="$1/read.log" sample_rss ) >"$1/out2" 2>"$1/err2"; then
+    echo "sample_rss accepted an unreadable /proc status"; exit 1
+fi
+grep -q 'could not read VmRSS' "$1/err2" || {
+    echo "read-failure diagnostic missing:"; cat "$1/err2"; exit 1
+}
+grep -q "$1/read.log" "$1/err2" || {
+    echo "read-failure diagnostic lost the launch log:"; cat "$1/err2"; exit 1
+}
+if [ -s "$1/out2" ]; then
+    echo "an unreadable /proc status printed a median:"; cat "$1/out2"; exit 1
+fi
+sleep 5 &
+pid=$!
+ok="$(APP_PID="$pid" APP_LOG="$1/ok.log" sample_rss)"
+kill "$pid" 2>/dev/null || true
+IFS=' ' read -r med spread <<<"$ok"
+[[ $med =~ ^[0-9]+$ && $med -gt 0 && $spread == 0 ]] || {
+    echo "live sample returned '$ok'"; exit 1
+}
+SH
+    if ! out="$(/usr/bin/bash "$base/run.sh" "$base" 2>&1)"; then
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "measure-cost sample_rss fixture" check_measure_cost_sample_rss_fixture
+
 exit "$fail"
