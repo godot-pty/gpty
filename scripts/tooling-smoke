@@ -2488,4 +2488,42 @@ PY
 }
 check "audit-probes paste fixture" check_audit_probes_paste_fixture
 
+# BUILD-195: check_file already rejects invalid JSON and a non-list
+# `capabilities`; main() then re-read the file and crashed with an unhandled
+# exception instead of reporting the problems.
+check_capabilities_malformed_fixture() {
+    python3 - "$PWD/scripts/check-capabilities" "$tmp/capabilities-malformed" <<'PY'
+import importlib.machinery
+import importlib.util
+import io
+import sys
+from contextlib import redirect_stdout
+from pathlib import Path
+
+script = Path(sys.argv[1])
+data = Path(sys.argv[2])
+data.mkdir(parents=True, exist_ok=True)
+(data / "bad.json").write_text("{not json", encoding="utf-8")
+(data / "shape.json").write_text(
+    '{"area": "shape", "capabilities": {}}', encoding="utf-8"
+)
+
+loader = importlib.machinery.SourceFileLoader("check_capabilities", str(script))
+spec = importlib.util.spec_from_loader("check_capabilities", loader)
+mod = importlib.util.module_from_spec(spec)
+sys.path.insert(0, str(script.parent))
+loader.exec_module(mod)
+mod.DATA = data
+out = io.StringIO()
+with redirect_stdout(out):
+    rc = mod.main()
+text = out.getvalue()
+if rc != 1:
+    raise SystemExit(f"malformed capability files exited {rc}, expected 1")
+if "not JSON" not in text or "capabilities` must be a list" not in text:
+    raise SystemExit(f"the problems were not reported:\n{text}")
+PY
+}
+check "check-capabilities malformed fixture" check_capabilities_malformed_fixture
+
 exit "$fail"

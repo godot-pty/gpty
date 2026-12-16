@@ -74,7 +74,8 @@ def one_line(record: dict, key: str, cap: int, where: str, problems: list[str]) 
 
 
 def check_file(path: Path, known_areas: set[str], rows: set[str],
-               seen: dict[str, str], problems: list[str]) -> dict[str, int]:
+               seen: dict[str, str], problems: list[str]) -> tuple[dict[str, int], int]:
+    """Validate one catalogue file; return its status counts and record count."""
     name = f"docs/data/capabilities/{path.name}"
     counts = {s: 0 for s in STATUSES}
     raw = path.read_text(encoding="utf-8")
@@ -84,10 +85,10 @@ def check_file(path: Path, known_areas: set[str], rows: set[str],
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         problems.append(f"{name}: not JSON: {exc}")
-        return counts
+        return counts, 0
     if not isinstance(data, dict):
         problems.append(f"{name}: top level must be an object")
-        return counts
+        return counts, 0
     unknown = set(data) - TOP_KEYS
     if unknown:
         problems.append(f"{name}: unknown top-level key(s): {', '.join(sorted(unknown))}")
@@ -99,7 +100,8 @@ def check_file(path: Path, known_areas: set[str], rows: set[str],
     records = data.get("capabilities")
     if not isinstance(records, list):
         problems.append(f"{name}: `capabilities` must be a list")
-        return counts
+        return counts, 0
+    total = len(records)
     for i, record in enumerate(records):
         where = f"{name}[{i}]"
         if not isinstance(record, dict):
@@ -142,7 +144,7 @@ def check_file(path: Path, known_areas: set[str], rows: set[str],
                 problems.append(f"{where}: row {row!r} is not a roadmap ID (`AREA-<number>`)")
             elif row not in rows:
                 problems.append(f"{where}: row {row!r} is not a roadmap ID on any chain page")
-    return counts
+    return counts, total
 
 
 def main() -> int:
@@ -162,11 +164,11 @@ def main() -> int:
     seen: dict[str, str] = {}
     totals = {s: 0 for s in STATUSES}
     for path in files:
-        counts = check_file(path, known_areas, rows, seen, problems)
+        counts, count = check_file(path, known_areas, rows, seen, problems)
         for status, n in counts.items():
             totals[status] += n
         summary = ", ".join(f"{n} {s}" for s, n in counts.items() if n)
-        print(f"  {path.stem:<6} {len(json.loads(path.read_text(encoding='utf-8'))['capabilities']):>3}  {summary}")
+        print(f"  {path.stem:<6} {count:>3}  {summary}")
     if problems:
         print("check-capabilities: the catalogue has records that do not hold up")
         for problem in problems:
