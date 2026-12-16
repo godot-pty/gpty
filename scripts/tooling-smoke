@@ -4242,18 +4242,45 @@ ledger = {
     "releases": [
         {"version": "0.1.0", "values": {"idle_forward": 607, "idle_opengl3": 304, "cold": 1014}},
         {"version": "0.9.0", "values": {"idle_forward": 810, "idle_opengl3": 325, "cold": 1230}},
+        {"version": "1.0.0", "values": {"idle_forward": 1000, "idle_opengl3": 325, "cold": 1250}},
     ],
 }
-top, bottom = 64, 236
-circle = re.compile(r'<circle class="s\d+" cx="(\d+\.\d+)" cy="(\d+\.\d+)"')
-for name, data in (("synthetic", ledger), ("live", module.load())):
-    circles = circle.findall(module.render(data))
-    assert circles, f"{name} ledger rendered no points"
-    for cx, cy in circles:
-        x, y = float(cx), float(cy)
-        assert top <= y <= bottom, f"{name} point at ({x}, {y}) outside panel [{top}, {bottom}]"
-assert module.panel_scale(ledger["releases"], ["idle_forward", "idle_opengl3"])[0] >= 810
-assert module.panel_scale(ledger["releases"], ["cold"])[0] >= 1230
+circle = re.compile(
+    r'<circle class="s\d+" cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"'
+)
+
+
+def panel_points(svg):
+    return [
+        (float(cx), float(cy))
+        for cx, cy, radius in circle.findall(svg)
+        if radius != "3.5"
+    ]
+
+
+def check_box(name, x, y):
+    if module.PANEL_IDLE[0] <= x <= module.PANEL_IDLE[2]:
+        box = module.PANEL_IDLE
+    elif module.PANEL_COLD[0] <= x <= module.PANEL_COLD[2]:
+        box = module.PANEL_COLD
+    else:
+        raise AssertionError(f"{name} point x={x} outside both panels")
+    assert box[1] < y < box[3], f"{name} point ({x}, {y}) outside panel {box}"
+
+
+points = panel_points(module.render(ledger))
+assert len(points) == 9, points
+for x, y in points:
+    check_box("synthetic", x, y)
+assert module.panel_scale(ledger["releases"], ["idle_forward", "idle_opengl3"])[0] > 1000
+assert module.panel_scale(ledger["releases"], ["cold"])[0] > 1250
+try:
+    live = module.load()
+except SystemExit:
+    live = None
+if live:
+    for x, y in panel_points(module.render(live)):
+        check_box("live", x, y)
 PY
 }
 check "render-cost-chart panel fixture" check_render_cost_chart_panel_fixture

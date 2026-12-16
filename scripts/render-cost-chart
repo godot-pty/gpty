@@ -121,17 +121,17 @@ def label_indices(count, limit=7):
 
 
 def nice_step(raw):
-    """The smallest integer step of 1/2/2.5/5 x 10^n that covers raw."""
+    """The smallest integer step of 1/2/2.5/3/4/5 x 10^n that covers raw."""
     if raw <= 1:
         return 1
     scale = 1
     while raw > 10 * scale:
         scale *= 10
-    for multiple in (1, 2, 2.5, 5, 10):
+    for multiple in (1, 2, 2.5, 3, 4, 5):
         step = multiple * scale
         if step >= raw:
             return max(1, int(math.ceil(step)))
-    return 10 * scale
+    return int(10 * scale)
 
 
 def panel_scale(releases, series_ids):
@@ -144,7 +144,12 @@ def panel_scale(releases, series_ids):
             value = values.get(series_id)
             if isinstance(value, (int, float)) and value > peak:
                 peak = value
-    step = nice_step(peak / GRID_INTERVALS) if peak > 0 else 1
+    if peak <= 0:
+        return GRID_INTERVALS, 1
+    step = nice_step(peak / GRID_INTERVALS)
+    # Keep the highest point below the panel top so its label clears the title.
+    while step * GRID_INTERVALS <= peak:
+        step = nice_step(step * 1.5)
     return step * GRID_INTERVALS, step
 
 
@@ -190,7 +195,7 @@ def panel(svg, box, title, series_ids, releases):
         previous = None
         for x, release in zip(xs, releases):
             value = release.get("values", {}).get(series_id)
-            if value is None:
+            if not isinstance(value, (int, float)):
                 continue
             points.append((x, bottom - value / ymax * height, value, previous))
             previous = value
