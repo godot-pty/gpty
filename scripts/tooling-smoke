@@ -4153,6 +4153,45 @@ check_render_capabilities_fixture() {
 }
 check "render-capabilities fixture" check_render_capabilities_fixture
 
+# BUILD-226: the chart's panel maxima are derived from the ledger, so values
+# above the old fixed 800/1200 caps stay inside their panel.
+check_render_cost_chart_panel_fixture() {
+    python3 - "$PWD/scripts/render-cost-chart" <<'PY'
+import importlib.machinery
+import importlib.util
+import re
+import sys
+
+loader = importlib.machinery.SourceFileLoader("render_cost_chart", sys.argv[1])
+spec = importlib.util.spec_from_loader("render_cost_chart", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+
+ledger = {
+    "series": {
+        "idle_forward": {"label": "Idle, one pane (Forward+)", "panel": "idle"},
+        "idle_opengl3": {"label": "Idle, one pane (OpenGL3)", "panel": "idle"},
+        "cold": {"label": "First launch, cold pipeline cache", "panel": "cold"},
+    },
+    "releases": [
+        {"version": "0.1.0", "values": {"idle_forward": 607, "idle_opengl3": 304, "cold": 1014}},
+        {"version": "0.9.0", "values": {"idle_forward": 810, "idle_opengl3": 325, "cold": 1230}},
+    ],
+}
+top, bottom = 64, 236
+circle = re.compile(r'<circle class="s\d+" cx="(\d+\.\d+)" cy="(\d+\.\d+)"')
+for name, data in (("synthetic", ledger), ("live", module.load())):
+    circles = circle.findall(module.render(data))
+    assert circles, f"{name} ledger rendered no points"
+    for cx, cy in circles:
+        x, y = float(cx), float(cy)
+        assert top <= y <= bottom, f"{name} point at ({x}, {y}) outside panel [{top}, {bottom}]"
+assert module.panel_scale(ledger["releases"], ["idle_forward", "idle_opengl3"])[0] >= 810
+assert module.panel_scale(ledger["releases"], ["cold"])[0] >= 1230
+PY
+}
+check "render-cost-chart panel fixture" check_render_cost_chart_panel_fixture
+
 # BUILD-217: a failure after gpty_sandbox_init must remove the throwaway
 # sandbox, and `all` must continue past a failing scenario and report it.
 check_record_demo_failure_fixture() {

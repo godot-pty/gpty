@@ -21,6 +21,7 @@ everywhere.
 """
 
 import json
+import math
 import pathlib
 import sys
 
@@ -30,8 +31,7 @@ OUT = ROOT / "docs/static/images/cost-history.svg"
 
 PANEL_IDLE = (64, 64, 420, 236)   # left, top, right, bottom
 PANEL_COLD = (520, 64, 876, 236)
-IDLE_MAX = 800
-COLD_MAX = 1200
+GRID_INTERVALS = 5
 WIDTH, HEIGHT = 900, 312
 
 # One colour per series, for the light theme and for the dark one. Order here
@@ -120,19 +120,48 @@ def label_indices(count, limit=7):
     return chosen
 
 
-def panel(svg, box, title, series_ids, releases, ymax):
+def nice_step(raw):
+    """The smallest integer step of 1/2/2.5/5 x 10^n that covers raw."""
+    if raw <= 1:
+        return 1
+    scale = 1
+    while raw > 10 * scale:
+        scale *= 10
+    for multiple in (1, 2, 2.5, 5, 10):
+        step = multiple * scale
+        if step >= raw:
+            return max(1, int(math.ceil(step)))
+    return 10 * scale
+
+
+def panel_scale(releases, series_ids):
+    """The panel's y-axis maximum and grid step, derived from its data so a
+    value above a fixed cap cannot be drawn outside the panel (BUILD-226)."""
+    peak = 0
+    for release in releases:
+        values = release.get("values", {})
+        for series_id in series_ids:
+            value = values.get(series_id)
+            if isinstance(value, (int, float)) and value > peak:
+                peak = value
+    step = nice_step(peak / GRID_INTERVALS) if peak > 0 else 1
+    return step * GRID_INTERVALS, step
+
+
+def panel(svg, box, title, series_ids, releases):
     left, top, right, bottom = box
     height = bottom - top
     count = len(releases)
     xs = x_positions(box, count)
     shown = label_indices(count)
+    ymax, step = panel_scale(releases, series_ids)
 
     svg.append(
         f'<text class="ttl" x="{left}" y="{top - 16}" fill="#1f2328" font-size="12" '
         f'font-weight="600">{esc(title)}</text>'
     )
 
-    for value in range(0, ymax + 1, ymax // 4):
+    for value in range(0, ymax + 1, step):
         y = bottom - value / ymax * height
         svg.append(
             f'<line class="grid" x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}" '
@@ -215,8 +244,8 @@ def render(ledger):
         style_block(),
     ]
 
-    panel(svg, PANEL_IDLE, "Idle, one pane (MiB)", idle_ids, releases, IDLE_MAX)
-    panel(svg, PANEL_COLD, "First launch, cold cache (MiB)", cold_ids, releases, COLD_MAX)
+    panel(svg, PANEL_IDLE, "Idle, one pane (MiB)", idle_ids, releases)
+    panel(svg, PANEL_COLD, "First launch, cold cache (MiB)", cold_ids, releases)
 
     # Legend under the idle panel, in the same order the series were drawn.
     x = PANEL_IDLE[0]
