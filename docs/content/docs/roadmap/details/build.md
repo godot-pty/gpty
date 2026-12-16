@@ -4312,17 +4312,19 @@ Commits: dfd9b2a, dea3e66
 **Sandbox leak on any failure path** - closed 2026-12-16: the sandbox is cleaned on every exit and
 `all` continues past failures.
 
-`record-demo` installs EXIT/INT/TERM traps that run the idempotent `gpty_sandbox_cleanup`, so a
+`record-demo` refuses an inherited `GPTY_SANDBOX`, installs EXIT/INT/TERM traps guarded by a
+`SANDBOX_OWNED` flag that run `gpty_sandbox_cleanup` only for a sandbox this process created, so a
 failure after `gpty_sandbox_init` (cp, ffmpeg, demo-compose, final ls) no longer leaves the
 throwaway HOME/socket behind. `all` runs each scenario as a child process of the script: the child
-keeps `set -e` inside `record_one`, a failing scenario does not stop the remaining ones, and the
-parent exits 1 naming the failed scenarios.
+keeps `set -e` inside `record_one`, skips the parent's preflight via `RECORD_DEMO_CHILD=1`, a
+failing scenario does not stop the remaining ones, and the parent exits 1 naming the failed
+scenarios.
 
-Test: `record-demo failure fixture` forces a post-init failure and asserts no `gpty-ui.*` sandbox
-remains; it runs `all` with failing scenarios and asserts 9 attempts, exit 1, and no leftover
-sandbox.
+Test: `record-demo failure fixture` stubs the toolchain, forces a post-init failure and asserts no
+`gpty-ui.*` sandbox remains; it runs `all` with failing scenarios and asserts one banner per
+`ALL_SCENARIOS` entry, exit 1, no leftover sandbox, and that an inherited sandbox is preserved.
 
-Commits: b4c64e2
+Commits: b4c64e2, 7a3827a, c26d772
 
 ## BUILD-218
 
@@ -4334,10 +4336,11 @@ history read is an offender.
 `cannot read the release history - the stale gate fails closed` offender instead of collapsing to
 None and returning [].
 
-Test: `release-preflight --selftest` adds a tagged-repo shim whose `--before` log exits 128 and an
-unreadable `.git` tree; both must report an offender.
+Test: `release-preflight --selftest` adds a tagged-repo shim whose `--before` log exits 128, a
+second pass whose image-path log fails (per-image `GitReadError`), and an unreadable `.git` tree;
+all must report an offender.
 
-Commits: 0ccc1ce
+Commits: 0ccc1ce, 19d14f8
 
 ## BUILD-219
 
@@ -4348,11 +4351,15 @@ Commits: 0ccc1ce
 helpers or a non-zero `check()` restores the snapshot and reports `restored the release targets
 after the failed bump` before returning or re-raising, so the tree is no longer left half-bumped.
 
+OCR follow-up extracted `rollback()`, which catches a restore `OSError` and reports the failed
+restore without masking the bump exception; the fixture's cargo stub rewrites lockfiles through
+python3 rather than GNU `sed -i`.
+
 Test: `release-prepare rollback fixture` triggers both a lockfile drift guard failure and a
 post-bump check failure against a stub tree and asserts all targets match their originals
 byte-for-byte.
 
-Commits: 24f3681
+Commits: 24f3681, 57b311f
 
 ## BUILD-220
 
@@ -4366,7 +4373,7 @@ restores the tree.
 Test: `release-prepare lockfile guard fixture` runs with a git shim whose `show` exits 128 and
 asserts exit 1, the `cannot read Cargo.lock from HEAD` diagnostic, and restored targets.
 
-Commits: 74ae656
+Commits: 74ae656, 57b311f
 
 ## BUILD-221
 
@@ -4376,12 +4383,14 @@ fail the checksum check.
 `release-watch audit` now runs `sha256sum -c SHA256SUMS` without `--ignore-missing`, so a truncated
 download or filtered asset set fails instead of reporting PASS for the files that arrived. A missing
 `sha256sum` binary is caught (`FileNotFoundError`) and recorded as a FAIL rather than raising a
-traceback.
+traceback; the failure detail names the sha256sum `FAILED` line (the archive). RELEASING.md's manual
+checksum command was aligned with the gate.
 
-Test: `release-watch audit fixture` adds a skipped-archive download case asserting `FAIL checksums:`
-and a restricted PATH without `sha256sum` asserting the recorded FAIL with no traceback.
+Test: `release-watch audit fixture` adds a skipped-archive download case asserting the archive in
+the checksum FAIL, and a restricted PATH without `sha256sum` asserting the recorded FAIL, an 8/9
+tally, and no traceback.
 
-Commits: e236691
+Commits: e236691, 0631be3, f789101
 
 ## BUILD-222
 
@@ -4390,29 +4399,30 @@ refuses any environment other than `release`.
 
 Added `RELEASE_ENVIRONMENT = "release"` (the deployment environment in release.yml and
 mcp-registry.yml; `gpty-release-dist` is the artifact name). `approve` checks every pending
-deployment's environment name before printing the prompt or POSTing and refuses a mismatch naming
-both names.
+deployment's environment name before printing the prompt or POSTing, refuses a missing name
+separately, and lists every offending environment in one mismatch refusal.
 
-Test: `release-watch approve fixture` adds a `staging` pending deployment case asserting refusal, no
-prompt, and no POST body.
+Test: `release-watch approve fixture` adds `staging` and missing-name pending deployment cases
+asserting refusal, no prompt, and no POST body.
 
-Commits: 1548d58
+Commits: 1548d58, 0631be3
 
 ## BUILD-223
 
 **The vault is mutated before any of its content is validated** - closed 2026-12-16: validation and
 note building happen before the target is touched.
 
-`render-capabilities` now validates the catalogue up front (record shape, non-empty
-id/statement/status strings, duplicate ids), builds every note in memory via `vault_files()` before
-`rmtree`/`mkdir`/marker writes, catches catalogue load errors, and wraps build/write failures into
-exit-1 messages instead of tracebacks.
+`render-capabilities` validates the catalogue up front (record shape, non-empty id/statement/status
+strings, duplicate ids and area names, path-safe components), builds every note in memory via
+`vault_files()`, rejects non-object catalogue files, and stages the vault in a sibling directory
+that swaps into place so a failure never replaces a good vault or leaves a marked partial one.
+Load/build/write failures report exit-1 messages instead of tracebacks.
 
-Test: `render-capabilities fixture` feeds a record missing `status` with an existing generated vault
-and asserts exit 1, a diagnostic naming the field, no traceback, and the existing vault files
-preserved.
+Test: `render-capabilities fixture` feeds a record missing `status`, a non-object file, a missing
+`area` and duplicate area names against an existing generated vault and asserts exit 1, the named
+diagnostic, no traceback, and the existing vault files preserved.
 
-Commits: d1630b5
+Commits: d1630b5, 6c3ce32
 
 ## BUILD-224
 
@@ -4436,13 +4446,13 @@ note paths are confined to the vault.
 
 `area`, capability `id` and `row` fields must match one safe single-segment name
 (`^[A-Za-z0-9][A-Za-z0-9._-]*$`); the reserved capability id `index` is rejected, duplicate note
-paths raise `RenderError`, and each resolved output path is checked with `is_relative_to(target)`
-before writing.
+paths raise `RenderError`, and each resolved output path is checked with `relative_to(stage)` (no
+Python 3.9-only `is_relative_to`) before writing.
 
 Test: `render-capabilities fixture` feeds `../evil` area names, `../../evil` ids and `../../evil`
 row ids and asserts exit 1, no files outside the vault, and no target directory created.
 
-Commits: 7df434c
+Commits: 7df434c, 6c3ce32
 
 ## BUILD-226
 
@@ -4450,14 +4460,17 @@ Commits: 7df434c
 ledger.
 
 `render-cost-chart` derives each panel's y-axis maximum and grid step from its series values via
-`panel_scale()`/`nice_step()` over five intervals, replacing the fixed
-`IDLE_MAX=800`/`COLD_MAX=1200` that the live ledger (idle 810, cold 1230) overflowed.
-`docs/static/images/cost-history.svg` was regenerated: idle 810 -> 1000/200, cold 1230 -> 1250/250.
+`panel_scale()`/`nice_step()` (1/2/2.5/3/4/5 x 10^n over five intervals), replacing the fixed
+`IDLE_MAX=800`/`COLD_MAX=1200` that the live ledger (idle 810, cold 1230) overflowed. A peak on the
+top gridline bumps to the next step for label headroom, and non-numeric values are skipped in both
+scale and drawing. `docs/static/images/cost-history.svg` was regenerated: idle 810 -> 1000/200,
+cold 1230 -> 1250/250.
 
-Test: `render-cost-chart panel fixture` renders both a synthetic peak ledger and the live ledger and
-asserts every point stays within `[64, 236]`; `render-cost-chart --check --require-current` passes.
+Test: `render-cost-chart panel fixture` reads the panel boxes from the module, checks a synthetic
+ledger including exact-boundary peaks has every point strictly inside its panel, and checks the
+live ledger opportunistically; `render-cost-chart --check --require-current` passes.
 
-Commits: 6daaf8a
+Commits: 6daaf8a, 4bb5a0d
 
 ## BUILD-227
 
@@ -4465,13 +4478,14 @@ Commits: 6daaf8a
 python3-xlib exits 3 with a diagnostic and a failed lookup is non-fatal.
 
 `screenshot-gpty` checks `python3 -c 'import Xlib'` up front and exits 3 naming `python3-xlib`, and
-makes the WID assignment non-fatal (`|| WID=""`) so a lookup failure reaches the existing exit-4
-`gpty window not found` path instead of dying silently.
+makes the WID assignment non-fatal (`|| WID=""`); the lookup stderr is captured in the sandbox and
+its tail printed with the exit-4 `gpty window not found` diagnostic.
 
 Test: `screenshot-gpty xlib fixture` stubs python3 missing Xlib (asserts exit 3 and message) and a
-failing heredoc lookup (asserts exit 4, not-found message, and no leaked sandbox).
+failing heredoc lookup (asserts exit 4, not-found message, lookup error in the output, and no leaked
+sandbox).
 
-Commits: dbecdd2
+Commits: dbecdd2, 4861404
 
 ## BUILD-228
 
@@ -5772,9 +5786,10 @@ Commits: 7e7ce90, 1c11ac3
 prints `$1` and keeps `exit "${2:-1}"`. Reproduced with `./scripts/measure-cost --check
 --release-dir /tmp` (exit 2, diagnostic ends at `workspace`).
 
-Test: `measure-cost die fixture` asserts the exact diagnostic line with no trailing status.
+Test: `measure-cost die fixture` asserts the diagnostic is present and does not end in a trailing
+status digit.
 
-Commits: 98bd5b4
+Commits: 98bd5b4, 3ad3eaa
 
 ## BUILD-307
 
