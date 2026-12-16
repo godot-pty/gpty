@@ -69,8 +69,17 @@ func test_every_state_tint_is_graded_on_the_plate():
 ## state's contrast against the plate is the graded pair at every phase, and the
 ## pinned phase-0 frame is unchanged.
 func test_the_attention_ink_stays_opaque_and_graded():
-	for mode in [UiPalette.MODE_DARK, UiPalette.MODE_LIGHT]:
-		UiPalette.use(mode)
+	# Defaults are the palette's four roles; apply_appearance carries them with
+	# the mode, and tint reads the user colour the way the palette blocks do.
+	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_DARK
+	SettingsManager.apply_appearance()
+	SettingsManager.cfg_agent_working = UiPalette.dark().ACCENT
+	SettingsManager.cfg_agent_attention = UiPalette.dark().WARNING
+	SettingsManager.cfg_agent_completed = UiPalette.dark().SUCCESS
+	SettingsManager.cfg_agent_failed = UiPalette.dark().DANGER
+	for mode in [SettingsManager.APPEARANCE_DARK, SettingsManager.APPEARANCE_LIGHT]:
+		SettingsManager.cfg_appearance_mode = mode
+		SettingsManager.apply_appearance()
 		var plate := UiPalette.active().SURFACE_RAISED
 		for state in AgentBadge.STATES:
 			for phase in [0.0, 0.25, 0.5, 0.75, 1.0]:
@@ -80,7 +89,22 @@ func test_the_attention_ink_stays_opaque_and_graded():
 				assert_gte(UiTokens.contrast_ratio(colour, plate), 4.5,
 					"%s at phase %s clears 4.5:1 on the plate (%s)"
 					% [state, phase, UiTokens.contrast_ratio(colour, plate)])
-	UiPalette.use(UiPalette.MODE_DARK)
+	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_DARK
+	SettingsManager.apply_appearance()
+
+func test_a_picked_agent_colour_recolours_the_badge_ink():
+	for pair in [
+		["working", "agent_working"],
+		["needs-attention", "agent_attention"],
+		["completed", "agent_completed"],
+		["failed", "agent_failed"],
+	]:
+		var key: String = "cfg_" + pair[1]
+		var before: Color = SettingsManager.get(key)
+		SettingsManager.set(key, Color(0.8, 0.1, 0.2, 0.4))
+		assert_eq(AgentBadge.tint(pair[0], 0.0), Color(0.8, 0.1, 0.2, 1.0),
+			"%s takes the picked RGB and keeps opaque ink" % pair[0])
+		SettingsManager.set(key, before)
 
 func test_the_pulse_moves_the_plate_not_the_ink():
 	assert_eq(AgentBadge.plate_growth(0.0), 0.0, "the frame a capture pins is the still plate")

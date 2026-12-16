@@ -113,9 +113,9 @@ var _rail_press_by_key := false
 var _history_size_label: Label = null
 ## The scale row's "shown at N %" hint; see `_refresh_ui_scale_hint`.
 var _ui_scale_hint: Label = null
-## The seven chrome-colour rows, kept so a palette switch can re-point their
-## swatches: an untouched colour moves with the palette, and the picker must
-## show the value the setting actually holds.
+## The UI colour rows (chrome and agent-state), kept so a palette switch can
+## re-point their swatches: an untouched colour moves with the palette, and the
+## picker must show the value the setting actually holds.
 var _color_rows: Array[Dictionary] = []
 ## How the row reads the store size. Overridable so a test can pin a number:
 ## the real store grows while the suite runs (every pane has a writer thread).
@@ -1862,9 +1862,9 @@ func _attach_color_picker_buttons(btn: ColorPickerButton):
 	hb.add_child(ok)
 	picker.add_child(hb)
 
-## The seven chrome colours, one row each. A row is driven by its settings key,
-## so the default it resets to and the value it shows are both the active
-## palette's — never a colour captured when the panel was built.
+## The chrome and agent-state colours, one row each. A row is driven by its
+## settings key, so the default it resets to and the value it shows are both
+## the active palette's — never a colour captured when the panel was built.
 func _add_color_section(v: SettingBands) -> Array:
 	v.block(_lbl("UI Colors:"))
 	_color_rows.clear()
@@ -1877,16 +1877,28 @@ func _add_color_section(v: SettingBands) -> Array:
 		["Selection", "selection"],
 		["Scroll", "scrollback_indicator"],
 	]:
-		var key: String = item[1]
-		var setter := func(c: Color):
-			SettingsManager.set("cfg_" + key, c)
-			_debounce_timer.start()
-		var default_color := func() -> Color:
-			return UiPalette.active().color(SettingsManager.CHROME_COLOR_TOKENS[key])
-		var row: Array = _add_color_control(v, item[0], SettingsManager.get("cfg_" + key), setter, default_color)
-		var btn: ColorPickerButton = row[0]
-		_color_rows.append({"label": item[0], "label_node": row[1], "key": key, "button": btn, "set": setter})
+		_add_color_row(v, item[0], item[1])
+	v.block(_lbl("Agent State Colors:"))
+	for item in [
+		["Working", "agent_working"],
+		["Attention", "agent_attention"],
+		["Completed", "agent_completed"],
+		["Failed", "agent_failed"],
+	]:
+		_add_color_row(v, item[0], item[1])
 	return _color_rows
+
+func _add_color_row(v: SettingBands, label: String, key: String) -> void:
+	var setter := func(c: Color):
+		SettingsManager.set("cfg_" + key, c)
+		_debounce_timer.start()
+	var default_color := func() -> Color:
+		return UiPalette.active().color(SettingsManager.CHROME_COLOR_TOKENS[key])
+	var row: Array = _add_color_control(v, label,
+		SettingsManager.get("cfg_" + key), setter, default_color)
+	var btn: ColorPickerButton = row[0]
+	_color_rows.append({"label": label, "label_node": row[1], "key": key,
+		"button": btn, "set": setter})
 
 ## Re-point every swatch at the value its setting now holds, after a palette
 ## switch carried the untouched ones. Assigning `color` emits nothing, so this

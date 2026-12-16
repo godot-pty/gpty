@@ -233,10 +233,10 @@ func test_a_font_size_change_repaints_each_terminal_once():
 		assert_eq(body._full_repaints, 1,
 			"the setter's metric repack is the one repaint, not a second from apply_settings")
 
-## `SELECTION`, `TERMINAL_FOCUS` and `SCROLLBACK_INDICATOR` are the same value
-## in both palette sets, so a mode switch changes nothing a terminal draws; the
-## two broadcasts (the appearance listener's loop, then the settings one) must
-## therefore repaint no terminal at all.
+## The grid draw keys are unchanged across palette modes; overlay-only colours
+## (including the agent-state colors) repaint just the overlay, so the two
+## broadcasts (the appearance listener's loop, then the settings one) must
+## repaint no terminal grid at all.
 func test_an_appearance_change_repaints_no_terminal():
 	var bodies = await _two_workspaces_of_terminals()
 	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_LIGHT
@@ -526,6 +526,18 @@ func test_ui_colors_apply_live_to_existing_wrappers():
 		"pane title ink follows the bar colour live")
 	assert_eq(ws._sidebar_bg.color, Color(0.1, 0.1, 0.9),
 		"sidebar bg must update live")
+	var before_working := SettingsManager.cfg_agent_working
+	var before_attention := SettingsManager.cfg_agent_attention
+	SettingsManager.cfg_agent_working = Color(0.8, 0.2, 0.1, 0.6)
+	SettingsManager.cfg_agent_attention = Color(0.1, 0.2, 0.8, 0.4)
+	SettingsManager.save_settings()
+	var body = tm._find_body(wrapper)
+	assert_eq(body.agent_working_color, Color(0.8, 0.2, 0.1, 0.6),
+		"agent working colour must update live on existing panes")
+	assert_eq(body.agent_attention_color, Color(0.1, 0.2, 0.8, 0.4),
+		"agent attention colour must update live on existing panes")
+	SettingsManager.cfg_agent_working = before_working
+	SettingsManager.cfg_agent_attention = before_attention
 
 func test_pane_status_includes_agent_state():
 	var ws = WorkspaceScript.new()

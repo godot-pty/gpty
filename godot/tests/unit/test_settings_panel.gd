@@ -77,6 +77,7 @@ func test_appearance_reset_restores_only_appearance_settings():
 	SettingsManager.cfg_font_size = 22
 	SettingsManager.cfg_terminal_padding = 20
 	SettingsManager.cfg_wrapper_bg = Color(1.0, 0.0, 0.0)
+	SettingsManager.cfg_agent_working = Color(1.0, 0.0, 0.0)
 	SettingsManager.cfg_scheme_dark = "res://schemes/nord.json"
 	SettingsManager.cfg_scheme_light = "res://schemes/one-light.json"
 	SettingsManager.cfg_ui_scale = 175
@@ -93,6 +94,8 @@ func test_appearance_reset_restores_only_appearance_settings():
 		"terminal padding must reset to default")
 	assert_eq(SettingsManager.cfg_wrapper_bg, UiPalette.active().BG,
 		"wrapper bg must reset to the active palette's background")
+	assert_eq(SettingsManager.cfg_agent_working, UiPalette.active().ACCENT,
+		"agent-state colours reset to the active palette too")
 	assert_eq(SettingsManager.cfg_ui_scale, 100, "the UI scale must reset to 100 %")
 	assert_eq(SettingsManager.cfg_scheme_dark, "", "the dark scheme must reset to empty")
 	assert_eq(SettingsManager.cfg_scheme_light, "", "the light scheme must reset to empty")
@@ -219,10 +222,28 @@ func test_scrollback_color_reset():
 		UiPalette.active().SCROLLBACK_INDICATOR,
 		"per-color reset must restore the default scrollback indicator color")
 
+func test_agent_state_color_rows_exist_and_reset():
+	for pair in [
+		["Working", "agent_working", "ACCENT"],
+		["Attention", "agent_attention", "WARNING"],
+		["Completed", "agent_completed", "SUCCESS"],
+		["Failed", "agent_failed", "DANGER"],
+	]:
+		var lbl := _row_label_prefix(pair[0])
+		assert_not_null(lbl, "%s agent colour row must exist" % pair[0])
+		var reset := _row_reset_prefix(pair[0])
+		assert_not_null(reset, "%s must have a reset button" % pair[0])
+		SettingsManager.set("cfg_" + pair[1], Color(0.9, 0.1, 0.2, 0.5))
+		reset.pressed.emit()
+		assert_eq(SettingsManager.get("cfg_" + pair[1]),
+			UiPalette.active().color(pair[2]),
+			"reset must restore the active palette's %s token" % pair[2])
+
 # ── Uniform picker width (issue: haphazard widths) ─────────────────────
 
 func test_color_labels_have_uniform_minimum_width():
-	for name in ["Wrapper bg", "Title bar", "Border", "Sidebar", "Focus", "Selection", "Scroll"]:
+	for name in ["Wrapper bg", "Title bar", "Border", "Sidebar", "Focus", "Selection", "Scroll",
+			"Working", "Attention", "Completed", "Failed"]:
 		var lbl := _row_label_prefix(name)
 		assert_not_null(lbl, "the %s row must exist" % name)
 		assert_eq(lbl.custom_minimum_size.x, 96.0,
@@ -269,7 +290,7 @@ func test_reset_buttons_sit_in_their_section_headers():
 			assert_eq(header.name, "%sResetHost" % tab_name,
 				"the reset lives in the section's sticky header, not the scroll")
 
-## The Appearance section (eight chrome-colour rows plus Motion and Effects)
+## The Appearance section (the colour rows plus Motion and Effects)
 ## overflows the one card size, so the row *Every scrollable surface has a 0 px
 ## scrollbar* needs that overflow to have a real bar. The card keeps its design
 ## size here, so the column must not widen it.

@@ -380,6 +380,14 @@ func test_corner_flare_is_a_48px_radial_bloom():
 
 # ── Agent aura (GUI-202) ───────────────────────────────────────────────
 
+func test_a_picked_aura_colour_alpha_caps_the_breath():
+	assert_almost_eq(TerminalPane.capped_aura_alpha(0.43, Color(1, 0, 0, 1.0)),
+		0.43, 0.0001, "an opaque pick keeps the computed breath")
+	assert_almost_eq(TerminalPane.capped_aura_alpha(0.43, Color(1, 0, 0, 0.2)),
+		0.2, 0.0001, "a translucent pick caps it")
+	assert_almost_eq(TerminalPane.capped_aura_alpha(0.43, Color(1, 0, 0, 0.0)),
+		0.0, 0.0001, "a transparent pick hides the aura")
+
 func test_every_aura_gate_stops_the_clock():
 	assert_true(_probe._aura_gate(true, true, "working", true, true, false),
 		"all gates open allows the aura clock")

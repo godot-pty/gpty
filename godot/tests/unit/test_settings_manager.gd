@@ -61,6 +61,19 @@ func test_apply_pane_settings_delegates():
 	SettingsManager.apply_pane_settings(body, {"pane_name": "x"})
 	assert_eq(body.pane_name, "x")
 
+func test_apply_to_terminal_passes_the_agent_aura_colours():
+	var body := TerminalPane.new()
+	_scene.add_child(body)
+	var before_working := SettingsManager.cfg_agent_working
+	var before_attention := SettingsManager.cfg_agent_attention
+	SettingsManager.cfg_agent_working = Color(0.7, 0.2, 0.1, 0.3)
+	SettingsManager.cfg_agent_attention = Color(0.1, 0.2, 0.7, 0.4)
+	SettingsManager.apply_to_terminal(body)
+	assert_eq(body.agent_working_color, Color(0.7, 0.2, 0.1, 0.3))
+	assert_eq(body.agent_attention_color, Color(0.1, 0.2, 0.7, 0.4))
+	SettingsManager.cfg_agent_working = before_working
+	SettingsManager.cfg_agent_attention = before_attention
+
 func test_apply_to_terminal_passes_the_padding():
 	var body = TerminalPane.new()
 	_scene.add_child(body)
@@ -195,6 +208,55 @@ func test_apply_appearance_is_idempotent():
 	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_LIGHT
 	SettingsManager.apply_appearance()
 	assert_signal_emitted(SettingsManager, "appearance_changed")
+
+func test_agent_state_colours_roundtrip_and_follow_the_palette():
+	var saved := [
+		SettingsManager.cfg_agent_working,
+		SettingsManager.cfg_agent_attention,
+		SettingsManager.cfg_agent_completed,
+		SettingsManager.cfg_agent_failed,
+	]
+	SettingsManager.cfg_agent_working = Color(0.2, 0.3, 0.4, 0.5)
+	SettingsManager.cfg_agent_attention = Color(0.5, 0.4, 0.3, 0.6)
+	SettingsManager.cfg_agent_completed = Color(0.1, 0.7, 0.2, 1.0)
+	SettingsManager.cfg_agent_failed = Color(0.8, 0.1, 0.1, 1.0)
+	SettingsManager.save_settings()
+	SettingsManager.cfg_agent_working = Color.BLACK
+	SettingsManager.cfg_agent_attention = Color.BLACK
+	SettingsManager.cfg_agent_completed = Color.BLACK
+	SettingsManager.cfg_agent_failed = Color.BLACK
+	SettingsManager.load_settings()
+	assert_eq(SettingsManager.cfg_agent_working.to_html(),
+		Color(0.2, 0.3, 0.4, 0.5).to_html(),
+		"the working colour and its alpha survive a restart")
+	assert_eq(SettingsManager.cfg_agent_attention.to_html(),
+		Color(0.5, 0.4, 0.3, 0.6).to_html())
+	assert_eq(SettingsManager.cfg_agent_completed.to_html(),
+		Color(0.1, 0.7, 0.2, 1.0).to_html())
+	assert_eq(SettingsManager.cfg_agent_failed.to_html(),
+		Color(0.8, 0.1, 0.1, 1.0).to_html())
+
+	# An untouched value still follows a palette switch; a picked one stays.
+	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_DARK
+	SettingsManager.apply_appearance()
+	SettingsManager.cfg_agent_working = UiPalette.dark().ACCENT
+	SettingsManager.cfg_agent_attention = UiPalette.dark().WARNING
+	SettingsManager.cfg_agent_completed = Color(0.2, 0.3, 0.4, 0.5)
+	SettingsManager.cfg_agent_failed = UiPalette.dark().DANGER
+	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_LIGHT
+	SettingsManager.save_settings()
+	assert_eq(SettingsManager.cfg_agent_working, UiPalette.light().ACCENT,
+		"an untouched working colour follows the palette")
+	assert_eq(SettingsManager.cfg_agent_attention, UiPalette.light().WARNING)
+	assert_eq(SettingsManager.cfg_agent_completed, Color(0.2, 0.3, 0.4, 0.5),
+		"a custom colour survives the switch")
+	assert_eq(SettingsManager.cfg_agent_failed, UiPalette.light().DANGER)
+	SettingsManager.cfg_appearance_mode = SettingsManager.APPEARANCE_DARK
+	SettingsManager.apply_appearance()
+	SettingsManager.cfg_agent_working = saved[0]
+	SettingsManager.cfg_agent_attention = saved[1]
+	SettingsManager.cfg_agent_completed = saved[2]
+	SettingsManager.cfg_agent_failed = saved[3]
 
 ## A value equal to either set's default has never been chosen, so it follows
 ## the palette: a store written by a light run still renders dark on a dark one.

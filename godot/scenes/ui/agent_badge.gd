@@ -109,19 +109,24 @@ static func animated(state: String) -> bool:
 
 ## The ink of a state, always at full alpha.
 ##
-## `phase` is part of the signature because the animation used to fold it into
-## the ink: `needs-attention` drew its triangle at `0.55 + 0.45 * sin(phase)`,
-## which measured 2.2:1 (light) and 3.6:1 (dark) against the badge's own plate at
-## phase 0 and lower in the trough - under the 4.5:1 `UiPalette.CONTRAST_PAIRS`
-## floor the plate exists to guarantee. `WARNING` on `SURFACE_RAISED` is 8.40:1
-## dark and only 4.80:1 light, so *no* alpha below 1.0 survives the light set: the
-## pulse cannot be an ink effect at all. It moves the plate instead
-## (`plate_growth`), which is a motion cue with no contrast budget of its own.
+## The RGB is the user's agent-state colour (`SettingsManager.agent_state_color`)
+## and defaults to the palette role; its alpha caps only the animated pane aura,
+## never the badge ink. With a user-picked colour the 4.5:1 plate guarantee is
+## the user's choice too. `phase` is part of the signature because the animation
+## used to fold it into the ink: `needs-attention` drew its triangle at
+## `0.55 + 0.45 * sin(phase)`, which measured 2.2:1 (light) and 3.6:1 (dark)
+## against the badge's own plate at phase 0 and lower in the trough - under the
+## 4.5:1 `UiPalette.CONTRAST_PAIRS` floor the plate exists to guarantee.
+## `WARNING` on `SURFACE_RAISED` is 8.40:1 dark and only 4.80:1 light, so *no*
+## alpha below 1.0 survives the light set: the pulse cannot be an ink effect at
+## all. It moves the plate instead (`plate_growth`), which is a motion cue with
+## no contrast budget of its own.
 static func tint(state: String, _phase: float) -> Color:
 	var spec: Dictionary = STATES.get(state, {})
 	if spec.is_empty():
 		return Color.TRANSPARENT
-	return UiPalette.active().color(str(spec["role"]))
+	var colour: Color = SettingsManager.agent_state_color(state)
+	return Color(colour.r, colour.g, colour.b, 1.0)
 
 ## How far the plate grows at an animation phase: 0 at phase 0 (the frame a
 ## capture pins and the frame the badge appears at) and `PULSE_TRAVEL` at the

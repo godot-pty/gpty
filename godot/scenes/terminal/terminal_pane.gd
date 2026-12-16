@@ -107,11 +107,15 @@ class Layer extends Node2D:
 @export var focus_border_color: Color
 @export var selection_color: Color
 @export var scrollback_indicator_color: Color
+@export var agent_working_color: Color
+@export var agent_attention_color: Color
 
 func _init() -> void:
 	focus_border_color = UiPalette.active().TERMINAL_FOCUS
 	selection_color = UiPalette.active().SELECTION
 	scrollback_indicator_color = UiPalette.active().SCROLLBACK_INDICATOR
+	agent_working_color = UiPalette.active().ACCENT
+	agent_attention_color = UiPalette.active().WARNING
 ## The global scheme the resolved appearance selected (pushed by
 ## `SettingsManager.apply_to_terminal`). A pane's own scheme
 ## (`PaneSchemeStore`, keyed by `attachment_id`) wins while it is set.
@@ -932,13 +936,24 @@ func _get_layout_state() -> Dictionary:
 const DRAW_READ_SETTINGS := [
 	"cursor_shape", "cursor_blink", "cursor_blink_speed",
 	"beam_cursor_width", "underline_cursor_height",
-	"focus_border_color", "selection_color", "scrollback_indicator_color",
 	"effect", "effect_intensity", "backdrop",
+]
+
+## The overlay-only draw keys: a change here repaints the overlay, not the grid.
+const OVERLAY_READ_SETTINGS := [
+	"focus_border_color", "selection_color", "scrollback_indicator_color",
+	"agent_working_color", "agent_attention_color",
 ]
 
 func _draw_read_values() -> Array:
 	var out := []
 	for key in DRAW_READ_SETTINGS:
+		out.append(get(key))
+	return out
+
+func _overlay_read_values() -> Array:
+	var out := []
+	for key in OVERLAY_READ_SETTINGS:
 		out.append(get(key))
 	return out
 
@@ -956,12 +971,15 @@ func apply_settings(settings: Dictionary):
 	# makes the second broadcast of an appearance change (the appearance
 	# listener's loop, then `_on_settings_changed`'s) a no-op.
 	var before := _draw_read_values()
+	var before_overlay := _overlay_read_values()
 	super.apply_settings(settings)
 	if _draw_read_values() != before:
 		_repaint_all()
+	elif _overlay_read_values() != before_overlay:
+		_repaint_overlay()
 
 func _restore_color_strings(dict: Dictionary):
-	for key in ["default_fg", "default_bg", "cursor_color", "focus_border_color", "selection_color", "scrollback_indicator_color"]:
+	for key in ["default_fg", "default_bg", "cursor_color", "focus_border_color", "selection_color", "scrollback_indicator_color", "agent_working_color", "agent_attention_color"]:
 		var v = dict.get(key)
 		if not (v is String): continue
 		var s: String = v.strip_edges()
@@ -1854,9 +1872,18 @@ func _ensure_aura_flare_texture() -> void:
 	if _aura_flare_texture == null:
 		_aura_flare_texture = UiEffects.radial_texture(int(AURA_FLARE_SIZE))
 
+## A picked colour's alpha caps the animated aura, never brightens it past the
+## chosen opacity. Pure so the cap is assertable without drawing.
+static func capped_aura_alpha(base_alpha: float, colour: Color) -> float:
+	return minf(base_alpha, colour.a)
+
 func _draw_agent_aura(item: CanvasItem) -> void:
-	var p := UiPalette.active()
-	var alpha := _aura_border_alpha(_badge_state, _aura_phase)
+	var working := _badge_state == "working"
+	var attention := _badge_state == "needs-attention"
+	if not working and not attention:
+		return
+	var colour: Color = agent_working_color if working else agent_attention_color
+	var alpha := capped_aura_alpha(_aura_border_alpha(_badge_state, _aura_phase), colour)
 	# A centered 1 px stroke on the pane's exact bounds loses its outer half to
 	# `clip_contents`, and a half-covered row/column rasterizes away on the top
 	# and left edges. Inset by half a pixel so all four edges paint inside.
@@ -1867,15 +1894,13 @@ func _draw_agent_aura(item: CanvasItem) -> void:
 	var focus_presence := _focus_alpha if _focus_border_visible() else 0.0
 	var edge := lerpf(0.5, FOCUS_BORDER_WIDTH + 0.5, focus_presence)
 	var frame := Rect2(Vector2(edge, edge), size - Vector2(edge * 2.0, edge * 2.0))
-	if _badge_state == "working":
-		item.draw_rect(frame, Color(p.ACCENT, alpha), false, 1.0)
-	elif _badge_state == "needs-attention":
-		item.draw_rect(frame, Color(p.WARNING, alpha), false, 1.0)
+	item.draw_rect(frame, Color(colour, alpha), false, 1.0)
+	if attention:
 		_ensure_aura_flare_texture()
 		var shift := edge - 0.5
 		item.draw_texture_rect(_aura_flare_texture,
 			Rect2(size.x - AURA_FLARE_SIZE - shift, shift, AURA_FLARE_SIZE, AURA_FLARE_SIZE),
-			false, Color(p.WARNING, alpha))
+			false, Color(colour, alpha))
 
 ## The 30 Hz accumulator: one overlay redraw per elapsed period while allowed;
 ## when it stops, the phase resets to 0 and the frame clears.
