@@ -2941,7 +2941,12 @@ if PILImage is not None:
     mod._require_pil()
     bg = (10, 20, 30, 255)
     frame = PILImage.new("RGBA", (40, 20), bg)
-    mod.draw_progress(frame, 20, 20)
+    bar = mod.progress_bar(40)
+    if bar.size != (40, mod.PROGRESS_H):
+        raise SystemExit(f"the progress bar has size {bar.size}")
+    if bar.getpixel((0, 0)) != (*mod.ACCENT, mod.PROGRESS_ALPHA):
+        raise SystemExit("the progress bar is not the translucent accent strip")
+    mod.draw_progress(frame, bar, 20, 20)
     px = frame.getpixel((0, 18))
     accent = mod.ACCENT
     if px == (*accent, 255):
@@ -2963,15 +2968,20 @@ else:
         def __init__(self):
             self.called = None
 
-        def alpha_composite(self, bar, dest):
-            self.called = (bar, dest)
+        def alpha_composite(self, im, dest, source=(0, 0)):
+            self.called = (im, dest, source)
 
     mod.Image = FakeImage
+    bar = mod.progress_bar(40)
+    expected_bar = ("bar", "RGBA", (40, mod.PROGRESS_H), (*mod.ACCENT, mod.PROGRESS_ALPHA))
+    if bar != expected_bar:
+        raise SystemExit(f"progress_bar did not build the translucent strip: {bar}")
     frame = FakeFrame()
-    mod.draw_progress(frame, 20, 20)
-    expected = ("bar", "RGBA", (20, 2), (127, 180, 255, 145))
-    if frame.called != (expected, (0, 18)):
-        raise SystemExit(f"draw_progress did not composite a translucent strip: {frame.called}")
+    mod.draw_progress(frame, bar, 20, 20)
+    expected_dest = (0, 20 - mod.PROGRESS_H)
+    expected_source = (0, 0, 20, mod.PROGRESS_H)
+    if frame.called != (bar, expected_dest, expected_source):
+        raise SystemExit(f"draw_progress did not composite the strip region: {frame.called}")
 PY
 }
 check "demo-compose progress alpha fixture" check_demo_compose_progress_alpha_fixture

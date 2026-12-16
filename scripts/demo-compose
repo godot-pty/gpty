@@ -57,6 +57,8 @@ FOOTER_MUTED = (154, 160, 170)
 ACCENT = (127, 180, 255)
 KEYCAP_BG = (46, 46, 56, 240)
 KEYCAP_BORDER = (72, 78, 94, 255)
+PROGRESS_H = 2
+PROGRESS_ALPHA = 145
 
 PAD_X = 28
 PAD_TOP = 24
@@ -268,10 +270,16 @@ def find_frame_index(times: list[float], t: float) -> int:
     return max(0, min(idx, len(times) - 1))
 
 
-def draw_progress(frame_rgba: Image.Image, canvas_h: int, prog_w: int) -> None:
-    """Composite the translucent 2 px bottom progress line onto the RGBA frame."""
-    bar = Image.new("RGBA", (prog_w, 2), (*ACCENT, 145))
-    frame_rgba.alpha_composite(bar, (0, canvas_h - 2))
+def progress_bar(canvas_w: int) -> Image.Image:
+    """The prebuilt translucent bottom progress strip for a studio canvas."""
+    return Image.new("RGBA", (canvas_w, PROGRESS_H), (*ACCENT, PROGRESS_ALPHA))
+
+
+def draw_progress(
+    frame_rgba: Image.Image, bar: Image.Image, canvas_h: int, prog_w: int
+) -> None:
+    """Composite the leading prog_w pixels of the bottom progress line."""
+    frame_rgba.alpha_composite(bar, (0, canvas_h - PROGRESS_H), (0, 0, prog_w, PROGRESS_H))
 
 
 def stop_encoder(proc: subprocess.Popen) -> None:
@@ -337,6 +345,7 @@ def compose_video(args: argparse.Namespace) -> int:
         stage_bg, mask, wx, wy = build_stage(win_w, win_h)
         draw_rim(stage_bg, wx, wy, win_w, win_h)
         canvas_w, canvas_h = stage_bg.size
+        bar_img = progress_bar(canvas_w)
 
     strip_cache: dict[tuple[str, str, str], Image.Image] = {}
     raw_cache: dict[int, Image.Image] = {}
@@ -417,7 +426,7 @@ def compose_video(args: argparse.Namespace) -> int:
                 # the RGBA fill straight onto the frame and converting to RGB
                 # discarded the alpha, painting an opaque accent line.
                 prog_w = max(2, int(round(canvas_w * ((tick + 1) / float(total_ticks)))))
-                draw_progress(frame_rgba, canvas_h, prog_w)
+                draw_progress(frame_rgba, bar_img, canvas_h, prog_w)
 
             if tick == poster_tick:
                 frame_rgba.convert("RGB").save(poster_path, format="WEBP", quality=92, method=6)
