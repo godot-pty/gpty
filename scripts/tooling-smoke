@@ -2526,4 +2526,25 @@ PY
 }
 check "check-capabilities malformed fixture" check_capabilities_malformed_fixture
 
+# BUILD-196: git grep exits 1 for "no match" and >1 for a broken environment;
+# treating every nonzero exit as clean let a non-git directory report PASS.
+check_secrets_git_error_fixture() {
+    local d="$tmp/secrets-git-error" out rc=0
+    rm -rf "$d"
+    mkdir -p "$d"
+    cp scripts/check-secrets "$d/check-secrets"
+    chmod +x "$d/check-secrets"
+    out="$(cd "$d" && ./check-secrets 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "check-secrets exited $rc on a git grep failure, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'git grep failed' <<<"$out" || {
+        printf 'check-secrets did not report the git grep failure:\n%s\n' "$out"
+        return 1
+    }
+}
+check "check-secrets git error fixture" check_secrets_git_error_fixture
+
 exit "$fail"
