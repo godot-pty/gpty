@@ -3806,11 +3806,14 @@ change detection makes the second loop a no-op. Tests:
 `test_settings_manager.gd`/`test_workspace_settings.gd`/`test_pane_settings.gd` pass; with 2
 workspaces x 4 panes, a non-visual save repaints 0, a font-size change 1 per pane, an appearance
 change 1 per pane (not 2). Closed 2026-11-20: `TerminalPane.apply_settings` snapshots
-`DRAW_READ_SETTINGS` (cursor shape/blink/speed, beam/underline widths, the three overlay colours)
-before and after `super.apply_settings` and calls `_repaint_all()` only when one moved; the setters
-that already repack (font path/size, `default_bg`, scheme, padding) stay outside the snapshot so a
-font-size change is one repaint, not two, and both broadcasts stay (the appearance listener's loop,
-then `_on_settings_changed`'s, now finds nothing the second time). `TerminalPane._full_repaints`
+`DRAW_READ_SETTINGS` (cursor shape/blink/speed, beam/underline widths, effect/intensity, backdrop)
+before and after `super.apply_settings` and calls `_repaint_all()` only when one moved; the
+overlay-only colours (focus, selection, scrollback and later the agent aura colours) live in
+`OVERLAY_READ_SETTINGS` and call `_repaint_overlay()`, so a colour change does not repaint every row.
+The setters that already repack (font path/size, `default_bg`, scheme, padding) stay outside the
+snapshot so a font-size change is one repaint, not two, and both broadcasts stay (the appearance
+listener's loop, then `_on_settings_changed`'s, now finds nothing the second time).
+`TerminalPane._full_repaints`
 counts full repaints; `test_workspace_settings.gd` proves, across two workspaces of four terminals,
 that a non-visual save repaints 0, a font-size change costs exactly 1 from the broadcast (the pane's
 minimum size really grows, so the resize that follows repaints for its own reason), and an

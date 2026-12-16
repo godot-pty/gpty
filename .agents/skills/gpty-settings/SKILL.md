@@ -94,7 +94,11 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
 - In `_on_settings_changed()`, add logic to apply the new setting
 - A setting a terminal consumes (font size, the inner padding) goes in
   `SettingsManager.apply_to_terminal`'s dictionary instead: `_on_settings_changed` broadcasts it to every
-  terminal in every workspace, and the pane's property setter does the live work
+  terminal in every workspace, and the pane's property setter does the live work. A colour that only
+  the overlay draws (focus/selection/scrollback, agent aura) belongs in `OVERLAY_READ_SETTINGS`,
+  not `DRAW_READ_SETTINGS`, so its change calls `_repaint_overlay()` instead of repainting every
+  row; an `AgentBadge` colour can be read from `SettingsManager` at draw time, since the badge
+  repaints on `settings_changed`
 - A setting that switches a whole surface (the chrome palette) gets its own signal and listener
   rather than living in `_on_settings_changed`: `SettingsManager.apply_appearance()` resolves the
   mode and emits `appearance_changed`, and `Workspace._on_appearance_changed()` rebuilds the
