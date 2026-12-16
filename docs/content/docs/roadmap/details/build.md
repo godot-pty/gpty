@@ -4139,39 +4139,36 @@ Commits: 4ddb1bc, 78cd1d4
 
 ## BUILD-207
 
-**`bundle_version` accepts anything the binary prints that loosely matches the glob** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass).
-`scripts/install-cli`:68-69 [high/security]: `bundle_version` accepts anything the binary prints
-that loosely matches the glob (`[0-9]*.[0-9]*.[0-9]*` — the dots are unescaped wildcards and `*`
-happily matches `/`), and that string is then used as a filesystem path: `$dst=$ROOT/$ver`, the
-target of `rm -rf -- "$dst"`, and the relative target of `ln -sfn "$ver" "$ROOT/current"`. A
-crafted/malicious bundle printing e.g. `gpty 1.0/../../../home/x` makes the install escape `$ROOT`,
-delete an unintended directory, and leave `current` pointing outside `$ROOT`. Validate strictly
-before returning, and use the same pattern in `prune_versions` so the two agree.
+**`bundle_version` accepts anything the binary prints that loosely matches the glob** - closed
+2026-12-15: versions are strict X.Y.Z.
 
-Verification: Unescaped dots and trailing * in glob allow path traversal characters in the version
-string used as directory name.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`bundle_version` matched `gpty [0-9]*.[0-9]*.[0-9]*` with wildcard dots and a trailing `*`, so `gpty
+1.0.0/../../../../tmp/escaped-version` passed and flowed into `$ROOT/$ver`, `rm -rf` and `ln -sfn`.
+Reproduced by calling the extracted function against that fake binary (rc=0). A shared
+`VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'` now anchors both `bundle_version` and `prune_versions`.
+
+Test: `install-cli version fixture` rejects traversal and pre-release suffix strings and accepts
+`1.2.3`.
+
+Commits: 39cb020
 
 ## BUILD-208
 
-**The script executes an untrusted downloaded binary with no integrity check** - found 2026-12-11 by
-the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/install-cli`:66-67
-[high/security]: The script executes an untrusted downloaded binary with no integrity check: it
-`chmod +x`s the binary inside the user's download directory (mutating files it does not own) and
-then runs `$dir/gpty version` to learn the version. There is no checksum/signature verification
-anywhere in the flow, so any tampered tarball is executed with the user's privileges before the user
-is asked anything. At minimum, verify a published checksum/signature before extraction, avoid
-mutating the source tree (extract to `$TMP_EXTRACT` and chmod there), and prefer reading the version
-from a metadata file shipped in the bundle.
+**The script executes an untrusted downloaded binary with no integrity check** - closed 2026-12-15:
+archives verify before extraction and the version comes from metadata.
 
-Verification: Binary is chmod'd and executed from user's download dir with no checksum or signature
-verification anywhere in cited code.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`install-cli` extracted a `.tar.gz` without checking a digest, ran `chmod +x` and `$dir/gpty
+version` inside the caller's download directory, and executed the binary before any verification.
+Reproduced with a fake bundle: its source binary gained +x and ran, and a tarball needed no
+checksum. A `.tar.gz` now verifies against a sibling `SHA256SUMS` (or `--sha256sums FILE` /
+`--sha256 HEX`) before extraction; the version is read from `VERSION` metadata or a `gpty-vX.Y.Z-*`
+name; release bundles ship `VERSION`; only the installed copy is chmod-ed.
+
+Test: `install-cli version fixture` and `install-cli integrity fixture` cover refusal without a
+checksum, mismatch refusal, verified install, explicit `--sha256`, a no-execute metadata read and an
+untouched source directory (mode 0644, never executed in place).
+
+Commits: 6c59e14
 
 ## BUILD-209
 
@@ -4189,124 +4186,113 @@ Godot_v4.7.2-stable_linux.x86_64`. No code change remains.
 
 ## BUILD-210
 
-**The per-job needs validation guards with `isinstance(wanted, list)`** - found 2026-12-11 by the
-OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/lint-workflows`:181-184
-[high/bug]: The per-job needs validation guards with `isinstance(wanted, list)`, but the ci-gate
-block does `set(needs or [])` with no type check. If `ci-gate.needs` is a non-iterable (e.g. `needs:
-5`), `set(5 or [])` raises `TypeError` and the whole lint run aborts with a Python traceback instead
-of emitting a lint error for that file — the exact malformed-input case the linter is supposed to
-report gracefully. A mapping `needs` also silently coerces to its key set. Guard the coercion the
-same way the per-job loop does.
+**The per-job needs validation guards with `isinstance(wanted, list)`** - closed 2026-12-15: ci-gate
+uses the same guard.
 
-Verification: set(needs or []) has no type guard; non-iterable (int, bool) raises TypeError, mapping
-silently uses keys.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+The per-job loop rejected a non-list `needs` with a named lint error, but the `ci-gate` aggregate
+called `set(needs or [])` unchecked: `needs: 5` raised TypeError and aborted the lint with a
+traceback, while a mapping coerced to its key set. Reproduced with probe workflows carrying
+`ci-gate.needs: 5` and `{a: 1}`. The aggregate now validates string/list values, treats absent needs
+as empty, and skips the missing-jobs check when the per-job loop already reported the type error.
+
+Test: `lint-workflows action fixtures` asserts both malformed graphs exit nonzero with `needs must
+be a job name or a list of them`, no traceback, and no coerced-key missing message.
+
+Commits: 1078616
 
 ## BUILD-211
 
-**`die` is called here but only defined below this block.** - found 2026-12-11 by the OCR sweep of
-`scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/measure-cost`:156-160 [high/bug]: `die` is
-called here but only defined below this block. Bash resolves functions at call time, so every
-`--release-dir` misuse (`--check --release-dir`, `--stamp --release-dir`, `--idle-cpu --release-
-dir`) prints `measure-cost: die: command not found` and exits 127 instead of the intended diagnostic
-with status 2. Move the `die()` definition above the argument-parsing/post-parse block so it is
-defined before any call site executes.
+**`die` is called here but only defined below this block.** - closed 2026-12-15: `die` is defined
+before argument parsing.
 
-Verification: die is called at line 158 but defined at line 162; bash resolves functions at
-execution time, not parse time.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`die()` sat after the post-parse `--release-dir` check, so `measure-cost --check --release-dir DIR`
+printed `die: command not found` and exited 127 instead of the diagnostic with status 2. Reproduced
+with that command. The function now sits above the parse loop.
+
+Test: `measure-cost die fixture` runs that misuse, asserts exit 2, the `--release-dir` diagnostic
+and no command-not-found output.
+
+Commits: e7663aa
 
 ## BUILD-212
 
-**sample_rss degrades /proc read failures to 0 without checking the app is alive** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass).
-`scripts/measure-cost`:383-384 [high/bug]: `sample_rss` degrades every /proc read failure to `0` and
-never verifies the app is still alive. If the engine crashes or is killed mid-sample (or `APP_PID`
-is stale), the median becomes a near-zero figure that is silently printed into the README table,
-handed to `--record`/the cost ledger, and used by the qualitative claims (`row_med 2 > row_med 1 *
-115 / 100`, `measured_hundredths`) — a 0 reading makes "zero panes is not bigger than one pane" and
-the Compatibility ratio pass or fail spuriously. Fail loudly instead: check `kill -0 "$APP_PID"` (or
-that the awk read produced a value) and `die` with the launch log path.
+**sample_rss degrades /proc read failures to 0 without checking the app is alive** - closed
+2026-12-15: sampling fails loudly with the launch log.
 
-Verification: || echo 0 silently masks read failures; no liveness check on APP_PID; zero readings
-corrupt median and comparisons.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`sample_rss` used `awk ... || echo 0`, turning a dead app or unreadable `/proc/$APP_PID/status` into
+a zero reading that polluted the median, README table, ledger and qualitative ratio checks.
+Reproduced against a dead PID (`0 0`, rc=0) and a live PID with a failing awk read. Each sample now
+checks `kill -0` and a non-empty `VmRSS` and dies with `APP_LOG` (set by `launch`) instead of
+recording zero.
+
+Test: `measure-cost sample_rss fixture` covers dead PID, unreadable status with the launch-log path,
+and a live process returning a positive median.
+
+Commits: cc8b0ee
 
 ## BUILD-213
 
-**Rebuilds reuse `$PREFIX` without wiping it.** - found 2026-12-11 by the OCR sweep of `scripts/`
-(open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified against the
-cited code by a second model pass). `scripts/media-deps`:62-63 [high/bug]: Rebuilds reuse `$PREFIX`
-without wiping it. `make install` only overwrites files whose names still match; if a previous build
-(older components.txt, older VERSION, or a different flag set) left `libav*.so*`, `libav*.dylib`,
-`libavcodec.dylib`, pkgconfig entries, or headers that the new build no longer produces, they
-survive and `LD_LIBRARY_PATH`/`-lavcodec` can still pick up the stale ones. Since the whole point of
-the stamp is "never link a stale library", the install should start from an empty prefix (e.g. `rm
--rf "$PREFIX/lib" "$PREFIX/include" "$PREFIX/bin" "$PREFIX/pkgconfig"` — or the whole prefix except
-`licenses/` — right before `make install`).
+**Rebuilds reuse `$PREFIX` without wiping it.** - closed 2026-12-15: both build branches start
+installs from an empty prefix.
 
-Verification: mkdir -p reuses existing prefix without cleaning; make install won't remove files from
-prior builds with different components.. Consequence inferred, not reproduced. Fix direction: repair
-as described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`make install` only overwrites files a build still produces, so stale libraries, headers and
+pkgconfig from an earlier component list or VERSION survived in `$PREFIX`. Reproduced with a stubbed
+build into a prefix holding `libavcodec.so.63`, `avcodec.h` and `libavcodec.pc`: all survived the
+successful install. The Unix branch now removes and recreates `$PREFIX` before `make install`, and
+the Windows branch does the same before copying DLLs and licenses.
+
+Test: `media-deps stale prefix fixture` asserts stale files are gone and the fresh library is
+present after a rebuild.
+
+Commits: ad3a0bf
 
 ## BUILD-214
 
-**The Windows DLL and license copies are unchecked; a bundle can ship without them** - found
-2026-12-11 by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt
-Qwen4-35B-A3B; every claim verified against the cited code by a second model pass). `scripts/media-
-deps`:184-185 [high/bug]: On Windows the copy of the runtime DLLs is unchecked: if vcpkg installs
-ffmpeg without the shared binaries at `$VCPKG_PREFIX/bin/*.dll` (e.g. a static-only port revision or
-a changed layout), `cp` fails under `set -e` with a bare `cp: ... No such file or directory` and no
-hint that the vcpkg layout changed. Likewise the license loop below silently copies nothing when the
-expected `share/ffmpeg/copyright`/`LICENSE*`/`COPYING*` files are absent, so a release bundle could
-ship FFmpeg without licenses (an LGPLv3 compliance gap) while the script still reports success.
-Count what was copied and die (or at least `warn`) when the DLL count is 0 or no license file
-matched.
+**The Windows DLL and license copies are unchecked; a bundle can ship without them** - closed
+2026-12-15: the Windows branch counts both copies and dies when either is empty.
 
-Verification: Cited lines 1-10 are header comments only; the DLL copy and license logic are not in
-the shown hunk to verify. [re-anchored:184-185]. Consequence inferred, not reproduced. Fix
-direction: repair as described; reproduce the failure mode first. Test: a case that fails before the
-fix; scripts/tooling-smoke is the natural home where the script is smoke-covered.
+The vcpkg branch copied `$VCPKG_PREFIX/bin/*.dll` with an unchecked glob (a changed layout surfaced
+as a bare `cp` failure) and silently copied zero license files when `share/ffmpeg/copyright`,
+`LICENSE*` and `COPYING*` were absent, allowing a bundle without LGPLv3 notices. Reproduced with an
+empty DLL directory (bare cp error) and with a DLL but no license (rc=0, zero licenses). Both loops
+now count copied files and die with an expected-layout diagnostic.
+
+Test: `media-deps Windows checks fixture` covers missing DLLs, missing licenses, and a complete
+install whose stale files are wiped.
+
+Commits: 1b2e943
 
 ## BUILD-215
 
-**In range mode the mirror's base commit is built from the *tip* of `$target`** - found 2026-12-11
-by the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/ocr-review`:108 [high/bug]:
-In range mode the mirror's base commit is built from the *tip* of `$target`, but the file list comes
-from the three-dot diff (`$target...$head_ref`), which uses the merge-base. When `$target` (e.g.
-origin/main) has advanced past the branch point, files changed both on main and on the branch get
-mirrored with the wrong base content, so the GDScript review reports phantom/inverted changes. To
-match the three-dot semantics, use the merge-base, e.g. `mirror_base="$(git merge-base "$target"
-"$head_ref")"`.
+**In range mode the mirror's base commit is built from the *tip* of `$target`** - closed 2026-12-15:
+the GDScript mirror uses the merge-base.
 
-Verification: Three-dot diff uses merge-base for file list, but mirror_base=$target is the tip,
-causing wrong base content for shared files.. Consequence inferred, not reproduced. Fix direction:
-repair as described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`git diff target...head` selected files against the merge-base, but `mirror_base` was `$target`, so
+once main advanced past the branch point shared GDScript files were mirrored against main's newer
+content instead of the base. Reproduced with a fixture repo where main changed `foo.gd` after the
+branch: the mirror base commit held `main-tip` rather than `base`. Range mode now uses `git
+merge-base "$target" "$head_ref"`; staged mode names HEAD.
+
+Test: `ocr-review merge-base fixture` reads the mirror's base commit and asserts the merge-base
+content `base`.
+
+Commits: c6e3577
 
 ## BUILD-216
 
-**Failure classification is too broad** - found 2026-12-11 by the OCR sweep of `scripts/`
-(open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified against the
-cited code by a second model pass). `scripts/pr`:338 [high/bug]: Failure classification is too
-broad: any non-`success` conclusion of a merge-group run aborts `land` with rc=1. A merge_group run
-that GitHub marks `skipped` (path-filtered workflow), `neutral`, `action_required` or `stale` is not
-a failure, yet here it is reported as "a merge-group run failed" and `cmd_land` exits without
-pruning or printing the merge SHA — even though the PR may merge perfectly. Treat only genuine
-failure conclusions as fatal.
+**Failure classification is too broad** - closed 2026-12-15: only genuine failure conclusions abort
+`land`.
 
-Verification: $4 != "success" catches skipped/neutral/action_required/stale conclusions, not just
-failures, and returns 1.. Consequence inferred, not reproduced. Fix direction: repair as described;
-reproduce the failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is
-the natural home where the script is smoke-covered.
+`wait_pr` treated every completed non-success merge-group run as failed, so a path-filtered
+workflow's skipped run, or neutral/action_required/stale, printed `a merge-group run failed` and
+aborted `land`. Reproduced with a gh stub returning a completed skipped run: `wait_pr` exited 1 on
+the first poll instead of reaching the merged state. The awk filter now matches only failure,
+cancelled, timed_out and startup_failure.
+
+Test: `pr selftest` loops skipped, neutral, action_required and stale through the merged state and
+asserts a failure still aborts with its refusal and conclusion.
+
+Commits: dfd9b2a
 
 ## BUILD-217
 
@@ -5751,28 +5737,47 @@ Commits: dc8e871
 
 ## BUILD-304
 
-**`ci-check` imports with PATH `godot` instead of the resolved `GODOT` binary** - found 2026-12-15
-while testing BUILD-201. `prepare_godot_runtime()` resolves `GODOT="${GODOT:-$(command -v godot
-...)}"` and passes `GODOT="$GODOT"` to `ui-capture --check`, `record-demo --check`, `gut-check` and
-`smoke_pane_api.py`, and `docs/content/docs/agents/testing.md` promises `ci-check` honours
-`GODOT=<path>` when set, but the import step runs literal `godot --headless --path godot --import`
-(`scripts/ci-check:1056`). A host with `GODOT=/custom/godot` and either no `godot` on PATH or a
-different PATH Godot therefore fails `command not found` or imports the wrong engine version.
-Observed during BUILD-201's fixture: setting `GODOT` to a fake path still ran the host's real Godot
-because the import call used PATH. Fix direction: run `"$GODOT" --headless --path godot --import`
-and extend the `ci-check gdext library fixture` to place no `godot` on PATH while `GODOT` points at
-the fake, asserting the fake receives `--import`.
+**`ci-check` imports with PATH `godot` instead of the resolved `GODOT` binary** - closed 2026-12-15:
+the import step now invokes `"$GODOT"`.
+
+The gdext step resolved `GODOT="${GODOT:-$(command -v godot)}"` and passed it to the capture, demo
+and GUT gates, but the import ran literal `godot` (`scripts/ci-check:1056`). With `GODOT` pointing
+at a different binary and a PATH `godot` present, the PATH binary imported the project; with no PATH
+godot, the step failed. The import now runs `"$GODOT" --headless --path godot --import`.
+
+Test: `ci-check gdext library fixture` (`scripts/tooling-smoke`) runs with a minimal PATH that
+carries no godot at all, sets `GODOT` to a logging fake, and asserts the fake receives `--import`.
+
+Commits: c7c6aad
 
 ## BUILD-305
 
-**`check-github-settings` crashes on non-object or null API payloads** - found 2026-12-15 during the
-batch-1 OCR review of BUILD-198. Only the `rulesets` response (and now its entries) is type-guarded:
-`main`, `release`, `tag`, `classic`, `environment`, `actions` and `repo_info` are dereferenced
-through `.get()` chains, and nested fields use `.get(key, {})` which still returns `None` when the
-API sends `"conditions": null`. A list/string/null payload or a null field raises
-`AttributeError`/`TypeError` and aborts the script with a traceback instead of a reported check
-failure. Fix direction: guard every fetched payload (`isinstance(..., dict)` before section checks)
-and replace `.get(k, {})` chains with `(... or {})` or a small nested-get helper so malformed
-payloads stay reported FAILs. Test: extend `check-github-settings API failure fixture` with fake gh
-returning a non-object payload and a null conditions field, asserting exit 1 with named failures and
-no traceback. See also BUILD-245 (the existing reviewer/ruleset payload items).
+**`check-github-settings` crashes on non-object or null API payloads** - closed 2026-12-15: every
+fetched payload is type-checked and reported as a FAIL.
+
+A ruleset, classic protection, environment, actions or repository response that was a list, string
+or null, or a null nested field such as `conditions` or `protection_rules`, raised
+AttributeError/TypeError and aborted with a traceback; an all-null response could skip every section
+and report OK. `FETCH_FAILED` now separates an endpoint error from a JSON null, each section checks
+`isinstance(..., dict)`, and `field()`/`mapping()`/`listing()` guard nested chains and rule lists.
+
+Test: `check-github-settings API failure fixture` drives a fake `gh` returning `[]`, `"oops"`,
+`null` and null nested fields, asserting exit 1, named FAILs (`main: covers the default branch`,
+`release: response is an object`, `tag: response is an object`, `main classic: response is an
+object`, `release: required reviewer`) and no traceback.
+
+Commits: 7e7ce90
+
+## BUILD-306
+
+**`measure-cost` `die` prints its exit-status argument in the diagnostic** - found 2026-12-15 while
+adding the BUILD-211 fixture.
+
+`die() { echo "measure-cost: $*" >&2; exit "${2:-1}"; }` (`scripts/measure-cost:97-100`) expands
+`$*`, so every call passing a status prints that status after the message: `measure-cost --check
+--release-dir DIR` outputs `measure-cost: --release-dir measures one shipped build; --check and
+--stamp belong to the workspace 2` instead of the intended diagnostic, and the same trailing `3`/`5`
+appears on the Linux/display/app-exit paths. Reproduce: `./scripts/measure-cost --check
+--release-dir /tmp`. Fix direction: print `$1` only (`echo "measure-cost: $1" >&2`), keep `exit
+"${2:-1}"`, and extend the `measure-cost die fixture` to assert the diagnostic ends at the message
+(no trailing exit status).
