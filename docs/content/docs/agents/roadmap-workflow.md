@@ -93,6 +93,31 @@ Never embed an image in an index row, a detail section or a chain page. Release 
 5. A defect or follow-up discovered while working another row gets its own row in priority position - never a silent fix, a comment, or a fold into an unrelated commit.
 6. `./scripts/roadmap audit` proves the ledger's evidence: every `Commits:` hash is reachable, no detail or screenshot line is over 768 bytes, every ID cited in prose is a row, a dropped or won't-fix row states why, and the release-chain list's open counts match. `ci-check` and the `Docs` workflow run it.
 
+### Filing a review sweep
+
+A review sweep (a full-file ocr pass, a manual audit) yields findings in
+batches; file them as a queue fix sessions consume, not as prose:
+
+- **Row shape:** one row per confirmed critical/high finding - merge adjacent
+  same-mechanism findings into one row - and one per-script cluster row per
+  confirmed medium/low set, its body listing members as `- :NNN
+  [severity/category] gist`. Label each member's evidence: mechanism verified
+  against the cited code, consequence inferred unless reproduced.
+- **Placement:** `./scripts/roadmap add <AREA> --body-file FILE --before <the
+  target section's last row>` - the default placement targets the earliest
+  unfinished section, and anchoring before a section's changelog row keeps
+  that row last. Insertion order is priority: file criticals first.
+- **Refusals to pre-empt:** the `**Title**` span on one line (pre-wrap at 100
+  columns; never break the span), the index row within 768 bytes, no `|` in a
+  title. `add` names the violation before writing anything.
+- **Bulk-rewriting filed rows:** `record <ID> --body-file FILE` replaces the
+  section body. Generated evidence text that truncates must cut at the word
+  boundary first and enforce the backtick balance last - a cut landing inside
+  a code span re-opens it, and docs-check fails a literal `![` outside code
+  spans in a row detail.
+- **Batch close:** `./scripts/roadmap close ID ID --record-dir DIR` once the
+  fix commits land (Closing a row, below).
+
 ## Closing a row
 
 1. Write the record to a file whose first line is the row's `**Title** - ...`; `./scripts/roadmap close <ID> --record FILE` validates and writes it and closes in one call. A batch closes in one call too: `./scripts/roadmap close ID ID --record-dir DIR` reads `<ID>.md` per row (a row without a file keeps its body), validates every row and every record before writing anything, and prints one summary - a refusal leaves the ledger untouched. The title must match the index row and the body cannot carry a `Commits:` line; a refusal leaves the row open. `record` remains for rewriting an open row without closing it.

@@ -110,6 +110,8 @@ restore() {
     gpty_sandbox_cleanup
 }
 trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 OLD_ENABLED="$(busctl --user get-property org.a11y.Bus /org/a11y/bus \
     org.a11y.Status IsEnabled 2>/dev/null | awk '{print $2}')" || true
@@ -153,16 +155,6 @@ if ! grep -q 'adapter created' "$LOG"; then
     tail -n 20 "$LOG" >&2 || true
     exit 1
 fi
-# The registry learns about a new application through its own bus; give the
-# adapter a moment to publish the tree before the walk.
-sleep 3
-
-# Make the pane say something only it can say: the grid's published text must
-# carry it. A refused inject is this probe's own failure, not a warning to
-# swallow — the sandbox trap cleans the app up either way.
-"$CLI" inject --text "echo A11Y_PROBE_MARKER" T1 >/dev/null
-sleep 2
-
 # The sandbox moved XDG_RUNTIME_DIR, so the session bus is not discoverable
 # through dbus-python's defaults. Ask busctl (which still reaches the user bus)
 # for the at-spi bus address and hand the walk an explicit one.
@@ -175,15 +167,28 @@ export A11Y_ADDR
 # notification: 4.7.2 answers each such call with an engine error and drops the
 # write (measured 2026-11-12, two lines per launch of the v0.8.1 export). This
 # runs before the walk so a tree assertion failing for an unrelated reason
-# cannot hide the refusal behind its own exit.
-if grep -q "Accessibility updates are only allowed" "$LOG"; then
-    echo "accessibility-probe: the app wrote to the accessibility server outside NOTIFICATION_ACCESSIBILITY_UPDATE:" >&2
-    grep -n -m 3 "Accessibility updates are only allowed" "$LOG" >&2 || true
+# cannot hide the refusal behind its own exit; it runs again after the walk so
+# a refusal emitted while the tree is being published is caught too.
+check_accessibility_log() {
+    if grep -q "Accessibility updates are only allowed" "$LOG"; then
+        echo "accessibility-probe: the app wrote to the accessibility server outside NOTIFICATION_ACCESSIBILITY_UPDATE:" >&2
+        grep -n -m 3 "Accessibility updates are only allowed" "$LOG" >&2 || true
+        exit 1
+    fi
+}
+check_accessibility_log
+
+remaining=$(( deadline - SECONDS ))
+if (( remaining <= 0 )); then
+    echo "a11y-fail: timed out" >&2
     exit 1
 fi
+export A11Y_WALK_TIMEOUT="$remaining"
+export A11Y_CLI="$CLI"
 
 A11Y_PYTHON_OUT="$(python3 <<'PY'
 import os
+import subprocess
 import sys
 import time
 
@@ -221,9 +226,34 @@ MAX_TEXT_SAMPLES = 3
 REQUIRED_ATTEMPTS = 8
 RETRY_DELAY_S = 0.4
 
+walk_timeout = os.environ.get("A11Y_WALK_TIMEOUT", "")
+try:
+    walk_budget = float(walk_timeout)
+except ValueError:
+    walk_budget = 0.0
+if walk_budget <= 0:
+    print("a11y-fail: timed out")
+    sys.exit(1)
+deadline = time.monotonic() + walk_budget
+
+
+def check_deadline():
+    if time.monotonic() >= deadline:
+        print("a11y-fail: timed out")
+        sys.exit(1)
+
+
+def pause():
+    check_deadline()
+    time.sleep(min(RETRY_DELAY_S, max(0.0, deadline - time.monotonic())))
+
 
 def call(bus, dest, path, iface, method, signature="", args=()):
-    return bus.call_blocking(dest, path, iface, method, signature, args)
+    check_deadline()
+    timeout = max(0.05, deadline - time.monotonic())
+    return bus.call_blocking(
+        dest, path, iface, method, signature, args, timeout=timeout
+    )
 
 
 address = os.environ.get("A11Y_ADDR", "")
@@ -300,20 +330,104 @@ def children_of(dest, path):
     return out
 
 
-# The registry lists every application on the session (panels, tray, other
-# windows); print them so a run that cannot find the app says why.
-apps = []
-for app_dest, app_path in children_of(REG_DEST, REG_PATH):
-    apps.append((name_of(app_dest, app_path), app_dest, app_path))
-for app_name, _, _ in apps:
-    print("a11y-app: %s" % app_name[:80])
-selected = [app for app in apps if app[0] == "gpty"]
-if not selected:
+def tree_has_name(dest_list, wanted):
+    """Cheap name-only walk used to wait for the pane before injecting."""
+    queue = [(dest, path, 0) for _, dest, path in dest_list]
+    seen = set()
+    count = 0
+    while queue and count < MAX_NODES:
+        dest, path, depth = queue.pop(0)
+        if (dest, path) in seen:
+            continue
+        seen.add((dest, path))
+        count += 1
+        if wanted in name_of(dest, path):
+            return True
+        if depth < MAX_DEPTH:
+            for child_dest, child_path in children_of(dest, path):
+                queue.append((child_dest, child_path, depth + 1))
+    return False
+
+
+def print_registry_timeout(apps):
+    for app_name, _, _ in apps:
+        print("a11y-app: %s" % app_name[:80])
     print(
         "a11y-fail: gpty's application node is not in the registry (%d applications; "
         "if the adapter loaded, the app did not publish a tree)" % len(apps)
     )
     sys.exit(1)
+
+
+# The registry lists every application on the session (panels, tray, other
+# windows). Poll until gpty registers instead of sleeping a fixed guess; print
+# the list once found (or on timeout) so a run that cannot find it says why.
+apps = []
+selected = []
+while not selected:
+    if time.monotonic() >= deadline:
+        print_registry_timeout(apps)
+    apps = []
+    for app_dest, app_path in children_of(REG_DEST, REG_PATH):
+        apps.append((name_of(app_dest, app_path), app_dest, app_path))
+    selected = [app for app in apps if app[0] == "gpty"]
+    if selected:
+        break
+    if time.monotonic() >= deadline:
+        print_registry_timeout(apps)
+    time.sleep(min(RETRY_DELAY_S, max(0.0, deadline - time.monotonic())))
+for app_name, _, _ in apps:
+    print("a11y-app: %s" % app_name[:80])
+
+# The adapter publishes its registry entry before the terminal pane is built;
+# wait for T1's node before typing into it. The inject itself is bounded by the
+# same deadline and retried while the pane comes up, so a slow first launch
+# cannot hang the probe or fail as a regression.
+cli = os.environ.get("A11Y_CLI", "")
+if not cli:
+    print("a11y-fail: no gpty CLI to inject the probe marker with")
+    sys.exit(1)
+pane_attempt = 0
+while not tree_has_name(selected, "T1: Terminal"):
+    pane_attempt += 1
+    if pane_attempt >= REQUIRED_ATTEMPTS:
+        break
+    pause()
+inject = None
+for inject_attempt in range(REQUIRED_ATTEMPTS):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        print("a11y-fail: timed out")
+        sys.exit(1)
+    try:
+        inject = subprocess.run(
+            [cli, "inject", "--text", "echo A11Y_PROBE_MARKER", "T1"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=max(0.05, remaining),
+        )
+    except subprocess.TimeoutExpired:
+        print("a11y-fail: timed out")
+        sys.exit(1)
+    except OSError as error:
+        print("a11y-fail: the gpty CLI could not run (%s)" % error)
+        sys.exit(1)
+    if inject.returncode == 0:
+        break
+    if inject_attempt + 1 >= REQUIRED_ATTEMPTS:
+        break
+    pause()
+if inject is None or inject.returncode != 0:
+    detail = ""
+    if inject is not None:
+        detail = (inject.stderr or inject.stdout or "").strip()
+    print(
+        "a11y-fail: the gpty CLI could not inject the probe marker%s"
+        % (": %s" % detail if detail else "")
+    )
+    sys.exit(1)
+
 
 def walk_tree():
     """One bounded sweep of the app's tree: names, interface answers, role names."""
@@ -365,7 +479,7 @@ while True:
         break
     if attempt >= REQUIRED_ATTEMPTS:
         break
-    time.sleep(RETRY_DELAY_S)
+    pause()
 
 for name in names:
     if name:
@@ -397,5 +511,6 @@ print("a11y-probe: asserted %d nodes after %d sweep(s)" % (len(names), attempt))
 PY
 )" || { echo "$A11Y_PYTHON_OUT"; exit 1; }
 echo "$A11Y_PYTHON_OUT"
+check_accessibility_log
 
 echo "accessibility-probe: ok"

@@ -283,12 +283,13 @@ Tool schemas are generated from the same clap definitions as the CLI (`crates/gp
 
 ## Social/Mentions
 
-- [Hacker News](https://news.ycombinator.com/item?id=49660676)
-- [Remio](https://www.remio.ai/post/gpty-terminal-multiplexer-uses-godot-to-challenge-the-limits-of-tmux)
-- [Ideaverse](https://ideaverse.ai/blog/godot-rust-gpty-a-multi-pty-terminal-workspace-for-ai-agents-mtxi5h4g)
+- [Hacker News](https://news.ycombinator.com/item?id=49660676) [ThePrimary](https://theprimary.com/ai-tech/2026-12-14/gpty-terminal-multiplexer-agents), [Remio](https://www.remio.ai/post/gpty-terminal-multiplexer-uses-godot-to-challenge-the-limits-of-tmux), [Ideaverse](https://ideaverse.ai/blog/godot-rust-gpty-a-multi-pty-terminal-workspace-for-ai-agents-mtxi5h4g)
 
-- [X](https://x.com/DanKornas/status/2101887633848684935)
-- [LinkedIn](https://www.linkedin.com/posts/asif-alli-954b4324_github-godot-ptygpty-godot-based-rust-share-7504344522579972097-368W/)
+- [LinkedIn](https://www.linkedin.com/posts/asif-alli-954b4324_github-godot-ptygpty-godot-based-rust-share-7504344522579972097-368W/), [X](https://x.com/DanKornas/status/2101887633848684935)
+
+<div>
+    <a href="https://trendshift.io/repositories/228266?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-228266" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/228266/daily?language=GDScript" alt="godot-pty%2Fgpty | Trendshift" width="200" height="45"/></a> (September 11, 2026)
+</div>
 
 ---
 

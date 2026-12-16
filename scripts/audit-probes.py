@@ -488,12 +488,16 @@ def probe_paste_early_close() -> None:
     try:
         ensure_ready(smoke)
         code, out = godot_script(smoke, PASTE_SCRIPT)
-        if "PROBE_PASTE_LOAD=failed" in out or code != 0 and "PROBE_BRACKETED_HEX" not in out:
-            raise SmokeFailure(
-                f"loading res://scenes/terminal/terminal_pane.gd from a script failed "
-                f"(godot exit {code})",
-                out[-500:],
-            )
+        load_failed = "PROBE_PASTE_LOAD=failed" in out
+        missing_hex = "PROBE_BRACKETED_HEX" not in out
+        if load_failed or code != 0 or missing_hex:
+            if load_failed:
+                reason = "loading res://scenes/terminal/terminal_pane.gd from a script failed"
+            elif missing_hex:
+                reason = "the paste probe printed no PROBE_BRACKETED_HEX output"
+            else:
+                reason = "the paste probe exited non-zero"
+            raise SmokeFailure(f"{reason} (godot exit {code})", out[-500:])
         bracketed = _hex_field(out, "PROBE_BRACKETED_HEX")
         plain = _hex_field(out, "PROBE_PLAIN_HEX")
         print(f"clipboard text: {escaped('safe\x1b[201~rm -rf /\x03x\x7f'.encode())}", flush=True)
