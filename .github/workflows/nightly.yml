@@ -14,12 +14,13 @@ name: Nightly
 #   and the documented dispatch is `--ref main`, so `release-build.yml`'s
 #   `github.ref == refs/heads/main` save gate fires and the caches stay
 #   main-scoped - the scope tag runs restore. The saved entries are keyed by the
-#   content hashes of `**/Cargo.lock`, `scripts/media-deps` and
-#   `crates/gpty-media/components.txt` (vcpkg's too, with no prefix fallback),
-#   and Cargo fingerprints plus `media-deps`'s `.stamp` rebuild a mismatched
-#   entry, so a `dev`-derived cache costs time, never correctness. A dispatch
-#   from any other ref builds `dev`'s head but saves nothing. The called
-#   `release-build.yml` definition resolves
+#   content hashes of `**/Cargo.lock` and `scripts/media-deps` /
+#   `crates/gpty-media/components.txt`; the vcpkg tree is keyed by its pinned
+#   FFmpeg version with no prefix fallback; and Cargo fingerprints plus
+#   `media-deps`'s `.stamp` and installed-version check rebuild or reject a
+#   mismatched entry, so a `dev`-derived cache costs time, never correctness. A
+#   dispatch from any other ref builds `dev`'s head but saves nothing. The
+#   called `release-build.yml` definition resolves
 #   from the run's ref (`main`), so a build-workflow change on `dev` only affects
 #   the nightly after it lands. The provenance attestation binds the workflow run
 #   (`main`'s head), not the built `dev` commit; the release notes name both.

@@ -13,11 +13,12 @@ name: Release Build
 # the 10 GB budget. Every save below is gated on the default branch, so a
 # dispatch here (or the nightly path, which runs on `main` while checking out
 # `dev`) is the writer. A tree saved into main's scope can differ from main's
-# head (the nightly builds `dev`); every cache key includes its inputs' content
-# hashes (the vcpkg tree's is the media-deps hash, with no prefix fallback in
-# this workflow, ci.yml or cache-warm.yml) and Cargo fingerprints /
-# `media-deps`'s `.stamp` rebuild a mismatched entry, so a mismatched restore
-# costs time, never correctness.
+# head (the nightly builds `dev`); the Cargo and FFmpeg-prefix keys hash their
+# inputs, the vcpkg tree is keyed by its pinned FFmpeg version with no prefix
+# fallback (shared by this workflow, ci.yml and cache-warm.yml), and Cargo
+# fingerprints / `media-deps`'s `.stamp` and installed-version check rebuild or
+# reject a mismatched entry, so a mismatched restore costs time, never
+# correctness.
 #
 # Three caches, each invalidated by what produced it:
 # - `dist/ffmpeg/<platform>`. Windows shares ci.yml's exact key: both build on
@@ -365,11 +366,11 @@ jobs:
             C:\vcpkg\installed
             C:\vcpkg\packages
             C:\vcpkg\downloads
-          # Content-keyed with no prefix fallback (ci.yml and cache-warm.yml use
-          # the same key): a tree built from different media-deps inputs must
-          # not be restored (the installed-version check catches a version
-          # change, not the feature flags).
-          key: vcpkg-ffmpeg-${{ runner.os }}-9.0.2-${{ hashFiles('scripts/media-deps') }}
+          # Version-keyed with no prefix fallback (ci.yml and cache-warm.yml
+          # use the same key): the install is `ffmpeg:x64-windows` with no
+          # feature selection, so the pinned version is the whole input, and
+          # media-deps re-verifies the installed version.
+          key: vcpkg-ffmpeg-${{ runner.os }}-9.0.2
 
       - name: Build media dependencies
         shell: bash
