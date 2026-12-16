@@ -150,6 +150,14 @@ FPS="${DEMO_FPS:-20}"
 # shellcheck source=scripts/ui-sandbox
 . "$ROOT/scripts/ui-sandbox"
 
+# Any failure after gpty_sandbox_init (cp, ffmpeg, demo-compose, the final ls)
+# must not leave the throwaway sandbox behind. gpty_sandbox_cleanup is a no-op
+# once the sandbox is gone, so the per-scenario cleanup and this trap can both
+# run (BUILD-217).
+trap 'gpty_sandbox_cleanup' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 record_one() {
     local sc="$1"
     local gif_w gif_fps
@@ -251,7 +259,21 @@ RC
     gpty_sandbox_cleanup
 }
 
+failed=()
 for sc in "${TARGETS[@]}"; do
-    echo "=== recording: $sc ==="
-    record_one "$sc"
+    if [[ "$SCENARIO" == "all" ]]; then
+        # Each scenario runs in its own process so the child keeps set -e
+        # inside record_one and one bad scenario does not stop the batch.
+        if ! "$ROOT/scripts/record-demo" "$sc" "$OUT_DIR"; then
+            echo "record-demo: scenario '$sc' failed" >&2
+            failed+=("$sc")
+        fi
+    else
+        echo "=== recording: $sc ==="
+        record_one "$sc"
+    fi
 done
+if (( ${#failed[@]} > 0 )); then
+    echo "record-demo: failed scenarios: ${failed[*]}" >&2
+    exit 1
+fi

@@ -3817,4 +3817,47 @@ SH
 }
 check "ocr-review merge-base fixture" check_ocr_review_merge_base_fixture
 
+# BUILD-217: a failure after gpty_sandbox_init must remove the throwaway
+# sandbox, and `all` must continue past a failing scenario and report it.
+check_record_demo_failure_fixture() {
+    local root="$tmp/record-demo-failure" sandboxes="$tmp/record-demo-failure/sandboxes"
+    local out rc=0 attempts
+    rm -rf "$root"
+    mkdir -p "$root/scripts" "$root/target/debug" "$sandboxes"
+    cp "$PWD/scripts/record-demo" "$root/scripts/record-demo"
+    cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
+    printf '#!/bin/sh\nexit 0\n' >"$root/target/debug/gpty"
+    chmod +x "$root/target/debug/gpty"
+    # No scripts/demo/project: the cp fails right after gpty_sandbox_init.
+    out="$(TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
+        "$root/scripts/record-demo" showcase "$root/out" 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || {
+        printf 'record-demo succeeded without its demo project:\n%s\n' "$out"
+        return 1
+    }
+    if find "$sandboxes" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        printf 'record-demo leaked its sandbox on failure:\n%s\n' \
+            "$(find "$sandboxes" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*')"
+        return 1
+    fi
+    rc=0
+    out="$(TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
+        "$root/scripts/record-demo" all "$root/out" 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || {
+        printf 'record-demo all succeeded with failing scenarios:\n%s\n' "$out"
+        return 1
+    }
+    attempts="$(grep -c '^=== recording: ' <<<"$out" || true)"
+    [ "$attempts" -eq 9 ] || {
+        printf 'record-demo all stopped after %s scenario(s), expected 9:\n%s\n' \
+            "$attempts" "$out"
+        return 1
+    }
+    if find "$sandboxes" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        printf 'record-demo all leaked a sandbox on failure\n'
+        return 1
+    fi
+}
+check "record-demo failure fixture" check_record_demo_failure_fixture
+
 exit "$fail"
