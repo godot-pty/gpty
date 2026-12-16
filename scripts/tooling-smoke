@@ -1526,7 +1526,7 @@ PY
         printf 'approve accepted a deployment on another environment:\n%s\n' "$out"
         return 1
     fi
-    grep -q "environment 'staging', expected 'release'" <<<"$out" || {
+    grep -q "environment(s) 'staging', expected 'release'" <<<"$out" || {
         printf 'the environment refusal did not name both environments:\n%s\n' "$out"
         return 1
     }
@@ -1536,6 +1536,22 @@ PY
     fi
     [ ! -e "$state/posted.json" ] || {
         printf 'a foreign environment POSTed an approval\n' >&2
+        return 1
+    }
+    printf '[{"id": 11, "environment": {"id": 43}}]\n' >"$state/pending.json"
+    rm -f "$state/posted.json"
+    if out="$(printf 'approve\n' | env PATH="$bin:$PATH" GH_REPO=fixture/repo \
+        STUB_STATE="$state" STUB_AFTER="$state/after.json" \
+        "$PWD/scripts/release-watch" approve --run 7 2>&1)"; then
+        printf 'approve accepted a deployment with no environment name:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'carries no environment name' <<<"$out" || {
+        printf 'the missing environment name did not name the shape problem:\n%s\n' "$out"
+        return 1
+    }
+    [ ! -e "$state/posted.json" ] || {
+        printf 'a nameless environment POSTed an approval\n' >&2
         return 1
     }
     return 0
@@ -1720,25 +1736,33 @@ STUB
         printf 'audit passed with a missing archive:\n%s\n' "$out"
         return 1
     fi
-    grep -q 'FAIL checksums:' <<<"$out" || {
+    grep -q 'FAIL checksums: gpty-v9.9.9-linux-x86_64.tar.gz:' <<<"$out" || {
         printf 'the missing archive did not fail the checksum check:\n%s\n' "$out"
         return 1
     }
     # A host without sha256sum records a FAIL instead of raising a traceback.
     mkdir -p "$root/no-sha/bin"
-    local tool target_bin
-    for tool in python3 bash cp cut basename tar unzip; do
+    local tool target_bin sha_bin
+    sha_bin="$(type -P sha256sum)" || {
+        printf 'sha256sum is not on PATH for the release-watch fixture\n'
+        return 1
+    }
+    for tool in python3 bash cp cut basename tar gzip unzip sed; do
         if target_bin="$(type -P "$tool")"; then
             ln -sf "$target_bin" "$root/no-sha/bin/$tool"
         fi
     done
     out="$(env PATH="$root/bin:$root/no-sha/bin" GH_REPO=fixture/repo \
         STUB_ASSETS="$assets" STUB_TAG=v9.9.9 STUB_REPO=fixture/repo \
-        STUB_SHA256SUM="$(type -P sha256sum)" \
+        STUB_SHA256SUM="$sha_bin" \
         "$(type -P python3)" "$PWD/scripts/release-watch" audit \
         --tag v9.9.9 --dir "$root/no-sha/out" --skip-crates 2>&1)" || true
     grep -q 'FAIL checksums: sha256sum is not installed' <<<"$out" || {
         printf 'a host without sha256sum did not record a checksum FAIL:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'release-watch: 8/9 checks pass' <<<"$out" || {
+        printf 'a host without sha256sum failed unrelated checks:\n%s\n' "$out"
         return 1
     }
     if grep -q 'Traceback' <<<"$out"; then

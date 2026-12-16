@@ -243,16 +243,32 @@ def cmd_approve(args: argparse.Namespace) -> int:
         print("release-watch: no pending deployments")
         return 0
 
+    for deployment in pending:
+        environment = deployment.get("environment") or {}
+        env_name = environment.get("name")
+        if not isinstance(env_name, str) or not env_name:
+            return fail(
+                "a pending deployment carries no environment name; refusing to approve"
+            )
+    wrong = sorted(
+        {
+            str(deployment["environment"]["name"])
+            for deployment in pending
+            if (deployment.get("environment") or {}).get("name") != RELEASE_ENVIRONMENT
+        }
+    )
+    if wrong:
+        listed = ", ".join(repr(name) for name in wrong)
+        return fail(
+            f"pending deployment(s) on environment(s) {listed}, expected "
+            f"{RELEASE_ENVIRONMENT!r} - refusing to approve outside the release environment"
+        )
+
     print("release-watch: pending deployments on the release environment:")
     environment_ids: list[int] = []
     for deployment in pending:
         environment = deployment.get("environment") or {}
-        env_name = environment.get("name")
-        if env_name != RELEASE_ENVIRONMENT:
-            return fail(
-                f"pending deployment is on environment {env_name!r}, expected "
-                f"{RELEASE_ENVIRONMENT!r} - refusing to approve another run's environment"
-            )
+        env_name = environment["name"]
         env_id = environment_id(deployment)
         if env_id is None:
             return fail("a pending deployment carries no integer environment id")
@@ -506,9 +522,22 @@ def cmd_audit(args: argparse.Namespace) -> int:
             if proc.returncode == 0:
                 record(True, "checksums: sha256sum -c SHA256SUMS")
             else:
+                lines = [
+                    line.strip()
+                    for line in (proc.stdout + proc.stderr).splitlines()
+                    if line.strip()
+                ]
+                failure = next(
+                    (
+                        line
+                        for line in lines
+                        if "FAILED" in line or "No such file" in line
+                    ),
+                    "",
+                )
                 record(
                     False,
-                    "checksums: " + (last_line(proc.stdout + proc.stderr) or "mismatch"),
+                    "checksums: " + (failure or (lines[-1] if lines else "mismatch")),
                 )
 
     archives = expected[:3]
