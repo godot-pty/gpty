@@ -152,35 +152,6 @@ ATOMS = [
 ]
 
 
-def code_part(line: str) -> str:
-    """The line up to a `#`, unless the `#` is inside a quoted string."""
-    out = []
-    quote = ""
-    escaped = False
-    for ch in line:
-        if escaped:
-            out.append(ch)
-            escaped = False
-            continue
-        if ch == "\\":
-            out.append(ch)
-            escaped = True
-            continue
-        if quote:
-            out.append(ch)
-            if ch == quote:
-                quote = ""
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            out.append(ch)
-            continue
-        if ch == "#":
-            break
-        out.append(ch)
-    return "".join(out)
-
-
 def indent_len(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
@@ -188,10 +159,11 @@ def indent_len(line: str) -> int:
 def code_lines(lines: list[str]) -> list[str]:
     """Lines with comments stripped and string contents blanked.
 
-    Signature matching runs on this view so a commented-out or docstring
-    `func` line cannot open a bogus function or move a boundary. Triple-quoted
-    strings are tracked across lines; single-line strings keep their quotes so
-    the line remains code-shaped but cannot look like a declaration.
+    Function signatures, loop headers and atom patterns all run on this view,
+    so a commented-out or docstring `func`/`for` or a string literal cannot
+    open a bogus function, change a boundary, or raise a false loop/atom hit.
+    Triple-quoted strings are tracked across lines; single-line strings keep
+    their quotes so the line remains code-shaped.
     """
     out: list[str] = []
     block_quote = ""
@@ -281,21 +253,20 @@ def owner(found: list[dict], line_no: int) -> dict | None:
 def hits(path: Path, rel: str) -> list[dict]:
     lines = path.read_text(encoding="utf-8").splitlines()
     found = functions(lines)
+    code = code_lines(lines)
     out = []
     for i, raw in enumerate(lines):
-        if not raw.strip() or raw.lstrip().startswith("#"):
+        line_code = code[i]
+        if not line_code.strip():
             continue
         fn = owner(found, i)
         if fn is None:
             continue
-        code = code_part(raw)
-        if not code.strip():
-            continue
         # Loop depth at this line, by indentation inside the function.
         loops: list[int] = []
         for j in range(fn["start"], i):
-            s = lines[j].strip()
-            if not s or s.startswith("#"):
+            s = code[j].strip()
+            if not s:
                 continue
             ind = indent_len(lines[j])
             while loops and ind <= loops[-1]:
@@ -303,10 +274,10 @@ def hits(path: Path, rel: str) -> list[dict]:
             if re.match(r"^(for|while)\b", s):
                 loops.append(ind)
         in_loop = bool(loops) and indent_len(raw) > loops[-1]
-        if re.match(r"^(for|while)\b", code.strip()):
+        if re.match(r"^(for|while)\b", line_code.strip()):
             in_loop = True
         for name, pattern, weight, why in ATOMS:
-            if not pattern.search(code):
+            if not pattern.search(line_code):
                 continue
             if name == "await-hot" and fn["name"] not in (
                 "_process",

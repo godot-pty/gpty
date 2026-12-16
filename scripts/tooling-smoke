@@ -2966,7 +2966,11 @@ path.write_text(
     "func f():\n"
     "\tfor i in range(3):\n"
     "\t\tpass\n"
-    "\tfor i in n: text += \"x\"\n",
+    "\tfor i in n: text += \"x\"\n"
+    '\t"""\n'
+    "\tfor i in range(3):\n"
+    '\t\ttext += "y"\n'
+    '\t"""\n',
     encoding="utf-8",
 )
 found = mod.hits(path, "t.gd")
@@ -2977,6 +2981,8 @@ if rng is None or not rng["in_loop"] or rng["score"] != 2:
 append = by_line_atom.get((4, "string-append"))
 if append is None or not append["in_loop"] or append["score"] != 6:
     raise SystemExit(f"the one-line loop body was not scored in-loop: {append}")
+if any(hit["line"] in (6, 7) for hit in found):
+    raise SystemExit(f"a docstring line produced a hit: {found}")
 if "approximat" not in mod.__doc__.lower():
     raise SystemExit("the docstring does not note the loop flag is approximate")
 PY
