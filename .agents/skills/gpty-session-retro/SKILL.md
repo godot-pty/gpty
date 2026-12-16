@@ -1,6 +1,6 @@
 ---
 name: gpty-session-retro
-description: "Run the end-of-session retrospective: grade how the session worked rather than what it shipped - missed opportunities outside the feature spec, tooling and automation enhancements, token-cost findings, and nice-to-haves - and land each as an implemented fix, a roadmap row, or an explicit decline. Use after feature wrap-up, before `skill://gpty-session-close` opens the PR."
+description: "Run the end-of-session retrospective: grade how the session worked rather than what it shipped - missed opportunities outside the feature spec, tooling and automation enhancements, token-cost findings, and nice-to-haves - and land each as an implemented fix, a roadmap row, or an explicit decline. Use after feature wrap-up, before `skill://gpty-session-close` pushes `dev` or opens the landing PR."
 ---
 
 # gpty session retro

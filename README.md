@@ -160,7 +160,7 @@ In the file names, `<version>` is the release tag you downloaded (for example `v
 
 ### Nightly builds
 
-Every night at 05:17 UTC a build of that day's `main` replaces one rolling
+Every night at 03:17 Eastern a build of that day's `dev` replaces one rolling
 [`nightly` prerelease](https://github.com/godot-pty/gpty/releases/tag/nightly).
 Its assets have no version in the name, so the URL is permanent:
 
