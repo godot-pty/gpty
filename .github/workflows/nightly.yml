@@ -12,13 +12,16 @@ name: Nightly
 #   release's current target, which costs one job. The run itself stays on the
 #   default branch (`main`): a schedule event always runs on the default branch,
 #   and the documented dispatch is `--ref main`, so `release-build.yml`'s
-#   `github.ref == refs/heads/main` save gate can fire and the caches stay
-#   main-scoped - the scope tag runs restore. The gate reads `main`'s head and
-#   passes `save_caches: true` only when `dev`'s head equals it (after a
-#   sync-back), so a saved cache always derives from a tree on `main`; a dispatch
-#   from any other ref builds `dev`'s head but saves nothing. The called
-#   `release-build.yml` definition resolves from the run's ref (`main`), so a
-#   build-workflow change on `dev` only affects the nightly after it lands.
+#   `github.ref == refs/heads/main` save gate fires and the caches stay
+#   main-scoped - the scope tag runs restore. The saved entries are keyed by the
+#   content hashes of `**/Cargo.lock` and `scripts/media-deps`,
+#   `crates/gpty-media/components.txt`, and Cargo fingerprints plus
+#   `media-deps`'s `.stamp` rebuild a mismatched entry, so a `dev`-derived cache
+#   costs time, never correctness. A dispatch from any other ref builds `dev`'s
+#   head but saves nothing. The called `release-build.yml` definition resolves
+#   from the run's ref (`main`), so a build-workflow change on `dev` only affects
+#   the nightly after it lands. The provenance attestation binds the workflow run
+#   (`main`'s head), not the built `dev` commit; the release notes name both.
 #   Until `dev` lands on `main`, the nightly previews unlanded, locally gated
 #   work (the PR matrix gates the landing).
 # - The old nightly survives a failure. `publish` needs `build`, so a failed
@@ -32,11 +35,10 @@ name: Nightly
 #   `~ALL` match; the ruleset's `update` rule answers 422 otherwise, and
 #   scripts/check-github-settings pins the exclusion.
 #
-# This is also a writer of the release caches a tag only restores, but only
-# when `dev`'s head equals `main`'s: `release-build.yml` gates every save on
-# `github.ref == 'refs/heads/main'` and `inputs.save_caches`, and the gate passes
-# the latter only for a sync-back day. A scheduled or `--ref main` run is on main
-# even though the gate checks out `dev`. The version input stays a plain
+# This is also the writer of the release caches a tag only restores:
+# `release-build.yml` gates every save on `github.ref == 'refs/heads/main'`, and a
+# scheduled or `--ref main` run here is on main even though the gate checks out
+# `dev`. The version input stays a plain
 # `vX.Y.Z` because `export` asserts it against the crate and because the macOS
 # `CFBundleShortVersionString` must be numeric; only the asset names are
 # version-free, and the binaries report the stamped identity.
@@ -79,7 +81,6 @@ jobs:
       sha: ${{ steps.decide.outputs.sha }}
       version: ${{ steps.decide.outputs.version }}
       build_version: ${{ steps.decide.outputs.build_version }}
-      save_caches: ${{ steps.decide.outputs.save_caches }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,19 +105,6 @@ jobs:
           fi
           head="$(git rev-parse HEAD)"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
-          # Unreadable main head saves nothing rather than failing the nightly,
-          # and is called out so a broken lookup cannot silently stop saves.
-          main_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha 2>/dev/null || true)"
-          if [ -z "$main_sha" ]; then
-            echo "::warning::could not read main's head; cache saves stay off this run"
-            echo "save_caches=false" >> "$GITHUB_OUTPUT"
-          elif [ "$head" = "$main_sha" ]; then
-            echo "save_caches=true" >> "$GITHUB_OUTPUT"
-            echo "dev head equals main; cache saves stay on"
-          else
-            echo "save_caches=false" >> "$GITHUB_OUTPUT"
-            echo "dev head $head differs from main $main_sha; cache saves stay off"
-          fi
           version="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/gpty-cli/Cargo.toml | head -1)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build_version=${version#v}-nightly.$(date -u +%Y%m%d)+g${head::7}" >> "$GITHUB_OUTPUT"
@@ -137,15 +125,14 @@ jobs:
       contents: read
       actions: read
     # A call job cannot carry `timeout-minutes`; each job in the called
-    # workflow has its own. `artifact_retention_days: 1` and `save_caches`
-    # (true only when dev's head equals main's) are the nightly's differences.
+    # workflow has its own. `artifact_retention_days: 1` is the nightly's only
+    # difference: its between-job artifacts are consumed once, in this run.
     uses: ./.github/workflows/release-build.yml
     with:
       ref: ${{ needs.gate.outputs.sha }}
       version: ${{ needs.gate.outputs.version }}
       build_version: ${{ needs.gate.outputs.build_version }}
       artifact_retention_days: 1
-      save_caches: ${{ needs.gate.outputs.save_caches == 'true' }}
 
   # ── Attest and publish (write token + OIDC; no project code) ─────────
   publish:
@@ -234,12 +221,13 @@ jobs:
             echo "the nightly release exists; replacing its assets"
             exit 0
           fi
+          notes="$(printf 'Rolling development build of `dev`.\n\nBuilt commit: %s\nWorkflow run commit: %s' "$SHA" "$GITHUB_SHA")"
           gh release create nightly \
             --prerelease \
             --latest=false \
             --title "Nightly" \
             --target "$SHA" \
-            --notes 'Rolling development build of `dev`.'
+            --notes "$notes"
 
       - name: Replace the assets
         env:
@@ -255,8 +243,8 @@ jobs:
           set -euo pipefail
           gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
             -f sha="$SHA" -F force=true
-          printf 'Rolling development build of `dev`.\n\nCommit: %s\nBuilt: %s\n\nEvery asset is listed in `SHA256SUMS`, the SBOM is `gpty-nightly.spdx.json`, and the provenance bundle is `gpty-nightly.intoto.jsonl`. The archives are unsigned, so macOS 15+ quarantines a browser download - use `curl`.\n\n```bash\nsha256sum -c SHA256SUMS\ngh attestation verify <asset> --repo %s\n```\n' \
-            "$SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+          printf 'Rolling development build of `dev`.\n\nBuilt commit: %s\nWorkflow run commit: %s\nBuilt: %s\n\nThe provenance attestation binds this workflow run (`main` head), not the built `dev` commit. Every asset is listed in `SHA256SUMS`, the SBOM is `gpty-nightly.spdx.json`, and the provenance bundle is `gpty-nightly.intoto.jsonl`. The archives are unsigned, so macOS 15+ quarantines a browser download - use `curl`.\n\n```bash\nsha256sum -c SHA256SUMS\ngh attestation verify <asset> --repo %s\n```\n' \
+            "$SHA" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
           gh release edit nightly \
             --prerelease \
             --latest=false \
