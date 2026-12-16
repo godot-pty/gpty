@@ -181,10 +181,18 @@ for path in WORKFLOWS:
         gate = jobs.get("ci-gate")
         if isinstance(gate, dict):
             needs = gate.get("needs")
-            wanted = {needs} if isinstance(needs, str) else set(needs or [])
-            missing = sorted(job_names - {"ci-gate"} - wanted)
-            if missing:
-                bad(": ci-gate", f"needs does not list {', '.join(missing)}")
+            if isinstance(needs, str):
+                wanted = {needs}
+            elif isinstance(needs, list) and all(isinstance(n, str) for n in needs):
+                wanted = set(needs)
+            elif needs is None:
+                wanted = set()
+            else:
+                wanted = None
+            if wanted is not None:
+                missing = sorted(job_names - {"ci-gate"} - wanted)
+                if missing:
+                    bad(": ci-gate", f"needs does not list {', '.join(missing)}")
 
     if file_errors:
         errors.extend(file_errors)

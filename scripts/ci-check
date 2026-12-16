@@ -1053,7 +1053,7 @@ prepare_godot_runtime() {
         return 0
     }
     echo "  Importing Godot project..."
-    godot --headless --path godot --import 2>&1 || { fail "godot import"; check_failed; }
+    "$GODOT" --headless --path godot --import 2>&1 || { fail "godot import"; check_failed; }
     # `godot -s` compiles the entry script's dependencies before the autoloads
     # exist. A project class named in the capture harness (a typed field, an
     # `is` check) therefore breaks every capture while GUT stays green - and

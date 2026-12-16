@@ -131,8 +131,25 @@ def default_repo() -> str:
         ) from exc
 
 
-def params(rule: dict | None) -> dict:
-    return (rule or {}).get("parameters") or {}
+def mapping(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def listing(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def field(value, *keys):
+    """Walk nested keys; a missing or wrongly-typed link yields None."""
+    for key in keys:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
+
+
+def params(rule) -> dict:
+    return mapping(mapping(rule).get("parameters"))
 
 
 def main() -> int:
@@ -175,8 +192,25 @@ def main() -> int:
     def equal(label: str, actual, expected) -> None:
         check(label, actual == expected, f"expected {expected!r}, got {actual!r}")
 
+    def object_response(label: str, value) -> dict:
+        """Report a non-object payload, then hand back a dict to work on."""
+        check(
+            f"{label}: response is an object",
+            isinstance(value, dict),
+            repr(type(value).__name__),
+        )
+        return mapping(value)
+
     def rules(rs: dict) -> dict[str, dict]:
-        return {rule["type"]: rule for rule in rs.get("rules", [])}
+        return {
+            rule["type"]: rule
+            for rule in listing(mapping(rs).get("rules"))
+            if isinstance(rule, dict) and isinstance(rule.get("type"), str)
+        }
+
+    FETCH_FAILED = object()
+    RULESET_ABSENT = object()
+    SKIPPED = (FETCH_FAILED, RULESET_ABSENT)
 
     def fetch(label: str, path: str = ""):
         """GET one endpoint; a failure is a reported check, not an abort."""
@@ -186,12 +220,12 @@ def main() -> int:
             if exc.fatal:
                 raise
             check(label, False, str(exc))
-            return None
+            return FETCH_FAILED
 
     try:
         rulesets = fetch("rulesets: endpoint readable", "rulesets")
         by_name: dict[str, int] = {}
-        if rulesets is not None:
+        if rulesets is not FETCH_FAILED:
             if not isinstance(rulesets, list):
                 check("rulesets: response is a list", False, repr(type(rulesets).__name__))
             else:
@@ -209,7 +243,7 @@ def main() -> int:
 
         def ruleset(name: str):
             if name not in by_name:
-                return None
+                return RULESET_ABSENT
             return fetch(f"{name}: endpoint readable", f"rulesets/{by_name[name]}")
 
         main = ruleset("main protection")
@@ -224,13 +258,14 @@ def main() -> int:
         return 2
 
     # ── main protection ────────────────────────────────────────────────
-    if main is not None:
+    if main not in SKIPPED:
+        main = object_response("main", main)
         check("main: target is branch", main.get("target") == "branch", repr(main.get("target")))
         check("main: enforcement active", main.get("enforcement") == "active", repr(main.get("enforcement")))
         equal("main: no bypass actors", main.get("bypass_actors"), [])
         equal(
             "main: covers the default branch",
-            main.get("conditions", {}).get("ref_name", {}),
+            field(main, "conditions", "ref_name"),
             {"include": ["~DEFAULT_BRANCH"], "exclude": []},
         )
         main_rules = rules(main)
@@ -247,7 +282,11 @@ def main() -> int:
             pr.get("required_review_thread_resolution") is True,
         )
         checks = params(main_rules.get("required_status_checks"))
-        contexts = sorted(item["context"] for item in checks.get("required_status_checks", []))
+        contexts = sorted(
+            item["context"]
+            for item in listing(checks.get("required_status_checks"))
+            if isinstance(item, dict) and isinstance(item.get("context"), str)
+        )
         equal("main: required checks", contexts, sorted(MAIN_CHECKS))
         check(
             "main: strict required checks",
@@ -262,7 +301,8 @@ def main() -> int:
         equal("main: merge queue wait", queue.get("min_entries_to_merge_wait_minutes"), 5)
 
     # ── release branch protection ──────────────────────────────────────
-    if release is not None:
+    if release not in SKIPPED:
+        release = object_response("release", release)
         check(
             "release: target is branch",
             release.get("target") == "branch",
@@ -276,7 +316,7 @@ def main() -> int:
         equal("release: no bypass actors", release.get("bypass_actors"), [])
         equal(
             "release: covers release/v* branches",
-            release.get("conditions", {}).get("ref_name", {}),
+            field(release, "conditions", "ref_name"),
             {"include": ["refs/heads/release/v*"], "exclude": []},
         )
         release_rules = rules(release)
@@ -302,57 +342,64 @@ def main() -> int:
         check("release: no required status checks", "required_status_checks" not in release_rules)
 
     # ── tag protection ─────────────────────────────────────────────────
-    if tag is not None:
+    if tag not in SKIPPED:
+        tag = object_response("tag", tag)
         check("tag: target is tag", tag.get("target") == "tag", repr(tag.get("target")))
         check("tag: enforcement active", tag.get("enforcement") == "active", repr(tag.get("enforcement")))
         equal("tag: no bypass actors", tag.get("bypass_actors"), [])
         equal(
             "tag: covers every tag but the rolling nightly",
-            tag.get("conditions", {}).get("ref_name", {}),
+            field(tag, "conditions", "ref_name"),
             {"include": ["~ALL"], "exclude": ["refs/tags/nightly"]},
         )
         equal("tag: rule types", set(rules(tag)), TAG_RULES)
 
     # ── classic protection (required signatures, admins, contexts) ─────
-    if classic is not None:
-        check("main classic: admins enforced", classic.get("enforce_admins", {}).get("enabled") is True)
+    if classic not in SKIPPED:
+        classic = object_response("main classic", classic)
+        check(
+            "main classic: admins enforced",
+            field(classic, "enforce_admins", "enabled") is True,
+        )
         check(
             "main classic: signed commits",
-            classic.get("required_signatures", {}).get("enabled") is True,
+            field(classic, "required_signatures", "enabled") is True,
         )
         check(
             "main classic: force pushes denied",
-            classic.get("allow_force_pushes", {}).get("enabled") is False,
+            field(classic, "allow_force_pushes", "enabled") is False,
         )
         check(
             "main classic: deletions denied",
-            classic.get("allow_deletions", {}).get("enabled") is False,
+            field(classic, "allow_deletions", "enabled") is False,
         )
-        reviews = classic.get("required_pull_request_reviews") or {}
+        reviews = mapping(classic.get("required_pull_request_reviews"))
         check("main classic: one approving review", reviews.get("required_approving_review_count") == 1)
         check("main classic: code-owner review", reviews.get("require_code_owner_reviews") is True)
         check("main classic: last-push approval", reviews.get("require_last_push_approval") is True)
         check("main classic: stale reviews dismissed", reviews.get("dismiss_stale_reviews") is True)
-        status = classic.get("required_status_checks") or {}
+        status = mapping(classic.get("required_status_checks"))
         equal(
             "main classic: required checks",
-            sorted(status.get("contexts", [])),
+            sorted(c for c in listing(status.get("contexts")) if isinstance(c, str)),
             sorted(CLASSIC_CHECKS),
         )
         check("main classic: strict required checks", status.get("strict") is False)
 
     # ── release environment ───────────────────────────────────────────
-    if environment is not None:
+    if environment not in SKIPPED:
+        environment = object_response("release environment", environment)
         review_rules = [
             rule
-            for rule in environment.get("protection_rules", [])
-            if rule.get("type") == "required_reviewers"
+            for rule in listing(environment.get("protection_rules"))
+            if isinstance(rule, dict) and rule.get("type") == "required_reviewers"
         ]
-        reviewers = {
-            reviewer.get("reviewer", {}).get("login")
-            for rule in review_rules
-            for reviewer in rule.get("reviewers", [])
-        }
+        reviewers = set()
+        for rule in review_rules:
+            for reviewer in listing(rule.get("reviewers")):
+                login = field(reviewer, "reviewer", "login")
+                if isinstance(login, str):
+                    reviewers.add(login)
         check(
             "release: required reviewer",
             args.reviewer in reviewers,
@@ -365,11 +412,13 @@ def main() -> int:
         equal("release: no deployment branch policy", environment.get("deployment_branch_policy"), None)
 
     # ── repository and Actions policy ─────────────────────────────────
-    if actions is not None:
+    if actions not in SKIPPED:
+        actions = object_response("actions", actions)
         check("actions: enabled", actions.get("enabled") is True)
         check("actions: all actions allowed", actions.get("allowed_actions") == "all")
         check("actions: SHA pinning required", actions.get("sha_pinning_required") is True)
-    if repo_info is not None:
+    if repo_info not in SKIPPED:
+        repo_info = object_response("repository", repo_info)
         check("repository: web sign-off required", repo_info.get("web_commit_signoff_required") is True)
         check("repository: default branch is main", repo_info.get("default_branch") == "main")
         check("repository: auto-merge enabled", repo_info.get("allow_auto_merge") is True)

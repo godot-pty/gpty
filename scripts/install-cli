@@ -3,8 +3,17 @@
 # upgrade is one command and no download directory is ever a PATH entry.
 #
 #   scripts/install-cli <bundle-dir|release.tar.gz> [--keep N] [--force]
+#                         [--sha256sums FILE | --sha256 HEX]
 #   scripts/install-cli --check      # diagnose the current install + PATH
 #   scripts/install-cli --current    # print the installed version
+#
+# A .tar.gz is verified against the release's SHA256SUMS (a sibling
+# SHA256SUMS by default, or --sha256sums/--sha256) before extraction. That
+# checks integrity in transit, not authenticity: a sibling checksum travels
+# with the archive, so verify provenance with
+# `gh attestation verify <archive> --repo godot-pty/gpty` when it matters.
+# The version comes from the bundle's VERSION metadata or its gpty-vX.Y.Z-*
+# name, never by executing the downloaded binary.
 #
 # Layout (both roots overridable):
 #
@@ -32,6 +41,11 @@ BUNDLE=""
 MODE=install
 TMP_EXTRACT=""
 INSTALLED_VERSION=""
+CHECKSUM_FILE=""
+CHECKSUM_HEX=""
+ARCHIVE_HINT=""
+VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+BUNDLE_NAME_RE='^gpty-v?([0-9]+\.[0-9]+\.[0-9]+)(-.*)?$'
 
 note() { printf '%s\n' "$*"; }
 warn() { printf 'install-cli: %s\n' "$*" >&2; }
@@ -59,16 +73,83 @@ path_dirs() {
     done < <(printf '%s\n' "${PATH//:/$'\n'}")
 }
 
-# A release bundle's version, read from the binary itself - the same answer
-# `gpty version` gives, so the install directory cannot disagree with it.
+# A release bundle's version, read from the bundle's VERSION metadata or its
+# gpty-vX.Y.Z-* name. The downloaded binary is never executed to learn it.
 bundle_version() {
-    local dir=$1 out
-    chmod +x -- "$dir/gpty" 2>/dev/null || true
-    out=$("$dir/gpty" version 2>/dev/null | head -n1) || true
-    case $out in
-        "gpty "[0-9]*.[0-9]*.[0-9]*) printf '%s\n' "${out#gpty }" ;;
-        *) return 1 ;;
-    esac
+    local dir=$1 raw ver name
+    local -a candidates=()
+    if [[ -f $dir/VERSION ]]; then
+        raw=$(head -n1 -- "$dir/VERSION" 2>/dev/null || true)
+        raw=${raw%$'\r'}
+        raw="${raw#"${raw%%[![:space:]]*}"}"
+        raw="${raw%"${raw##*[![:space:]]}"}"
+        raw=${raw#[vV]}
+        if [[ $raw =~ $VERSION_RE ]]; then
+            printf '%s\n' "$raw"
+            return 0
+        fi
+    fi
+    name=$(basename -- "$dir")
+    candidates+=("$name")
+    [[ -n ${ARCHIVE_HINT:-} ]] && candidates+=("$ARCHIVE_HINT")
+    for raw in "${candidates[@]}"; do
+        if [[ $raw =~ $BUNDLE_NAME_RE ]]; then
+            ver=${BASH_REMATCH[1]}
+            if [[ $ver =~ $VERSION_RE ]]; then
+                printf '%s\n' "$ver"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$1" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -- "$1" | cut -d' ' -f1
+    else
+        die "cannot verify $1: sha256sum or shasum is required"
+    fi
+}
+
+checksum_for() {
+    local archive=$1 dir file base expected
+    if [[ -n $CHECKSUM_HEX ]]; then
+        [[ $CHECKSUM_HEX =~ ^[0-9a-fA-F]{64}$ ]] || die "--sha256 needs a 64-digit hex SHA-256 digest"
+        printf '%s\n' "${CHECKSUM_HEX,,}"
+        return 0
+    fi
+    file=$CHECKSUM_FILE
+    if [[ -z $file ]]; then
+        dir=$(dirname -- "$archive")
+        if [[ -f $dir/SHA256SUMS ]]; then
+            file=$dir/SHA256SUMS
+        fi
+    fi
+    [[ -n $file ]] || die "refusing to install $(basename -- "$archive") without a checksum: pass --sha256sums FILE (the release's SHA256SUMS) or --sha256 HEX"
+    [[ -f $file ]] || die "checksum file not found: $file"
+    base=$(basename -- "$archive")
+    expected=$(awk -v f="$base" '
+        {
+            name = $2
+            sub(/^\*/, "", name)
+            gsub(/\r/, "", name)
+            if (name == f) { print tolower($1); exit }
+        }' "$file")
+    [[ -n $expected ]] || die "no SHA-256 entry for $base in $file"
+    [[ $expected =~ ^[0-9a-f]{64}$ ]] || die "malformed SHA-256 entry for $base in $file"
+    printf '%s\n' "$expected"
+}
+
+verify_archive() {
+    local archive=$1 expected actual
+    expected=$(checksum_for "$archive") || exit 1
+    actual=$(sha256_file "$archive")
+    if [[ $actual != "$expected" ]]; then
+        die "SHA-256 mismatch for $(basename -- "$archive"): expected $expected, got $actual"
+    fi
 }
 
 # A directory holding the bundle, extracting an archive into a temporary root
@@ -82,11 +163,15 @@ resolve_bundle() {
             *.tar.gz|*.tgz) ;;
             *) die "expected a release .tar.gz or an extracted bundle directory: $p" ;;
         esac
+        verify_archive "$p"
+        ARCHIVE_HINT=$(basename -- "$p")
         TMP_EXTRACT=$(mktemp -d "${TMPDIR:-/tmp}/gpty-install.XXXXXX")
         # stderr: this function's stdout is captured as the bundle path.
         printf '  extract %s\n' "$p" >&2
         tar -xzf "$p" -C "$TMP_EXTRACT"
         p=$TMP_EXTRACT
+    elif [[ -n $CHECKSUM_FILE || -n $CHECKSUM_HEX ]]; then
+        die "--sha256sums/--sha256 verify a release archive, not an extracted bundle directory"
     fi
     if [[ ! -f $p/gpty ]]; then
         found=$(find "$p" -maxdepth 3 -type f -name gpty -print -quit)
@@ -101,7 +186,7 @@ resolve_bundle() {
 install_bundle() {
     local src=$1 ver dst b
     ver=$(bundle_version "$src") \
-        || die "cannot read a version from $src/gpty; is it a gpty release bundle?"
+        || die "cannot read a version from $src (expected a VERSION file or gpty-vX.Y.Z-* directory; refusing to execute the bundle binary)"
     dst=$ROOT/$ver
 
     if [[ -d $dst && $(real "$src") != "$(real "$dst")" ]]; then
@@ -124,6 +209,12 @@ install_bundle() {
     chmod +x -- "$dst/gpty-gui" 2>/dev/null || true
     [[ -f $dst/gpty-gui ]] || warn "no gpty-gui beside the CLI; 'gpty daemon start' will not find a GUI"
 
+    local reported
+    reported=$("$dst/gpty" version 2>/dev/null | head -n1) || reported=""
+    if [[ $reported != "gpty $ver" ]]; then
+        die "bundle reports '${reported:-no version}', expected 'gpty $ver' (VERSION metadata or directory name disagrees with the binary)"
+    fi
+
     ln -sfn -- "$ver" "$ROOT/current"
     note "  current $ver"
 
@@ -145,7 +236,7 @@ prune_versions() {
     local -a versions=() sorted=()
     for d in "$ROOT"/*/; do
         v=$(basename -- "$d")
-        [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+        [[ $v =~ $VERSION_RE ]] || continue
         versions+=("$v")
     done
     ((${#versions[@]})) || return 0
@@ -244,6 +335,18 @@ while (($#)); do
         --keep)
             KEEP=${2:-}
             [[ $KEEP =~ ^[0-9]+$ ]] && ((KEEP >= 1)) || die "--keep wants a positive count"
+            shift 2
+            ;;
+        --sha256sums)
+            [[ $# -ge 2 && -n $2 ]] || die "--sha256sums needs a file"
+            [[ -z $CHECKSUM_HEX ]] || die "pass either --sha256sums or --sha256, not both"
+            CHECKSUM_FILE=$2
+            shift 2
+            ;;
+        --sha256)
+            [[ $# -ge 2 && -n $2 ]] || die "--sha256 needs a digest"
+            [[ -z $CHECKSUM_FILE ]] || die "pass either --sha256sums or --sha256, not both"
+            CHECKSUM_HEX=$2
             shift 2
             ;;
         --force) FORCE=1; shift ;;

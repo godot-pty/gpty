@@ -2326,6 +2326,37 @@ YAML
         printf 'lint-workflows did not name the unknown needs entry:\n%s\n' "$out"
         return 1
     }
+    # BUILD-210: ci-gate.needs uses the same type guard as the per-job loop;
+    # an integer must be a lint error, not a TypeError traceback, and a mapping
+    # must not silently coerce to its keys.
+    local bad_int="$tmp/lint-graph-bad-int" bad_map="$tmp/lint-graph-bad-map"
+    mkdir -p "$bad_int" "$bad_map"
+    sed 's/needs: \[a, b\]/needs: 5/' "$graph/good/probe.yml" > "$bad_int/probe.yml"
+    sed 's/needs: \[a, b\]/needs: {a: 1}/' "$graph/good/probe.yml" > "$bad_map/probe.yml"
+    out="$(env GPTY_WORKFLOW_DIR="$bad_int" ./scripts/lint-workflows 2>&1)" && {
+        printf 'an integer ci-gate.needs passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'an integer ci-gate.needs raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'needs must be a job name or a list of them' <<<"$out" || {
+        printf 'lint-workflows did not name the invalid ci-gate.needs type:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_WORKFLOW_DIR="$bad_map" ./scripts/lint-workflows 2>&1)" && {
+        printf 'a mapping ci-gate.needs passed lint-workflows:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'needs must be a job name or a list of them' <<<"$out" || {
+        printf 'lint-workflows did not name the mapping ci-gate.needs:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'needs does not list' <<<"$out"; then
+        printf 'a mapping ci-gate.needs was silently coerced to its keys:\n%s\n' "$out"
+        return 1
+    fi
 }
 
 check "lint-workflows action fixtures" check_lint_workflows_fixture
@@ -2603,6 +2634,51 @@ SH
         printf 'a missing gh CLI was reported as endpoint failures:\n%s\n' "$out"
         return 1
     fi
+    # BUILD-305: a null/list/string payload or a null nested field must stay
+    # reported FAILs instead of aborting with an AttributeError/TypeError.
+    local mbin="$root/bin-malformed" mout
+    mkdir -p "$mbin"
+    cat >"$mbin/gh" <<'SH'
+#!/bin/sh
+case "$2" in
+    repos/owner/repo/rulesets)
+        printf '[{"name":"main protection","id":1},{"name":"release branch protection","id":2},{"name":"tag","id":3}]\n' ;;
+    repos/owner/repo/rulesets/1)
+        printf '{"target":"branch","enforcement":"active","bypass_actors":[],"conditions":null,"rules":null}\n' ;;
+    repos/owner/repo/rulesets/2) printf '[]\n' ;;
+    repos/owner/repo/rulesets/3) printf '"oops"\n' ;;
+    repos/owner/repo/branches/main/protection) printf 'null\n' ;;
+    repos/owner/repo/environments/release)
+        printf '{"protection_rules":null,"deployment_branch_policy":null}\n' ;;
+    repos/owner/repo/actions/permissions) printf 'null\n' ;;
+    repos/owner/repo) printf '[]\n' ;;
+    *) printf 'null\n' ;;
+esac
+SH
+    chmod +x "$mbin/gh"
+    rc=0
+    mout="$(PATH="$mbin:$PATH" ./scripts/check-github-settings --repo owner/repo 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "check-github-settings exited $rc on malformed payloads, expected 1"
+        printf '%s\n' "$mout"
+        return 1
+    fi
+    if grep -q 'Traceback' <<<"$mout"; then
+        printf 'malformed API payloads raised a traceback:\n%s\n' "$mout"
+        return 1
+    fi
+    local label
+    for label in \
+        'FAIL main: covers the default branch' \
+        'FAIL release: response is an object' \
+        'FAIL tag: response is an object' \
+        'FAIL main classic: response is an object' \
+        'FAIL release: required reviewer'; do
+        grep -q "$label" <<<"$mout" || {
+            printf 'malformed payloads did not report %s:\n%s\n' "$label" "$mout"
+            return 1
+        }
+    done
 }
 check "check-github-settings API failure fixture" check_github_settings_api_failure_fixture
 
@@ -2696,10 +2772,10 @@ check "ci-check cross missing-toolchain fixture" \
 # BUILD-201: the gdext build must be --locked and must link the platform's
 # library name from godot/gpty.gdextension, not a hardcoded Linux x86_64 path.
 check_ci_gdext_library_fixture() {
-    local root="$tmp/ci-gdext" out spec
+    local root="$tmp/ci-gdext" out spec tool tool_path
     local s_name arch src dst
     rm -rf "$root"
-    mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/bin"
+    mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/pathbin" "$root/tools"
     cp scripts/ci-check scripts/ci-classes.env "$root/repo/scripts/"
     # Exercise the tolerant [libraries] parser with padded `=` spacing.
     sed 's/ = /   =   /' godot/gpty.gdextension >"$root/repo/godot/gpty.gdextension"
@@ -2708,21 +2784,31 @@ check_ci_gdext_library_fixture() {
         printf '#!/bin/sh\nexit 0\n' >"$root/repo/scripts/$stub"
         chmod +x "$root/repo/scripts/$stub"
     done
-    cat >"$root/bin/cargo" <<'SH'
+    cat >"$root/pathbin/cargo" <<'SH'
 #!/bin/sh
-printf '%s\n' "$*" >>"$CARGO_LOG"
+printf '%s\n' "$*" >> "$CARGO_LOG"
 mkdir -p target/debug
 : > target/debug/libgpty_gdext.so
 : > target/debug/libgpty_gdext.dylib
 : > target/debug/gpty_gdext.dll
 exit 0
 SH
-    cat >"$root/bin/godot" <<'SH'
+    # GODOT points at this fake; PATH carries no godot at all, so the import
+    # step must use the resolved binary instead of a literal PATH lookup.
+    cat >"$root/tools/godot" <<'SH'
 #!/bin/sh
-printf '%s\n' "$*" >>"$GODOT_LOG"
+printf '%s\n' "$*" >> "$GODOT_LOG"
 exit 0
 SH
-    chmod +x "$root/bin/cargo" "$root/bin/godot"
+    chmod +x "$root/pathbin/cargo" "$root/tools/godot"
+    for tool in dirname sed mkdir ln head; do
+        tool_path="$(type -P "$tool")"
+        [ -n "$tool_path" ] || {
+            echo "ci-check gdext fixture: $tool is not on PATH"
+            return 1
+        }
+        ln -s "$tool_path" "$root/pathbin/$tool"
+    done
     cat >"$root/run-ci" <<'SH'
 #!/usr/bin/env bash
 uname() {
@@ -2733,8 +2819,9 @@ uname() {
     esac
 }
 export -f uname
+export PATH="$PATHBIN"
 cd "$REPO" || exit 1
-exec bash scripts/ci-check --only gdext
+exec "$CI_BASH" scripts/ci-check --only gdext
 SH
     chmod +x "$root/run-ci"
     for spec in \
@@ -2747,9 +2834,9 @@ SH
         : >"$root/godot.log"
         if ! out="$(env REPO="$root/repo" CI_CHECK_STAMP="$root/stamp" \
                 HOME="$root/repo/home" FAKE_UNAME_S="$s_name" FAKE_UNAME_M="$arch" \
-                GODOT="$root/bin/godot" CARGO_LOG="$root/cargo.log" \
-                GODOT_LOG="$root/godot.log" PATH="$root/bin:$PATH" \
-                bash "$root/run-ci" 2>&1)"; then
+                GODOT="$root/tools/godot" CARGO_LOG="$root/cargo.log" \
+                GODOT_LOG="$root/godot.log" PATHBIN="$root/pathbin" \
+                CI_BASH="$BASH" "$BASH" "$root/run-ci" 2>&1)"; then
             printf 'ci-check gdext failed for %s/%s:\n%s\n' "$s_name" "$arch" "$out"
             return 1
         fi
@@ -3131,5 +3218,596 @@ if found[1]["start"] != 10:
 PY
 }
 check "gdscript-audit functions fixture" check_gdscript_audit_functions_fixture
+
+# BUILD-207/208: the version becomes a path segment and comes from VERSION
+# metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.
+check_install_cli_version_fixture() {
+    local base="$tmp/install-cli-version" out
+    rm -rf "$base"
+    mkdir -p "$base/bad" "$base/suffix" "$base/good/gpty-v9.9.9-linux-x86_64" \
+        "$base/named/gpty-v2.4.6-linux-x86_64" \
+        "$base/noexec/gpty-v3.4.5-linux-x86_64" \
+        "$base/trimmed" "$base/fallback/gpty-v4.5.6-linux-x86_64"
+    {
+        grep -E '^(VERSION_RE|BUNDLE_NAME_RE)=' scripts/install-cli
+        sed -n '/^bundle_version() {/,/^}/p' scripts/install-cli
+    } > "$base/fn.sh"
+    [ -s "$base/fn.sh" ] || { echo "could not extract bundle_version from scripts/install-cli"; return 1; }
+    printf '1.0.0/../../../../tmp/escaped-version\n' > "$base/bad/VERSION"
+    printf '1.2.3-rc1\n' > "$base/suffix/VERSION"
+    printf '1.2.3\n' > "$base/good/gpty-v9.9.9-linux-x86_64/VERSION"
+    printf ' v1.2.3 \n' > "$base/trimmed/VERSION"
+    printf 'not-a-version\n' > "$base/fallback/gpty-v4.5.6-linux-x86_64/VERSION"
+    cat > "$base/noexec/gpty-v3.4.5-linux-x86_64/gpty" <<'SH'
+#!/bin/sh
+: > "$EXEC_MARKER"
+printf 'gpty 9.9.9\n'
+SH
+    chmod +x "$base/noexec/gpty-v3.4.5-linux-x86_64/gpty"
+    cat > "$base/run.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+. "$1/fn.sh"
+if bundle_version "$1/bad" >/dev/null 2>&1; then
+    echo "a traversal version was accepted"; exit 1
+fi
+if bundle_version "$1/suffix" >/dev/null 2>&1; then
+    echo "a non-X.Y.Z suffix version was accepted"; exit 1
+fi
+out="$(bundle_version "$1/good/gpty-v9.9.9-linux-x86_64")"
+[ "$out" = "1.2.3" ] || { echo "VERSION metadata did not win: '$out'"; exit 1; }
+out="$(bundle_version "$1/named/gpty-v2.4.6-linux-x86_64")"
+[ "$out" = "2.4.6" ] || { echo "named bundle returned '$out'"; exit 1; }
+out="$(bundle_version "$1/noexec/gpty-v3.4.5-linux-x86_64")"
+[ "$out" = "3.4.5" ] || { echo "noexec bundle returned '$out'"; exit 1; }
+out="$(bundle_version "$1/trimmed")"
+[ "$out" = "1.2.3" ] || { echo "trimmed/v-prefixed VERSION returned '$out'"; exit 1; }
+out="$(bundle_version "$1/fallback/gpty-v4.5.6-linux-x86_64")"
+[ "$out" = "4.5.6" ] || { echo "invalid VERSION did not fall back to the name: '$out'"; exit 1; }
+if [ -e "$1/marker" ]; then
+    echo "bundle_version executed the bundle binary"; exit 1
+fi
+SH
+    if ! out="$(EXEC_MARKER="$base/marker" "$BASH" "$base/run.sh" "$base" 2>&1)"; then
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "install-cli version fixture" check_install_cli_version_fixture
+
+# BUILD-208: a downloaded archive is verified before extraction, the source
+# bundle is neither chmod-ed nor executed in place, and the version comes from
+# VERSION metadata.
+check_install_cli_integrity_fixture() {
+    local base="$tmp/install-cli-integrity" src out rc sum
+    rm -rf "$base"
+    src="$base/src/gpty-v1.2.3-linux-x86_64"
+    mkdir -p "$src" "$base/archive" "$base/badsign" "$base/good" "$base/bin3" \
+        "$base/dir/bundle" "$base/bin4" "$base/explicit" "$base/bin5" \
+        "$base/withsums" "$base/bin6" "$base/noentry" "$base/malformed" \
+        "$base/missing" "$base/mismatch"
+    printf '1.2.3\n' > "$src/VERSION"
+    cat > "$src/gpty" <<'SH'
+#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> "$EXEC_LOG"
+if [ "${1:-}" = mcp ]; then
+    IFS= read -r _ || true
+    printf '{"jsonrpc":"2.0","id":1,"result":{}}\n'
+    exit 0
+fi
+if [ "${1:-}" = version ]; then
+    printf 'gpty 1.2.3\n'
+    exit 0
+fi
+exit 1
+SH
+    chmod 0755 "$src/gpty"
+    tar -czf "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" \
+        -C "$base/src" gpty-v1.2.3-linux-x86_64
+
+    # No checksum at all: refuse before extraction and never run the binary.
+    : > "$base/exec1.log"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root1" GPTY_BIN_DIR="$base/bin1" \
+        EXEC_LOG="$base/exec1.log" PATH="$base/bin1:$PATH" \
+        ./scripts/install-cli "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'without a checksum' <<<"$out"; then
+        echo "an unverified archive was not refused (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ -s "$base/exec1.log" ]; then
+        echo "an unverified archive executed a binary"
+        return 1
+    fi
+
+    # A sibling SHA256SUMS with the wrong digest is a mismatch, not a warning.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/badsign/"
+    printf '%064d  gpty-v1.2.3-linux-x86_64.tar.gz\n' 0 > "$base/badsign/SHA256SUMS"
+    : > "$base/exec2.log"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root2" GPTY_BIN_DIR="$base/bin2" \
+        EXEC_LOG="$base/exec2.log" PATH="$base/bin2:$PATH" \
+        ./scripts/install-cli "$base/badsign/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'SHA-256 mismatch' <<<"$out"; then
+        echo "a checksum mismatch was not refused (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ -s "$base/exec2.log" ]; then
+        echo "a mismatched archive executed a binary"
+        return 1
+    fi
+
+    # --sha256sums FILE verifies an explicit checksum file.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/withsums/"
+    ( cd "$base/withsums" && sha256sum gpty-v1.2.3-linux-x86_64.tar.gz > CHECKSUMS )
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root6" GPTY_BIN_DIR="$base/bin6" \
+        EXEC_LOG="$base/exec6.log" PATH="$base/bin6:$PATH" \
+        ./scripts/install-cli --sha256sums "$base/withsums/CHECKSUMS" \
+        "$base/withsums/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "--sha256sums did not verify the archive (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+
+    # Guard branches: missing file, missing entry, malformed digest, invalid
+    # digest, mutually exclusive options, and checksum options on a directory.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/noentry/"
+    printf '%064d  other.tar.gz\n' 0 > "$base/noentry/SHA256SUMS"
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/malformed/"
+    printf 'nothex  gpty-v1.2.3-linux-x86_64.tar.gz\n' > "$base/malformed/SHA256SUMS"
+    sum="$(sha256sum "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" | cut -d' ' -f1)"
+    local spec want args
+    for spec in \
+        "missing|checksum file not found|--sha256sums $base/missing/none|$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" \
+        "noentry|no SHA-256 entry|$base/noentry/gpty-v1.2.3-linux-x86_64.tar.gz|" \
+        "malformed|malformed SHA-256 entry|$base/malformed/gpty-v1.2.3-linux-x86_64.tar.gz|" \
+        "baddigest|64-digit hex|--sha256 nothex|$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" \
+        "both|not both|--sha256sums $base/good/SHA256SUMS --sha256 $sum|$base/good/gpty-v1.2.3-linux-x86_64.tar.gz" \
+        "dir|not an extracted bundle directory|--sha256 $sum|$base/dir/bundle"; do
+        IFS='|' read -r label want args extra <<<"$spec"
+        rc=0
+        # shellcheck disable=SC2086
+        out="$(env GPTY_INSTALL_ROOT="$base/root-$label" GPTY_BIN_DIR="$base/bin-$label" \
+            EXEC_LOG="$base/exec-$label.log" PATH="$base/bin-$label:$PATH" \
+            ./scripts/install-cli $args $extra 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q "$want" <<<"$out"; then
+            echo "install-cli $label guard did not report '$want' (rc=$rc):"
+            printf '%s\n' "$out"
+            return 1
+        fi
+    done
+
+    # A VERSION/name that disagrees with the installed binary is refused.
+    cat > "$base/mismatch/gpty" <<'SH'
+#!/bin/sh
+printf 'gpty 1.2.3\n'
+SH
+    chmod 0755 "$base/mismatch/gpty"
+    printf '9.9.9\n' > "$base/mismatch/VERSION"
+    mkdir -p "$base/mismatch/gpty-v9.9.9-linux-x86_64"
+    cp "$base/mismatch/gpty" "$base/mismatch/gpty-v9.9.9-linux-x86_64/gpty"
+    cp "$base/mismatch/VERSION" "$base/mismatch/gpty-v9.9.9-linux-x86_64/VERSION"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root7" GPTY_BIN_DIR="$base/bin7" \
+        EXEC_LOG="$base/exec7.log" PATH="$base/bin7:$PATH" \
+        ./scripts/install-cli "$base/mismatch/gpty-v9.9.9-linux-x86_64" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q "bundle reports 'gpty 1.2.3', expected 'gpty 9.9.9'" <<<"$out"; then
+        echo "a mislabeled bundle was accepted (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+
+    # The sibling SHA256SUMS is the default, and a verified install succeeds.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/good/"
+    ( cd "$base/good" && sha256sum gpty-v1.2.3-linux-x86_64.tar.gz > SHA256SUMS )
+    : > "$base/exec3.log"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root3" GPTY_BIN_DIR="$base/bin3" \
+        EXEC_LOG="$base/exec3.log" PATH="$base/bin3:$PATH" \
+        ./scripts/install-cli "$base/good/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "a verified archive failed to install (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    [ -L "$base/root3/current" ] && [ "$(readlink "$base/root3/current")" = "1.2.3" ] \
+        && [ -x "$base/bin3/gpty" ] || {
+        echo "the verified archive did not produce the 1.2.3 link"
+        return 1
+    }
+
+    # --sha256 accepts an explicit digest without a checksum file.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/explicit/"
+    sum="$(sha256sum "$base/explicit/gpty-v1.2.3-linux-x86_64.tar.gz" | cut -d' ' -f1)"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root5" GPTY_BIN_DIR="$base/bin5" \
+        EXEC_LOG="$base/exec5.log" PATH="$base/bin5:$PATH" \
+        ./scripts/install-cli --sha256 "$sum" \
+        "$base/explicit/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "--sha256 did not verify the archive (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+
+    # A bundle directory: version from VERSION, source binary untouched and
+    # never executed in place.
+    cp "$src/VERSION" "$base/dir/bundle/VERSION"
+    cp "$src/gpty" "$base/dir/bundle/gpty"
+    chmod 0644 "$base/dir/bundle/gpty"
+    : > "$base/exec4.log"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root4" GPTY_BIN_DIR="$base/bin4" \
+        EXEC_LOG="$base/exec4.log" PATH="$base/bin4:$PATH" \
+        ./scripts/install-cli "$base/dir/bundle" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "a bundle directory failed to install (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ -x "$base/dir/bundle/gpty" ]; then
+        echo "install-cli chmod-ed the source bundle binary"
+        return 1
+    fi
+    if grep -qF "$base/dir/bundle/gpty" "$base/exec4.log"; then
+        echo "install-cli executed the source bundle binary"
+        return 1
+    fi
+}
+check "install-cli integrity fixture" check_install_cli_integrity_fixture
+
+# BUILD-211: die is called by argument validation, so it must be defined
+# before the parse loop executes; a misuse reports status 2, not 127.
+check_measure_cost_die_fixture() {
+    local base="$tmp/measure-cost-die" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base"
+    out="$(./scripts/measure-cost --check --release-dir "$base" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "measure-cost --check --release-dir exited $rc, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q -- '--release-dir measures one shipped build' <<<"$out" || {
+        printf 'measure-cost misuse did not report the diagnostic:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'command not found' <<<"$out"; then
+        printf 'measure-cost called die before it was defined:\n%s\n' "$out"
+        return 1
+    fi
+}
+check "measure-cost die fixture" check_measure_cost_die_fixture
+
+# BUILD-212: a dead app or an unreadable /proc status must not become a zero
+# reading; sample_rss dies with the launch log path and a live app still works.
+check_measure_cost_sample_rss_fixture() {
+    local base="$tmp/measure-cost-sample-rss" out
+    rm -rf "$base"
+    mkdir -p "$base/bin"
+    {
+        sed -n '/^die() {/,/^}/p' scripts/measure-cost
+        sed -n '/^sample_rss() {/,/^}/p;/^sample_rss_into() {/,/^}/p' scripts/measure-cost
+    } > "$base/fn.sh"
+    [ -s "$base/fn.sh" ] || { echo "could not extract sample_rss from scripts/measure-cost"; return 1; }
+    local real_awk
+    real_awk="$(command -v awk)"
+    cat > "$base/bin/awk" <<SH
+#!/bin/sh
+case "\$*" in
+    *VmRSS*) exit 1 ;;
+    *) exec "$real_awk" "\$@" ;;
+esac
+SH
+    chmod +x "$base/bin/awk"
+    cat > "$base/run.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+. "$1/fn.sh"
+SETTLE=0 SAMPLES=1
+if ( APP_PID=999999 APP_LOG="$1/launch.log" sample_rss ) >"$1/out1" 2>"$1/err1"; then
+    echo "sample_rss accepted a dead app"; exit 1
+fi
+grep -q 'exited during the RSS sample' "$1/err1" || {
+    echo "dead-app diagnostic missing:"; cat "$1/err1"; exit 1
+}
+grep -q "$1/launch.log" "$1/err1" || {
+    echo "dead-app diagnostic lost the launch log:"; cat "$1/err1"; exit 1
+}
+if [ -s "$1/out1" ]; then
+    echo "a dead app printed a median:"; cat "$1/out1"; exit 1
+fi
+if ( PATH="$1/bin:$PATH" APP_PID="$$" APP_LOG="$1/read.log" sample_rss ) >"$1/out2" 2>"$1/err2"; then
+    echo "sample_rss accepted an unreadable /proc status"; exit 1
+fi
+grep -q 'could not read VmRSS' "$1/err2" || {
+    echo "read-failure diagnostic missing:"; cat "$1/err2"; exit 1
+}
+grep -q "$1/read.log" "$1/err2" || {
+    echo "read-failure diagnostic lost the launch log:"; cat "$1/err2"; exit 1
+}
+if [ -s "$1/out2" ]; then
+    echo "an unreadable /proc status printed a median:"; cat "$1/out2"; exit 1
+fi
+if ( APP_PID=999999 APP_LOG="$1/parent.log"; sample_rss_into reading; echo continued ) >"$1/out3" 2>"$1/err3"; then
+    echo "sample_rss_into let the parent continue after a dead app"; exit 1
+fi
+grep -q 'exited during the RSS sample' "$1/err3" || {
+    echo "sample_rss_into lost the dead-app diagnostic:"; cat "$1/err3"; exit 1
+}
+if grep -q continued "$1/out3"; then
+    echo "sample_rss_into ran code after a dead app"; exit 1
+fi
+if [ -r /proc/self/status ]; then
+    sleep 5 &
+    pid=$!
+    ok="$(APP_PID="$pid" APP_LOG="$1/ok.log" sample_rss)"
+    kill "$pid" 2>/dev/null || true
+    IFS=' ' read -r med spread <<<"$ok"
+    [[ $med =~ ^[0-9]+$ && $med -gt 0 && $spread == 0 ]] || {
+        echo "live sample returned '$ok'"; exit 1
+    }
+fi
+SH
+    if ! out="$("$BASH" "$base/run.sh" "$base" 2>&1)"; then
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "measure-cost sample_rss fixture" check_measure_cost_sample_rss_fixture
+
+# BUILD-213: a rebuild of an existing prefix must not keep libraries, headers
+# or pkgconfig files from a previous component set.
+check_media_deps_stale_prefix_fixture() {
+    local base="$tmp/media-deps-stale" repo="$tmp/media-deps-stale/repo"
+    local out rc=0 h
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
+        "$base/prefix/lib/pkgconfig" "$base/prefix/include"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    printf 'stale\n' > "$base/prefix/lib/libavcodec.so.63"
+    printf 'stale header\n' > "$base/prefix/include/avcodec.h"
+    printf 'stale pc\n' > "$base/prefix/lib/pkgconfig/libavcodec.pc"
+    printf 'fake tarball\n' > "$base/fake.tar"
+    h="$(sha256sum "$base/fake.tar" | cut -d' ' -f1)"
+    sed "s/^SHA256=.*/SHA256=\"$h\"/" "$repo/scripts/media-deps" \
+        > "$base/media-deps.tmp"
+    mv "$base/media-deps.tmp" "$repo/scripts/media-deps"
+    cat > "$base/bin/curl" <<'SH'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) cp "$FAKE_TARBALL" "$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+SH
+    cat > "$base/bin/tar" <<'SH'
+#!/bin/sh
+d="$4/ffmpeg-9.0.2"
+mkdir -p "$d"
+cat > "$d/configure" <<'EOS'
+#!/bin/sh
+prefix=""
+for arg in "$@"; do
+    case "$arg" in --prefix=*) prefix=${arg#--prefix=} ;; esac
+done
+printf '%s\n' "$prefix" > .prefix
+printf 'lgpl\n' > COPYING.LGPLv2.1
+printf 'lgpl\n' > COPYING.LGPLv3
+EOS
+chmod +x "$d/configure"
+SH
+    cat > "$base/bin/make" <<'SH'
+#!/bin/sh
+if [ "$1" = "install" ]; then
+    prefix=$(cat .prefix)
+    mkdir -p "$prefix/lib"
+    printf 'fresh\n' > "$prefix/lib/libavcodec.so.63"
+    : > "$prefix/lib/libfresh.so"
+fi
+exit 0
+SH
+    chmod +x "$base/bin/curl" "$base/bin/tar" "$base/bin/make"
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix" PATH="$base/bin:$PATH" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "media-deps fixture failed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ -e "$base/prefix/include/avcodec.h" ] \
+        || [ -e "$base/prefix/lib/pkgconfig/libavcodec.pc" ]; then
+        echo "a rebuild kept stale files from the previous prefix"
+        find "$base/prefix" -type f -print
+        return 1
+    fi
+    [ -f "$base/prefix/lib/libfresh.so" ] \
+        && [ "$(cat "$base/prefix/lib/libavcodec.so.63")" = "fresh" ] || {
+        echo "the rebuilt prefix is missing the fresh library"
+        find "$base/prefix" -type f -print
+        return 1
+    }
+
+    # Prefix validation happens before any delete: relative paths, an ancestor
+    # of the repository and an FFmpeg work-tree overlap are refused.
+    local bad
+    for bad in relative/prefix "$base" "$repo/dist/ffmpeg"; do
+        rc=0
+        out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+            GPTY_MEDIA_PREFIX="$bad" PATH="$base/bin:$PATH" \
+            "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q 'GPTY_MEDIA_PREFIX' <<<"$out"; then
+            echo "media-deps accepted unsafe GPTY_MEDIA_PREFIX '$bad' (rc=$rc):"
+            printf '%s\n' "$out"
+            return 1
+        fi
+    done
+    if [ ! -e "$base/repo/scripts/media-deps" ]; then
+        echo "an unsafe prefix guard deleted the repository"
+        return 1
+    fi
+}
+check "media-deps stale prefix fixture" check_media_deps_stale_prefix_fixture
+
+# BUILD-214: the Windows branch must copy at least one runtime DLL and one
+# license file, failing with a diagnostic instead of silent absence.
+check_media_deps_windows_checks_fixture() {
+    local base="$tmp/media-deps-windows" repo="$tmp/media-deps-windows/repo"
+    local out rc
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
+        "$base/vcpkg/installed/x64-windows/bin" \
+        "$base/vcpkg/installed/x64-windows/share/ffmpeg"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    cat > "$base/bin/uname" <<'SH'
+#!/bin/sh
+case "$1" in
+    -s) printf 'MINGW64_NT-10.0\n' ;;
+    -m) printf 'x86_64\n' ;;
+    *) exit 1 ;;
+esac
+SH
+    cat > "$base/vcpkg/vcpkg" <<'SH'
+#!/bin/sh
+root=$(dirname "$0")
+mkdir -p "$root/installed/vcpkg"
+printf 'Package: ffmpeg\nVersion: 9.0.2\nPort-Version: 1\n\n' \
+    > "$root/installed/vcpkg/status"
+SH
+    chmod +x "$base/bin/uname" "$base/vcpkg/vcpkg"
+
+    # No DLLs: fail with a layout diagnostic, not a bare cp error; the old
+    # prefix must survive the failed preflight.
+    mkdir -p "$base/prefix1"
+    : > "$base/prefix1/sentinel"
+    printf 'license\n' > "$base/vcpkg/installed/x64-windows/share/ffmpeg/copyright"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix1" \
+        VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'no FFmpeg runtime DLLs' <<<"$out"; then
+        echo "missing vcpkg DLLs were not diagnosed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+
+    # DLLs but no license file: refuse to report a licensed-ready prefix, and
+    # leave the existing one untouched.
+    mkdir -p "$base/prefix2"
+    : > "$base/prefix2/sentinel"
+    printf 'dll\n' > "$base/vcpkg/installed/x64-windows/bin/ffmpeg.dll"
+    rm -f "$base/vcpkg/installed/x64-windows/share/ffmpeg/copyright"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix2" \
+        VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'no FFmpeg license file' <<<"$out"; then
+        echo "missing vcpkg license files were not diagnosed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ ! -f "$base/prefix1/sentinel" ] || [ ! -f "$base/prefix2/sentinel" ]; then
+        echo "a failed Windows preflight wiped the existing prefix"
+        return 1
+    fi
+
+    # Both present: the prefix is installed cleanly (stale files wiped too).
+    printf 'lic\n' > "$base/vcpkg/installed/x64-windows/share/ffmpeg/LICENSE"
+    mkdir -p "$base/prefix3/include"
+    : > "$base/prefix3/include/stale.h"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix3" \
+        VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "the complete Windows fixture failed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    [ -f "$base/prefix3/bin/ffmpeg.dll" ] \
+        && [ -f "$base/prefix3/licenses/LICENSE" ] \
+        && [ -f "$base/prefix3/components.txt" ] \
+        && [ -f "$base/prefix3/env.sh" ] \
+        && [ ! -e "$base/prefix3/include/stale.h" ] || {
+        echo "the Windows prefix is missing expected files or kept stale ones"
+        find "$base/prefix3" -type f -print
+        return 1
+    }
+}
+check "media-deps Windows checks fixture" check_media_deps_windows_checks_fixture
+
+# BUILD-215: the range GDScript mirror must base files on the three-dot diff's
+# merge-base, not the target tip when the target has advanced.
+check_ocr_review_merge_base_fixture() {
+    local base="$tmp/ocr-review-merge-base" repo="$tmp/ocr-review-merge-base/repo"
+    local home="$tmp/ocr-review-merge-base/home" bin="$tmp/ocr-review-merge-base/bin"
+    local log="$tmp/ocr-review-merge-base/ocr.log" here="$PWD" out rc=0
+    rm -rf "$base"
+    mkdir -p "$repo/godot/scenes" "$home" "$bin"
+    : > "$log"
+    cat > "$bin/ocr" <<'SH'
+#!/bin/sh
+repo=""
+out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repo) repo=$2; shift 2 ;;
+        --output) out=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [ -n "$repo" ]; then
+    git -C "$repo" show "HEAD~1:$MIRROR_PATH" >> "$OCR_LOG" 2>/dev/null || true
+fi
+printf '[]\n' > "$out"
+SH
+    chmod +x "$bin/ocr"
+    (
+        cd "$repo" || exit 1
+        git init -qb main
+        git config user.email fixture@example.invalid
+        git config user.name fixture
+        printf 'base\n' > godot/scenes/foo.gd
+        git add -A && git commit -qm base
+        git switch -qc feature
+        printf 'feature\n' > godot/scenes/foo.gd
+        git add -A && git commit -qm feature
+        git switch -q main
+        printf 'main-tip\n' > godot/scenes/foo.gd
+        git add -A && git commit -qm main-tip
+        git switch -q feature
+    ) > "$base/git.log" 2>&1 || {
+        echo "fixture git history failed:"
+        cat "$base/git.log"
+        return 1
+    }
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" PATH="$bin:$PATH" OCR_LOG="$log" \
+            MIRROR_PATH="godot/scenes/foo.py" "$here/scripts/ocr-review" \
+            --from main --to feature 2>&1
+    )" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "ocr-review fixture failed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ "$(cat "$log")" != "base" ]; then
+        echo "the GDScript mirror based files on '$(cat "$log")', expected the merge-base 'base'"
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "ocr-review merge-base fixture" check_ocr_review_merge_base_fixture
 
 exit "$fail"

@@ -148,16 +148,23 @@ scripts/install-cli ~/Downloads/gpty-v0.8.3-linux-x86_64.tar.gz   # or an extrac
 scripts/install-cli --check                                       # diagnose install + PATH
 ```
 
-It copies the bundle to `~/.local/opt/gpty/<version>`, points `current` at it,
-and links `~/.local/bin/gpty` and `gpty-gui` through that link - so an upgrade
-is the same command with the newer bundle, `--keep N` bounds how many old
-versions stay (default 2), and `--force` replaces a regular file or a
-same-version bundle from somewhere else. Nothing links a download directory, so
-cleaning `Downloads` cannot leave a dangling `gpty` behind. `--check` names every
-`gpty` on `PATH` in order - dangling, shadowing, or behind - and answers an MCP
-`initialize` through the CLI an MCP client would launch, exiting 1 when the
-lookup does not reach this install. `GPTY_INSTALL_ROOT` and `GPTY_BIN_DIR`
-override the two directories.
+ It copies the bundle to `~/.local/opt/gpty/<version>`, points `current` at it,
+ and links `~/.local/bin/gpty` and `gpty-gui` through that link - so an upgrade
+ is the same command with the newer bundle, `--keep N` bounds how many old
+ versions stay (default 2), and `--force` replaces a regular file or a
+ same-version bundle from somewhere else. A release `.tar.gz` is checked for
+ integrity before extraction against the release's `SHA256SUMS`: a sibling
+ `SHA256SUMS` is used by default, or pass `--sha256sums FILE` / `--sha256 HEX`;
+ an unverified archive is refused. The sibling checksum detects corruption in
+ transit, not authenticity - verify provenance with
+ `gh attestation verify <archive> --repo godot-pty/gpty`. The version is read
+ from the bundle's `VERSION` metadata (or its `gpty-vX.Y.Z-*` name) without
+ executing the downloaded binary.
+ Nothing links a download directory, so cleaning `Downloads` cannot leave a
+ dangling `gpty` behind. `--check` names every `gpty` on `PATH` in order -
+ dangling, shadowing, or behind - and answers an MCP `initialize` through the
+ CLI an MCP client would launch, exiting 1 when the lookup does not reach this
+ install. `GPTY_INSTALL_ROOT` and `GPTY_BIN_DIR` override the two directories.
 
 Standalone commands (no GUI needed):
 

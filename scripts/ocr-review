@@ -183,13 +183,20 @@ summarize "$out"
 # carry back), .gd renamed to .py so the selector admits it.
 mapfile -t gd_files < <(diff_files | grep -E '\.gd$' || true)
 if [[ ${#gd_files[@]} -gt 0 ]]; then
-	mirror="$(mktemp -d "${TMPDIR:-/tmp}/ocr-gd-XXXXXX")"
-	cleanup_paths+=("$mirror")
 	if [[ "$mode" == commit ]]; then
 		mirror_base="${target}^"
+	elif [[ "$mode" == staged ]]; then
+		mirror_base="HEAD"
 	else
-		mirror_base="$target"
+		mirror_base="$(git merge-base "$target" "$head_ref")" || {
+			echo "ocr-review: no merge-base for $target...$head_ref (advisory; skipping GDScript pass)" >&2
+			gd_files=()
+		}
 	fi
+fi
+if [[ ${#gd_files[@]} -gt 0 ]]; then
+	mirror="$(mktemp -d "${TMPDIR:-/tmp}/ocr-gd-XXXXXX")"
+	cleanup_paths+=("$mirror")
 	mirror_base_show() {
 		if [[ "$mode" == staged ]]; then
 			git show "HEAD:$1" 2>/dev/null || true

@@ -335,7 +335,12 @@ wait_pr() {
             last=$line
         fi
 
-        failed=$(merge_runs "$pr" | awk -F'\t' '$3 == "completed" && $4 != "success" { print $1, $2, $4, $5 }')
+        # GitHub check-run conclusions: failure, cancelled, timed_out and
+        # startup_failure are genuine failures; success, skipped, neutral,
+        # action_required and stale are not. Keep this list in sync with the
+        # conclusion enum.
+        failed=$(merge_runs "$pr" | awk -F'\t' \
+            '$3 == "completed" && $4 ~ /^(failure|cancelled|timed_out|startup_failure)$/ { print $1, $2, $4, $5 }')
         if [ -n "$failed" ]; then
             printf 'pr: a merge-group run failed:\n%s\n' "$failed" >&2
             return 1
@@ -1270,6 +1275,57 @@ STUB
         if grep -q 'CONFLICTING' "$blocked_log"; then
             die 'selftest: a mergeable but blocked pull request was refused as conflicting'
         fi
+
+        # BUILD-216: a skipped/neutral/action_required/stale merge-group run is
+        # not a failure; wait_pr must continue to the merged state instead of
+        # aborting land. A genuine failure still aborts immediately.
+        local merge_stub="$tmp/merge-run-stub" merge_state="$tmp/merge-run.count"
+        local merge_out c fail_c
+        mkdir -p "$merge_stub"
+        cat >"$merge_stub/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+    "pr view")
+        n=0
+        [ -f "$STUB_PR_COUNT" ] && n=$(cat "$STUB_PR_COUNT")
+        n=$((n + 1))
+        printf '%s\n' "$n" > "$STUB_PR_COUNT"
+        if [ "${STUB_PR_STATIC_OPEN:-0}" = 1 ] || [ "$n" -le 1 ]; then
+            printf '%s\n' '{"number":91,"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","reviewDecision":"APPROVED","author":{"login":"app/gpty-bot"},"autoMergeRequest":null,"mergeCommit":null,"url":"https://example.invalid/pull/91"}'
+        else
+            printf '%s\n' '{"number":91,"state":"MERGED","mergeable":"MERGEABLE","mergeStateStatus":"UNKNOWN","reviewDecision":"APPROVED","author":{"login":"app/gpty-bot"},"autoMergeRequest":null,"mergeCommit":{"oid":"89abcdef0123456789abcdef0123456789abcdef"},"url":"https://example.invalid/pull/91"}'
+        fi
+        ;;
+    "repo view") printf 'fixture repo\n' ;;
+    "run list")
+        printf '77\tCI\tcompleted\t%s\thttps://example.invalid/run/77\n' "$STUB_RUN_CONCLUSION"
+        ;;
+    "api "*) printf '\n' ;;
+    *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
+esac
+STUB
+        chmod +x "$merge_stub/gh"
+        for c in skipped neutral action_required stale; do
+            : > "$merge_state"
+            merge_out="$( ( clean_git_env; cd "$dir"; export PATH="$merge_stub:$PATH" \
+                STUB_PR_COUNT="$merge_state" STUB_RUN_CONCLUSION="$c" STUB_PR_STATIC_OPEN=0; \
+                wait_pr 91 main 3 0 ) 2>&1 )" \
+                || die "selftest: a $c merge-group run aborted land"
+            printf '%s\n' "$merge_out" | grep -q 'merged as 89abcdef' \
+                || die "selftest: a $c merge-group run did not reach the merged state"
+        done
+        for fail_c in failure cancelled timed_out startup_failure; do
+            : > "$merge_state"
+            merge_out="$( ( clean_git_env; cd "$dir"; export PATH="$merge_stub:$PATH" \
+                STUB_PR_COUNT="$merge_state" STUB_RUN_CONCLUSION="$fail_c" STUB_PR_STATIC_OPEN=1; \
+                wait_pr 91 main 2 0 ) 2>&1 )" \
+                && die "selftest: a $fail_c merge-group run was accepted"
+            printf '%s\n' "$merge_out" | grep -q 'a merge-group run failed' \
+                || die "selftest: a $fail_c merge-group run lost its refusal"
+            printf '%s\n' "$merge_out" | grep -q "$fail_c" \
+                || die "selftest: a $fail_c merge-group run lost its conclusion"
+        done
     else
         printf 'pr: selftest: skip checks report (jq not installed)\n'
     fi

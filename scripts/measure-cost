@@ -94,6 +94,11 @@ METHOD_ARGS=()
 # The seeded sandbox settings.json (empty = leave the store absent).
 SEED_SETTINGS=""
 
+die() {
+    echo "measure-cost: $*" >&2
+    exit "${2:-1}"
+}
+
 MODE=measure
 JSON=0
 RECORD=0
@@ -158,11 +163,6 @@ if [[ -n "$RELEASE_DIR" ]]; then
         die "--release-dir measures one shipped build; --check and --stamp belong to the workspace" 2
     MODE=release
 fi
-
-die() {
-    echo "measure-cost: $*" >&2
-    exit "${2:-1}"
-}
 
 # One clock: every date this script writes is UTC (`date -u`), the clock the
 # changelog, blog and release notes use. It is captured once at the start so
@@ -261,6 +261,7 @@ CLI="$ROOT/target/release/gpty"
 . "$ROOT/scripts/ui-sandbox"
 
 APP_PID=""
+APP_LOG=""
 cleanup() {
     stop_app
     if [[ -n "${MEASURE_KEEP_SANDBOX:-}" ]]; then
@@ -319,7 +320,7 @@ kill_all_panes() {
 wait_ready() {
     local label="$1" deadline=$((SECONDS + TIMEOUT)) cli_deadline=$((SECONDS + 15)) rss
     while ((SECONDS < deadline)); do
-        kill -0 "$APP_PID" 2>/dev/null || die "the app exited during launch (log: $GPTY_SANDBOX/$label.log)" 5
+        kill -0 "$APP_PID" 2>/dev/null || die "the app exited during launch (log: ${APP_LOG:-$GPTY_SANDBOX/$label.log})" 5
         if [[ -S "$GPTY_SOCKET" ]]; then
             # A pre-v0.3.x-era build binds its socket with the caller's umask and
             # the current CLI refuses 0644+ on purpose (its hijack guard). The
@@ -364,8 +365,9 @@ launch() {
     if [[ -n "${MEASURE_KEEP_SANDBOX:-}" ]] && command -v stdbuf >/dev/null 2>&1; then
         launcher=(setsid stdbuf -oL -eL)
     fi
+    APP_LOG="$GPTY_SANDBOX/$label.log"
     pushd "$APP_DIR" >/dev/null
-    "${launcher[@]}" "$@" "${extra[@]}" >"$GPTY_SANDBOX/$label.log" 2>&1 &
+    "${launcher[@]}" "$@" "${extra[@]}" >"$APP_LOG" 2>&1 &
     APP_PID=$!
     popd >/dev/null
     wait_ready "$label"
@@ -378,9 +380,14 @@ launch() {
 # Median of SAMPLES readings after SETTLE, in MiB, and the spread across them.
 sample_rss() {
     sleep "$SETTLE"
-    local readings=()
+    local readings=() status="/proc/$APP_PID/status" value
     for _ in $(seq 1 "$SAMPLES"); do
-        readings+=("$(awk '/^VmRSS:/{printf "%d", $2/1024}' "/proc/$APP_PID/status" 2>/dev/null || echo 0)")
+        kill -0 "$APP_PID" 2>/dev/null \
+            || die "the app exited during the RSS sample (log: ${APP_LOG:-launch log unknown})" 5
+        value="$(awk '/^VmRSS:/{printf "%d", $2/1024}' "$status" 2>/dev/null || true)"
+        [[ -n "$value" ]] \
+            || die "could not read VmRSS from $status (pid $APP_PID, log: ${APP_LOG:-launch log unknown})" 5
+        readings+=("$value")
         sleep 1
     done
     printf '%s\n' "${readings[@]}" | sort -n | awk '
@@ -390,6 +397,15 @@ sample_rss() {
             med = (NR % 2) ? v[(NR + 1) / 2] : int((v[NR / 2] + v[NR / 2 + 1]) / 2)
             printf "%d %d\n", med, v[NR] - v[1]
         }'
+}
+
+# Capture one RSS sample into the named variable from the parent shell. A
+# die inside sample_rss exits only its command substitution; propagating the
+# status here stops record's argument from silently becoming empty.
+sample_rss_into() {
+    local value
+    value="$(sample_rss)" || exit $?
+    printf -v "$1" '%s' "$value"
 }
 
 ROWS=()
@@ -418,15 +434,16 @@ normalize_one_pane() {
 }
 
 measure_release() {
-    local cold one gl
+    local cold one gl rss
     launch cold "$BIN"
-    record "First launch, cold pipeline cache" "$(sample_rss)" "$(PANE_OPS && pane_count || printf -- '-1')"
+    sample_rss_into rss
+    record "First launch, cold pipeline cache" "$rss" "$(PANE_OPS && pane_count || printf -- '-1')"
     stop_app
 
     launch warm "$BIN"
     normalize_one_pane
     RELEASE_PANES="$(panes_json)"
-    one="$(sample_rss)"
+    sample_rss_into one
     record "Idle, one pane (Forward+, the default)" "$one" "$RELEASE_PANES"
     stop_app
 
@@ -437,7 +454,8 @@ measure_release() {
 
     launch gl "$BIN" --rendering-driver opengl3
     normalize_one_pane
-    record "Same build, --rendering-driver opengl3, warm" "$(sample_rss)" "$(panes_json)"
+    sample_rss_into rss
+    record "Same build, --rendering-driver opengl3, warm" "$rss" "$(panes_json)"
     stop_app
 }
 
@@ -481,7 +499,8 @@ else
 # pipelines into this process. Sample the launch as it comes up, whatever the
 # first-run profile leaves in it; the pane count is printed with the row.
 launch cold "$BIN"
-record "First launch, cold pipeline cache" "$(sample_rss)" "$(pane_count)"
+sample_rss_into rss
+record "First launch, cold pipeline cache" "$rss" "$(pane_count)"
 stop_app
 
 # ── One pane idle, the same process with every pane killed, and the flood ─
@@ -495,11 +514,12 @@ launch warm "$BIN"
 kill_all_panes
 new_pane "sleep 3600" "cost-idle"
 [[ "$(pane_count)" == 1 ]] || die "expected one idle pane, found $(pane_count) - the rows would not be comparable" 5
-one="$(sample_rss)"
+sample_rss_into one
 record "One pane, idle (Forward+, the default)" "$one" "1"
 
 kill_all_panes
-record "Zero panes, renderer still up" "$(sample_rss)" "0"
+sample_rss_into rss
+record "Zero panes, renderer still up" "$rss" "0"
 
 new_pane "seq 1 $FLOOD_LINES; sleep 3600" "cost-flood"
 flood_pane="$(pane_ids | tail -1)"
@@ -511,7 +531,7 @@ for _ in 1 2 3; do
     fi
 done
 ((flooded)) || die "the flood pane never reached line $FLOOD_LINES - raise MEASURE_TIMEOUT or check the pane's shell" 5
-flood="$(sample_rss)"
+sample_rss_into flood
 delta=$(( ${flood% *} - ${one% *} ))
 record "30,000 lines through one pane, past the 10,000-row scrollback cap" "$flood" "1" "+${delta} MB"
 stop_app
@@ -526,7 +546,8 @@ for n in $(seq 1 8); do
     new_pane "sleep 3600" "cost-eight-$n"
 done
 [[ "$(pane_count)" == 8 ]] || die "expected eight idle panes, found $(pane_count)" 5
-record "Eight panes, idle (Forward+, the default)" "$(sample_rss)" "8"
+sample_rss_into rss
+record "Eight panes, idle (Forward+, the default)" "$rss" "8"
 stop_app
 
 # ── Compatibility (OpenGL3), warm ───────────────────────────────────────
@@ -538,7 +559,8 @@ stop_app
 launch gl "$BIN" --rendering-driver opengl3
 kill_all_panes
 new_pane "sleep 3600" "cost-idle"
-record "Same build, --rendering-driver opengl3, warm" "$(sample_rss)" "1"
+sample_rss_into rss
+record "Same build, --rendering-driver opengl3, warm" "$rss" "1"
 stop_app
 
 fi
