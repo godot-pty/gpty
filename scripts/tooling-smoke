@@ -2743,4 +2743,105 @@ SH
 }
 check "ci-check gdext library fixture" check_ci_gdext_library_fixture
 
+# BUILD-202: ffmpeg exiting mid-encode must produce the tidy mp4-encode
+# diagnostic instead of an unhandled BrokenPipeError traceback.
+check_demo_compose_broken_pipe_fixture() {
+    python3 - "$PWD/scripts/demo-compose" "$tmp/demo-broken-pipe" <<'PY'
+import importlib.machinery
+import importlib.util
+import io
+import json
+import sys
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+
+script = Path(sys.argv[1])
+work = Path(sys.argv[2])
+raw = work / "raw"
+(raw / "frames").mkdir(parents=True)
+(raw / "frames" / "f0.png").write_bytes(b"fake")
+(raw / "timeline.json").write_text(
+    json.dumps(
+        {
+            "width": 8,
+            "height": 8,
+            "fps": 20,
+            "duration": 0.1,
+            "frames": [{"t": 0.0, "file": "f0.png"}],
+        }
+    ),
+    encoding="utf-8",
+)
+
+loader = importlib.machinery.SourceFileLoader("demo_compose", str(script))
+spec = importlib.util.spec_from_loader("demo_compose", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+
+class FakeImage:
+    def convert(self, mode):
+        return self
+
+    def crop(self, box):
+        return self
+
+    def tobytes(self):
+        return b"\0" * 64
+
+    def save(self, *args, **kwargs):
+        pass
+
+
+class FakePILImage:
+    @staticmethod
+    def open(path):
+        return FakeImage()
+
+
+mod.Image = FakePILImage
+mod.load_font = lambda *args, **kwargs: object()
+
+
+class BrokenStdin:
+    def write(self, data):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    def close(self):
+        pass
+
+
+class FakeProc:
+    def __init__(self, *args, **kwargs):
+        self.stdin = BrokenStdin()
+
+    def wait(self):
+        return 1
+
+
+mod.subprocess.Popen = lambda *args, **kwargs: FakeProc()
+
+err = io.StringIO()
+with redirect_stdout(io.StringIO()), redirect_stderr(err):
+    rc = mod.compose_video(
+        SimpleNamespace(
+            raw_dir=str(raw),
+            out_base=str(work / "out"),
+            gif_width=100,
+            gif_fps=10,
+            no_frame=True,
+        )
+    )
+text = err.getvalue()
+if rc != 1:
+    raise SystemExit(f"compose_video returned {rc}, expected 1 on a broken pipe")
+if "Traceback" in text or "mp4 encode failed (exit 1)" not in text:
+    raise SystemExit(
+        f"the broken pipe did not produce the tidy encode diagnostic:\n{text}"
+    )
+PY
+}
+check "demo-compose broken pipe fixture" check_demo_compose_broken_pipe_fixture
+
 exit "$fail"

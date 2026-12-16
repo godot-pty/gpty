@@ -343,10 +343,14 @@ def compose_video(args: argparse.Namespace) -> int:
         str(mp4_path),
     ]
     proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
-    assert proc.stdin is not None
+    if proc.stdin is None:
+        proc.terminate()
+        print("demo-compose: ffmpeg stdin is unavailable", file=sys.stderr)
+        return 1
 
     total_ticks = max(1, int(round(duration * fps)))
     poster_tick = max(0, min(total_ticks - 1, int(round(poster_t * fps))))
+    write_failed = False
 
     for tick in range(total_ticks):
         t = tick / float(fps)
@@ -386,10 +390,19 @@ def compose_video(args: argparse.Namespace) -> int:
         if tick == poster_tick:
             frame_rgba.convert("RGB").save(poster_path, format="WEBP", quality=92, method=6)
 
-        proc.stdin.write(frame_rgba.convert("RGB").tobytes())
+        try:
+            proc.stdin.write(frame_rgba.convert("RGB").tobytes())
+        except (BrokenPipeError, OSError):
+            write_failed = True
+            break
 
-    proc.stdin.close()
+    try:
+        proc.stdin.close()
+    except OSError:
+        pass
     rc = proc.wait()
+    if write_failed and rc == 0:
+        rc = 1
     if rc != 0:
         print(f"demo-compose: mp4 encode failed (exit {rc})", file=sys.stderr)
         return rc
