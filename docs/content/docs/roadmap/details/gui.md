@@ -6385,3 +6385,43 @@ window minimum and MIN_LAYOUT). Verified 2026-12-15: Lines 82-83 compute minf(50
 a legal window below 100 %" is contradicted by the code; doc-only impact. Recipe: Call
 UiTokens.ui_scale_ceiling(Vector2i(500, 300)) and observe it returns 88, below the 100 % the comment
 at line 72 promises. Consequence inferred, not reproduced. Follow-up of closed GUI-36.
+
+## GUI-261
+
+**Pane frame borders draw whole, follow window focus, and gain an inner focus rim** - Three
+pane-frame defects and a focus-emphasis change found while verifying shipped GUI-202 (2026-12-16).
+(1) The 1 px agent aura drew `draw_rect(Rect2(0, 0, size.x, size.y), ..., false, 1.0)` on the pane's
+exact bounds; `TerminalPane` sets `clip_contents = true`
+(`godot/scenes/terminal/terminal_pane.gd:638`), so half the centered stroke fell outside the clip
+and the half-covered top and left edges rasterized away: captures showed the aura on the bottom and
+right edges only, on every unfocused pane (not only the pane beside the sidebar). Fixed by insetting
+the frame half a pixel (`Rect2(Vector2(0.5, 0.5), size - Vector2.ONE)`) in `_draw_agent_aura`
+(`terminal_pane.gd:1857`); `agent-aura-working` and `agent-aura-attention` captures now carry a
+uniform 1 px border on all four sides (working `(44, 63, 89)`, attention `(204, 155, 57)`). (2) The
+2 px focus border (`FOCUS_BORDER_WIDTH = 2.0`, `terminal_pane.gd:40`) had the same clipping:
+`sidebar` capture measured 1 px on all four edges. It now insets by half its stroke
+(`_draw_focus_border`, `terminal_pane.gd:1802`); measured 2 px on all four edges (top rows 27-28,
+bottom 526-527, left cols 181-182, right 1047-1048). (3) Pane keyboard focus survives a window
+switch, so the focus border stayed lit while another application was active. `_app_focused`
+(`terminal_pane.gd:276`) is initialized from `get_window().has_focus()` in `_ready` (`:598`),
+updated by `NOTIFICATION_APPLICATION_FOCUS_OUT`/`IN` with an overlay repaint (`:884`), and
+`_focus_border_visible()` (`:1795`) gates the draw while the pinned capture seam still draws.
+Regression: `test_a_window_focus_loss_hides_the_focus_border_without_dropping_pane_focus`
+(`godot/tests/integration/test_pane_motion.gd:366`). (4) Focus emphasis (option 2, reviewed live and
+kept): `_draw_focus_border` adds three 1 px inner accent rings derived from `focus_border_color`
+with `FOCUS_RIM_FALLOFF = [0.45, 0.20, 0.07]` (`terminal_pane.gd:43`); the `sidebar` capture shows
+the 2 px border then the three fading bands. `focus_border_color` was already configurable at
+Settings > Appearance > UI Colors > Focus (`"focus_border"`, `settings_panel.gd:1876`), so no new
+setting was added. Verified: `gut-check test_pane_motion.gd` 17 passed, `test_pane_effects.gd` 33
+passed; `scripts/ui-capture` of `sidebar`, `agent-aura-working` and `agent-aura-attention`.
+
+**Declined — not implemented:** option 3, quieting unfocused panes by blending their wrapper border
+and title bar toward `BG` and muting title ink to `TEXT_MUTED` (optionally dimming the chrome
+buttons as well). It was designed and reviewed but not implemented because it changes every pane's
+chrome across the app and needs wrapper-level focus sync across `Workspace`/`TerminalManager`;
+revisit only if the 2 px frame plus inner rim proves insufficient.
+
+**Deferred:** z-level/elevation for focused panes was reviewed and left for GUI-211's floating-pane
+layer order and elevation; no z-index change was made here.
+
+Commits: 0a20368
