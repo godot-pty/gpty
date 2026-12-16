@@ -2609,7 +2609,8 @@ check "check-github-settings API failure fixture" check_github_settings_api_fail
 # BUILD-199: --repo and GH_REPO are interpolated into repos/{repo}/...; a
 # path-shaped or dot-segment value must be refused before any gh call.
 check_github_settings_repo_validation_fixture() {
-    local root="$tmp/github-settings-repo" bin="$root/bin" log="$root/calls.log" out rc=0
+    local root="$tmp/github-settings-repo"
+    local bin="$root/bin" log="$root/calls.log" out rc=0
     rm -rf "$root"
     mkdir -p "$bin"
     cat >"$bin/gh" <<'SH'
