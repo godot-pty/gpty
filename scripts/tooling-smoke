@@ -2551,7 +2551,8 @@ check "check-secrets git error fixture" check_secrets_git_error_fixture
 # hide the other endpoints' findings; an unavailable classic protection
 # endpoint is a failure of that check, not an immediate exit 2.
 check_github_settings_api_failure_fixture() {
-    local root="$tmp/github-settings-fail" bin="$root/bin" log="$root/calls.log" out rc=0
+    local root="$tmp/github-settings-fail"
+    local bin="$root/bin" log="$root/calls.log" out rc=0
     rm -rf "$root"
     mkdir -p "$bin"
     cat >"$bin/gh" <<'SH'
@@ -2583,6 +2584,25 @@ SH
         printf 'the script aborted before reading the remaining endpoints:\n%s\n' "$(cat "$log")"
         return 1
     }
+    local py empty="$root/empty"
+    py="$(command -v python3)"
+    mkdir -p "$empty"
+    rc=0
+    out="$(env PATH="$empty" "$py" "$PWD/scripts/check-github-settings" \
+        --repo owner/repo 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "check-github-settings exited $rc with gh missing, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'CLI is not installed' <<<"$out" || {
+        printf 'the missing gh environment error was not reported:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'endpoint readable' <<<"$out"; then
+        printf 'a missing gh CLI was reported as endpoint failures:\n%s\n' "$out"
+        return 1
+    fi
 }
 check "check-github-settings API failure fixture" check_github_settings_api_failure_fixture
 

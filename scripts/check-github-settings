@@ -85,9 +85,9 @@ def valid_repo(repo: str) -> bool:
 
 
 class ApiError(RuntimeError):
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, fatal: bool = False):
         super().__init__(message)
-        self.status = status
+        self.fatal = fatal
 
 
 def gh(*args: str) -> str:
@@ -99,16 +99,13 @@ def gh(*args: str) -> str:
             text=True,
         )
     except FileNotFoundError as exc:
-        raise ApiError("the `gh` CLI is not installed") from exc
+        raise ApiError("the `gh` CLI is not installed", fatal=True) from exc
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         match = re.search(r"\bHTTP (\d{3})\b", detail)
         status = int(match.group(1)) if match else None
         context = f"HTTP {status}" if status is not None else f"exit {proc.returncode}"
-        raise ApiError(
-            f"gh {' '.join(args)} failed ({context}): {detail or 'no output'}",
-            status=status,
-        )
+        raise ApiError(f"gh {' '.join(args)} failed ({context}): {detail or 'no output'}")
     return proc.stdout
 
 
@@ -129,7 +126,8 @@ def default_repo() -> str:
         return gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     except ApiError as exc:
         raise ApiError(
-            "cannot determine the repository; pass --repo OWNER/REPO or set GH_REPO"
+            "cannot determine the repository; pass --repo OWNER/REPO or set GH_REPO",
+            fatal=True,
         ) from exc
 
 
@@ -185,39 +183,45 @@ def main() -> int:
         try:
             return api(repo, path)
         except ApiError as exc:
+            if exc.fatal:
+                raise
             check(label, False, str(exc))
             return None
 
-    rulesets = fetch("rulesets: endpoint readable", "rulesets")
-    by_name: dict[str, int] = {}
-    if rulesets is not None:
-        if not isinstance(rulesets, list):
-            check("rulesets: response is a list", False, repr(type(rulesets).__name__))
-        else:
-            by_name = {
-                item["name"]: item["id"]
-                for item in rulesets
-                if isinstance(item, dict) and "name" in item and "id" in item
-            }
-        missing = {"main protection", "release branch protection", "tag"} - set(by_name)
-        check(
-            "rulesets: expected names present",
-            not missing,
-            f"missing {', '.join(sorted(missing))}" if missing else "",
-        )
+    try:
+        rulesets = fetch("rulesets: endpoint readable", "rulesets")
+        by_name: dict[str, int] = {}
+        if rulesets is not None:
+            if not isinstance(rulesets, list):
+                check("rulesets: response is a list", False, repr(type(rulesets).__name__))
+            else:
+                by_name = {
+                    item["name"]: item["id"]
+                    for item in rulesets
+                    if isinstance(item, dict) and "name" in item and "id" in item
+                }
+            missing = {"main protection", "release branch protection", "tag"} - set(by_name)
+            check(
+                "rulesets: expected names present",
+                not missing,
+                f"missing {', '.join(sorted(missing))}" if missing else "",
+            )
 
-    def ruleset(name: str):
-        if name not in by_name:
-            return None
-        return fetch(f"{name}: endpoint readable", f"rulesets/{by_name[name]}")
+        def ruleset(name: str):
+            if name not in by_name:
+                return None
+            return fetch(f"{name}: endpoint readable", f"rulesets/{by_name[name]}")
 
-    main = ruleset("main protection")
-    release = ruleset("release branch protection")
-    tag = ruleset("tag")
-    classic = fetch("main classic: protection readable", "branches/main/protection")
-    environment = fetch("release environment: endpoint readable", "environments/release")
-    actions = fetch("actions: endpoint readable", "actions/permissions")
-    repo_info = fetch("repository: endpoint readable", "")
+        main = ruleset("main protection")
+        release = ruleset("release branch protection")
+        tag = ruleset("tag")
+        classic = fetch("main classic: protection readable", "branches/main/protection")
+        environment = fetch("release environment: endpoint readable", "environments/release")
+        actions = fetch("actions: endpoint readable", "actions/permissions")
+        repo_info = fetch("repository: endpoint readable", "")
+    except ApiError as exc:
+        print(f"check-github-settings: {exc}", file=sys.stderr)
+        return 2
 
     # ── main protection ────────────────────────────────────────────────
     if main is not None:
