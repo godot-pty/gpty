@@ -16,6 +16,8 @@ on:
       - rust-toolchain.toml
       - fuzz/Cargo.toml
       - fuzz/Cargo.lock
+      - scripts/media-deps
+      - crates/gpty-media/components.txt
       - .github/workflows/ci.yml
       - .github/workflows/cache-warm.yml
   workflow_dispatch:
@@ -93,9 +95,9 @@ jobs:
             C:\vcpkg\installed
             C:\vcpkg\packages
             C:\vcpkg\downloads
-          key: vcpkg-ffmpeg-${{ runner.os }}-9.0.2
-          restore-keys: |
-            vcpkg-ffmpeg-${{ runner.os }}-
+          # Content-keyed (media-deps drives the vcpkg install) with no prefix
+          # fallback, shared with release-build and ci.
+          key: vcpkg-ffmpeg-${{ runner.os }}-9.0.2-${{ hashFiles('scripts/media-deps') }}
 
       - name: Cache FFmpeg
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
