@@ -2903,4 +2903,47 @@ PY
 }
 check "demo-compose progress alpha fixture" check_demo_compose_progress_alpha_fixture
 
+# BUILD-204: --check hard-coded everything=True, so an explicitly passed
+# --since or --limit was silently ignored and the whole history was scanned.
+check_fix_forensics_check_range_fixture() {
+    local repo="$tmp/fix-forensics-range" out rc
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts"
+    cp scripts/fix-forensics "$repo/scripts/fix-forensics"
+    chmod +x "$repo/scripts/fix-forensics"
+    git -C "$repo" init -q
+    git -C "$repo" config user.name "Test"
+    git -C "$repo" config user.email "test@example.com"
+    git -C "$repo" add scripts/fix-forensics
+    GIT_AUTHOR_DATE="2026-11-30T12:00:00Z" GIT_COMMITTER_DATE="2026-11-30T12:00:00Z" \
+        git -C "$repo" commit -qm "chore: base"
+    GIT_AUTHOR_DATE="2026-12-01T12:00:00Z" GIT_COMMITTER_DATE="2026-12-01T12:00:00Z" \
+        git -C "$repo" commit --allow-empty -qm "fix(ci): missing cause"
+    GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+        git -C "$repo" commit --allow-empty -qm "chore: head"
+    out="$("$repo/scripts/fix-forensics" --check --limit 1 2>&1)" || {
+        printf '%s\n' '--check --limit 1 still scanned older fixes:' "$out"
+        return 1
+    }
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --since HEAD~2 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): missing cause' <<<"$out"; then
+        printf '%s\n' '--check --since HEAD~2 did not inspect the bounded range:' "$out"
+        return 1
+    fi
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --limit 2 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): missing cause' <<<"$out"; then
+        printf '%s\n' '--check --limit 2 did not inspect the bounded window:' "$out"
+        return 1
+    fi
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' '--check without a range stopped inspecting older fixes:' "$out"
+        return 1
+    fi
+}
+check "fix-forensics check range fixture" check_fix_forensics_check_range_fixture
+
 exit "$fail"

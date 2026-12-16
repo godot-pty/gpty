@@ -222,9 +222,9 @@ def git(*args: str) -> str:
 def range_args(args: argparse.Namespace, everything: bool = False) -> list[str]:
     """The git log range: `--all`, a `--since` range, or a newest-first limit.
 
-    `everything` is for `--check`: a release gate must see the whole range it
-    was given, and defaulting to the last 100 commits would silently stop
-    enforcing the trailer on older ones.
+    `everything` is the default for `--check` when no explicit range is given:
+    a release gate must see the whole history then, while an explicitly
+    passed `--since` or `--limit` still bounds the commits it inspects.
     """
     if everything or args.all:
         return []
@@ -401,7 +401,8 @@ def no_test(args: argparse.Namespace) -> int:
 
 
 def check(args: argparse.Namespace) -> int:
-    commits = load_commits(range_args(args, everything=True))
+    explicit_range = args.since is not None or args.limit is not None
+    commits = load_commits(range_args(args, everything=not explicit_range))
     fixes = [commit for commit in commits if commit.is_fix]
     before = sum(1 for commit in fixes if commit.date < TRAILER_FROM)
     recent = [commit for commit in fixes if commit.date >= TRAILER_FROM]
