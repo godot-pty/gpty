@@ -152,11 +152,14 @@ scripts/install-cli --check                                       # diagnose ins
  and links `~/.local/bin/gpty` and `gpty-gui` through that link - so an upgrade
  is the same command with the newer bundle, `--keep N` bounds how many old
  versions stay (default 2), and `--force` replaces a regular file or a
- same-version bundle from somewhere else. A release `.tar.gz` is verified
- against the release's `SHA256SUMS` before extraction: a sibling `SHA256SUMS`
- is used by default, or pass `--sha256sums FILE` / `--sha256 HEX`; an unverified
- archive is refused. The version is read from the bundle's `VERSION` metadata
- (or its `gpty-vX.Y.Z-*` name) without executing the downloaded binary.
+ same-version bundle from somewhere else. A release `.tar.gz` is checked for
+ integrity before extraction against the release's `SHA256SUMS`: a sibling
+ `SHA256SUMS` is used by default, or pass `--sha256sums FILE` / `--sha256 HEX`;
+ an unverified archive is refused. The sibling checksum detects corruption in
+ transit, not authenticity - verify provenance with
+ `gh attestation verify <archive> --repo godot-pty/gpty`. The version is read
+ from the bundle's `VERSION` metadata (or its `gpty-vX.Y.Z-*` name) without
+ executing the downloaded binary.
  Nothing links a download directory, so cleaning `Downloads` cannot leave a
  dangling `gpty` behind. `--check` names every `gpty` on `PATH` in order -
  dangling, shadowing, or behind - and answers an MCP `initialize` through the

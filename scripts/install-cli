@@ -8,9 +8,12 @@
 #   scripts/install-cli --current    # print the installed version
 #
 # A .tar.gz is verified against the release's SHA256SUMS (a sibling
-# SHA256SUMS by default, or --sha256sums/--sha256) before extraction. The
-# version comes from the bundle's VERSION metadata or its gpty-vX.Y.Z-* name,
-# never by executing the downloaded binary.
+# SHA256SUMS by default, or --sha256sums/--sha256) before extraction. That
+# checks integrity in transit, not authenticity: a sibling checksum travels
+# with the archive, so verify provenance with
+# `gh attestation verify <archive> --repo godot-pty/gpty` when it matters.
+# The version comes from the bundle's VERSION metadata or its gpty-vX.Y.Z-*
+# name, never by executing the downloaded binary.
 #
 # Layout (both roots overridable):
 #
@@ -42,7 +45,7 @@ CHECKSUM_FILE=""
 CHECKSUM_HEX=""
 ARCHIVE_HINT=""
 VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
-BUNDLE_NAME_RE='^gpty-v?([0-9]+\.[0-9]+\.[0-9]+)(-.*|\.(tar\.gz|tgz|zip))?$'
+BUNDLE_NAME_RE='^gpty-v?([0-9]+\.[0-9]+\.[0-9]+)(-.*)?$'
 
 note() { printf '%s\n' "$*"; }
 warn() { printf 'install-cli: %s\n' "$*" >&2; }
@@ -78,11 +81,13 @@ bundle_version() {
     if [[ -f $dir/VERSION ]]; then
         raw=$(head -n1 -- "$dir/VERSION" 2>/dev/null || true)
         raw=${raw%$'\r'}
+        raw="${raw#"${raw%%[![:space:]]*}"}"
+        raw="${raw%"${raw##*[![:space:]]}"}"
+        raw=${raw#[vV]}
         if [[ $raw =~ $VERSION_RE ]]; then
             printf '%s\n' "$raw"
             return 0
         fi
-        return 1
     fi
     name=$(basename -- "$dir")
     candidates+=("$name")
@@ -203,6 +208,12 @@ install_bundle() {
     chmod +x -- "$dst/gpty" 2>/dev/null || true
     chmod +x -- "$dst/gpty-gui" 2>/dev/null || true
     [[ -f $dst/gpty-gui ]] || warn "no gpty-gui beside the CLI; 'gpty daemon start' will not find a GUI"
+
+    local reported
+    reported=$("$dst/gpty" version 2>/dev/null | head -n1) || reported=""
+    if [[ $reported != "gpty $ver" ]]; then
+        die "bundle reports '${reported:-no version}', expected 'gpty $ver' (VERSION metadata or directory name disagrees with the binary)"
+    fi
 
     ln -sfn -- "$ver" "$ROOT/current"
     note "  current $ver"

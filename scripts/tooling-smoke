@@ -3221,7 +3221,8 @@ check_install_cli_version_fixture() {
     rm -rf "$base"
     mkdir -p "$base/bad" "$base/suffix" "$base/good/gpty-v9.9.9-linux-x86_64" \
         "$base/named/gpty-v2.4.6-linux-x86_64" \
-        "$base/noexec/gpty-v3.4.5-linux-x86_64"
+        "$base/noexec/gpty-v3.4.5-linux-x86_64" \
+        "$base/trimmed" "$base/fallback/gpty-v4.5.6-linux-x86_64"
     {
         grep -E '^(VERSION_RE|BUNDLE_NAME_RE)=' scripts/install-cli
         sed -n '/^bundle_version() {/,/^}/p' scripts/install-cli
@@ -3230,6 +3231,8 @@ check_install_cli_version_fixture() {
     printf '1.0.0/../../../../tmp/escaped-version\n' > "$base/bad/VERSION"
     printf '1.2.3-rc1\n' > "$base/suffix/VERSION"
     printf '1.2.3\n' > "$base/good/gpty-v9.9.9-linux-x86_64/VERSION"
+    printf ' v1.2.3 \n' > "$base/trimmed/VERSION"
+    printf 'not-a-version\n' > "$base/fallback/gpty-v4.5.6-linux-x86_64/VERSION"
     cat > "$base/noexec/gpty-v3.4.5-linux-x86_64/gpty" <<'SH'
 #!/bin/sh
 : > "$EXEC_MARKER"
@@ -3237,7 +3240,7 @@ printf 'gpty 9.9.9\n'
 SH
     chmod +x "$base/noexec/gpty-v3.4.5-linux-x86_64/gpty"
     cat > "$base/run.sh" <<'SH'
-#!/usr/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 . "$1/fn.sh"
 if bundle_version "$1/bad" >/dev/null 2>&1; then
@@ -3252,11 +3255,15 @@ out="$(bundle_version "$1/named/gpty-v2.4.6-linux-x86_64")"
 [ "$out" = "2.4.6" ] || { echo "named bundle returned '$out'"; exit 1; }
 out="$(bundle_version "$1/noexec/gpty-v3.4.5-linux-x86_64")"
 [ "$out" = "3.4.5" ] || { echo "noexec bundle returned '$out'"; exit 1; }
+out="$(bundle_version "$1/trimmed")"
+[ "$out" = "1.2.3" ] || { echo "trimmed/v-prefixed VERSION returned '$out'"; exit 1; }
+out="$(bundle_version "$1/fallback/gpty-v4.5.6-linux-x86_64")"
+[ "$out" = "4.5.6" ] || { echo "invalid VERSION did not fall back to the name: '$out'"; exit 1; }
 if [ -e "$1/marker" ]; then
     echo "bundle_version executed the bundle binary"; exit 1
 fi
 SH
-    if ! out="$(EXEC_MARKER="$base/marker" /usr/bin/bash "$base/run.sh" "$base" 2>&1)"; then
+    if ! out="$(EXEC_MARKER="$base/marker" "$BASH" "$base/run.sh" "$base" 2>&1)"; then
         printf '%s\n' "$out"
         return 1
     fi
@@ -3271,7 +3278,9 @@ check_install_cli_integrity_fixture() {
     rm -rf "$base"
     src="$base/src/gpty-v1.2.3-linux-x86_64"
     mkdir -p "$src" "$base/archive" "$base/badsign" "$base/good" "$base/bin3" \
-        "$base/dir/bundle" "$base/bin4" "$base/explicit" "$base/bin5"
+        "$base/dir/bundle" "$base/bin4" "$base/explicit" "$base/bin5" \
+        "$base/withsums" "$base/bin6" "$base/noentry" "$base/malformed" \
+        "$base/missing" "$base/mismatch"
     printf '1.2.3\n' > "$src/VERSION"
     cat > "$src/gpty" <<'SH'
 #!/bin/sh
@@ -3322,6 +3331,68 @@ SH
     fi
     if [ -s "$base/exec2.log" ]; then
         echo "a mismatched archive executed a binary"
+        return 1
+    fi
+
+    # --sha256sums FILE verifies an explicit checksum file.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/withsums/"
+    ( cd "$base/withsums" && sha256sum gpty-v1.2.3-linux-x86_64.tar.gz > CHECKSUMS )
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root6" GPTY_BIN_DIR="$base/bin6" \
+        EXEC_LOG="$base/exec6.log" PATH="$base/bin6:$PATH" \
+        ./scripts/install-cli --sha256sums "$base/withsums/CHECKSUMS" \
+        "$base/withsums/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "--sha256sums did not verify the archive (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+
+    # Guard branches: missing file, missing entry, malformed digest, invalid
+    # digest, mutually exclusive options, and checksum options on a directory.
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/noentry/"
+    printf '%064d  other.tar.gz\n' 0 > "$base/noentry/SHA256SUMS"
+    cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/malformed/"
+    printf 'nothex  gpty-v1.2.3-linux-x86_64.tar.gz\n' > "$base/malformed/SHA256SUMS"
+    sum="$(sha256sum "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" | cut -d' ' -f1)"
+    local spec want args
+    for spec in \
+        "missing|checksum file not found|--sha256sums $base/missing/none|$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" \
+        "noentry|no SHA-256 entry|$base/noentry/gpty-v1.2.3-linux-x86_64.tar.gz|" \
+        "malformed|malformed SHA-256 entry|$base/malformed/gpty-v1.2.3-linux-x86_64.tar.gz|" \
+        "baddigest|64-digit hex|--sha256 nothex|$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" \
+        "both|not both|--sha256sums $base/good/SHA256SUMS --sha256 $sum|$base/good/gpty-v1.2.3-linux-x86_64.tar.gz" \
+        "dir|not an extracted bundle directory|--sha256 $sum|$base/dir/bundle"; do
+        IFS='|' read -r label want args extra <<<"$spec"
+        rc=0
+        # shellcheck disable=SC2086
+        out="$(env GPTY_INSTALL_ROOT="$base/root-$label" GPTY_BIN_DIR="$base/bin-$label" \
+            EXEC_LOG="$base/exec-$label.log" PATH="$base/bin-$label:$PATH" \
+            ./scripts/install-cli $args $extra 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q "$want" <<<"$out"; then
+            echo "install-cli $label guard did not report '$want' (rc=$rc):"
+            printf '%s\n' "$out"
+            return 1
+        fi
+    done
+
+    # A VERSION/name that disagrees with the installed binary is refused.
+    cat > "$base/mismatch/gpty" <<'SH'
+#!/bin/sh
+printf 'gpty 1.2.3\n'
+SH
+    chmod 0755 "$base/mismatch/gpty"
+    printf '9.9.9\n' > "$base/mismatch/VERSION"
+    mkdir -p "$base/mismatch/gpty-v9.9.9-linux-x86_64"
+    cp "$base/mismatch/gpty" "$base/mismatch/gpty-v9.9.9-linux-x86_64/gpty"
+    cp "$base/mismatch/VERSION" "$base/mismatch/gpty-v9.9.9-linux-x86_64/VERSION"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root7" GPTY_BIN_DIR="$base/bin7" \
+        EXEC_LOG="$base/exec7.log" PATH="$base/bin7:$PATH" \
+        ./scripts/install-cli "$base/mismatch/gpty-v9.9.9-linux-x86_64" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q "bundle reports 'gpty 1.2.3', expected 'gpty 9.9.9'" <<<"$out"; then
+        echo "a mislabeled bundle was accepted (rc=$rc):"
+        printf '%s\n' "$out"
         return 1
     fi
 
