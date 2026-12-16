@@ -129,9 +129,11 @@ belong to a row ride in that row's commit. Before the Join push run
 `--from origin/main` when `origin/dev` does not exist yet; a short-lived branch off `main`
 keeps `--from origin/main`) and triage every HIGH/CRITICAL finding (fix it or record the
 concrete reason); if `ocr` or the local Basalt endpoint is unavailable, say so out loud
-rather than skipping silently - the pre-commit hook is staged-only and advisory. The one
-full `--from origin/main` pass over the whole `dev` diff runs when the maintainer calls a
-landing and the `dev→main` PR opens (`skill://gpty-session-close` §1). Join: push with `scripts/pr push` -
+rather than skipping silently - the pre-commit hook is staged-only and advisory. The
+one-shot full `--from origin/main` pass at a `dev→main` PR open runs only when the PR
+carries commits no session scan covered (the first landing of pre-existing work, commits
+pushed from elsewhere, or pre-cadence history) and is never re-run after fixes;
+`skill://gpty-session-close` §1 owns that check. Join: push with `scripts/pr push` -
 never a raw `git push`: the ruleset requires the bot as the last pusher of a PR
 branch, the pre-push guard refuses the hand push, and `scripts/pr push --reclaim`
 undoes one that got through (BUILD-177). Stop at the pushed branch: run

@@ -40,11 +40,15 @@ plan and its contingencies are the retro's inputs, and they exist nowhere else.
   `./scripts/ocr-review --from origin/dev` over this session's new commits (fall back
   to `--from origin/main` when `origin/dev` does not exist yet); on a short-lived
   branch it is `--from origin/main`. When the maintainer calls a landing and the
-  `dev→main` PR opens, run one full `./scripts/ocr-review --from origin/main` over the
-  whole PR diff and triage it the same way. The pre-commit hook's staged review is
-  advisory and its output is not a session gate, so these range reviews are the
-  coverage; if `ocr` or the local Basalt endpoint is unavailable, say so out loud in
-  the end-state report - never a silent pass.
+  `dev→main` PR opens, run the full `./scripts/ocr-review --from origin/main` scan
+  once only if the PR carries commits no session scan covered (the first landing of
+  pre-existing work, commits pushed from elsewhere, or pre-cadence history); otherwise
+  skip it. If it runs, triage every HIGH/CRITICAL into the PR body and do not re-run
+  the full range after fixing - follow-up commits are covered by the staged hook and
+  the next session scan. The pre-commit hook's staged review is advisory and its
+  output is not a session gate, so these range reviews are the coverage; if `ocr` or
+  the local Basalt endpoint is unavailable, say so out loud in the end-state report -
+  never a silent pass.
 - The plan doc is deleted (its content now lives in the commits, the ledger and this
   reply) - but only once `skill://gpty-session-retro` has read it, if it is running.
 
@@ -116,6 +120,7 @@ scripts/pr prune                   # deletes merged local branches, keeps dev an
 
 The merge fast-forwards when `dev` is already an ancestor of `main` (the usual case right
 after its own landing) and otherwise records a signed merge commit with the DCO sign-off.
+A sync-back carries no new code and needs no OCR scan.
 
 For a short-lived branch merged to `main` (or `release/vX.Y`), return to the trunk:
 
