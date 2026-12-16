@@ -2842,33 +2842,77 @@ class BrokenStdin:
 
 
 class FakeProc:
-    def __init__(self, *args, **kwargs):
+    def __init__(self, wait_rc):
         self.stdin = BrokenStdin()
+        self.wait_rc = wait_rc
+        self.terminated = False
+        self.waited = False
 
-    def wait(self):
-        return 1
+    def poll(self):
+        return None
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return self.wait_rc
 
 
-mod.subprocess.Popen = lambda *args, **kwargs: FakeProc()
-
-err = io.StringIO()
-with redirect_stdout(io.StringIO()), redirect_stderr(err):
-    rc = mod.compose_video(
-        SimpleNamespace(
-            raw_dir=str(raw),
-            out_base=str(work / "out"),
-            gif_width=100,
-            gif_fps=10,
-            no_frame=True,
+def run_compose(proc):
+    mod.subprocess.Popen = lambda *args, **kwargs: proc
+    err = io.StringIO()
+    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+        rc = mod.compose_video(
+            SimpleNamespace(
+                raw_dir=str(raw),
+                out_base=str(work / "out"),
+                gif_width=100,
+                gif_fps=10,
+                no_frame=True,
+            )
         )
-    )
-text = err.getvalue()
+    return rc, err.getvalue()
+
+
+proc = FakeProc(1)
+rc, text = run_compose(proc)
 if rc != 1:
     raise SystemExit(f"compose_video returned {rc}, expected 1 on a broken pipe")
 if "Traceback" in text or "mp4 encode failed (exit 1)" not in text:
     raise SystemExit(
         f"the broken pipe did not produce the tidy encode diagnostic:\n{text}"
     )
+if not proc.waited:
+    raise SystemExit("the encoder child was not reaped after a broken pipe")
+
+proc = FakeProc(0)
+rc, text = run_compose(proc)
+if rc != 1 or "closed stdin before all frames" not in text or "exit 0" in text:
+    raise SystemExit(
+        f"a broken pipe with ffmpeg exiting 0 was not reported distinctly: rc={rc} {text!r}"
+    )
+
+
+class FailingPILImage:
+    @staticmethod
+    def open(path):
+        raise RuntimeError("decode broke")
+
+
+mod.Image = FailingPILImage
+proc = FakeProc(1)
+try:
+    run_compose(proc)
+except RuntimeError:
+    pass
+else:
+    raise SystemExit("a frame-loop exception was swallowed")
+if not proc.terminated or not proc.waited:
+    raise SystemExit("a frame-loop exception leaked the ffmpeg child")
 PY
 }
 check "demo-compose broken pipe fixture" check_demo_compose_broken_pipe_fixture
