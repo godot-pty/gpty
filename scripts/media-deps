@@ -183,14 +183,25 @@ if [ "$PLATFORM" = "windows" ]; then
     # build's files cannot survive the install.
     rm -rf -- "$PREFIX"
     mkdir -p "$PREFIX/bin" "$PREFIX/licenses"
-    cp "$VCPKG_PREFIX"/bin/*.dll "$PREFIX/bin"/
+    dll_count=0
+    for dll in "$VCPKG_PREFIX"/bin/*.dll; do
+        [ -f "$dll" ] || continue
+        cp "$dll" "$PREFIX/bin/"
+        dll_count=$((dll_count + 1))
+    done
+    [ "$dll_count" -gt 0 ] \
+        || die "no FFmpeg runtime DLLs under $VCPKG_PREFIX/bin (expected *.dll; the vcpkg port layout changed)"
+    license_count=0
     for license in "$VCPKG_PREFIX"/share/ffmpeg/copyright \
                    "$VCPKG_PREFIX"/share/ffmpeg/LICENSE* \
                    "$VCPKG_PREFIX"/share/ffmpeg/COPYING*; do
         if [ -f "$license" ]; then
             cp "$license" "$PREFIX/licenses/"
+            license_count=$((license_count + 1))
         fi
     done
+    [ "$license_count" -gt 0 ] \
+        || die "no FFmpeg license file under $VCPKG_PREFIX/share/ffmpeg (expected copyright, LICENSE* or COPYING*; refusing a bundle without licenses)"
     {
         printf 'source = vcpkg ffmpeg %s#%s (runner baseline)\n' "$VERSION" "${installed_port:-0}"
         printf 'features = avcodec,avdevice,avfilter,avformat,swresample,swscale\n'

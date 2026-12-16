@@ -3547,4 +3547,83 @@ SH
 }
 check "media-deps stale prefix fixture" check_media_deps_stale_prefix_fixture
 
+# BUILD-214: the Windows branch must copy at least one runtime DLL and one
+# license file, failing with a diagnostic instead of silent absence.
+check_media_deps_windows_checks_fixture() {
+    local base="$tmp/media-deps-windows" repo="$tmp/media-deps-windows/repo"
+    local out rc
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
+        "$base/vcpkg/installed/x64-windows/bin" \
+        "$base/vcpkg/installed/x64-windows/share/ffmpeg"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    cat > "$base/bin/uname" <<'SH'
+#!/bin/sh
+case "$1" in
+    -s) printf 'MINGW64_NT-10.0\n' ;;
+    -m) printf 'x86_64\n' ;;
+    *) exec /usr/bin/uname "$@" ;;
+esac
+SH
+    cat > "$base/vcpkg/vcpkg" <<'SH'
+#!/bin/sh
+root=$(dirname "$0")
+mkdir -p "$root/installed/vcpkg"
+printf 'Package: ffmpeg\nVersion: 9.0.2\nPort-Version: 1\n\n' \
+    > "$root/installed/vcpkg/status"
+SH
+    chmod +x "$base/bin/uname" "$base/vcpkg/vcpkg"
+
+    # No DLLs: fail with a layout diagnostic, not a bare cp error.
+    printf 'license\n' > "$base/vcpkg/installed/x64-windows/share/ffmpeg/copyright"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix1" \
+        VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
+        /usr/bin/bash "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'no FFmpeg runtime DLLs' <<<"$out"; then
+        echo "missing vcpkg DLLs were not diagnosed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+
+    # DLLs but no license file: refuse to report a licensed-ready prefix.
+    printf 'dll\n' > "$base/vcpkg/installed/x64-windows/bin/ffmpeg.dll"
+    rm -f "$base/vcpkg/installed/x64-windows/share/ffmpeg/copyright"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix2" \
+        VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
+        /usr/bin/bash "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'no FFmpeg license file' <<<"$out"; then
+        echo "missing vcpkg license files were not diagnosed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+
+    # Both present: the prefix is installed cleanly (stale files wiped too).
+    printf 'lic\n' > "$base/vcpkg/installed/x64-windows/share/ffmpeg/LICENSE"
+    mkdir -p "$base/prefix3/include"
+    : > "$base/prefix3/include/stale.h"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix3" \
+        VCPKG_ROOT="$base/vcpkg" PATH="$base/bin:$PATH" \
+        /usr/bin/bash "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "the complete Windows fixture failed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    [ -f "$base/prefix3/bin/ffmpeg.dll" ] \
+        && [ -f "$base/prefix3/licenses/LICENSE" ] \
+        && [ -f "$base/prefix3/components.txt" ] \
+        && [ -f "$base/prefix3/env.sh" ] \
+        && [ ! -e "$base/prefix3/include/stale.h" ] || {
+        echo "the Windows prefix is missing expected files or kept stale ones"
+        find "$base/prefix3" -type f -print
+        return 1
+    }
+}
+check "media-deps Windows checks fixture" check_media_deps_windows_checks_fixture
+
 exit "$fail"
