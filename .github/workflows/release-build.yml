@@ -10,8 +10,10 @@ name: Release Build
 # and the default branch's caches; it cannot restore another tag's). A tag run
 # therefore restores main's caches and never saves - an entry it writes is
 # tag-scoped, unreadable by the next tag, and would only evict CI's caches from
-# the 10 GB budget. Every save below is gated on the default branch, so a
-# dispatch here (or the nightly path when it lands) is the writer.
+# the 10 GB budget. Every save below is gated on the default branch and
+# `inputs.save_caches`: a dispatch here fills the caches, and the nightly passes
+# true only when the `dev` head it builds equals `main`'s, so a main-scoped cache
+# always derives from a tree on `main`.
 #
 # Three caches, each invalidated by what produced it:
 # - `dist/ffmpeg/<platform>`. Windows shares ci.yml's exact key: both build on
@@ -54,11 +56,17 @@ on:
         type: number
         default: 3
       ref:
-        description: Commit or ref to build (nightly passes the gate's main
+        description: Commit or ref to build (nightly passes the gate's dev
           head); empty uses the caller's commit
         required: false
         type: string
         default: ""
+      save_caches:
+        description: Save restored caches on the default branch (nightly passes
+          false unless its built dev head equals main's)
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       version:
@@ -77,11 +85,17 @@ on:
         type: number
         default: 3
       ref:
-        description: Commit or ref to build (nightly passes the gate's main
+        description: Commit or ref to build (nightly passes the gate's dev
           head); empty uses the caller's commit
         required: false
         type: string
         default: ""
+      save_caches:
+        description: Save restored caches on the default branch (nightly passes
+          false unless its built dev head equals main's)
+        required: false
+        type: boolean
+        default: true
 
 # Read-only: no write token and no OIDC identity is present while project code
 # runs. `actions: read` is the export job's same-run artifact download; a
@@ -178,7 +192,7 @@ jobs:
       # Only the default branch writes (see the header): a save after a failed
       # build still leaves the next run with the prefix and the dependencies.
       - name: Save cargo cache
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.save_caches && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -187,7 +201,7 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Save FFmpeg prefix
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.ffmpeg-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.save_caches && steps.ffmpeg-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist/ffmpeg/linux-x86_64
@@ -269,7 +283,7 @@ jobs:
           path: release/
 
       - name: Save cargo cache
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.save_caches && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -278,7 +292,7 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Save FFmpeg prefix
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.ffmpeg-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.save_caches && steps.ffmpeg-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist/ffmpeg/macos-${{ matrix.target.arch }}
@@ -370,7 +384,7 @@ jobs:
         run: ./scripts/media-deps
 
       - name: Save vcpkg FFmpeg tree
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.save_caches && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -404,7 +418,7 @@ jobs:
           path: release/
 
       - name: Save cargo cache
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.save_caches && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -413,7 +427,7 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Save FFmpeg prefix
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.ffmpeg-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.save_caches && steps.ffmpeg-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist/ffmpeg/windows-x86_64

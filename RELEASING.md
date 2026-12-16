@@ -551,8 +551,13 @@ than three days, and its publish job renames the three archives to
 `release-build.yml` saves on `refs/heads/main`, and a tag run restores. The gate
 checks out `dev`'s head while the run itself stays on `main` (a schedule event
 runs on the default branch, and the documented dispatch is `--ref main`), so the
-saves stay main-scoped - the scope tag runs restore. A dispatch from another ref
-still builds `dev`'s head but saves nothing.
+saves stay main-scoped - the scope tag runs restore. It passes `save_caches: true`
+only when `dev`'s head equals `main`'s at run time (after the sync-back), so a
+saved cache always derives from a tree on `main`; while `dev` carries unlanded
+commits the nightly builds and publishes without writing caches, and a dispatch
+from another ref saves nothing. The called `release-build.yml` definition
+resolves from the run's ref (`main`), so a build-workflow change on `dev` only
+affects the nightly after it lands.
 
 The release is created once and never deleted - assets are replaced with
 `gh release upload --clobber`, then the tag ref is force-moved and the notes

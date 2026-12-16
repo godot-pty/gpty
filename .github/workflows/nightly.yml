@@ -12,9 +12,15 @@ name: Nightly
 #   release's current target, which costs one job. The run itself stays on the
 #   default branch (`main`): a schedule event always runs on the default branch,
 #   and the documented dispatch is `--ref main`, so `release-build.yml`'s
-#   `github.ref == refs/heads/main` save gate still fires and the saved caches
-#   stay main-scoped - the scope tag runs restore. A dispatch from any other ref
-#   builds `dev`'s head too, but its saves stay off.
+#   `github.ref == refs/heads/main` save gate can fire and the caches stay
+#   main-scoped - the scope tag runs restore. The gate reads `main`'s head and
+#   passes `save_caches: true` only when `dev`'s head equals it (after a
+#   sync-back), so a saved cache always derives from a tree on `main`; a dispatch
+#   from any other ref builds `dev`'s head but saves nothing. The called
+#   `release-build.yml` definition resolves from the run's ref (`main`), so a
+#   build-workflow change on `dev` only affects the nightly after it lands.
+#   Until `dev` lands on `main`, the nightly previews unlanded, locally gated
+#   work (the PR matrix gates the landing).
 # - The old nightly survives a failure. `publish` needs `build`, so a failed
 #   platform leaves the previous night's release untouched - never a delete and
 #   recreate, whose window is the 404 every rolling-release project lives with.
@@ -53,7 +59,7 @@ permissions:
 
 concurrency:
   # A cancel mid-publish is the corruption to avoid; a queued run rebuilds the
-  # same day's main, which the skip in `gate` then makes free.
+  # same day's dev, which the skip in `gate` then makes free.
   group: nightly
   cancel-in-progress: false
 
@@ -61,7 +67,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # ── Decide whether main moved ────────────────────────────────────────
+  # ── Decide whether dev moved ─────────────────────────────────────────
   gate:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -72,6 +78,7 @@ jobs:
       sha: ${{ steps.decide.outputs.sha }}
       version: ${{ steps.decide.outputs.version }}
       build_version: ${{ steps.decide.outputs.build_version }}
+      save_caches: ${{ steps.decide.outputs.save_caches }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,6 +103,15 @@ jobs:
           fi
           head="$(git rev-parse HEAD)"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
+          # Unreadable main head saves nothing rather than failing the nightly.
+          main_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha 2>/dev/null || true)"
+          if [ -n "$main_sha" ] && [ "$head" = "$main_sha" ]; then
+            echo "save_caches=true" >> "$GITHUB_OUTPUT"
+            echo "dev head equals main; cache saves stay on"
+          else
+            echo "save_caches=false" >> "$GITHUB_OUTPUT"
+            echo "dev head $head differs from main ${main_sha:-unknown}; cache saves stay off"
+          fi
           version="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/gpty-cli/Cargo.toml | head -1)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build_version=${version#v}-nightly.$(date -u +%Y%m%d)+g${head::7}" >> "$GITHUB_OUTPUT"
@@ -116,14 +132,15 @@ jobs:
       contents: read
       actions: read
     # A call job cannot carry `timeout-minutes`; each job in the called
-    # workflow has its own. `artifact_retention_days: 1` is the nightly's only
-    # difference: its between-job artifacts are consumed once, in this run.
+    # workflow has its own. `artifact_retention_days: 1` and `save_caches`
+    # (true only when dev's head equals main's) are the nightly's differences.
     uses: ./.github/workflows/release-build.yml
     with:
       ref: ${{ needs.gate.outputs.sha }}
       version: ${{ needs.gate.outputs.version }}
       build_version: ${{ needs.gate.outputs.build_version }}
       artifact_retention_days: 1
+      save_caches: ${{ needs.gate.outputs.save_caches == 'true' }}
 
   # ── Attest and publish (write token + OIDC; no project code) ─────────
   publish:

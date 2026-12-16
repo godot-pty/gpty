@@ -1376,6 +1376,8 @@ STUB
 
     # The long-lived dev work branch is kept even when merged into origin/main.
     fixture_git branch dev "$merge"
+    fixture_git merge-base --is-ancestor dev origin/main \
+        || die 'selftest: the dev fixture is not merged into origin/main'
     ( clean_git_env; cd "$dir" && prune_branch dev "" main "" false )
     fixture_git rev-parse --verify --quiet refs/heads/dev >/dev/null \
         || die 'selftest: the merged dev work branch was pruned'
