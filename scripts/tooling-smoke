@@ -1601,6 +1601,9 @@ case "$1 $2" in
         done
         for file in "$assets"/*; do
             if [ -f "$file" ]; then
+                if [ -n "${STUB_SKIP_ASSET:-}" ] && [ "$(basename "$file")" = "$STUB_SKIP_ASSET" ]; then
+                    continue
+                fi
                 cp "$file" "$dest"/
             fi
         done
@@ -1632,7 +1635,7 @@ case "$1 $2" in
             printf '[]\n'
             exit 0
         fi
-        digest=$(sha256sum "$file" | cut -d' ' -f1)
+        digest=$("${STUB_SHA256SUM:-sha256sum}" "$file" | cut -d' ' -f1)
         if [ -n "${STUB_BAD_ASSET:-}" ] && [ "$base" = "$STUB_BAD_ASSET" ]; then
             digest=0000000000000000000000000000000000000000000000000000000000000000
         fi
@@ -1685,6 +1688,40 @@ STUB
         printf 'the empty attestation did not name the asset:\n%s\n' "$out"
         return 1
     }
+    # BUILD-221: a missing downloaded archive must fail the checksum check
+    # instead of passing under sha256sum --ignore-missing.
+    if out="$(env "${fixture_env[@]}" \
+        STUB_SKIP_ASSET=gpty-v9.9.9-linux-x86_64.tar.gz \
+        "$PWD/scripts/release-watch" audit --tag v9.9.9 \
+        --dir "$root/missing" --skip-crates 2>&1)"; then
+        printf 'audit passed with a missing archive:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'FAIL checksums:' <<<"$out" || {
+        printf 'the missing archive did not fail the checksum check:\n%s\n' "$out"
+        return 1
+    }
+    # A host without sha256sum records a FAIL instead of raising a traceback.
+    mkdir -p "$root/no-sha/bin"
+    local tool target_bin
+    for tool in python3 bash cp cut basename tar unzip; do
+        if target_bin="$(type -P "$tool")"; then
+            ln -sf "$target_bin" "$root/no-sha/bin/$tool"
+        fi
+    done
+    out="$(env PATH="$root/bin:$root/no-sha/bin" GH_REPO=fixture/repo \
+        STUB_ASSETS="$assets" STUB_TAG=v9.9.9 STUB_REPO=fixture/repo \
+        STUB_SHA256SUM="$(type -P sha256sum)" \
+        "$(type -P python3)" "$PWD/scripts/release-watch" audit \
+        --tag v9.9.9 --dir "$root/no-sha/out" --skip-crates 2>&1)" || true
+    grep -q 'FAIL checksums: sha256sum is not installed' <<<"$out" || {
+        printf 'a host without sha256sum did not record a checksum FAIL:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'a host without sha256sum raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
     return 0
 }
 check "release-watch audit fixture" check_release_watch_audit_fixture

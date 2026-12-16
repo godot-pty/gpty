@@ -480,19 +480,26 @@ def cmd_audit(args: argparse.Namespace) -> int:
     if not sums.is_file():
         record(False, "checksums: SHA256SUMS is missing")
     else:
-        proc = subprocess.run(
-            ["sha256sum", "-c", "--ignore-missing", "SHA256SUMS"],
-            cwd=target,
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode == 0:
-            record(True, "checksums: sha256sum -c SHA256SUMS")
-        else:
-            record(
-                False,
-                "checksums: " + (last_line(proc.stdout + proc.stderr) or "mismatch"),
+        # No --ignore-missing: a truncated download or a filtered asset set
+        # must fail the checksum gate, not report PASS for the files that
+        # happened to arrive (BUILD-221).
+        try:
+            proc = subprocess.run(
+                ["sha256sum", "-c", "SHA256SUMS"],
+                cwd=target,
+                capture_output=True,
+                text=True,
             )
+        except FileNotFoundError as exc:
+            record(False, f"checksums: sha256sum is not installed ({exc})")
+        else:
+            if proc.returncode == 0:
+                record(True, "checksums: sha256sum -c SHA256SUMS")
+            else:
+                record(
+                    False,
+                    "checksums: " + (last_line(proc.stdout + proc.stderr) or "mismatch"),
+                )
 
     archives = expected[:3]
     for asset in archives:
