@@ -14,6 +14,11 @@ defect: native built-ins, one-off setup and a palette read at the top of a draw
 function are all expected to show up. The method page explains which ones to
 ignore and how to prove a real one with a probe.
 
+The loop flag is an indentation heuristic: a line matching a `for`/`while`
+header counts as in-loop (covering a one-line body), but a multi-line header-
+or continuation-split loop is still approximated, so treat the 2x score as
+advisory and read the flagged lines.
+
 Usage:
     ./scripts/gdscript-audit [--root godot/scenes] [--top 40] [--hot] [--json]
 
@@ -248,6 +253,8 @@ def hits(path: Path, rel: str) -> list[dict]:
             if re.match(r"^(for|while)\b", s):
                 loops.append(ind)
         in_loop = bool(loops) and indent_len(raw) > loops[-1]
+        if re.match(r"^(for|while)\b", code.strip()):
+            in_loop = True
         for name, pattern, weight, why in ATOMS:
             if not pattern.search(code):
                 continue
