@@ -3626,4 +3626,68 @@ SH
 }
 check "media-deps Windows checks fixture" check_media_deps_windows_checks_fixture
 
+# BUILD-215: the range GDScript mirror must base files on the three-dot diff's
+# merge-base, not the target tip when the target has advanced.
+check_ocr_review_merge_base_fixture() {
+    local base="$tmp/ocr-review-merge-base" repo="$tmp/ocr-review-merge-base/repo"
+    local home="$tmp/ocr-review-merge-base/home" bin="$tmp/ocr-review-merge-base/bin"
+    local log="$tmp/ocr-review-merge-base/ocr.log" here="$PWD" out rc=0
+    rm -rf "$base"
+    mkdir -p "$repo/godot/scenes" "$home" "$bin"
+    : > "$log"
+    cat > "$bin/ocr" <<'SH'
+#!/bin/sh
+repo=""
+out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repo) repo=$2; shift 2 ;;
+        --output) out=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [ -n "$repo" ]; then
+    git -C "$repo" show "HEAD~1:$MIRROR_PATH" >> "$OCR_LOG" 2>/dev/null || true
+fi
+printf '[]\n' > "$out"
+SH
+    chmod +x "$bin/ocr"
+    (
+        cd "$repo" || exit 1
+        git init -qb main
+        git config user.email fixture@example.invalid
+        git config user.name fixture
+        printf 'base\n' > godot/scenes/foo.gd
+        git add -A && git commit -qm base
+        git switch -qc feature
+        printf 'feature\n' > godot/scenes/foo.gd
+        git add -A && git commit -qm feature
+        git switch -q main
+        printf 'main-tip\n' > godot/scenes/foo.gd
+        git add -A && git commit -qm main-tip
+        git switch -q feature
+    ) > "$base/git.log" 2>&1 || {
+        echo "fixture git history failed:"
+        cat "$base/git.log"
+        return 1
+    }
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" PATH="$bin:$PATH" OCR_LOG="$log" \
+            MIRROR_PATH="godot/scenes/foo.py" "$here/scripts/ocr-review" \
+            --from main --to feature 2>&1
+    )" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "ocr-review fixture failed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ "$(cat "$log")" != "base" ]; then
+        echo "the GDScript mirror based files on '$(cat "$log")', expected the merge-base 'base'"
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "ocr-review merge-base fixture" check_ocr_review_merge_base_fixture
+
 exit "$fail"

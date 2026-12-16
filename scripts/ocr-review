@@ -187,8 +187,13 @@ if [[ ${#gd_files[@]} -gt 0 ]]; then
 	cleanup_paths+=("$mirror")
 	if [[ "$mode" == commit ]]; then
 		mirror_base="${target}^"
+	elif [[ "$mode" == staged ]]; then
+		mirror_base="HEAD"
 	else
-		mirror_base="$target"
+		mirror_base="$(git merge-base "$target" "$head_ref")" || {
+			echo "ocr-review: no merge-base for $target...$head_ref (advisory; skipping GDScript pass)" >&2
+			gd_files=()
+		}
 	fi
 	mirror_base_show() {
 		if [[ "$mode" == staged ]]; then
