@@ -401,7 +401,7 @@ def no_test(args: argparse.Namespace) -> int:
 
 
 def check(args: argparse.Namespace) -> int:
-    explicit_range = args.since is not None or args.limit is not None
+    explicit_range = bool(args.since) or args.limit is not None
     commits = load_commits(range_args(args, everything=not explicit_range))
     fixes = [commit for commit in commits if commit.is_fix]
     before = sum(1 for commit in fixes if commit.date < TRAILER_FROM)
@@ -454,6 +454,16 @@ def classes_md() -> int:
     return 0
 
 
+def positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Count the defect classes gPTY's fix commits declare.",
@@ -464,7 +474,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--since", metavar="REV", help="exclusive lower bound, e.g. v0.8.3")
-    parser.add_argument("--limit", type=int, metavar="N", help="newest N commits (default 100)")
+    parser.add_argument(
+        "--limit", type=positive_int, metavar="N", help="newest N commits (default 100)"
+    )
     parser.add_argument("--all", action="store_true", help="every commit in history")
     parser.add_argument(
         "--infer",

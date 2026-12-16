@@ -2914,6 +2914,8 @@ check_fix_forensics_check_range_fixture() {
     git -C "$repo" init -q
     git -C "$repo" config user.name "Test"
     git -C "$repo" config user.email "test@example.com"
+    git -C "$repo" config commit.gpgsign false
+    git -C "$repo" config core.hooksPath nohooks
     git -C "$repo" add scripts/fix-forensics
     GIT_AUTHOR_DATE="2026-11-30T12:00:00Z" GIT_COMMITTER_DATE="2026-11-30T12:00:00Z" \
         git -C "$repo" commit -qm "chore: base"
@@ -2937,9 +2939,26 @@ check_fix_forensics_check_range_fixture() {
         printf '%s\n' '--check --limit 2 did not inspect the bounded window:' "$out"
         return 1
     fi
+    local i
+    for ((i = 1; i <= 100; i++)); do
+        GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+            git -C "$repo" commit --allow-empty -qm "chore: filler $i"
+    done
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --limit 0 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'limit' <<<"$out"; then
+        printf '%s\n' '--check --limit 0 was accepted or not diagnosed:' "$out"
+        return 1
+    fi
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --since "" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): missing cause' <<<"$out"; then
+        printf '%s\n' '--check --since "" did not scan the full history:' "$out"
+        return 1
+    fi
     rc=0
     out="$("$repo/scripts/fix-forensics" --check 2>&1)" || rc=$?
-    if [ "$rc" -eq 0 ]; then
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): missing cause' <<<"$out"; then
         printf '%s\n' '--check without a range stopped inspecting older fixes:' "$out"
         return 1
     fi
