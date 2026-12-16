@@ -2772,7 +2772,7 @@ check "ci-check cross missing-toolchain fixture" \
 # BUILD-201: the gdext build must be --locked and must link the platform's
 # library name from godot/gpty.gdextension, not a hardcoded Linux x86_64 path.
 check_ci_gdext_library_fixture() {
-    local root="$tmp/ci-gdext" out spec tool
+    local root="$tmp/ci-gdext" out spec tool tool_path
     local s_name arch src dst
     rm -rf "$root"
     mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/pathbin" "$root/tools"
@@ -2802,10 +2802,15 @@ exit 0
 SH
     chmod +x "$root/pathbin/cargo" "$root/tools/godot"
     for tool in dirname sed mkdir ln head; do
-        ln -s "$(type -P "$tool")" "$root/pathbin/$tool"
+        tool_path="$(type -P "$tool")"
+        [ -n "$tool_path" ] || {
+            echo "ci-check gdext fixture: $tool is not on PATH"
+            return 1
+        }
+        ln -s "$tool_path" "$root/pathbin/$tool"
     done
     cat >"$root/run-ci" <<'SH'
-#!/bin/bash
+#!/usr/bin/env bash
 uname() {
     case "$1" in
         -s) printf '%s\n' "$FAKE_UNAME_S" ;;
@@ -2816,7 +2821,7 @@ uname() {
 export -f uname
 export PATH="$PATHBIN"
 cd "$REPO" || exit 1
-exec /bin/bash scripts/ci-check --only gdext
+exec "$CI_BASH" scripts/ci-check --only gdext
 SH
     chmod +x "$root/run-ci"
     for spec in \
@@ -2831,7 +2836,7 @@ SH
                 HOME="$root/repo/home" FAKE_UNAME_S="$s_name" FAKE_UNAME_M="$arch" \
                 GODOT="$root/tools/godot" CARGO_LOG="$root/cargo.log" \
                 GODOT_LOG="$root/godot.log" PATHBIN="$root/pathbin" \
-                bash "$root/run-ci" 2>&1)"; then
+                CI_BASH="$BASH" "$BASH" "$root/run-ci" 2>&1)"; then
             printf 'ci-check gdext failed for %s/%s:\n%s\n' "$s_name" "$arch" "$out"
             return 1
         fi
