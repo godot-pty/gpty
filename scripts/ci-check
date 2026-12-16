@@ -1002,11 +1002,39 @@ prepare_godot_runtime() {
         return 0
     fi
     echo "  Building GDExtension..."
-    cargo build -p gpty-gdext 2>&1 || { fail "gdext build"; check_failed; }
+    cargo build --locked -p gpty-gdext 2>&1 || { fail "gdext build"; check_failed; }
     echo "  Installing GDExtension library..."
+    local godot_platform godot_arch lib_key lib_src lib_dst
+    case "$(uname -s)" in
+        Linux) godot_platform="linux" ;;
+        Darwin) godot_platform="macos" ;;
+        MINGW*|MSYS*|CYGWIN*) godot_platform="windows" ;;
+        *) godot_platform="" ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) godot_arch="x86_64" ;;
+        arm64|aarch64) godot_arch="arm64" ;;
+        *) godot_arch="" ;;
+    esac
+    lib_src=""
+    lib_dst=""
+    if [[ -n "$godot_platform" && -n "$godot_arch" ]]; then
+        lib_key="${godot_platform}.${godot_arch}"
+        lib_dst="$(sed -n "s/^${lib_key//./\\.} = \"res:\/\/bin\/\([^\"]*\)\"\$/\1/p" godot/gpty.gdextension | head -n1)"
+        case "$godot_platform" in
+            linux) lib_src="../../target/debug/libgpty_gdext.so" ;;
+            macos) lib_src="../../target/debug/libgpty_gdext.dylib" ;;
+            windows) lib_src="../../target/debug/gpty_gdext.dll" ;;
+        esac
+    fi
+    if [[ -z "$lib_dst" || -z "$lib_src" ]]; then
+        fail "gdext library — no godot/gpty.gdextension entry for ${godot_platform:-$(uname -s)}/${godot_arch:-$(uname -m)}"
+        check_failed
+        return 0
+    fi
     mkdir -p godot/bin
-    ln -sf ../../target/debug/libgpty_gdext.so godot/bin/libgpty_gdext.linux.x86_64.so 2>&1 || {
-        fail "link libgpty_gdext.so — check target path"
+    ln -sf "$lib_src" "godot/bin/$lib_dst" 2>&1 || {
+        fail "link $lib_dst — check target path"
         check_failed
     }
     echo "  Importing Godot project..."

@@ -2669,4 +2669,78 @@ check_ci_cross_missing_toolchain_fixture() {
 check "ci-check cross missing-toolchain fixture" \
     check_ci_cross_missing_toolchain_fixture
 
+# BUILD-201: the gdext build must be --locked and must link the platform's
+# library name from godot/gpty.gdextension, not a hardcoded Linux x86_64 path.
+check_ci_gdext_library_fixture() {
+    local root="$tmp/ci-gdext" out spec
+    local s_name arch src dst
+    rm -rf "$root"
+    mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/bin"
+    cp scripts/ci-check scripts/ci-classes.env "$root/repo/scripts/"
+    cp godot/gpty.gdextension "$root/repo/godot/"
+    local stub
+    for stub in media-deps ui-capture record-demo; do
+        printf '#!/bin/sh\nexit 0\n' >"$root/repo/scripts/$stub"
+        chmod +x "$root/repo/scripts/$stub"
+    done
+    cat >"$root/bin/cargo" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$CARGO_LOG"
+exit 0
+SH
+    cat >"$root/bin/godot" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$GODOT_LOG"
+exit 0
+SH
+    chmod +x "$root/bin/cargo" "$root/bin/godot"
+    cat >"$root/run-ci" <<'SH'
+#!/usr/bin/env bash
+uname() {
+    case "$1" in
+        -s) printf '%s\n' "$FAKE_UNAME_S" ;;
+        -m) printf '%s\n' "$FAKE_UNAME_M" ;;
+        *) command uname "$@" ;;
+    esac
+}
+export -f uname
+cd "$REPO" || exit 1
+exec bash scripts/ci-check --only gdext
+SH
+    chmod +x "$root/run-ci"
+    for spec in \
+        "Linux:x86_64:../../target/debug/libgpty_gdext.so:libgpty_gdext.linux.x86_64.so" \
+        "Darwin:arm64:../../target/debug/libgpty_gdext.dylib:libgpty_gdext.macos.arm64.dylib" \
+        "MINGW64_NT-10.0:x86_64:../../target/debug/gpty_gdext.dll:gpty_gdext.windows.x86_64.dll"; do
+        IFS=: read -r s_name arch src dst <<<"$spec"
+        rm -rf "$root/repo/godot/bin"
+        : >"$root/cargo.log"
+        : >"$root/godot.log"
+        if ! out="$(env REPO="$root/repo" CI_CHECK_STAMP="$root/stamp" \
+                HOME="$root/repo/home" FAKE_UNAME_S="$s_name" FAKE_UNAME_M="$arch" \
+                GODOT="$root/bin/godot" CARGO_LOG="$root/cargo.log" \
+                GODOT_LOG="$root/godot.log" PATH="$root/bin:$PATH" \
+                bash "$root/run-ci" 2>&1)"; then
+            printf 'ci-check gdext failed for %s/%s:\n%s\n' "$s_name" "$arch" "$out"
+            return 1
+        fi
+        grep -q -- '--locked' "$root/cargo.log" \
+            && grep -q -- '-p gpty-gdext' "$root/cargo.log" || {
+            printf 'cargo build was not locked for %s/%s:\n%s\n' \
+                "$s_name" "$arch" "$(cat "$root/cargo.log")"
+            return 1
+        }
+        if [ "$(readlink "$root/repo/godot/bin/$dst")" != "$src" ]; then
+            printf 'gdext link for %s/%s is %s, expected %s\n' \
+                "$s_name" "$arch" "$(readlink "$root/repo/godot/bin/$dst")" "$src"
+            return 1
+        fi
+        grep -q -- '--import' "$root/godot.log" || {
+            printf 'the import step did not run after linking for %s/%s\n' "$s_name" "$arch"
+            return 1
+        }
+    done
+}
+check "ci-check gdext library fixture" check_ci_gdext_library_fixture
+
 exit "$fail"
