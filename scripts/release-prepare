@@ -89,6 +89,21 @@ def restore_targets(snapshot: dict[Path, bytes | None]) -> None:
             path.write_bytes(original)
 
 
+def rollback(snapshot: dict[Path, bytes | None]) -> None:
+    try:
+        restore_targets(snapshot)
+    except OSError as exc:
+        print(
+            f"release-prepare: FAILED to restore the release targets: {exc}",
+            file=sys.stderr,
+        )
+        return
+    print(
+        "release-prepare: restored the release targets after the failed bump",
+        file=sys.stderr,
+    )
+
+
 def manifests() -> list[Path]:
     return sorted((ROOT / "crates").glob("*/Cargo.toml"))
 
@@ -416,18 +431,10 @@ def bump(raw_version: str, dry_run: bool) -> int:
         guard_lockfile_diff(version)
         result = check()
     except BaseException:
-        restore_targets(snapshot)
-        print(
-            "release-prepare: restored the release targets after the failed bump",
-            file=sys.stderr,
-        )
+        rollback(snapshot)
         raise
     if result != 0:
-        restore_targets(snapshot)
-        print(
-            "release-prepare: restored the release targets after the failed bump",
-            file=sys.stderr,
-        )
+        rollback(snapshot)
         return result
     stat = git("diff", "--stat", "--", *TARGETS)
     print(stat.stdout, end="")
