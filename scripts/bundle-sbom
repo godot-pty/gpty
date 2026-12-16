@@ -259,10 +259,13 @@ def build(stage: Path, version: str, crates: Path | None = None) -> dict:
             continue
         relative = path.relative_to(stage).as_posix()
         sha1, sha256 = digests(path)
+        # slug() maps distinct paths with the same punctuation to one id
+        # (`a-b/x` and `a/b-x`); the path digest keeps every file id unique.
+        path_digest = hashlib.sha256(relative.encode("utf-8")).hexdigest()[:12]
         files.append(
             {
                 "fileName": f"./{relative}",
-                "SPDXID": f"SPDXRef-File-{slug(relative)}",
+                "SPDXID": f"SPDXRef-File-{slug(relative)}-{path_digest}",
                 "checksums": [
                     {"algorithm": "SHA1", "checksumValue": sha1},
                     {"algorithm": "SHA256", "checksumValue": sha256},
@@ -298,6 +301,11 @@ def build(stage: Path, version: str, crates: Path | None = None) -> dict:
         packages.extend(crate_packages(crates))
     packages[0]["hasFiles"] = [entry["SPDXID"] for entry in files]
     packages[0]["downloadLocation"] = f"https://github.com/godot-pty/gpty/releases/tag/{version}"
+
+    ids = [spec["SPDXID"] for spec in packages] + [entry["SPDXID"] for entry in files]
+    duplicates = sorted({item for item in ids if ids.count(item) > 1})
+    if duplicates:
+        fail("duplicate SPDX identifiers: " + ", ".join(duplicates))
 
     relationships = [
         {
@@ -351,6 +359,11 @@ def self_test() -> None:
             b"ELF\n"
         )
         os.symlink("libavcodec.so.63", work / "payload" / "gpty-v0.0.0-linux-x86_64" / "libavcodec.so")
+        # Two paths whose slug() spellings collide must still get distinct ids.
+        (work / "payload" / "a-b").mkdir()
+        (work / "payload" / "a-b" / "x").write_bytes(b"one\n")
+        (work / "payload" / "a").mkdir()
+        (work / "payload" / "a" / "b-x").write_bytes(b"two\n")
         for repo_path, filename in (
             ("godot/fonts", "DejaVuSansMono.ttf"),
             ("godot/assets/fonts", "Phosphor-Regular.ttf"),
@@ -372,6 +385,9 @@ def self_test() -> None:
             fail("self-test: a file does not carry its SHA1 and SHA256")
         if any(entry["fileName"].endswith("libavcodec.so") for entry in document["files"]):
             fail("self-test: a symlink was catalogued as a file")
+        file_ids = [entry["SPDXID"] for entry in document["files"]]
+        if len(file_ids) != len(set(file_ids)):
+            fail("self-test: two files share an SPDX id")
         ids = {spec["SPDXID"] for spec in document["packages"]}
         for relationship in document["relationships"]:
             if relationship["relatedSpdxElement"] not in ids | {
