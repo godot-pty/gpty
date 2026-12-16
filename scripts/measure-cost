@@ -95,7 +95,7 @@ METHOD_ARGS=()
 SEED_SETTINGS=""
 
 die() {
-    echo "measure-cost: $*" >&2
+    echo "measure-cost: $1" >&2
     exit "${2:-1}"
 }
 
