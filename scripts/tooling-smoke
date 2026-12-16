@@ -3415,19 +3415,21 @@ check_measure_cost_sample_rss_fixture() {
     mkdir -p "$base/bin"
     {
         sed -n '/^die() {/,/^}/p' scripts/measure-cost
-        sed -n '/^sample_rss() {/,/^}/p' scripts/measure-cost
+        sed -n '/^sample_rss() {/,/^}/p;/^sample_rss_into() {/,/^}/p' scripts/measure-cost
     } > "$base/fn.sh"
     [ -s "$base/fn.sh" ] || { echo "could not extract sample_rss from scripts/measure-cost"; return 1; }
-    cat > "$base/bin/awk" <<'SH'
+    local real_awk
+    real_awk="$(command -v awk)"
+    cat > "$base/bin/awk" <<SH
 #!/bin/sh
-case "$*" in
+case "\$*" in
     *VmRSS*) exit 1 ;;
-    *) exec /usr/bin/awk "$@" ;;
+    *) exec "$real_awk" "\$@" ;;
 esac
 SH
     chmod +x "$base/bin/awk"
     cat > "$base/run.sh" <<'SH'
-#!/usr/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 . "$1/fn.sh"
 SETTLE=0 SAMPLES=1
@@ -3455,16 +3457,27 @@ grep -q "$1/read.log" "$1/err2" || {
 if [ -s "$1/out2" ]; then
     echo "an unreadable /proc status printed a median:"; cat "$1/out2"; exit 1
 fi
-sleep 5 &
-pid=$!
-ok="$(APP_PID="$pid" APP_LOG="$1/ok.log" sample_rss)"
-kill "$pid" 2>/dev/null || true
-IFS=' ' read -r med spread <<<"$ok"
-[[ $med =~ ^[0-9]+$ && $med -gt 0 && $spread == 0 ]] || {
-    echo "live sample returned '$ok'"; exit 1
+if ( APP_PID=999999 APP_LOG="$1/parent.log"; sample_rss_into reading; echo continued ) >"$1/out3" 2>"$1/err3"; then
+    echo "sample_rss_into let the parent continue after a dead app"; exit 1
+fi
+grep -q 'exited during the RSS sample' "$1/err3" || {
+    echo "sample_rss_into lost the dead-app diagnostic:"; cat "$1/err3"; exit 1
 }
+if grep -q continued "$1/out3"; then
+    echo "sample_rss_into ran code after a dead app"; exit 1
+fi
+if [ -r /proc/self/status ]; then
+    sleep 5 &
+    pid=$!
+    ok="$(APP_PID="$pid" APP_LOG="$1/ok.log" sample_rss)"
+    kill "$pid" 2>/dev/null || true
+    IFS=' ' read -r med spread <<<"$ok"
+    [[ $med =~ ^[0-9]+$ && $med -gt 0 && $spread == 0 ]] || {
+        echo "live sample returned '$ok'"; exit 1
+    }
+fi
 SH
-    if ! out="$(/usr/bin/bash "$base/run.sh" "$base" 2>&1)"; then
+    if ! out="$("$BASH" "$base/run.sh" "$base" 2>&1)"; then
         printf '%s\n' "$out"
         return 1
     fi
