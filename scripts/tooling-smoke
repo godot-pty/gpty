@@ -2701,7 +2701,8 @@ check_ci_gdext_library_fixture() {
     rm -rf "$root"
     mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/bin"
     cp scripts/ci-check scripts/ci-classes.env "$root/repo/scripts/"
-    cp godot/gpty.gdextension "$root/repo/godot/"
+    # Exercise the tolerant [libraries] parser with padded `=` spacing.
+    sed 's/ = /   =   /' godot/gpty.gdextension >"$root/repo/godot/gpty.gdextension"
     local stub
     for stub in media-deps ui-capture record-demo; do
         printf '#!/bin/sh\nexit 0\n' >"$root/repo/scripts/$stub"
@@ -2710,6 +2711,10 @@ check_ci_gdext_library_fixture() {
     cat >"$root/bin/cargo" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >>"$CARGO_LOG"
+mkdir -p target/debug
+: > target/debug/libgpty_gdext.so
+: > target/debug/libgpty_gdext.dylib
+: > target/debug/gpty_gdext.dll
 exit 0
 SH
     cat >"$root/bin/godot" <<'SH'

@@ -1002,9 +1002,14 @@ prepare_godot_runtime() {
         return 0
     fi
     echo "  Building GDExtension..."
-    cargo build --locked -p gpty-gdext 2>&1 || { fail "gdext build"; check_failed; }
+    cargo build --locked -p gpty-gdext 2>&1 || {
+        fail "gdext build"
+        GODOT=""
+        check_failed
+        return 0
+    }
     echo "  Installing GDExtension library..."
-    local godot_platform godot_arch lib_key lib_src lib_dst
+    local godot_platform godot_arch lib_key lib_src lib_dst available
     case "$(uname -s)" in
         Linux) godot_platform="linux" ;;
         Darwin) godot_platform="macos" ;;
@@ -1020,7 +1025,7 @@ prepare_godot_runtime() {
     lib_dst=""
     if [[ -n "$godot_platform" && -n "$godot_arch" ]]; then
         lib_key="${godot_platform}.${godot_arch}"
-        lib_dst="$(sed -n "s/^${lib_key//./\\.} = \"res:\/\/bin\/\([^\"]*\)\"\$/\1/p" godot/gpty.gdextension | head -n1)"
+        lib_dst="$(sed -n -E "s/^[[:space:]]*${lib_key//./\\.}[[:space:]]*=[[:space:]]*\"res:\/\/bin\/([^\"/]+)\"[[:space:]]*\$/\1/p" godot/gpty.gdextension | head -n1)"
         case "$godot_platform" in
             linux) lib_src="../../target/debug/libgpty_gdext.so" ;;
             macos) lib_src="../../target/debug/libgpty_gdext.dylib" ;;
@@ -1028,14 +1033,24 @@ prepare_godot_runtime() {
         esac
     fi
     if [[ -z "$lib_dst" || -z "$lib_src" ]]; then
-        fail "gdext library — no godot/gpty.gdextension entry for ${godot_platform:-$(uname -s)}/${godot_arch:-$(uname -m)}"
+        available="$(sed -n -E 's/^[[:space:]]*([A-Za-z0-9_.]+)[[:space:]]*=.*res:\/\/bin\/.*/\1/p' godot/gpty.gdextension | paste -sd ',' - | sed 's/,/, /g')"
+        fail "gdext library — no godot/gpty.gdextension entry for ${godot_platform:-$(uname -s)}/${godot_arch:-$(uname -m)} (entries: ${available:-none})"
+        GODOT=""
         check_failed
         return 0
     fi
     mkdir -p godot/bin
+    if [ ! -f "godot/bin/$lib_src" ]; then
+        fail "gdext library — cargo did not produce $lib_src"
+        GODOT=""
+        check_failed
+        return 0
+    fi
     ln -sf "$lib_src" "godot/bin/$lib_dst" 2>&1 || {
         fail "link $lib_dst — check target path"
+        GODOT=""
         check_failed
+        return 0
     }
     echo "  Importing Godot project..."
     godot --headless --path godot --import 2>&1 || { fail "godot import"; check_failed; }
