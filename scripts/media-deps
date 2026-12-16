@@ -179,7 +179,9 @@ if [ "$PLATFORM" = "windows" ]; then
         || die "vcpkg installed ffmpeg $installed_version, expected $VERSION"
     # Compilation uses the vcpkg prefix (headers, import libs); the stable
     # repo prefix carries the runtime DLLs and licenses that bundle-media
-    # copies beside the exported app.
+    # copies beside the exported app. Start from an empty prefix so a prior
+    # build's files cannot survive the install.
+    rm -rf -- "$PREFIX"
     mkdir -p "$PREFIX/bin" "$PREFIX/licenses"
     cp "$VCPKG_PREFIX"/bin/*.dll "$PREFIX/bin"/
     for license in "$VCPKG_PREFIX"/share/ffmpeg/copyright \
@@ -275,6 +277,11 @@ step "Configuring (LGPLv3, shared, minimal components)"
 step "Building"
 make -j"$JOBS" > "$BUILD_DIR/make.log" 2>&1 \
     || { tail -20 "$BUILD_DIR/make.log"; die "FFmpeg build failed"; }
+# Install into an empty prefix: make install only overwrites files a build
+# still produces, so stale libraries, headers or pkgconfig from an older
+# component set or VERSION would otherwise remain linkable.
+rm -rf -- "$PREFIX"
+mkdir -p "$PREFIX"
 make install > "$BUILD_DIR/install.log" 2>&1 \
     || { tail -20 "$BUILD_DIR/install.log"; die "FFmpeg install failed"; }
 

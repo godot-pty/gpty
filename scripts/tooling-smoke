@@ -3471,4 +3471,80 @@ SH
 }
 check "measure-cost sample_rss fixture" check_measure_cost_sample_rss_fixture
 
+# BUILD-213: a rebuild of an existing prefix must not keep libraries, headers
+# or pkgconfig files from a previous component set.
+check_media_deps_stale_prefix_fixture() {
+    local base="$tmp/media-deps-stale" repo="$tmp/media-deps-stale/repo"
+    local out rc=0 h
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
+        "$base/prefix/lib/pkgconfig" "$base/prefix/include"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    printf 'stale\n' > "$base/prefix/lib/libavcodec.so.63"
+    printf 'stale header\n' > "$base/prefix/include/avcodec.h"
+    printf 'stale pc\n' > "$base/prefix/lib/pkgconfig/libavcodec.pc"
+    printf 'fake tarball\n' > "$base/fake.tar"
+    h="$(sha256sum "$base/fake.tar" | cut -d' ' -f1)"
+    sed -i "s/^SHA256=.*/SHA256=\"$h\"/" "$repo/scripts/media-deps"
+    cat > "$base/bin/curl" <<'SH'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) cp "$FAKE_TARBALL" "$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+SH
+    cat > "$base/bin/tar" <<'SH'
+#!/bin/sh
+d="$4/ffmpeg-9.0.2"
+mkdir -p "$d"
+cat > "$d/configure" <<'EOS'
+#!/bin/sh
+prefix=""
+for arg in "$@"; do
+    case "$arg" in --prefix=*) prefix=${arg#--prefix=} ;; esac
+done
+printf '%s\n' "$prefix" > .prefix
+printf 'lgpl\n' > COPYING.LGPLv2.1
+printf 'lgpl\n' > COPYING.LGPLv3
+EOS
+chmod +x "$d/configure"
+SH
+    cat > "$base/bin/make" <<'SH'
+#!/bin/sh
+if [ "$1" = "install" ]; then
+    prefix=$(cat .prefix)
+    mkdir -p "$prefix/lib"
+    printf 'fresh\n' > "$prefix/lib/libavcodec.so.63"
+    : > "$prefix/lib/libfresh.so"
+fi
+exit 0
+SH
+    chmod +x "$base/bin/curl" "$base/bin/tar" "$base/bin/make"
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix" PATH="$base/bin:$PATH" \
+        /usr/bin/bash "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "media-deps fixture failed (rc=$rc):"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if [ -e "$base/prefix/include/avcodec.h" ] \
+        || [ -e "$base/prefix/lib/pkgconfig/libavcodec.pc" ]; then
+        echo "a rebuild kept stale files from the previous prefix"
+        find "$base/prefix" -type f -print
+        return 1
+    fi
+    [ -f "$base/prefix/lib/libfresh.so" ] \
+        && [ "$(cat "$base/prefix/lib/libavcodec.so.63")" = "fresh" ] || {
+        echo "the rebuilt prefix is missing the fresh library"
+        find "$base/prefix" -type f -print
+        return 1
+    }
+}
+check "media-deps stale prefix fixture" check_media_deps_stale_prefix_fixture
+
 exit "$fail"
