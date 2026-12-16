@@ -32,10 +32,11 @@ name: Nightly
 #   `~ALL` match; the ruleset's `update` rule answers 422 otherwise, and
 #   scripts/check-github-settings pins the exclusion.
 #
-# This is also the writer of the release caches a tag only restores:
-# `release-build.yml` gates every save on `github.ref == 'refs/heads/main'`, and a
-# scheduled or `--ref main` run here is on main even though the gate checks out
-# `dev`. The version input stays a plain
+# This is also a writer of the release caches a tag only restores, but only
+# when `dev`'s head equals `main`'s: `release-build.yml` gates every save on
+# `github.ref == 'refs/heads/main'` and `inputs.save_caches`, and the gate passes
+# the latter only for a sync-back day. A scheduled or `--ref main` run is on main
+# even though the gate checks out `dev`. The version input stays a plain
 # `vX.Y.Z` because `export` asserts it against the crate and because the macOS
 # `CFBundleShortVersionString` must be numeric; only the asset names are
 # version-free, and the binaries report the stamped identity.
@@ -103,14 +104,18 @@ jobs:
           fi
           head="$(git rev-parse HEAD)"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
-          # Unreadable main head saves nothing rather than failing the nightly.
+          # Unreadable main head saves nothing rather than failing the nightly,
+          # and is called out so a broken lookup cannot silently stop saves.
           main_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha 2>/dev/null || true)"
-          if [ -n "$main_sha" ] && [ "$head" = "$main_sha" ]; then
+          if [ -z "$main_sha" ]; then
+            echo "::warning::could not read main's head; cache saves stay off this run"
+            echo "save_caches=false" >> "$GITHUB_OUTPUT"
+          elif [ "$head" = "$main_sha" ]; then
             echo "save_caches=true" >> "$GITHUB_OUTPUT"
             echo "dev head equals main; cache saves stay on"
           else
             echo "save_caches=false" >> "$GITHUB_OUTPUT"
-            echo "dev head $head differs from main ${main_sha:-unknown}; cache saves stay off"
+            echo "dev head $head differs from main $main_sha; cache saves stay off"
           fi
           version="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/gpty-cli/Cargo.toml | head -1)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
