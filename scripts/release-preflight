@@ -308,8 +308,16 @@ def selftest() -> int:
                 'for arg in "$@"; do\n'
                 '    case "$arg" in\n'
                 "        --before=*)\n"
-                '            echo "fatal: simulated history read failure" >&2\n'
-                "            exit 128\n"
+                '            if [ "${STUB_FAIL_UI:-}" = 1 ]; then\n'
+                '                echo "fatal: simulated history read failure" >&2\n'
+                "                exit 128\n"
+                "            fi\n"
+                "            ;;\n"
+                "        */v9.9.9_1.png)\n"
+                '            if [ "${STUB_FAIL_IMAGE:-}" = 1 ]; then\n'
+                '                echo "fatal: simulated image history failure" >&2\n'
+                "                exit 128\n"
+                "            fi\n"
                 "            ;;\n"
                 "    esac\n"
                 "done\n"
@@ -318,15 +326,28 @@ def selftest() -> int:
             )
             shim.chmod(0o755)
             old_path = os.environ.get("PATH", "")
-            os.environ["PATH"] = f"{shim_dir}:{old_path}"
+            os.environ["PATH"] = str(shim_dir) + (f":{old_path}" if old_path else "")
             try:
+                os.environ["STUB_FAIL_UI"] = "1"
                 offenders = stale_assets("9.9.9", root)
+                if not any("cannot read the release history" in o for o in offenders):
+                    problems.append(
+                        f"a failed UI history read passed the stale gate: {offenders}"
+                    )
+                os.environ.pop("STUB_FAIL_UI", None)
+                os.environ["STUB_FAIL_IMAGE"] = "1"
+                offenders = stale_assets("9.9.9", root)
+                if not any(
+                    "cannot read the history of" in o and "v9.9.9_1.png" in o
+                    for o in offenders
+                ):
+                    problems.append(
+                        f"a failed image history read passed the stale gate: {offenders}"
+                    )
             finally:
+                os.environ.pop("STUB_FAIL_UI", None)
+                os.environ.pop("STUB_FAIL_IMAGE", None)
                 os.environ["PATH"] = old_path
-            if not any("cannot read the release history" in o for o in offenders):
-                problems.append(
-                    f"a failed UI history read passed the stale gate: {offenders}"
-                )
     with tempfile.TemporaryDirectory() as tmp:
         # A tree whose git read fails (an unusable .git) is an offender too.
         root = Path(tmp)
