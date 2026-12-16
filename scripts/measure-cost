@@ -94,6 +94,11 @@ METHOD_ARGS=()
 # The seeded sandbox settings.json (empty = leave the store absent).
 SEED_SETTINGS=""
 
+die() {
+    echo "measure-cost: $*" >&2
+    exit "${2:-1}"
+}
+
 MODE=measure
 JSON=0
 RECORD=0
@@ -158,11 +163,6 @@ if [[ -n "$RELEASE_DIR" ]]; then
         die "--release-dir measures one shipped build; --check and --stamp belong to the workspace" 2
     MODE=release
 fi
-
-die() {
-    echo "measure-cost: $*" >&2
-    exit "${2:-1}"
-}
 
 # One clock: every date this script writes is UTC (`date -u`), the clock the
 # changelog, blog and release notes use. It is captured once at the start so

@@ -3384,4 +3384,27 @@ SH
 }
 check "install-cli integrity fixture" check_install_cli_integrity_fixture
 
+# BUILD-211: die is called by argument validation, so it must be defined
+# before the parse loop executes; a misuse reports status 2, not 127.
+check_measure_cost_die_fixture() {
+    local base="$tmp/measure-cost-die" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base"
+    out="$(./scripts/measure-cost --check --release-dir "$base" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "measure-cost --check --release-dir exited $rc, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q -- '--release-dir measures one shipped build' <<<"$out" || {
+        printf 'measure-cost misuse did not report the diagnostic:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'command not found' <<<"$out"; then
+        printf 'measure-cost called die before it was defined:\n%s\n' "$out"
+        return 1
+    fi
+}
+check "measure-cost die fixture" check_measure_cost_die_fixture
+
 exit "$fail"
