@@ -41,6 +41,7 @@ import re
 import shutil
 import sys
 import tempfile
+import tomllib
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -137,7 +138,7 @@ def embedded_component(relative: str) -> str | None:
 CRATE_LINE = re.compile(
     r"^(?P<name>[A-Za-z0-9_-]+) v(?P<version>[^\s|]+)(?: \([^)]*\))?\|(?P<license>.*)$"
 )
-SPDX_TOKEN = re.compile(r"^[A-Za-z0-9.+-]+$")
+SPDX_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*(?:\+)?$")
 SPDX_OPERATORS = {"AND", "OR", "WITH"}
 
 
@@ -145,22 +146,96 @@ def spdx_expression(raw: str) -> str:
     """A crate's declared licence as an SPDX expression, or `NOASSERTION`.
 
     Older crates spell the disjunction with slashes (`Apache-2.0/MIT`), which is
-    not an SPDX expression; that is normalised. Anything else this cannot read
-    safely is downgraded rather than failing a release over a dependency's own
+    not an SPDX expression; that is normalised. The tokens are then parsed with
+    the SPDX expression grammar (operands joined by AND/OR, an optional WITH
+    exception, balanced parentheses): a character-class test accepted English
+    words and adjacent operators as valid licences. Anything that does not
+    parse is downgraded rather than failing a release over a dependency's own
     manifest - a consumer parses the document, so it must stay valid.
     """
     text = raw.strip()
     if not text:
         return "NOASSERTION"
     text = re.sub(r"\s*/\s*", " OR ", text)
-    tokens = text.replace("(", " ").replace(")", " ").split()
-    if not tokens or not all(
-        token in SPDX_OPERATORS or SPDX_TOKEN.match(token) for token in tokens
-    ):
+    tokens = re.findall(r"\(|\)|[^\s()]+", text)
+    if not tokens or len(tokens) > 64:
         return "NOASSERTION"
-    if tokens[0] in SPDX_OPERATORS or tokens[-1] in SPDX_OPERATORS:
+    pos = 0
+
+    def peek() -> str | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take() -> str:
+        nonlocal pos
+        token = tokens[pos]
+        pos += 1
+        return token
+
+    def is_operand(token: str | None) -> bool:
+        return (
+            token is not None
+            and token not in SPDX_OPERATORS
+            and SPDX_TOKEN.match(token) is not None
+        )
+
+    def expression() -> bool:
+        if not term():
+            return False
+        while peek() == "OR":
+            take()
+            if not term():
+                return False
+        return True
+
+    def term() -> bool:
+        if not factor():
+            return False
+        while peek() == "AND":
+            take()
+            if not factor():
+                return False
+        return True
+
+    def factor() -> bool:
+        if peek() == "(":
+            take()
+            if not expression() or peek() != ")":
+                return False
+            take()
+            return True
+        if not is_operand(peek()):
+            return False
+        take()
+        if peek() == "WITH":
+            take()
+            if not is_operand(peek()):
+                return False
+            take()
+        return True
+
+    if not expression() or pos != len(tokens):
         return "NOASSERTION"
     return text
+
+
+def workspace_crate_names() -> set[str]:
+    """The workspace's own package names, from crates/*/Cargo.toml.
+
+    Matching `gpty` as a name prefix dropped real third-party crates such as
+    `gpty-sys`; only the packages this repository builds are the `gpty`
+    package above and must not be listed again as dependencies.
+    """
+    names: set[str] = set()
+    for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+        try:
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as error:
+            fail(f"cannot read workspace manifest {manifest}: {error}")
+        package_data = data.get("package")
+        name = package_data.get("name") if isinstance(package_data, dict) else None
+        if isinstance(name, str):
+            names.add(name)
+    return names
 
 
 def crate_packages(path: Path) -> list[dict]:
@@ -174,6 +249,7 @@ def crate_packages(path: Path) -> list[dict]:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as error:
         fail(f"cannot read the crate inventory {path}: {error}")
+    workspace = workspace_crate_names()
     seen: dict[tuple[str, str], str] = {}
     for raw in lines:
         line = raw.strip().removesuffix(" (*)")
@@ -185,12 +261,20 @@ def crate_packages(path: Path) -> list[dict]:
         name, version = match["name"], match["version"]
         # The workspace's own crates are the `gpty` package above; one package
         # per crate would say the same thing seven more times.
-        if name.startswith("gpty"):
+        if name in workspace:
             continue
         declared = spdx_expression(match["license"])
+        key = (name, version)
+        if key in seen:
+            if seen[key] != declared:
+                fail(
+                    f"conflicting licences for {name} {version}: "
+                    f"{seen[key]!r} vs {declared!r}"
+                )
+            continue
         if declared == "NOASSERTION" and match["license"].strip():
             print(f"bundle-sbom: {name} {version}: unreadable licence {match['license'].strip()!r},\x20declared as NOASSERTION", file=sys.stderr)
-        seen[(name, version)] = declared
+        seen[key] = declared
     if not seen:
         fail(f"no crates in {path}")
     return [
@@ -231,8 +315,25 @@ def build(stage: Path, version: str, crates: Path | None = None) -> dict:
     if not stage.is_dir():
         fail(f"no such stage directory: {stage}")
     payload = stage / "payload"
-    if not payload.is_dir() or not any(payload.iterdir()):
-        fail(f"{payload} is missing or empty: the archives were not extracted")
+    if not payload.is_dir():
+        fail(f"{payload} is missing: the archives were not extracted")
+    symlink_dirs = [
+        path
+        for path in payload.rglob("*")
+        if path.is_symlink() and path.is_dir()
+    ]
+    if symlink_dirs:
+        fail(
+            "symlinked directory in payload: "
+            + ", ".join(path.relative_to(stage).as_posix() for path in symlink_dirs)
+        )
+    payload_files = [
+        path
+        for path in payload.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    ]
+    if not payload_files:
+        fail(f"{payload} has no files: the archives were not extracted")
 
     embedded_files = [
         path
@@ -282,6 +383,8 @@ def build(stage: Path, version: str, crates: Path | None = None) -> dict:
     if not files:
         fail(f"no files under {stage}")
 
+    godot = godot_version()
+    ffmpeg = ffmpeg_version()
     packages = [
         package(
             "gpty",
@@ -290,12 +393,12 @@ def build(stage: Path, version: str, crates: Path | None = None) -> dict:
             f"pkg:github/godot-pty/gpty@{version.removeprefix('v')}",
             analyzed=True,
         ),
-        package("godot", godot_version(), "MIT", f"pkg:github/godotengine/godot@{godot_version()}"),
+        package("godot", godot, "MIT", f"pkg:github/godotengine/godot@{godot}"),
         package(
             "ffmpeg",
-            ffmpeg_version(),
+            ffmpeg,
             "LGPL-3.0-or-later",
-            f"pkg:generic/ffmpeg@{ffmpeg_version()}",
+            f"pkg:generic/ffmpeg@{ffmpeg}",
         ),
     ]
     for repo_path in sorted(staged):
@@ -421,7 +524,13 @@ def self_test() -> None:
             "foo-bar v1.0.0|MIT\n"
             "foo_bar v1.0.0|MIT\n"
             "broken v0.3.0|not a licence!\n"
-            "gpty-core v0.0.0 (/repo/crates/gpty-core)|GPL-3.0-or-later\n",
+            "gpty-core v0.0.0 (/repo/crates/gpty-core)|GPL-3.0-or-later\n"
+            "gpty-sys v0.1.0|MIT\n"
+            "words v0.4.0|Public Domain\n"
+            "double-op v0.5.0|MIT AND AND Apache-2.0\n"
+            "unbalanced v0.6.0|(MIT OR Apache-2.0\n"
+            "good-parens v0.7.0|(MIT OR Apache-2.0) AND BSD-3-Clause\n"
+            "with-exc v0.8.0|GPL-2.0+ WITH Classpath-exception-2.0\n",
             encoding="utf-8",
         )
         with_crates = build(work, "v0.0.0", inventory)
@@ -434,15 +543,45 @@ def self_test() -> None:
             fail("self-test: a crate's unverified licence was concluded")
         if "gpty-core" in by_name:
             fail("self-test: a workspace crate was listed as a dependency")
+        if "gpty-sys" not in by_name:
+            fail("self-test: a third-party gpty-prefixed crate was skipped")
         if by_name["old-crate"]["licenseDeclared"] != "Apache-2.0 OR MIT":
             fail("self-test: the legacy slash licence was not normalised")
         if by_name["broken"]["licenseDeclared"] != "NOASSERTION":
             fail("self-test: an unparseable licence was published verbatim")
+        for invalid in ("words", "double-op", "unbalanced"):
+            if by_name[invalid]["licenseDeclared"] != "NOASSERTION":
+                fail(f"self-test: the invalid licence of {invalid} was published")
+        if by_name["good-parens"]["licenseDeclared"] != "(MIT OR Apache-2.0) AND BSD-3-Clause":
+            fail("self-test: a parenthesised licence expression was rejected")
+        if by_name["with-exc"]["licenseDeclared"] != "GPL-2.0+ WITH Classpath-exception-2.0":
+            fail("self-test: a WITH exception expression was rejected")
         # One crate can ship at two versions (bitflags does); a name-only SPDXID
-        # would make the document invalid.
-        ids = [spec["SPDXID"] for spec in with_crates["packages"]]
+        # would make the document invalid. Package and file ids share one space.
+        ids = [spec["SPDXID"] for spec in with_crates["packages"]] + [
+            entry["SPDXID"] for entry in with_crates["files"]
+        ]
         if len(ids) != len(set(ids)):
-            fail("self-test: two packages share an SPDX id")
+            fail("self-test: two document elements share an SPDX id")
+        conflict = work / "conflict-crates.txt"
+        conflict.write_text(
+            "dup v1.0.0|MIT\ndup v1.0.0|Apache-2.0\n", encoding="utf-8"
+        )
+        try:
+            build(work, "v0.0.0", conflict)
+        except SystemExit:
+            pass
+        else:
+            fail("self-test: conflicting duplicate crate licences were accepted")
+        # A payload of only empty directories is not an extraction.
+        empty = work / "empty-payload"
+        (empty / "payload" / "only-dirs" / "nested").mkdir(parents=True)
+        try:
+            build(empty, "v0.0.0")
+        except SystemExit:
+            pass
+        else:
+            fail("self-test: a payload of only empty directories was accepted")
 
         # An unlabelled embedded path must be refused, not published.
         (work / "embedded" / "godot" / "mystery").mkdir()
@@ -453,6 +592,20 @@ def self_test() -> None:
             pass
         else:
             fail("self-test: an unlabelled embedded path was accepted")
+        # A symlinked directory inside the payload can hide shipped content
+        # from the file walk; refuse it instead of publishing a partial BOM.
+        link_stage = work / "symlink-payload"
+        outside = work / "outside"
+        (outside / "payload").mkdir(parents=True)
+        (outside / "payload" / "x").write_bytes(b"x")
+        (link_stage / "payload").mkdir(parents=True)
+        os.symlink(outside / "payload", link_stage / "payload" / "linked")
+        try:
+            build(link_stage, "v0.0.0")
+        except SystemExit:
+            pass
+        else:
+            fail("self-test: a symlinked payload directory was accepted")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("bundle-sbom: self-test passed")
