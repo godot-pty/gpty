@@ -699,7 +699,7 @@ check_export_gate_fixture() {
         printf 'export-check did not label the log failure:\n%s\n' "$out"
         return 1
     }
-    if grep -q "$bad" <<<"$out"; then
+    if grep -Fq "$bad" <<<"$out"; then
         echo 'export-check printed the log path as the failure label'
         return 1
     fi
@@ -3739,13 +3739,19 @@ check_ci_selection_fixture() {
 }
 
 check_ci_list_steps() {
-    local out
+    local out repo="$tmp/ci-list-steps"
     out="$(./scripts/ci-check --list-steps)" || return 1
     for id in media fmt tests gut cost versions; do
         grep -qx "$id" <<<"$out" || { echo "missing step $id"; return 1; }
     done
-    out="$(./scripts/ci-check --only versions 2>&1)" || {
-        printf 'ci-check --only versions failed:\n%s\n' "$out"
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts"
+    cp scripts/ci-check scripts/ci-classes.env "$repo/scripts/"
+    printf '#!/bin/sh\nexit 0\n' >"$repo/scripts/release-prepare"
+    chmod +x "$repo/scripts/release-prepare"
+    git -C "$repo" init -q
+    out="$(bash "$repo/scripts/ci-check" --only versions 2>&1)" || {
+        printf '%s\n%s\n' 'ci-check --only versions failed in the fixture:' "$out"
         return 1
     }
     grep -q 'crate versions uniform' <<<"$out" || {
@@ -4424,6 +4430,20 @@ check_ci_summary() {
     fi
     grep -q 'absolute path' <<<"$out" || {
         printf 'the relative-path refusal did not explain itself:\n%s\n' "$out"
+        return 1
+    }
+    local empty="$tmp/ci-empty"
+    mkdir -p "$empty"
+    if out="$(CI_CHECK_LOG_DIR="$empty" ./scripts/ci-check --only docs --summary 2>&1)"; then
+        echo "an unmarked empty directory passed CI_CHECK_LOG_DIR validation"
+        return 1
+    fi
+    grep -q 'unmarked empty summary directory' <<<"$out" || {
+        printf 'the empty-directory refusal did not explain itself:\n%s\n' "$out"
+        return 1
+    }
+    [ -d "$empty" ] || {
+        echo "the unmarked empty directory was removed"
         return 1
     }
 }

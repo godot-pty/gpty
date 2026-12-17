@@ -167,8 +167,10 @@ if $VERBOSE; then SUMMARY=false; fi
 # legacy log shape (step logs and `results`), so a stray CI_CHECK_LOG_DIR can
 # never wipe a home directory, a repository or an unrelated folder.
 validate_summary_dir() {
-    local dir=$1 entry tmp_root="${TMPDIR:-/tmp}"
-    tmp_root="${tmp_root%/}"
+    local dir=$1 default=${2:-} entry tmp_root="${TMPDIR:-/tmp}" entries
+    while [[ "$tmp_root" == */ ]]; do
+        tmp_root="${tmp_root%/}"
+    done
     if [[ "$dir" != /* ]]; then
         echo "ci-check: CI_CHECK_LOG_DIR must be an absolute path: $dir" >&2
         return 2
@@ -195,6 +197,17 @@ validate_summary_dir() {
         if [ -f "$dir/.gpty-ci-check" ]; then
             return 0
         fi
+        if ! entries="$(find "$dir" -mindepth 1 -maxdepth 1 2>/dev/null)"; then
+            echo "ci-check: cannot inspect summary directory: $dir" >&2
+            return 2
+        fi
+        if [ -z "$entries" ]; then
+            if [ -n "$default" ] && [ "$dir" = "$default" ]; then
+                return 0
+            fi
+            echo "ci-check: refusing unmarked empty summary directory: $dir" >&2
+            return 2
+        fi
         while IFS= read -r entry; do
             case "${entry##*/}" in
                 *.log | results) ;;
@@ -203,14 +216,19 @@ validate_summary_dir() {
                     return 2
                     ;;
             esac
-        done < <(find "$dir" -mindepth 1 -maxdepth 1 2>/dev/null)
+        done <<<"$entries"
     fi
     return 0
 }
 
 if $SUMMARY; then
-    SUMMARY_DIR="${CI_CHECK_LOG_DIR:-${TMPDIR:-/tmp}/gpty-ci-check}"
-    validate_summary_dir "$SUMMARY_DIR" || exit 2
+    default_summary="${TMPDIR:-/tmp}"
+    while [[ "$default_summary" == */ ]]; do
+        default_summary="${default_summary%/}"
+    done
+    default_summary="${default_summary}/gpty-ci-check"
+    SUMMARY_DIR="${CI_CHECK_LOG_DIR:-$default_summary}"
+    validate_summary_dir "$SUMMARY_DIR" "$default_summary" || exit 2
     rm -rf -- "$SUMMARY_DIR"
     mkdir -p -- "$SUMMARY_DIR" || exit 2
     : >"$SUMMARY_DIR/.gpty-ci-check"
