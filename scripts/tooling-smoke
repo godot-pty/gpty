@@ -669,6 +669,27 @@ check_export_gate_fixture() {
         echo "a failed script load passed the gate"
         return 1
     fi
+    # BUILD-263: --check-log labels failures `check-log` (not the path twice),
+    # exits with the judge's status, and --help works from a relative path.
+    local rc=0 out
+    out="$(./scripts/export-check --check-log "$bad" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] || {
+        printf 'export-check --check-log exited %s, expected 1\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q '^export-check: check-log: ' <<<"$out" || {
+        printf 'export-check did not label the log failure:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q "$bad" <<<"$out"; then
+        echo 'export-check printed the log path as the failure label'
+        return 1
+    fi
+    out="$(cd scripts && ./export-check --help)" || return 1
+    grep -q '^Run a Godot import/export command and judge its SCRIPT ERROR lines\.$' <<<"$out" || {
+        printf 'export-check --help from scripts/ lost its header:\n%s\n' "$out"
+        return 1
+    }
 }
 check "export gate fixture" check_export_gate_fixture
 
