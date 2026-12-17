@@ -19,7 +19,7 @@ targets=()
 print_only=false
 
 usage() {
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -29,10 +29,10 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         --manifest-path)
-            [[ $# -ge 2 ]] || { echo "install-rust: --manifest-path needs a directory" >&2; exit 2; }
+            [[ $# -ge 2 && -n "$2" ]] || { echo "install-rust: --manifest-path needs a directory" >&2; exit 2; }
             case "$2" in
                 /*) dir="$2" ;;
-                *) dir="$ROOT/${2#./}" ;;
+                *) dir="$ROOT/$2" ;;
             esac
             shift 2
             ;;
@@ -52,6 +52,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+[[ -d "$dir" ]] || { echo "install-rust: manifest directory '$dir' does not exist" >&2; exit 1; }
+dir="$(cd "$dir" && pwd)"
 toml="$dir/rust-toolchain.toml"
 [[ -f "$toml" ]] || { echo "install-rust: $toml is missing" >&2; exit 1; }
 
@@ -63,12 +65,42 @@ if $print_only; then
     exit 0
 fi
 
-components="$(sed -n 's/^components *= *\[\(.*\)\]/\1/p' "$toml" | head -1 | tr ',' '\n' | tr -d ' "')"
+components=()
+while IFS= read -r component; do
+    if [[ -n "$component" ]]; then
+        components+=("$component")
+    fi
+done < <(awk '
+    /^[[:space:]]*components[[:space:]]*=/ {
+        line = $0
+        sub(/^[^[]*\[/, "", line)
+        if (index(line, "]") > 0) {
+            sub(/\].*$/, "", line)
+            print line
+            next
+        }
+        body = line "\n"
+        in_array = 1
+        next
+    }
+    in_array {
+        line = $0
+        if (index(line, "]") > 0) {
+            sub(/\].*$/, "", line)
+            in_array = 0
+            body = body line "\n"
+            print body
+            body = ""
+            next
+        }
+        body = body line "\n"
+    }
+' "$toml" | tr ',' '\n' | sed -e 's/#.*//' -e 's/"//g' -e 's/[[:space:]]//g' || true)
 profile="$(sed -n 's/^profile *= *"\([^"]*\)"/\1/p' "$toml" | head -1)"
 [[ -n "$profile" ]] || profile=minimal
 
 args=(--profile "$profile")
-for component in $components; do
+for component in ${components[@]+"${components[@]}"}; do
     args+=(--component "$component")
 done
 
@@ -80,10 +112,26 @@ if (( ${#targets[@]} > 0 )); then
 fi
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
+    if [[ -f "$GITHUB_ENV" && -w "$GITHUB_ENV" ]]; then
+        {
+            echo "RUSTUP_TOOLCHAIN=$channel"
+            echo "CARGO_INCREMENTAL=0"
+        } >> "$GITHUB_ENV"
+    else
+        echo "install-rust: ignoring GITHUB_ENV '$GITHUB_ENV' (not a writable file)" >&2
+    fi
+fi
+
+if ! rustup toolchain list | awk -v c="$channel" '
     {
-        echo "RUSTUP_TOOLCHAIN=$channel"
-        echo "CARGO_INCREMENTAL=0"
-    } >> "$GITHUB_ENV"
+        if (index($0, c) == 1 && (length($0) == length(c) || substr($0, length(c) + 1, 1) ~ /[-. \t]/)) {
+            found = 1
+        }
+    }
+    END { exit !found }
+'; then
+    echo "install-rust: toolchain '$channel' is not installed" >&2
+    exit 1
 fi
 
 rustc "+$channel" --version

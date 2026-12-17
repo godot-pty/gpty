@@ -6953,6 +6953,122 @@ check_install_hooks_fixture() {
 }
 check "install-hooks fixture" check_install_hooks_fixture
 
+# BUILD-271: install-rust parses multi-line components, derives --help from the
+# header, normalizes --manifest-path, ignores a non-file GITHUB_ENV with a
+# warning, and verifies rustup lists the channel before reporting a version.
+check_install_rust_fixture() {
+    local base="$tmp/install-rust" out rc
+    rm -rf "$base"
+    mkdir -p "$base/bin" "$base/manifest" "$base/empty-manifest"
+    cat >"$base/bin/rustup" <<'SH'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >> "$RUSTUP_LOG"
+case "${1:-} ${2:-}" in
+    "toolchain install")
+        printf '%s\n' "${3:-}" >"$RUSTUP_INSTALLED"
+        ;;
+    "toolchain list")
+        cat "$RUSTUP_LIST"
+        ;;
+    "target add")
+        ;;
+esac
+SH
+    cat >"$base/bin/rustc" <<'SH'
+#!/bin/sh
+printf 'rustc %s\n' "$*"
+SH
+    chmod +x "$base/bin/rustup" "$base/bin/rustc"
+    cat >"$base/manifest/rust-toolchain.toml" <<'TOML'
+[toolchain]
+channel = "1.77.0"
+components = [
+    "rustfmt",
+    "clippy",
+    "rust-src",
+]
+profile = "minimal"
+TOML
+    printf '1.77.0-x86_64-unknown-linux-gnu\n' >"$base/list-ok"
+    printf 'stable-x86_64-unknown-linux-gnu\n' >"$base/list-missing"
+    : >"$base/env"
+    : >"$base/log"
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_INSTALLED="$base/installed" \
+        RUSTUP_LIST="$base/list-ok" GITHUB_ENV="$base/env" \
+        ./scripts/install-rust --manifest-path "$base/./manifest" --target wasm32-unknown-unknown 2>&1)" || {
+        printf 'install-rust failed a multi-line manifest:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^toolchain install 1.77.0 --profile minimal --component rustfmt --component clippy --component rust-src$' \
+        "$base/log" || {
+        printf 'install-rust missed the multi-line components:\n%s\n' "$(cat "$base/log")"
+        return 1
+    }
+    grep -q '^target add --toolchain 1.77.0 wasm32-unknown-unknown$' "$base/log" || {
+        printf 'install-rust did not add the target:\n%s\n' "$(cat "$base/log")"
+        return 1
+    }
+    grep -qx 'RUSTUP_TOOLCHAIN=1.77.0' "$base/env" && grep -qx 'CARGO_INCREMENTAL=0' "$base/env" || {
+        printf 'install-rust did not append GITHUB_ENV:\n%s\n' "$(cat "$base/env")"
+        return 1
+    }
+    grep -q 'rustc +1.77.0 --version' <<<"$out" || {
+        printf 'install-rust did not verify the toolchain version:\n%s\n' "$out"
+        return 1
+    }
+    : >"$base/log"
+    rc=0
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_INSTALLED="$base/installed2" \
+        RUSTUP_LIST="$base/list-missing" ./scripts/install-rust --manifest-path "$base/manifest" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q "toolchain '1.77.0' is not installed" <<<"$out"; then
+        printf 'install-rust reported success without the toolchain in rustup list: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_INSTALLED="$base/installed3" \
+        RUSTUP_LIST="$base/list-ok" GITHUB_ENV="$base/not-a-file" \
+        ./scripts/install-rust --manifest-path "$base/manifest" 2>&1)" || {
+        printf 'install-rust aborted on a non-file GITHUB_ENV:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'ignoring GITHUB_ENV' <<<"$out" || {
+        printf 'install-rust did not warn about the non-file GITHUB_ENV:\n%s\n' "$out"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_LIST="$base/list-ok" \
+        ./scripts/install-rust --manifest-path "$base/./empty-manifest/" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -qF "$base/empty-manifest/rust-toolchain.toml is missing" <<<"$out"; then
+        printf 'install-rust did not normalize --manifest-path: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env PATH="$base/bin:$PATH" ./scripts/install-rust --manifest-path "" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'needs a directory' <<<"$out"; then
+        printf 'install-rust accepted an empty --manifest-path: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    out="$(./scripts/install-rust --help)" || return 1
+    grep -q '^Install the Rust toolchain pinned' <<<"$out" && grep -q 'resolves nothing' <<<"$out" || {
+        printf 'install-rust --help lost its header:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'set -euo pipefail' <<<"$out"; then
+        printf 'install-rust --help leaked the script body:\n%s\n' "$out"
+        return 1
+    fi
+    : >"$base/log"
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" ./scripts/install-rust --print-channel)" || {
+        printf 'install-rust --print-channel failed:\n%s\n' "$out"
+        return 1
+    }
+    [ "$out" = '1.96.0' ] && [ ! -s "$base/log" ] || {
+        printf 'install-rust --print-channel was not network-free: %s\n' "$out"
+        return 1
+    }
+}
+check "install-rust fixture" check_install_rust_fixture
+
 # BUILD-211: die is called by argument validation, so it must be defined
 # before the parse loop executes; a misuse reports status 2, not 127.
 check_measure_cost_die_fixture() {
