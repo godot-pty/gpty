@@ -255,6 +255,7 @@ check_backfill_fixture() {
     echo "no pck here" >"$pkg/nopck-inner/README"
     tar -czf "$releases/gpty-v0.11.0-linux-x86_64.tar.gz" \
         -C "$pkg" nopck-inner
+    printf 'not a tar archive\n' >"$releases/gpty-v0.12.0-linux-x86_64.tar.gz"
     printf '{"releases":[{"version":"0.9.9"}]}\n' >"$tmp/backfill/ledger-0.9.9.json"
     printf '{"releases":[]}\n' >"$tmp/backfill/ledger-empty.json"
 
@@ -296,7 +297,10 @@ check_backfill_fixture() {
     grep -q 'gpty-v0.11.0-linux-x86_64.tar.gz has no .pck inside - skipping it' <<<"$out" || {
         echo "missing the no-pck archive refusal"; printf '%s\n' "$out"; return 1
     }
-    if grep -q 'v9.9.9' <<<"$out"; then
+    grep -q 'gpty-v0.12.0-linux-x86_64.tar.gz could not be extracted - skipping it' <<<"$out" || {
+        echo "missing the corrupt archive refusal"; printf '%s\n' "$out"; return 1
+    }
+    if grep -qE '^(would measure )?v9\.9\.9|extracting other-v9\.9\.9' <<<"$out"; then
         echo "a non-release archive prefix was planned"; printf '%s\n' "$out"; return 1
     fi
     grep -q 'v0.9.9 already in the ledger - skipping (--force re-measures)' <<<"$out" || {
@@ -372,7 +376,7 @@ SH
         printf 'the continuing backfill exited %s:\n%s\n' "$rc" "$out"
         return 1
     }
-    grep -q 'v0.1.0 measured but could not be recorded' <<<"$out" || {
+    grep -q 'v0.1.0 measured but recording/rendering failed' <<<"$out" || {
         printf 'the record failure was not reported for v0.1.0:\n%s\n' "$out"
         return 1
     }

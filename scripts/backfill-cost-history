@@ -36,7 +36,7 @@ for arg in "$@"; do
         --force) FORCE=1 ;;
         --dry-run) DRY=1 ;;
         -h | --help)
-            awk 'NR > 1 && /^set -euo pipefail$/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
+            awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
             exit 0
             ;;
         -*)
@@ -87,10 +87,13 @@ for root in "${ROOTS[@]}"; do
         fi
         echo "backfill-cost-history: extracting $(basename "$archive")" >&2
         mkdir -p "$TMPWORK/$version"
-        tar -xzf "$archive" -C "$TMPWORK/$version"
+        if ! tar -xzf "$archive" -C "$TMPWORK/$version"; then
+            echo "backfill-cost-history: $(basename "$archive") could not be extracted - skipping it" >&2
+            continue
+        fi
         dir="$TMPWORK/$version/$(basename "${archive%.tar.gz}")"
         if [[ ! -d "$dir" ]]; then
-            pck="$(find "$TMPWORK/$version" -name '*.pck' -print -quit)"
+            pck="$(find "$TMPWORK/$version" -name '*.pck' -print | LC_ALL=C sort | sed -n '1p')"
             if [[ -n "$pck" ]]; then
                 dir="$(dirname "$pck")"
             else
@@ -98,10 +101,6 @@ for root in "${ROOTS[@]}"; do
                 continue
             fi
         fi
-        [[ -d "$dir" ]] || {
-            echo "backfill-cost-history: $(basename "$archive") did not unpack a release directory - skipping it" >&2
-            continue
-        }
         PLAN+="${version}"$'\t'"${dir}"$'\n'
     done < <(find "$root" -maxdepth 1 -type f \
         \( -name 'gpty-v*-linux-*.tar.gz' -o -name 'godopty-v*-linux-*.tar.gz' \) | sort)
@@ -155,7 +154,7 @@ while IFS=$'\t' read -r version dir; do
         continue
     fi
     if ! "$ROOT/scripts/render-cost-chart" --record "$entry"; then
-        echo "backfill-cost-history: v$version measured but could not be recorded - skipping it" >&2
+        echo "backfill-cost-history: v$version measured but recording/rendering failed - the ledger may already hold it" >&2
         failed+=("$version")
         continue
     fi
