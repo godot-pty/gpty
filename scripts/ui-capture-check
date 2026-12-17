@@ -31,7 +31,8 @@
 # matched and someone ran md5sum.
 #
 # `--unique` consumes the state names that follow it until the next option or
-# `--`; put `--` before a positional state list when both are given.
+# `--`; put `--` before a positional state list when both are given. It needs
+# at least two states: the leg compares pairs, so a lone state is refused.
 #
 # After the perturb leg it pixel-compares every pair of a named set
 # (`--unique <state>...`; by default the release-named `v<ver>-*` states of
@@ -83,8 +84,12 @@ uniqueness_leg() {
     shift
     local states=("$@") state i j a b pairs=0 dupes=0 errors=0 missing=0
     echo "== every pair of named states must be a distinct frame"
+    if [[ ${#states[@]} -eq 0 ]]; then
+        echo "  SKIP no named states - no pair to compare"
+        return 0
+    fi
     if [[ ${#states[@]} -lt 2 ]]; then
-        echo "  SKIP ${#states[@]} named state - no pair to compare"
+        fail "only ${#states[@]} named state - a pair needs at least two"
         return 0
     fi
     for state in "${states[@]}"; do
@@ -112,7 +117,7 @@ uniqueness_leg() {
     done
     if ((pairs == 0)); then
         if ((missing == 0 && errors == 0)); then
-            echo "  SKIP no framed pair to compare"
+            fail "no framed pair to compare"
         fi
     elif ((dupes == 0 && errors == 0 && missing == 0)); then
         echo "  PASS $pairs pairs compared, all distinct"
@@ -152,7 +157,7 @@ while [[ $# -gt 0 ]]; do
                 UNIQUE+=("$1")
                 shift
             done
-            [[ ${#UNIQUE[@]} -gt 0 ]] || { echo "ui-capture-check: --unique needs at least one state" >&2; exit 2; }
+            [[ ${#UNIQUE[@]} -ge 2 ]] || { echo "ui-capture-check: --unique needs at least two states" >&2; exit 2; }
             ;;
         --)
             shift
@@ -228,7 +233,16 @@ STUB
     if grep -q 'PASS ' "$st_out"; then
         st_die "a failed comparison still printed PASS: $(cat "$st_out")"
     fi
-    echo "ui-capture-check selftest: PASS (duplicate pair reported, distinct set passed, missing frame and comparison error refused)"
+    FAILED=0
+    st_out="$st_dir/single.out"
+    uniqueness_leg "$st_dir" distinct-c >"$st_out" 2>&1
+    [[ $FAILED -eq 1 ]] || st_die "a single named state did not fail the uniqueness leg: $(cat "$st_out")"
+    grep -q "only 1 named state" "$st_out" \
+        || st_die "the single named state was not named: $(cat "$st_out")"
+    if grep -q 'PASS ' "$st_out"; then
+        st_die "a single named state still printed PASS: $(cat "$st_out")"
+    fi
+    echo "ui-capture-check selftest: PASS (duplicate pair reported, distinct set passed, missing frame and comparison error refused, single state refused)"
     exit 0
 fi
 

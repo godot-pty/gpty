@@ -1475,6 +1475,19 @@ check "pr selftest" ./scripts/pr selftest
 # state names staging the same frame must be reported as a duplicate pair.
 # No display, no Godot.
 check "ui-capture-check selftest" ./scripts/ui-capture-check --selftest
+check_ui_capture_check_unique_fixture() {
+    local out rc=0
+    out="$(./scripts/ui-capture-check --unique only-one --selftest 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] || {
+        printf 'a single --unique state exited %s, expected 2:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'needs at least two states' <<<"$out" || {
+        printf 'the single --unique refusal did not explain the minimum:\n%s\n' "$out"
+        return 1
+    }
+}
+check "ui-capture-check unique fixture" check_ui_capture_check_unique_fixture
 
 # BUILD-229: the default audit path expands the empty renderer flag array
 # (and a capture expands the empty extra flags) under set -u; bash 3.2 - the
