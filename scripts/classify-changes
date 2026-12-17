@@ -10,31 +10,55 @@
 # path); an unclassified path prints all true so a new directory is never
 # silently skipped.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+cd "$(dirname "$self")/.."
 # shellcheck source=scripts/ci-classes.env
 . scripts/ci-classes.env
 
 usage() {
-    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
+# Patterns are matched with `case`, which needs them unquoted; a pattern
+# containing whitespace would word-split and silently misclassify. Reject one
+# at load time so a bad ci-classes.env edit fails loudly.
+validate_patterns() {
+    local pat
+    for pat in \
+        "${DOCS_PATTERNS[@]}" "${EMBEDDED_ASSET_PATTERNS[@]}" \
+        "${NODE_PATTERNS[@]}" "${GODOT_PATTERNS[@]}" \
+        "${RUST_PATTERNS[@]}" "${MACOS_PATTERNS[@]}" \
+        "${CODEQL_ACTIONS_PATTERNS[@]}" "${CODEQL_JS_PATTERNS[@]}" \
+        "${CODEQL_PYTHON_PATTERNS[@]}" "${CODEQL_RUST_PATTERNS[@]}" \
+        "${CODEQL_NONE_PATTERNS[@]}"; do
+        if [[ "$pat" =~ [[:space:]] ]]; then
+            printf "classify-changes: pattern contains whitespace: '%s'\n" "$pat" >&2
+            exit 2
+        fi
+    done
+}
+validate_patterns
+
 codeql=false
-case "${1:-}" in
-    -h | --help)
-        usage
-        exit 0
-        ;;
-    --codeql)
-        codeql=true
-        ;;
-    "")
-        ;;
-    *)
-        echo "classify-changes: unknown option '$1'" >&2
-        usage >&2
-        exit 2
-        ;;
-esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --codeql)
+            codeql=true
+            ;;
+        "")
+            ;;
+        *)
+            echo "classify-changes: unknown option '$1'" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 
 match_any() {
     local path=$1 pat
@@ -47,7 +71,7 @@ match_any() {
 
 if $codeql; then
     actions=false js=false python=false rust=false
-    while IFS= read -r path; do
+    while IFS= read -r path || [ -n "$path" ]; do
         [ -n "$path" ] || continue
         seen=false
         if match_any "$path" "${CODEQL_ACTIONS_PATTERNS[@]}"; then actions=true; seen=true; fi
@@ -68,7 +92,7 @@ godot=false
 node=false
 macos=false
 
-while IFS= read -r path; do
+while IFS= read -r path || [ -n "$path" ]; do
     [ -n "$path" ] || continue
     if ! match_any "$path" "${EMBEDDED_ASSET_PATTERNS[@]}" \
         && match_any "$path" "${DOCS_PATTERNS[@]}"; then
@@ -78,12 +102,10 @@ while IFS= read -r path; do
         node=true
         continue
     fi
-    case "$path" in
-        godot/*)
-            godot=true
-            continue
-            ;;
-    esac
+    if match_any "$path" "${GODOT_PATTERNS[@]}"; then
+        godot=true
+        continue
+    fi
     if match_any "$path" "${MACOS_PATTERNS[@]}"; then
         rust=true
         macos=true

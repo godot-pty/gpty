@@ -4194,6 +4194,78 @@ check "ci-check --summary" check_ci_summary
 check "ci-check stamp fixture" check_ci_stamp
 check "ci-check selection fixture" check_ci_selection_fixture
 check "pre-push refs" check_pre_push_refs
+# BUILD-256: direct classify-changes rules (--codeql bits, missing trailing
+# newline, extra arguments, relative help, whitespace pattern validation).
+check_classify_changes_fixture() {
+    local out bad
+    out="$(printf 'godot/scenes/x.gd' | ./scripts/classify-changes)" || return 1
+    grep -qx 'godot=true' <<<"$out" && grep -qx 'rust=false' <<<"$out" || {
+        printf 'a path without a trailing newline was dropped:\n%s\n' "$out"
+        return 1
+    }
+    out="$(printf 'crates/gpty-core/src/lib.rs' | ./scripts/classify-changes --codeql)" || return 1
+    grep -qx 'rust=true' <<<"$out" || {
+        printf 'a no-newline codeql path was dropped:\n%s\n' "$out"
+        return 1
+    }
+    out="$(printf 'godot/scenes/x.gd\n' | ./scripts/classify-changes --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=false')" ]; then
+        printf 'a Godot-only diff asked for CodeQL analyses:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(printf '.github/workflows/ci.yml\n' | ./scripts/classify-changes --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=true\njs=false\npython=false\nrust=false')" ]; then
+        printf 'a workflow-only diff did not ask for exactly actions:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(printf 'crates/gpty-core/src/lib.rs\n' | ./scripts/classify-changes --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=true')" ]; then
+        printf 'a Rust-only diff did not ask for exactly rust:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(printf 'extensions/gpty-omp-events/index.js\n' | ./scripts/classify-changes --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=true\npython=false\nrust=false')" ]; then
+        printf 'a JS-only diff did not ask for exactly js:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(printf 'scripts/foo.py\n' | ./scripts/classify-changes --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=true\nrust=false')" ]; then
+        printf 'a Python-only diff did not ask for exactly python:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(printf 'docs/note.md\n' | ./scripts/classify-changes --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=false')" ]; then
+        printf 'a docs-only diff asked for CodeQL analyses:\n%s\n' "$out"
+        return 1
+    fi
+    if ./scripts/classify-changes --codeql --rust </dev/null >/dev/null 2>&1; then
+        echo 'classify-changes accepted a trailing argument'
+        return 1
+    fi
+    if ./scripts/classify-changes --codeql extra </dev/null >/dev/null 2>&1; then
+        echo 'classify-changes silently ignored a trailing argument'
+        return 1
+    fi
+    out="$(cd scripts && ./classify-changes --help)" || return 1
+    grep -q '^Print the changed-path class bits for a newline-separated path list on stdin\.$' <<<"$out" || {
+        printf 'classify-changes --help from scripts/ lost its header:\n%s\n' "$out"
+        return 1
+    }
+    bad="$tmp/classify-bad"
+    rm -rf "$bad"
+    mkdir -p "$bad/scripts"
+    cp scripts/classify-changes scripts/ci-classes.env "$bad/scripts/"
+    printf "\nDOCS_PATTERNS+=('bad pattern')\n" >>"$bad/scripts/ci-classes.env"
+    if out="$(printf 'docs/x.md\n' | bash "$bad/scripts/classify-changes" 2>&1)"; then
+        echo 'classify-changes accepted a whitespace pattern'
+        return 1
+    fi
+    grep -q 'pattern contains whitespace' <<<"$out" || {
+        printf 'classify-changes did not reject a whitespace pattern cleanly:\n%s\n' "$out"
+        return 1
+    }
+}
+check "classify-changes fixture" check_classify_changes_fixture
 check "ci-changes fixture" check_ci_changes_fixture
 check "codeql-gate fixture" check_codeql_gate
 
