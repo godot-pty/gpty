@@ -19,26 +19,6 @@ usage() {
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
-# Patterns are matched with `case`, which needs them unquoted; a pattern
-# containing whitespace would word-split and silently misclassify. Reject one
-# at load time so a bad ci-classes.env edit fails loudly.
-validate_patterns() {
-    local pat
-    for pat in \
-        "${DOCS_PATTERNS[@]}" "${EMBEDDED_ASSET_PATTERNS[@]}" \
-        "${NODE_PATTERNS[@]}" "${GODOT_PATTERNS[@]}" \
-        "${RUST_PATTERNS[@]}" "${MACOS_PATTERNS[@]}" \
-        "${CODEQL_ACTIONS_PATTERNS[@]}" "${CODEQL_JS_PATTERNS[@]}" \
-        "${CODEQL_PYTHON_PATTERNS[@]}" "${CODEQL_RUST_PATTERNS[@]}" \
-        "${CODEQL_NONE_PATTERNS[@]}"; do
-        if [[ "$pat" =~ [[:space:]] ]]; then
-            printf "classify-changes: pattern contains whitespace: '%s'\n" "$pat" >&2
-            exit 2
-        fi
-    done
-}
-validate_patterns
-
 codeql=false
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -59,6 +39,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+validate_class_patterns || exit 2
 
 match_any() {
     local path=$1 pat
@@ -79,7 +60,9 @@ if $codeql; then
         if match_any "$path" "${CODEQL_PYTHON_PATTERNS[@]}"; then python=true; seen=true; fi
         if match_any "$path" "${CODEQL_RUST_PATTERNS[@]}"; then rust=true; seen=true; fi
         if $seen; then continue; fi
-        if match_any "$path" "${DOCS_PATTERNS[@]}"; then continue; fi
+        if ! is_embedded_asset "$path" && match_any "$path" "${DOCS_PATTERNS[@]}"; then
+            continue
+        fi
         if match_any "$path" "${CODEQL_NONE_PATTERNS[@]}"; then continue; fi
         actions=true js=true python=true rust=true
     done
@@ -94,8 +77,7 @@ macos=false
 
 while IFS= read -r path || [ -n "$path" ]; do
     [ -n "$path" ] || continue
-    if ! match_any "$path" "${EMBEDDED_ASSET_PATTERNS[@]}" \
-        && match_any "$path" "${DOCS_PATTERNS[@]}"; then
+    if ! is_embedded_asset "$path" && match_any "$path" "${DOCS_PATTERNS[@]}"; then
         continue
     fi
     if match_any "$path" "${NODE_PATTERNS[@]}"; then

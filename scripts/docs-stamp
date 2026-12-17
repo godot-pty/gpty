@@ -38,6 +38,7 @@ esac
 
 # shellcheck source=scripts/ci-classes.env
 source "$ROOT/scripts/ci-classes.env"
+validate_class_patterns || exit 2
 
 # Mirror of ci-check's docs_class_path; the patterns' owner is ci-classes.env,
 # so a new docs path needs no edit here.

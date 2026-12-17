@@ -4555,6 +4555,54 @@ check_classify_changes_fixture() {
         printf 'classify-changes did not reject a whitespace pattern cleanly:\n%s\n' "$out"
         return 1
     }
+    # A bad pattern still leaves --help usable; TOOLING_PATTERNS is validated
+    # too and ci-check calls the same shared validator.
+    out="$(bash "$bad/scripts/classify-changes" --help 2>&1)" || {
+        printf 'classify-changes --help failed with a malformed pattern:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^Print the changed-path class bits for a newline-separated path list on stdin\.$' <<<"$out" || {
+        printf 'classify-changes --help from a malformed env lost its header:\n%s\n' "$out"
+        return 1
+    }
+    local bad_tooling="$tmp/classify-bad-tooling"
+    rm -rf "$bad_tooling"
+    mkdir -p "$bad_tooling/scripts"
+    cp scripts/classify-changes scripts/ci-check scripts/ci-classes.env "$bad_tooling/scripts/"
+    printf "\nTOOLING_PATTERNS+=('bad pattern')\n" >>"$bad_tooling/scripts/ci-classes.env"
+    if out="$(bash "$bad_tooling/scripts/classify-changes" </dev/null 2>&1)"; then
+        echo 'classify-changes accepted a whitespace TOOLING pattern'
+        return 1
+    fi
+    grep -q 'pattern contains whitespace' <<<"$out" || {
+        printf 'classify-changes did not validate TOOLING_PATTERNS:\n%s\n' "$out"
+        return 1
+    }
+    if out="$(bash "$bad_tooling/scripts/ci-check" --classify 2>&1)"; then
+        echo 'ci-check accepted a whitespace TOOLING pattern'
+        return 1
+    fi
+    grep -q 'pattern contains whitespace' <<<"$out" || {
+        printf 'ci-check did not call the shared pattern validator:\n%s\n' "$out"
+        return 1
+    }
+    # The embedded-asset carve-out applies to the --codeql leg too, even when
+    # the asset matches no CODEQL_* pattern (unclassified -> all true).
+    local embed="$tmp/classify-embed"
+    rm -rf "$embed"
+    mkdir -p "$embed/scripts"
+    cp scripts/classify-changes scripts/ci-classes.env "$embed/scripts/"
+    printf "\nEMBEDDED_ASSET_PATTERNS+=('docs/*.embed')\n" >>"$embed/scripts/ci-classes.env"
+    out="$(printf 'docs/note.embed\n' | bash "$embed/scripts/classify-changes" --codeql)" || return 1
+    if [ "$out" != "$(printf 'actions=true\njs=true\npython=true\nrust=true')" ]; then
+        printf 'a non-Rust embedded asset took the CodeQL docs path:\n%s\n' "$out"
+        return 1
+    fi
+    out="$(printf 'docs/note.embed\n' | bash "$embed/scripts/classify-changes")" || return 1
+    if [ "$out" != "$(printf 'rust=true\ngodot=true\nnode=true\nmacos=true')" ]; then
+        printf 'a non-Rust embedded asset took the matrix docs path:\n%s\n' "$out"
+        return 1
+    fi
 }
 check "classify-changes fixture" check_classify_changes_fixture
 check "ci-changes fixture" check_ci_changes_fixture
