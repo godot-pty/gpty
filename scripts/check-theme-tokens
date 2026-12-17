@@ -71,21 +71,29 @@ def allowed(lines: list[str], index: int) -> bool:
     return ALLOW in window
 
 
-def violations(path: Path) -> list[tuple[int, str]]:
-    """`(line number, reason)` for every cached or pinned palette colour."""
+def violations(path: Path) -> list[tuple[int, str, str]]:
+    """`(line number, reason, line text)` for every cached or pinned colour."""
     lines = path.read_text().splitlines()
     class_body = outside_function(lines)
-    found: list[tuple[int, str]] = []
+    found: list[tuple[int, str, str]] = []
     for i, line in enumerate(lines):
         if line.strip().startswith("#") or allowed(lines, i):
             continue
         if OVERRIDE in line:
             found.append(
-                (i + 1, "a widget colour override pins the mode it was built under")
+                (
+                    i + 1,
+                    "a widget colour override pins the mode it was built under",
+                    line.strip(),
+                )
             )
         if CLASS_BODY_READ in line and class_body[i]:
             found.append(
-                (i + 1, "a palette read at class-body level caches the mode it was created under")
+                (
+                    i + 1,
+                    "a palette read at class-body level caches the mode it was created under",
+                    line.strip(),
+                )
             )
     return found
 
@@ -95,9 +103,8 @@ def main() -> int:
     files = 0
     for path in sorted(SCENES.rglob("*.gd")):
         files += 1
-        for line_no, reason in violations(path):
+        for line_no, reason, text in violations(path):
             where = f"{path.relative_to(ROOT)}:{line_no}"
-            text = path.read_text().splitlines()[line_no - 1].strip()
             reports.append(f"check-theme-tokens: {where}: {reason}")
             reports.append(f"    {text}")
     if reports:
