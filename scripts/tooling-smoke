@@ -1874,6 +1874,71 @@ check_bundle_media_linux_fixture() {
 }
 check "bundle-media linux fixture" check_bundle_media_linux_fixture
 
+# BUILD-247: check-macos-minos prefers LC_BUILD_VERSION over
+# LC_VERSION_MIN_MACOSX when a slice carries both, and a truncated fat header
+# reports a named error instead of a raw struct.error.
+check_macos_minos_fixture() {
+    local base="$tmp/macos-minos" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base"
+    python3 - "$base" <<'PY' || return 1
+import struct
+import sys
+from pathlib import Path
+
+base = Path(sys.argv[1])
+
+
+def command(cmd, payload):
+    return struct.pack("<II", cmd, 8 + len(payload)) + payload
+
+
+def macho(cpu, commands):
+    body = b"".join(commands)
+    header = struct.pack(
+        "<IIIIIIII", 0xFEEDFACF, cpu, 0, 0, len(commands), len(body), 0, 0
+    )
+    return header + body
+
+
+legacy_12 = command(0x24, struct.pack("<II", 0x000C0000, 0x000C0000))
+build_10_13 = command(0x32, struct.pack("<IIII", 1, 0x000A0D00, 0x000A0D00, 0))
+(base / "dual.macho").write_bytes(macho(0x01000007, [legacy_12, build_10_13]))
+build_12 = command(0x32, struct.pack("<IIII", 1, 0x000C0000, 0x000C0000, 0))
+(base / "high.macho").write_bytes(macho(0x01000007, [build_12]))
+(base / "truncated.fat").write_bytes(struct.pack(">II", 0xCAFEBABE, 1))
+PY
+    out="$(./scripts/check-macos-minos --x86_64 10.13 --arm64 11.0 "$base/dual.macho" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "check-macos-minos rejected a slice whose LC_BUILD_VERSION was under the floor"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'x86_64 min 10.13.0' <<<"$out" || {
+        printf 'the preferred LC_BUILD_VERSION was not reported:\n%s\n' "$out"
+        return 1
+    }
+    rc=0
+    out="$(./scripts/check-macos-minos --x86_64 10.13 --arm64 11.0 "$base/high.macho" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "check-macos-minos accepted an over-floor LC_BUILD_VERSION (exit $rc)"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    rc=0
+    out="$(./scripts/check-macos-minos --x86_64 10.13 --arm64 11.0 "$base/truncated.fat" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'truncated fat header' <<<"$out"; then
+        echo "check-macos-minos did not name a truncated fat header (exit $rc)"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'a truncated fat header raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+}
+check "check-macos-minos fixture" check_macos_minos_fixture
+
 # The evidence shape docs-check relies on: a fixture tree that passes, then two
 # trips - a detail line over the 768-byte cap and a screenshot page nothing
 # links. DOCS_ROOT points the gate at the copy, the same seam the roadmap's

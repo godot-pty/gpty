@@ -43,32 +43,44 @@ def slice_min(data, offset):
     if offset + 32 + sizeofcmds > len(data):
         raise ValueError("truncated load commands")
     pos = offset + 32
+    build_min = None
+    legacy_min = None
     for _ in range(ncmds):
         if pos + 8 > len(data):
             raise ValueError("truncated load command")
         cmd, size = struct.unpack_from("<II", data, pos)
         if size < 8:
             raise ValueError("invalid load command size %d" % size)
+        if pos + size > len(data):
+            raise ValueError("truncated load command")
         if cmd == 0x32:  # LC_BUILD_VERSION: platform, minos, sdk
             if size < 20:
                 raise ValueError("truncated LC_BUILD_VERSION")
-            return cpu, version_from_u32(struct.unpack_from("<I", data, pos + 12)[0])
-        if cmd == 0x24:  # LC_VERSION_MIN_MACOSX: version, sdk
+            value = version_from_u32(struct.unpack_from("<I", data, pos + 12)[0])
+            build_min = value if build_min is None or value < build_min else build_min
+        elif cmd == 0x24:  # LC_VERSION_MIN_MACOSX: version, sdk
             if size < 16:
                 raise ValueError("truncated LC_VERSION_MIN_MACOSX")
-            return cpu, version_from_u32(struct.unpack_from("<I", data, pos + 8)[0])
+            value = version_from_u32(struct.unpack_from("<I", data, pos + 8)[0])
+            legacy_min = value if legacy_min is None or value < legacy_min else legacy_min
         pos += size
-    return cpu, None
+    return cpu, build_min if build_min is not None else legacy_min
 
 
 def slices(data):
+    if len(data) < 8:
+        raise ValueError("truncated Mach-O header")
     big = struct.unpack_from(">I", data, 0)[0]
     if big in (0xCAFEBABE, 0xCAFEBABF):
         count = struct.unpack_from(">I", data, 4)[0]
         width = 20 if big == 0xCAFEBABE else 32
+        if 8 + count * width > len(data):
+            raise ValueError("truncated fat header")
         result = []
         for index in range(count):
             pos = 8 + index * width
+            if pos + width > len(data):
+                raise ValueError("truncated fat header")
             if big == 0xCAFEBABE:
                 _cpu, _sub, offset, size, _align = struct.unpack_from(">iiIII", data, pos)
             else:
