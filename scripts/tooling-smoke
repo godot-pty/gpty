@@ -2328,6 +2328,73 @@ check_docs_stamp_fixture() {
 }
 check "docs-stamp fixture" check_docs_stamp_fixture
 
+# BUILD-262: non-ASCII paths match with core.quotePath=true, a rename that
+# removes a docs path triggers a rebuild, an unborn HEAD works, and a missing
+# bundle is a named error rather than a raw git add failure.
+check_docs_stamp_hardening_fixture() {
+    local repo="$tmp/docs-stamp-hard" out
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/docs/content/docs" "$repo/docs/content/wiki" \
+        "$repo/nohooks"
+    cp scripts/docs-stamp scripts/ci-classes.env scripts/build-docs scripts/build-wiki "$repo/scripts/"
+    printf '# Root\n\n[A doc](docs/content/docs/a.md)\n' >"$repo/README.md"
+    printf '# A\n\nbefore\n' >"$repo/docs/content/docs/a.md"
+    printf '# Extra\n\nunlinked\n' >"$repo/docs/content/docs/extra.md"
+    printf '# N\n\nnote\n' >"$repo/docs/content/wiki/n.md"
+    git -C "$repo" init -q
+    git -C "$repo" config core.hooksPath nohooks
+    git -C "$repo" config commit.gpgsign false
+    git -C "$repo" config core.quotePath true
+    git -C "$repo" config user.name 'Tooling fixture'
+    git -C "$repo" config user.email 'fixture@example.invalid'
+    git -C "$repo" add -A
+    "$repo/scripts/docs-stamp" >/dev/null || {
+        echo 'docs-stamp failed on the unborn-HEAD base stage'
+        return 1
+    }
+    git -C "$repo" commit -qm base
+    rm -f "$repo/godot/docs.json" "$repo/godot/knowledge.json"
+    printf '# Cafe\n\naccent\n' >"$repo/docs/content/docs/café.md"
+    git -C "$repo" add "docs/content/docs/café.md"
+    out="$("$repo/scripts/docs-stamp" 2>&1)" || {
+        printf 'docs-stamp failed on a non-ASCII staged path:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'rebuilt godot/docs.json' <<<"$out" || {
+        printf 'docs-stamp did not rebuild for a non-ASCII docs path:\n%s\n' "$out"
+        return 1
+    }
+    git -C "$repo" add -A
+    git -C "$repo" commit -qm cafe
+    rm -f "$repo/godot/docs.json" "$repo/godot/knowledge.json"
+    git -C "$repo" rm -q --cached godot/docs.json godot/knowledge.json >/dev/null 2>&1 || true
+    mkdir -p "$repo/code"
+    git -C "$repo" mv docs/content/docs/extra.md code/extra.txt
+    out="$("$repo/scripts/docs-stamp" 2>&1)" || {
+        printf 'docs-stamp failed on a docs-path rename:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'rebuilt godot/docs.json' <<<"$out" || {
+        printf 'docs-stamp missed a rename that removed a docs path:\n%s\n' "$out"
+        return 1
+    }
+    git -C "$repo" add -A
+    git -C "$repo" commit -qm rename
+    rm -f "$repo/godot/knowledge.json"
+    printf '#!/usr/bin/env python3\npass\n' >"$repo/scripts/build-wiki"
+    printf '# B\n\nafter\n' >"$repo/docs/content/docs/a.md"
+    git -C "$repo" add docs/content/docs/a.md
+    if out="$("$repo/scripts/docs-stamp" 2>&1)"; then
+        echo 'docs-stamp passed with a missing knowledge bundle'
+        return 1
+    fi
+    grep -q 'scripts/build-wiki produced no godot/knowledge.json' <<<"$out" || {
+        printf 'docs-stamp did not name the missing bundle:\n%s\n' "$out"
+        return 1
+    }
+}
+check "docs-stamp hardening fixture" check_docs_stamp_hardening_fixture
+
 # BUILD-240: build-wiki refuses symlinks, enforces MAX_DEPTH loudly, and caps
 # the encoded bundle it actually writes rather than the raw note text.
 check_build_wiki_fixture() {
