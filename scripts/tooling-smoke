@@ -4211,6 +4211,8 @@ runs:
   using: composite
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - run: echo ok
       shell: bash
 YAML
@@ -4375,6 +4377,250 @@ YAML
 }
 
 check "lint-workflows action fixtures" check_lint_workflows_fixture
+
+# BUILD-272: least-privilege permissions, checkout credentials on any ref form
+# and inside composite actions (with strict false), one job-level pin floor,
+# plus negative fixtures for triggers, Docker digests and malformed fields.
+check_lint_workflows_sweep_fixture() {
+    python3 - "$PWD/scripts/lint-workflows" "$tmp/lint-sweep" <<'PY'
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+base = Path(sys.argv[2])
+wf = base / "wf"
+act = base / "act"
+wf.mkdir(parents=True, exist_ok=True)
+act.mkdir(parents=True, exist_ok=True)
+SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+DIGEST = "sha256:" + "a" * 64
+
+
+def workflow(
+    steps=None,
+    top_perms="permissions:\n  contents: read",
+    on_line="on: push",
+    timeout="timeout-minutes: 5",
+    concurrency="concurrency:\n  group: probe",
+):
+    if steps is None:
+        steps = (
+            f"      - uses: actions/checkout@{SHA}\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+        )
+    return (
+        "name: probe\n"
+        f"{on_line}\n"
+        f"{top_perms}\n"
+        f"{concurrency}\n"
+        "jobs:\n"
+        "  probe:\n"
+        "    runs-on: ubuntu-24.04\n"
+        f"    {timeout}\n"
+        "    steps:\n"
+        f"{steps}"
+        "  ci-gate:\n"
+        "    needs: [probe]\n"
+        "    runs-on: ubuntu-24.04\n"
+        "    timeout-minutes: 5\n"
+        "    steps:\n"
+        "      - run: echo gate\n"
+    )
+
+
+def call_workflow(uses):
+    return (
+        "name: probe\n"
+        "on: push\n"
+        "permissions: read-all\n"
+        "concurrency:\n"
+        "  group: probe\n"
+        "jobs:\n"
+        "  call:\n"
+        f"    uses: {uses}\n"
+        "  ci-gate:\n"
+        "    needs: [call]\n"
+        "    runs-on: ubuntu-24.04\n"
+        "    timeout-minutes: 5\n"
+        "    steps:\n"
+        "      - run: echo gate\n"
+    )
+
+
+def run(wf_text, action=None):
+    shutil.rmtree(wf)
+    shutil.rmtree(act)
+    wf.mkdir(parents=True)
+    act.mkdir(parents=True)
+    (wf / "probe.yml").write_text(wf_text, encoding="utf-8")
+    if action:
+        d = act / "setup"
+        d.mkdir()
+        (d / "action.yml").write_text(action, encoding="utf-8")
+    env = dict(os.environ, GPTY_WORKFLOW_DIR=str(wf), GPTY_ACTION_DIR=str(act))
+    r = subprocess.run([str(script)], env=env, capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def expect(name, wf_text, want_ok, needle=None, action=None):
+    rc, out = run(wf_text, action)
+    if want_ok:
+        if rc != 0:
+            raise SystemExit(f"{name}: expected pass, got rc={rc}: {out}")
+    else:
+        if rc == 0:
+            raise SystemExit(f"{name}: expected failure: {out}")
+        if needle and needle not in out:
+            raise SystemExit(f"{name}: output missing {needle!r}: {out}")
+
+
+expect("base workflow", workflow(), True)
+expect(
+    "write-all permissions",
+    workflow(top_perms="permissions: write-all"),
+    False,
+    "top-level permissions must be read-all",
+)
+expect(
+    "write scope",
+    workflow(top_perms="permissions:\n  contents: read\n  actions: write"),
+    False,
+    "top-level permissions must be read-only: actions: write",
+)
+expect(
+    "malformed permissions",
+    workflow(top_perms="permissions: [read]"),
+    False,
+    "permissions must be a mapping or a level name",
+)
+expect(
+    "malformed concurrency",
+    workflow(concurrency="concurrency:\n  cancel-in-progress: true"),
+    False,
+    "no top-level concurrency block with a group",
+)
+expect(
+    "malformed timeout",
+    workflow(timeout="timeout-minutes: 0"),
+    False,
+    "job has no positive integer timeout-minutes",
+)
+expect(
+    "pull_request_target trigger",
+    workflow(on_line="on: pull_request_target"),
+    False,
+    "dangerous trigger: pull_request_target",
+)
+expect(
+    "workflow_run trigger",
+    workflow(on_line="on:\n  workflow_run:\n    workflows: [ci]"),
+    False,
+    "dangerous trigger: workflow_run",
+)
+expect(
+    "pinned docker action",
+    workflow(steps=f"      - uses: docker://alpine@{DIGEST}\n"),
+    True,
+)
+expect(
+    "unpinned docker action",
+    workflow(steps="      - uses: docker://alpine:3\n"),
+    False,
+    "unpinned Docker action",
+)
+expect(
+    "checkout without persist-credentials",
+    workflow(steps=f"      - uses: actions/checkout@{SHA}\n"),
+    False,
+    "persist-credentials: false",
+)
+expect(
+    "checkout with integer persist-credentials",
+    workflow(
+        steps=(
+            f"      - uses: actions/checkout@{SHA}\n"
+            "        with:\n"
+            "          persist-credentials: 0\n"
+        )
+    ),
+    False,
+    "persist-credentials: false",
+)
+expect(
+    "checkout with string persist-credentials",
+    workflow(
+        steps=(
+            f"      - uses: actions/checkout@{SHA}\n"
+            "        with:\n"
+            '          persist-credentials: "false"\n'
+        )
+    ),
+    True,
+)
+local_wf = workflow(steps="      - uses: ./.github/actions/setup\n")
+composite_bad = (
+    "name: setup\n"
+    "runs:\n"
+    "  using: composite\n"
+    "  steps:\n"
+    f"    - uses: actions/checkout@{SHA}\n"
+    "    - run: echo ok\n"
+    "      shell: bash\n"
+)
+composite_good = (
+    "name: setup\n"
+    "runs:\n"
+    "  using: composite\n"
+    "  steps:\n"
+    f"    - uses: actions/checkout@{SHA}\n"
+    "      with:\n"
+    "        persist-credentials: false\n"
+    "    - run: echo ok\n"
+    "      shell: bash\n"
+)
+expect(
+    "composite checkout without persist-credentials",
+    local_wf,
+    False,
+    "persist-credentials: false",
+    action=composite_bad,
+)
+expect("composite checkout with persist-credentials", local_wf, True, action=composite_good)
+expect(
+    "local reusable workflow",
+    call_workflow("./.github/workflows/release-build.yml"),
+    True,
+)
+expect(
+    "pinned reusable workflow",
+    call_workflow(f"godot-pty/gpty/.github/workflows/ci.yml@{SHA}"),
+    True,
+)
+expect(
+    "reusable workflow with sha256 digest",
+    call_workflow(f"godot-pty/gpty/.github/workflows/ci.yml@{DIGEST}"),
+    False,
+    "unpinned action",
+)
+expect(
+    "job-level docker action",
+    call_workflow(f"docker://alpine@{DIGEST}"),
+    False,
+    "job-level uses cannot run a Docker action",
+)
+expect(
+    "unpinned reusable workflow",
+    call_workflow("godot-pty/gpty/.github/workflows/ci.yml@v1"),
+    False,
+    "unpinned action",
+)
+PY
+}
+check "lint-workflows sweep fixture" check_lint_workflows_sweep_fixture
 
 check_ci_summary() {
     local out logs="$tmp/ci-logs"
