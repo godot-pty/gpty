@@ -41,11 +41,11 @@ trap cleanup EXIT
 for arg in "$@"; do
     case "$arg" in
         --check)
-            [[ "$MODE" == print ]] || { echo "dev-linker: choose only one of --check or --write" >&2; die_usage; }
+            [[ "$MODE" == print ]] || { echo "dev-linker: mode already selected; --check and --write are mutually exclusive" >&2; die_usage; }
             MODE=check
             ;;
         --write)
-            [[ "$MODE" == print ]] || { echo "dev-linker: choose only one of --check or --write" >&2; die_usage; }
+            [[ "$MODE" == print ]] || { echo "dev-linker: mode already selected; --check and --write are mutually exclusive" >&2; die_usage; }
             MODE=write
             ;;
         --force | -f) FORCE=true ;;
@@ -59,6 +59,10 @@ for arg in "$@"; do
             ;;
     esac
 done
+if $FORCE && [[ "$MODE" != write ]]; then
+    echo "dev-linker: --force only applies to --write" >&2
+    die_usage
+fi
 
 case "$(uname -s)" in
     Linux*)
@@ -105,7 +109,7 @@ case "$MODE" in
         echo "dev-linker: using $found" >&2
         ;;
     write)
-        if [[ -e .cargo/config.toml ]] && ! $FORCE; then
+        if [[ ( -e .cargo/config.toml || -L .cargo/config.toml ) ]] && ! $FORCE; then
             echo "dev-linker: .cargo/config.toml already exists; pass --force to overwrite it" >&2
             exit 1
         fi

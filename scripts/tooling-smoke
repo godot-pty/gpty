@@ -226,8 +226,26 @@ check_dev_linker_fixture() {
         echo 'dev-linker accepted conflicting modes'
         return 1
     fi
-    grep -q 'choose only one' <<<"$out" || {
+    grep -q 'mode already selected' <<<"$out" || {
         printf 'dev-linker did not explain the conflicting modes:\n%s\n' "$out"
+        return 1
+    }
+    if out="$(env DEV_LINKER_BIN_DIR="$tmp/linker/bin" bash "$repo/scripts/dev-linker" --check --force 2>&1)"; then
+        echo 'dev-linker accepted --force without --write'
+        return 1
+    fi
+    grep -q 'only applies to --write' <<<"$out" || {
+        printf 'dev-linker did not explain --force outside write mode:\n%s\n' "$out"
+        return 1
+    }
+    rm -f "$repo/.cargo/config.toml"
+    ln -s /nonexistent "$repo/.cargo/config.toml"
+    if out="$(env DEV_LINKER_BIN_DIR="$tmp/linker/bin" bash "$repo/scripts/dev-linker" --write 2>&1)"; then
+        echo 'dev-linker replaced a dangling config symlink without --force'
+        return 1
+    fi
+    grep -q 'already exists' <<<"$out" && [ -L "$repo/.cargo/config.toml" ] || {
+        printf 'dev-linker did not refuse a dangling config symlink:\n%s\n' "$out"
         return 1
     }
     out="$(cd "$repo/scripts" && bash ./dev-linker --help)" || return 1
