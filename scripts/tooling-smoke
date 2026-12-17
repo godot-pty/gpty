@@ -1874,6 +1874,226 @@ check_docs_stamp_fixture() {
 }
 check "docs-stamp fixture" check_docs_stamp_fixture
 
+# BUILD-239: build-docs handles nested badge blocks, CommonMark code spans,
+# duplicate/percent-encoded anchors, main-only blob links, bounded reads,
+# containment, empty transforms, unreadable bundles, and verifies its write.
+check_build_docs_fixture() {
+    local base="$tmp/build-docs" repo out rc=0
+    rm -rf "$base"
+    mkdir -p "$base"
+
+    # 1. Happy path: nested badge block, longer backtick run, duplicate heading
+    # suffix, percent-encoded fragment, main blob rewritten, dev blob kept.
+    repo="$base/happy"
+    mkdir -p "$repo/scripts" "$repo/docs"
+    cp scripts/build-docs "$repo/scripts/build-docs"
+    cat >"$repo/README.md" <<'MD'
+<div align="center">
+
+  <div>
+  BADGE-LEFTOVER
+  </div>
+
+  BADGE-AFTER-INNER
+  [![Badge](https://example.com/badge.svg)](https://example.com)
+
+</div>
+
+# Root
+
+Badge block ends here.
+
+Inline ``[bad](docs/missing.md)`` stays code.
+
+[second](docs/guide.md#thing-1)
+[encoded](docs/guide.md#hello%2Dworld)
+[main blob](https://github.com/godot-pty/gpty/blob/main/docs/guide.md)
+[dev blob](https://github.com/godot-pty/gpty/blob/dev/docs/guide.md)
+MD
+    cat >"$repo/docs/guide.md" <<'MD'
+# Guide
+
+## Thing
+
+## Thing
+
+## Hello World
+MD
+    out="$(cd "$repo" && python3 scripts/build-docs 2>&1)" || {
+        printf 'the complex build-docs run failed:\n%s\n' "$out"
+        return 1
+    }
+    [ -f "$repo/godot/docs.json" ] || {
+        echo "the complex build-docs run wrote no bundle"
+        return 1
+    }
+    python3 - "$repo/godot/docs.json" "$base/readme.out" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = json.load(handle)
+docs = {doc["path"]: doc["text"] for doc in data["docs"]}
+with open(sys.argv[2], "w", encoding="utf-8") as handle:
+    handle.write(docs["README.md"])
+PY
+    grep -Fq 'gpty-doc:docs/guide.md#Thing' "$base/readme.out" || {
+        echo "the duplicate heading suffix was not translated"
+        return 1
+    }
+    grep -Fq 'gpty-doc:docs/guide.md#Hello World' "$base/readme.out" || {
+        echo "the percent-encoded fragment was not decoded"
+        return 1
+    }
+    grep -Fq '[main blob](gpty-doc:docs/guide.md)' "$base/readme.out" || {
+        echo "the main blob link was not rewritten"
+        return 1
+    }
+    grep -Fq 'https://github.com/godot-pty/gpty/blob/dev/docs/guide.md' "$base/readme.out" || {
+        echo "a dev blob link was rewritten"
+        return 1
+    }
+    grep -Fq '[bad](docs/missing.md)' "$base/readme.out" || {
+        echo "the double-backtick code span lost its text"
+        return 1
+    }
+    if grep -q 'BADGE-LEFTOVER' "$base/readme.out" || grep -q 'BADGE-AFTER-INNER' "$base/readme.out"; then
+        echo "the nested badge block leaked into the bundle"
+        return 1
+    fi
+    out="$(cd "$repo" && python3 scripts/build-docs --check 2>&1)" || {
+        printf 'build-docs --check failed after the write:\n%s\n' "$out"
+        return 1
+    }
+
+    # 2. A transform that removes the whole document is an error.
+    repo="$base/empty"
+    mkdir -p "$repo/scripts"
+    cp scripts/build-docs "$repo/scripts/build-docs"
+    printf '<div align="center">\n\n</div>\n' >"$repo/README.md"
+    rc=0
+    out="$(cd "$repo" && python3 scripts/build-docs 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "an empty transformed document passed"; return 1; }
+    grep -q 'transform produced an empty document' <<<"$out" || {
+        printf 'the empty transform diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+
+    # 3. The read cap applies before decoding: invalid bytes past the cap fail
+    # as oversize, not as UTF-8.
+    repo="$base/oversize"
+    mkdir -p "$repo/scripts"
+    cp scripts/build-docs "$repo/scripts/build-docs"
+    python3 - "$repo/README.md" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as handle:
+    handle.write(b"# Root\n" + b"A" * (1 << 20) + b"\xff")
+PY
+    rc=0
+    out="$(cd "$repo" && python3 scripts/build-docs 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "an oversize document passed"; return 1; }
+    grep -q 'larger than the 1024 KiB document cap' <<<"$out" || {
+        printf 'the oversize document was not refused at the read cap:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'not UTF-8' <<<"$out"; then
+        echo "the oversize document was decoded past the cap"
+        return 1
+    fi
+
+    # 4. A symlink inside the repository cannot read outside it.
+    repo="$base/symlink"
+    mkdir -p "$repo/scripts" "$repo/docs"
+    cp scripts/build-docs "$repo/scripts/build-docs"
+    printf '# Root\n\n[escape](docs/escape.md)\n' >"$repo/README.md"
+    printf '# Outside\n\nSECRET_OUTSIDE\n' >"$base/outside.md"
+    ln -s "$base/outside.md" "$repo/docs/escape.md"
+    rc=0
+    out="$(cd "$repo" && python3 scripts/build-docs 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "a symlink escape passed"; return 1; }
+    grep -q 'resolves outside the repository' <<<"$out" || {
+        printf 'the symlink escape diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'SECRET_OUTSIDE' "$repo/godot/docs.json" 2>/dev/null; then
+        echo "an outside file was bundled"
+        return 1
+    fi
+
+    # 5. A directory named README.md fails cleanly; an unreadable docs.json
+    # fails through fail() with no traceback.
+    repo="$base/dir-readme"
+    mkdir -p "$repo/scripts" "$repo/README.md"
+    cp scripts/build-docs "$repo/scripts/build-docs"
+    rc=0
+    out="$(cd "$repo" && python3 scripts/build-docs 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "a directory named README.md passed"; return 1; }
+    grep -q 'README.md' <<<"$out" || {
+        printf 'the directory README.md failure did not name it:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        echo "a directory named README.md raised a traceback"
+        return 1
+    fi
+    repo="$base/check-dir"
+    mkdir -p "$repo/scripts" "$repo/godot/docs.json"
+    cp scripts/build-docs "$repo/scripts/build-docs"
+    printf '# Root\n' >"$repo/README.md"
+    rc=0
+    out="$(cd "$repo" && python3 scripts/build-docs --check 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "a directory docs.json passed --check"; return 1; }
+    grep -q 'cannot read' <<<"$out" || {
+        printf 'the unreadable docs.json was not named:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        echo "an unreadable docs.json raised a traceback"
+        return 1
+    fi
+
+    # 6. The non-check write path verifies the bytes it replaced.
+    repo="$base/verify"
+    mkdir -p "$repo/scripts"
+    cp scripts/build-docs "$repo/scripts/build-docs"
+    printf '# Root\n\nHello.\n' >"$repo/README.md"
+    python3 - "$repo/scripts/build-docs" <<'PY'
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import os
+import sys
+
+script = sys.argv[1]
+loader = importlib.machinery.SourceFileLoader("build_docs_verify", script)
+spec = importlib.util.spec_from_loader("build_docs_verify", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+real_replace = os.replace
+
+
+def corrupt_replace(src, dst):
+    real_replace(src, dst)
+    with open(dst, "wb") as handle:
+        handle.write(b"corrupt")
+
+
+mod.os.replace = corrupt_replace
+sys.argv = [script]
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        mod.main()
+except SystemExit as exc:
+    if exc.code != 1:
+        raise SystemExit(f"a corrupt write exited {exc.code}, expected 1")
+else:
+    raise SystemExit("a corrupt write was not detected")
+if "does not match the payload" not in err.getvalue():
+    raise SystemExit(f"the write verification failure was not reported: {err.getvalue()}")
+PY
+}
+check "build-docs fixture" check_build_docs_fixture
+
 # The static secret gate scans the git index; the full-history scan is gitleaks
 # in .github/workflows/secret-scan.yml.
 check "check-secrets" ./scripts/check-secrets

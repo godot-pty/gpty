@@ -30,14 +30,18 @@ import json
 import os
 import posixpath
 import re
+import stat
 import sys
 import tempfile
+from collections import deque
+from urllib.parse import unquote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REAL_ROOT = os.path.realpath(ROOT)
 OUT = os.path.join(ROOT, "godot", "docs.json")
 ROOT_DOC = "README.md"
 SCHEME = "gpty-doc:"
-BLOB_PREFIX = "https://github.com/godot-pty/gpty/blob/"
+BLOB_PREFIX = "https://github.com/godot-pty/gpty/blob/main/"
 
 MAX_DOCS = 2000
 MAX_DOC_BYTES = 1 << 20
@@ -49,10 +53,10 @@ MAX_PATH_BYTES = 1024
 # the badge's link, never a document - and the image's own source is matched by
 # the separate image rule the site's link checker owns.
 LINK = re.compile(r'(?<!!)\[([^\]]*)\]\(([^)\s]+)(\s+"[^"]*")?\)')
-INLINE_CODE = re.compile(r'`[^`\n]*`')
 FENCE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 ATX = re.compile(r'^#{1,6} (.+)$')
 SUMMARY = re.compile(r'^\s*<summary>(.*)</summary>\s*$')
+DIV_TAG = re.compile(r'</?div\b[^>]*>', re.IGNORECASE)
 
 
 def fail(message):
@@ -60,10 +64,27 @@ def fail(message):
     sys.exit(1)
 
 
-def read(path):
+def contained_path(path):
     full = os.path.join(ROOT, *path.split("/"))
-    with open(full, "rb") as handle:
-        data = handle.read()
+    real = os.path.realpath(full)
+    try:
+        inside = os.path.commonpath([REAL_ROOT, real]) == REAL_ROOT
+    except ValueError:
+        inside = False
+    if not inside:
+        fail(f"{path}: resolves outside the repository")
+    return full
+
+
+def read(path):
+    full = contained_path(path)
+    try:
+        with open(full, "rb") as handle:
+            data = handle.read(MAX_DOC_BYTES + 1)
+    except OSError as error:
+        fail(f"{path}: cannot read: {error}")
+    if len(data) > MAX_DOC_BYTES:
+        fail(f"{path}: larger than the {MAX_DOC_BYTES // 1024} KiB document cap")
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -71,7 +92,14 @@ def read(path):
 
 
 def exists(path):
-    return os.path.isfile(os.path.join(ROOT, *path.split("/")))
+    full = contained_path(path)
+    try:
+        mode = os.stat(full).st_mode
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        fail(f"{path}: cannot inspect: {error}")
+    return stat.S_ISREG(mode)
 
 
 def slug(heading):
@@ -83,7 +111,43 @@ def slug(heading):
 
 
 def code_spans(line):
-    return [(m.start(), m.end()) for m in INLINE_CODE.finditer(line)]
+    """CommonMark code-span ranges on one line.
+
+    A span opens with a run of N backticks and closes at the next run of
+    exactly N backticks; an unmatched run is literal text. This keeps the
+    interior backticks of ``a`b`` inside the span instead of pairing them as
+    single-backtick spans.
+    """
+    spans = []
+    index = 0
+    length = len(line)
+    while index < length:
+        if line[index] != "`":
+            index += 1
+            continue
+        run_end = index
+        while run_end < length and line[run_end] == "`":
+            run_end += 1
+        run = run_end - index
+        search = run_end
+        close = -1
+        while search < length:
+            if line[search] != "`":
+                search += 1
+                continue
+            candidate_end = search
+            while candidate_end < length and line[candidate_end] == "`":
+                candidate_end += 1
+            if candidate_end - search == run:
+                close = candidate_end
+                break
+            search = candidate_end
+        if close < 0:
+            index = run_end
+            continue
+        spans.append((index, close))
+        index = close
+    return spans
 
 
 def fence_open(line):
@@ -102,9 +166,9 @@ def lines_of(text):
     """`(line, in_code)` pairs, code meaning a fence or an inline span.
 
     Mirrors `MarkdownAnchors`: a closing fence run is at least as long as its
-    opener, and a line inside a fence is literal text. Inline spans are the
-    single-backtick pairs `scripts/docs-check` strips; a document that quotes
-    `[text](path.md)` as an example must not grow a link from it.
+    opener, and a line inside a fence is literal text. Inline spans follow the
+    CommonMark backtick-run rule so a document that quotes `[text](path.md)` as
+    an example must not grow a link from it.
     """
     fence = None
     for line in text.split("\n"):
@@ -139,10 +203,18 @@ def transform(text):
     while index < len(lines) and lines[index].strip() == "":
         index += 1
     if index < len(lines) and lines[index].strip() == '<div align="center">':
+        depth = 0
         close = index
-        while close < len(lines) and lines[close].strip() != "</div>":
+        while close < len(lines):
+            for tag in DIV_TAG.findall(lines[close]):
+                if tag.lower().startswith("</div"):
+                    depth -= 1
+                else:
+                    depth += 1
+            if depth <= 0:
+                break
             close += 1
-        if close < len(lines):
+        if close < len(lines) and depth == 0:
             lines = lines[:index] + lines[close + 1:]
     out = []
     for line in lines[start:]:
@@ -167,8 +239,7 @@ def resolve(dest, doc):
     """
     path, sep, fragment = dest.partition("#")
     if dest.startswith(BLOB_PREFIX):
-        rest = path[len(BLOB_PREFIX):]
-        _, _, repo_path = rest.partition("/")
+        repo_path = path[len(BLOB_PREFIX):]
         if not repo_path.endswith(".md"):
             return None
         target = posixpath.normpath(repo_path)
@@ -202,8 +273,15 @@ def links_of(path, text):
 
 
 def anchors_of(text):
-    """`slug -> heading text` for a document's ATX headings outside code."""
+    """`slug -> heading text` for a document's ATX headings outside code.
+
+    Duplicate headings take GitHub's `-1`, `-2`, ... suffixes; a literal
+    heading that already owns a suffixed slug keeps it and the duplicate moves
+    on to the next free suffix.
+    """
     out = {}
+    used = set()
+    seen = {}
     for line, coded in lines_of(text):
         if coded is True:
             continue
@@ -211,7 +289,15 @@ def anchors_of(text):
         if not match:
             continue
         heading = match.group(1).strip()
-        out.setdefault(slug(heading), heading)
+        base = slug(heading)
+        candidate = base
+        suffix = seen.get(base, 0)
+        while candidate in used:
+            suffix += 1
+            candidate = f"{base}-{suffix}"
+        seen[base] = suffix
+        used.add(candidate)
+        out[candidate] = heading
     return out
 
 
@@ -237,7 +323,7 @@ def rewrite(text, doc, docs, anchors):
                 continue
             new = SCHEME + target
             if fragment:
-                heading = anchors[target].get(fragment)
+                heading = anchors[target].get(unquote(fragment))
                 if heading is None:
                     fail(f"{doc}: link '{dest}' names a missing anchor in {target}")
                 new += "#" + heading
@@ -267,18 +353,25 @@ def path_problem(path):
     return ""
 
 
+def document(path):
+    body = transform(read(path))
+    if not body.strip():
+        fail(f"{path}: transform produced an empty document")
+    return body
+
+
 def payload():
     texts = {}
     for path in (ROOT_DOC,):
         if not exists(path):
             fail(f"{path} is missing")
-        texts[path] = transform(read(path))
+        texts[path] = document(path)
     # Breadth-first over the links the shipped text actually carries, so a
     # document reachable only through a dropped block (the badge header) does
     # not ship and a document the README links does.
-    queue = [ROOT_DOC]
+    queue = deque([ROOT_DOC])
     while queue:
-        path = queue.pop(0)
+        path = queue.popleft()
         for target in links_of(path, texts[path]):
             if not exists(target):
                 fail(f"{path}: link names a missing file: {target}")
@@ -287,7 +380,7 @@ def payload():
             problem = path_problem(target)
             if problem:
                 fail(f"{target}: {problem}")
-            texts[target] = transform(read(target))
+            texts[target] = document(target)
             if len(texts) > MAX_DOCS:
                 fail(f"more than {MAX_DOCS} documents")
             queue.append(target)
@@ -317,6 +410,48 @@ def payload():
     return docs, version, encoded
 
 
+def read_bundle():
+    try:
+        with open(OUT, "rb") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        fail(f"{os.path.relpath(OUT, ROOT)} is missing; run ./scripts/build-docs")
+    except OSError as error:
+        fail(f"{os.path.relpath(OUT, ROOT)}: cannot read: {error}")
+
+
+def write_bundle(encoded):
+    rel_out = os.path.relpath(OUT, ROOT)
+    try:
+        os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        handle, temporary = tempfile.mkstemp(
+            prefix=".docs-", suffix=".json", dir=os.path.dirname(OUT)
+        )
+    except OSError as error:
+        fail(f"{rel_out}: cannot create a temporary file: {error}")
+    try:
+        os.fchmod(handle, 0o644)
+        with os.fdopen(handle, "wb") as out:
+            out.write(encoded)
+        os.replace(temporary, OUT)
+    except BaseException as error:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        if isinstance(error, OSError):
+            fail(f"{rel_out}: cannot write: {error}")
+        raise
+    try:
+        with open(OUT, "rb") as handle:
+            written = handle.read()
+    except OSError as error:
+        fail(f"{rel_out}: cannot verify the written bundle: {error}")
+    if written != encoded:
+        fail(f"{rel_out}: written bundle does not match the payload")
+    return len(encoded)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -326,10 +461,7 @@ def main():
     check = parser.parse_args().check
     docs, version, encoded = payload()
     if check:
-        if not os.path.exists(OUT):
-            fail(f"{os.path.relpath(OUT, ROOT)} is missing; run ./scripts/build-docs")
-        with open(OUT, "rb") as handle:
-            current = handle.read()
+        current = read_bundle()
         if current != encoded:
             fail(
                 f"{os.path.relpath(OUT, ROOT)} is stale ({len(docs)} documents, "
@@ -337,24 +469,10 @@ def main():
             )
         print(f"build-docs: OK ({len(docs)} documents, version {version})")
         return
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    handle, temporary = tempfile.mkstemp(
-        prefix=".docs-", suffix=".json", dir=os.path.dirname(OUT)
-    )
-    try:
-        with os.fdopen(handle, "wb") as out:
-            out.write(encoded)
-        os.chmod(temporary, 0o644)
-        os.replace(temporary, OUT)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+    size = write_bundle(encoded)
     print(
         f"build-docs: wrote {os.path.relpath(OUT, ROOT)} "
-        f"({len(docs)} documents, {len(encoded)} bytes, version {version})"
+        f"({len(docs)} documents, {size} bytes, version {version})"
     )
 
 
