@@ -557,6 +557,37 @@ SH
 }
 check "bot-token fixture" check_bot_token_fixture
 
+# BUILD-228: parse-time errors from the two scripts tightened by the help
+# contract exit 2 and name the missing value.
+check_tooling_usage_error_fixture() {
+    local out rc=0
+    rc=0
+    out="$(./scripts/render-cost-chart --record 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'needs a file argument' <<<"$out" || {
+        printf 'render-cost-chart --record exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(./scripts/render-cost-chart --require 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'needs a version' <<<"$out" || {
+        printf 'render-cost-chart --require exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(./scripts/install-cli --keep 0 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'positive count' <<<"$out" || {
+        printf 'install-cli --keep 0 exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(./scripts/install-cli --sha256sums 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'needs a file' <<<"$out" || {
+        printf 'install-cli --sha256sums exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+}
+check "tooling usage error fixture" check_tooling_usage_error_fixture
+
 # The export gate's closed list: the four known import-pass classes pass, any
 # other SCRIPT ERROR (or a failed script load) fails.
 check_export_gate_fixture() {
@@ -4580,12 +4611,14 @@ SH
         "dir|not an extracted bundle directory|--sha256 $sum|$base/dir/bundle"; do
         IFS='|' read -r label want args extra <<<"$spec"
         rc=0
+        want_rc=1
+        [ "$label" = both ] && want_rc=2
         # shellcheck disable=SC2086
         out="$(env GPTY_INSTALL_ROOT="$base/root-$label" GPTY_BIN_DIR="$base/bin-$label" \
             EXEC_LOG="$base/exec-$label.log" PATH="$base/bin-$label:$PATH" \
             ./scripts/install-cli $args $extra 2>&1)" || rc=$?
-        if [ "$rc" -ne 1 ] || ! grep -q "$want" <<<"$out"; then
-            echo "install-cli $label guard did not report '$want' (rc=$rc):"
+        if [ "$rc" -ne "$want_rc" ] || ! grep -q "$want" <<<"$out"; then
+            echo "install-cli $label guard did not report '$want' (rc=$rc, expected $want_rc):"
             printf '%s\n' "$out"
             return 1
         fi

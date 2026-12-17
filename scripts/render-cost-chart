@@ -44,9 +44,9 @@ SERIES_STYLE = {
 }
 
 
-def die(msg):
+def die(msg, status=1):
     print(f"render-cost-chart: {msg}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(status)
 
 
 def load(path=LEDGER):
@@ -298,9 +298,13 @@ def main(argv):
         arg = args.pop(0)
         if arg == "--check":
             mode = "check"
-        elif arg == "--record" and args:
+        elif arg == "--record":
+            if not args:
+                die("--record needs a file argument", 2)
             record = pathlib.Path(args.pop(0))
-        elif arg == "--require" and args:
+        elif arg == "--require":
+            if not args:
+                die("--require needs a version", 2)
             require = args.pop(0)
         elif arg == "--require-current":
             require_current = True
@@ -308,8 +312,7 @@ def main(argv):
             print(__doc__.strip())
             return 0
         else:
-            print(f"render-cost-chart: unknown argument '{arg}' (see --help)", file=sys.stderr)
-            sys.exit(2)
+            die(f"unknown argument '{arg}' (see --help)", 2)
 
     ledger = load()
 

@@ -50,6 +50,7 @@ BUNDLE_NAME_RE='^gpty-v?([0-9]+\.[0-9]+\.[0-9]+)(-.*)?$'
 note() { printf '%s\n' "$*"; }
 warn() { printf 'install-cli: %s\n' "$*" >&2; }
 die() { printf 'install-cli: %s\n' "$*" >&2; exit 1; }
+usage_error() { printf 'install-cli: %s\n' "$*" >&2; exit 2; }
 real() { realpath -m -- "$1"; }
 
 cleanup() {
@@ -334,18 +335,18 @@ while (($#)); do
     case $1 in
         --keep)
             KEEP=${2:-}
-            [[ $KEEP =~ ^[0-9]+$ ]] && ((KEEP >= 1)) || die "--keep wants a positive count"
+            [[ $KEEP =~ ^[0-9]+$ ]] && ((KEEP >= 1)) || usage_error "--keep wants a positive count"
             shift 2
             ;;
         --sha256sums)
-            [[ $# -ge 2 && -n $2 ]] || die "--sha256sums needs a file"
-            [[ -z $CHECKSUM_HEX ]] || die "pass either --sha256sums or --sha256, not both"
+            [[ $# -ge 2 && -n $2 ]] || usage_error "--sha256sums needs a file"
+            [[ -z $CHECKSUM_HEX ]] || usage_error "pass either --sha256sums or --sha256, not both"
             CHECKSUM_FILE=$2
             shift 2
             ;;
         --sha256)
-            [[ $# -ge 2 && -n $2 ]] || die "--sha256 needs a digest"
-            [[ -z $CHECKSUM_FILE ]] || die "pass either --sha256sums or --sha256, not both"
+            [[ $# -ge 2 && -n $2 ]] || usage_error "--sha256 needs a digest"
+            [[ -z $CHECKSUM_FILE ]] || usage_error "pass either --sha256sums or --sha256, not both"
             CHECKSUM_HEX=$2
             shift 2
             ;;
@@ -353,12 +354,9 @@ while (($#)); do
         --check) MODE=check; shift ;;
         --current) MODE=current; shift ;;
         -h|--help) usage; exit 0 ;;
-        -*)
-            printf 'install-cli: unknown option: %s (try --help)\n' "$1" >&2
-            exit 2
-            ;;
+        -*) usage_error "unknown option: $1 (try --help)" ;;
         *)
-            [[ -z $BUNDLE ]] || die "one bundle at a time"
+            [[ -z $BUNDLE ]] || usage_error "one bundle at a time"
             BUNDLE=$1
             shift
             ;;
@@ -376,7 +374,7 @@ case $MODE in
         ;;
 esac
 
-[[ -n $BUNDLE ]] || { usage; die "no release bundle given"; }
+[[ -n $BUNDLE ]] || { usage; usage_error "no release bundle given"; }
 
 note "installing into $ROOT"
 install_bundle "$(resolve_bundle "$BUNDLE")"
