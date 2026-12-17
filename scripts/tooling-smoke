@@ -2366,6 +2366,31 @@ check "check-secrets" ./scripts/check-secrets
 # (BUILD-90), and the real export surface is the check beside it.
 check "check-ffi-surface selftest" ./scripts/check-ffi-surface --selftest
 check "check-ffi-surface" ./scripts/check-ffi-surface
+check "check-log-hygiene selftest" ./scripts/check-log-hygiene --selftest
+
+# BUILD-246: a checkout without crates/ is a layout error (exit 2), not a
+# FileNotFoundError traceback from rglob.
+check_log_hygiene_layout_fixture() {
+    local d="$tmp/log-hygiene-layout" out rc=0
+    rm -rf "$d"
+    mkdir -p "$d/scripts"
+    cp scripts/check-log-hygiene "$d/scripts/check-log-hygiene"
+    out="$("$d/scripts/check-log-hygiene" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "check-log-hygiene without crates/ exited $rc, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'check-log-hygiene without crates/ raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'not a directory' <<<"$out" || {
+        printf 'the missing-crates refusal was not named:\n%s\n' "$out"
+        return 1
+    }
+}
+check "check-log-hygiene layout fixture" check_log_hygiene_layout_fixture
 
 # The input-refusal causes have two owners: the handler's sentence and the
 # `send_text` README row. GPTY_GEXT_README points the checker at a copy, so a
