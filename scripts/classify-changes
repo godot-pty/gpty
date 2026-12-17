@@ -70,7 +70,8 @@ macos=false
 
 while IFS= read -r path; do
     [ -n "$path" ] || continue
-    if match_any "$path" "${DOCS_PATTERNS[@]}"; then
+    if ! match_any "$path" "${EMBEDDED_ASSET_PATTERNS[@]}" \
+        && match_any "$path" "${DOCS_PATTERNS[@]}"; then
         continue
     fi
     if match_any "$path" "${NODE_PATTERNS[@]}"; then

@@ -440,6 +440,9 @@ range_changed_paths() {
 # `scripts/classify-changes` and the CI `changes` job - one source, no copies.
 docs_class_path() {
     local path=$1 pat
+    for pat in "${EMBEDDED_ASSET_PATTERNS[@]}"; do
+        case "$path" in $pat) return 1 ;; esac
+    done
     for pat in "${DOCS_PATTERNS[@]}"; do
         case "$path" in $pat) return 0 ;; esac
     done

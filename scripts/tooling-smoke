@@ -3275,7 +3275,7 @@ fixture_commit() {
 }
 
 check_ci_selection_fixture() {
-    local repo="$tmp/ci-select" base out steps id
+    local repo="$tmp/ci-select" base out steps id skill_base
     rm -rf "$repo"
     mkdir -p "$repo/scripts"
     cp scripts/ci-check scripts/ci-classes.env "$repo/scripts/"
@@ -3315,6 +3315,19 @@ check_ci_selection_fixture() {
             return 1
         }
     done
+    # BUILD-254: markdown under crates/*/skills/* is embedded in the CLI, so it
+    # runs the code gates instead of the docs fast path.
+    skill_base="$(git -C "$repo" rev-parse HEAD)"
+    mkdir -p "$repo/crates/gpty-cli/skills/gpty"
+    printf '# skill\n' >"$repo/crates/gpty-cli/skills/gpty/SKILL.md"
+    fixture_commit "$repo" embedded-skill
+    out="$(env CI_CHECK_STAMP="$tmp/no-stamp" CI_CHECK_RANGE_FROM="$skill_base" \
+        bash "$repo/scripts/ci-check" --stamped --classify 2>&1)" || return 1
+    steps="$(sed -n 's/^  steps: //p' <<<"$out")"
+    grep -qw tests <<<"$steps" || {
+        echo "an embedded crates skill markdown took the docs fast path: $steps"
+        return 1
+    }
     # BUILD-181: a sync merge of main into a docs-only branch must not drag
     # main's code files into the changed set - the range carries a merge, so
     # the gate classifies the branch's own base-head diff (the merge-base with
@@ -3762,6 +3775,37 @@ STUB
 
     printf 'an/unclassified/path\n' | ./scripts/classify-changes | grep -qx 'godot=true' || {
         echo 'classify-changes let an unclassified path skip the matrix'
+        return 1
+    }
+    # BUILD-254: embedded CLI skill markdown runs the Rust gate; harness skill
+    # files under the skill directories keep the docs fast path; a shared
+    # toolchain input still selects both the Rust and macOS legs.
+    printf 'crates/gpty-cli/skills/gpty/SKILL.md\n' | ./scripts/classify-changes \
+        | grep -qx 'rust=true' || {
+        echo 'embedded crates skill markdown was classified as docs-only'
+        return 1
+    }
+    printf 'crates/gpty-cli/skills/gpty/SKILL.md\n' | ./scripts/classify-changes --codeql \
+        | grep -qx 'rust=true' || {
+        echo 'embedded crates skill markdown asked for no CodeQL analysis'
+        return 1
+    }
+    local hpath
+    for hpath in .omp/skills/demo/runner.sh .pi/skills/demo/runner.sh .github/skills/demo/runner.sh; do
+        out="$(printf '%s\n' "$hpath" | ./scripts/classify-changes)"
+        if [ "$out" != "$(printf 'rust=false\ngodot=false\nnode=false\nmacos=false')" ]; then
+            printf '%s did not keep the docs fast path:\n%s\n' "$hpath" "$out"
+            return 1
+        fi
+        out="$(printf '%s\n' "$hpath" | ./scripts/classify-changes --codeql)"
+        if [ "$out" != "$(printf 'actions=false\njs=false\npython=false\nrust=false')" ]; then
+            printf '%s asked for CodeQL analyses:\n%s\n' "$hpath" "$out"
+            return 1
+        fi
+    done
+    out="$(printf 'Cargo.toml\n' | ./scripts/classify-changes)"
+    grep -qx 'rust=true' <<<"$out" && grep -qx 'macos=true' <<<"$out" || {
+        printf 'a shared Rust/toolchain input lost the macOS leg:\n%s\n' "$out"
         return 1
     }
 }
