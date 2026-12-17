@@ -4681,192 +4681,181 @@ Commits: 3fdfbf5, 7c564a0
 
 ## BUILD-240
 
-**`scripts/build-wiki`: 3 verified sweep findings (1 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :75-76 [medium/security] Following symlinks here lets the vault reach outside `docs/content/wiki`.
-- :105-105 [low/bug] The bundle-size cap is measured against the sum of raw note text bytes, but the
-file that actually ships is the JSON-encoded output.
-- :64-65 [low/maintainability] Directories deeper than `MAX_DEPTH` are silently skipped, so notes
-living below that depth are quietly dropped from the bundle instead of failing the ... Each member:
-mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per commit
-where independent; reproduce the failure mode before changing code.
+**`scripts/build-wiki`: 3 verified sweep findings (1 medium, 2 low)** - closed 2026-12-17: vault
+symlinks are refused, depth is enforced, and the encoded bundle is capped.
+
+- Symlink escape (medium/security): `collect()` rejects any visible symlink entry (`entry.is_symlink()`) before stat/walk and uses `is_dir`/`is_file` with `follow_symlinks=False`, materializing `os.scandir` inside its context manager. Reproduced before: `leak.md -> /etc/hostname` was packed into `godot/knowledge.json` with exit 0; now fails `symlinks are not allowed in the vault`.
+- Depth (low/maintainability): `walk()` calls `fail()` naming the path when directory depth exceeds `MAX_DEPTH` instead of returning silently. Reproduced before: a note 17 levels deep exited 0 and was absent; now fails `nesting exceeds 16 levels`.
+- Bundle cap (low/bug): `MAX_BUNDLE_BYTES` is checked on `len(encoded)` in `payload()` (the JSON that ships), not the raw note text sum. Reproduced before: 16 MiB of quotes passed the raw check while the written bundle was 33,555,359 bytes; now fails `encoded bundle ... over the 33554432 byte bundle cap`.
+
+Test: tooling-smoke `build-wiki fixture` builds a plain vault and checks the symlink, depth and
+encoded-cap refusals; `build-wiki --check` on the repo stays OK (52 notes).
+
+Commits: da39875
 
 ## BUILD-241
 
-**`scripts/bundle-media`: 3 verified sweep findings (3 medium, 0 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :132-132 [medium/bug] The `// true` swallows *every* `install_name_tool` failure, not just "path
-already contains the rpath" — e.g. a read-only or wrongly-signed dylib ...
-- :168-169 [medium/bug] **The temp directory is leaked.** `work` is declared `local`, so when
-`macos_zip` returns the variable is out of scope; the EXIT trap later expands ...
-- :53-54 [medium/bug] Two issues on the Linux path: 1.
-Each member: mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member
-per commit where independent; reproduce the failure mode before changing code.
+**`scripts/bundle-media`: 3 verified sweep findings (3 medium, 0 low)** - closed 2026-12-17: rpath
+and Linux-path checks fail loudly; temp cleanup already fixed.
+
+- `install_name_tool -add_rpath` failure swallowing (medium/bug): `macos_libs()` asks `otool -l` for an existing `path @loader_path` rpath and only adds it when absent; the `2>/dev/null || true` is gone, so a failing add aborts under `set -e`.
+- Temp-directory leak (medium/bug): already fixed on dev by e28fff6 (`MACOS_ZIP_WORK`/`MACOS_ZIP_NEW` globals consumed by `cleanup_macos_zip`, cleared after cleanup); `bundle-media zip fixture` asserts TMPDIR is empty after success and failure.
+- Linux path (medium/bug): `bundle_linux()` copies each libav*/libsw* match with a `[ -e ] || [ -L ]` guard and dies with `no libav*.so* libraries` / `no libsw*.so* libraries` when a glob matched nothing; the extension loop counts validated `libgpty_gdext.*.so` files and dies `no GDExtension library found` when none is present instead of skipping the ldd check.
+
+Test: `bundle-media deps fixture` covers existing-rpath skip and `-add_rpath`/`-change` failures;
+new `bundle-media linux fixture` covers the copy plus symlink, empty-lib refusal and
+missing-extension refusal.
+
+Commits: 87faef4
 
 ## BUILD-242
 
-**`scripts/bundle-sbom`: 6 verified sweep findings (5 medium, 1 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :160-162 [medium/bug] The token check only validates that each token matches `[A-Za-z0-9.+-]+`,
-which any English word satisfies, and operator placement is only inspected ...
-- :187-187 [medium/bug] This prefix filter silently drops *any* crate whose name merely starts with
-`gpty`, including third-party crates such as `gpty-sys` or `gpty-plugins` ...
-- :192-192 [medium/bug] Assigning into `seen` lets a later line overwrite an earlier decision for
-the same `(name, version)`.
-- :230-230 [medium/bug] `any(payload.iterdir())` is true for a stage whose `payload/` contains only
-empty directories, so an extraction that produced no actual files passes ...
-- :421-422 [medium/test] The uniqueness assertion only covers package SPDXIDs.
-- :286-286 [low/performance] `godot_version()` and `ffmpeg_version()` each re-read and re-parse
-their source file on every call (three calls each here), and a failure can ... Each member:
-mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per commit
-where independent; reproduce the failure mode before changing code.
+**`scripts/bundle-sbom`: 6 verified sweep findings (5 medium, 1 low)** - closed 2026-12-17: licence
+expressions are parsed, workspace filtering is exact, and payload/duplicates are checked.
+
+- `spdx_expression()` now tokenizes parentheses/operators and parses the SPDX grammar (operands joined by AND/OR, optional WITH exception, balanced parens, 64-token cap) instead of accepting any word-like token; `Public Domain`, `MIT AND AND Apache-2.0` and unbalanced parens downgrade to NOASSERTION while `(MIT OR Apache-2.0) AND BSD-3-Clause` and `GPL-2.0+ WITH Classpath-exception-2.0` survive.
+- Workspace crates are skipped by exact package names read from `crates/*/Cargo.toml` (tomllib) instead of `name.startswith("gpty")`; a third-party `gpty-sys` stays in the BOM.
+- Duplicate `(name, version)` lines must agree; conflicting licences fail instead of overwriting the first decision.
+- `payload/` must contain at least one real non-symlink file and no symlinked directory (rglob misses symlinked dirs and empty-dir trees would otherwise pass).
+- The self-test asserts combined package+file SPDXID uniqueness and covers third-party gpty-prefixed crates, invalid/valid licence expressions, conflicting duplicates, empty payload directories and symlinked payload directories.
+- `godot_version()` and `ffmpeg_version()` are read once into locals per document instead of three times each.
+
+Test: `./scripts/bundle-sbom --self-test` (run by tooling-smoke) passes all cases above.
+
+Commits: 040a9a0
 
 ## BUILD-243
 
-**`scripts/check-conflict-markers`: 5 verified sweep findings (3 medium, 2 low)** - confirmed
-medium/low findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.14.11 on the
-local basalt model; each claim verified against the cited code), listed for batch fixing:
-- :47-50 [medium/bug] `tracked_files()` reads the *index* only, so it misses anything untracked-but-
-new that the author has not staged yet — but the check is described as ...
-- :69-71 [medium/bug] The escape hatch accepts `conflict-marker-ok:` *anywhere* on the marker line
-or the single line above it.
-- :78-82 [medium/performance] Every tracked file is read from disk twice: `is_binary()` opens and
-reads the first 8 KiB, and then `violations()` opens and re-reads the whole file.
-- :50-50 [low/bug] `p.decode()` uses the locale/default UTF-8 assumption without `errors=` or
-`--literal-pathspecs` handling: filenames that are not valid UTF-8 (or ...
-- :63-63 [low/bug] `errors="replace"` silently masks unreadable/undecodable files: a Latin-1 or
-UTF-16 file that is not NUL-free gets decoded with U+FFFD substitutions ... Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/check-conflict-markers`: 5 verified sweep findings (3 medium, 2 low)** - closed
+2026-12-17: the gate scans untracked files once, decodes strictly, and scopes the escape marker.
+
+- `tracked_files()` now lists `git ls-files -z --cached --others --exclude-standard`, covering staged-new and untracked non-ignored files; non-UTF-8 paths use `os.fsdecode()` and are rendered byte-safe (`os.fsencode().decode("utf-8", "backslashreplace")`) so reporting cannot raise UnicodeEncodeError; git failure exits 2 with a message.
+- Each path is read once: the binary skip comes from the NUL check in the same bytes, directories/symlinks are skipped, and undecodable text files are reported as `not valid UTF-8` problems rather than decoded with U+FFFD.
+- `conflict-marker-ok:` is honored only as a leading token (optionally after a comment prefix) on the line above, or inside a comment on the marker line; a prose mention or string no longer waives a marker.
+- `violations()` returns a list from text with file I/O hoisted out.
+
+Test: tooling-smoke `check-conflict-markers fixture` covers clean, tracked marker, leading vs prose
+escape, inline comment marker, untracked marker, ignored file, Latin-1 refusal and non-UTF-8
+filename; the gate paragraph in `docs/content/docs/agents/testing.md` updated and `godot/docs.json`
+rebuilt.
+
+Commits: 0a8d558
 
 ## BUILD-244
 
-**`scripts/check-ffi-surface`: 8 verified sweep findings (5 medium, 3 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :216-216 [medium/bug] `GODOT_API_RE` and `FUNC_RE` match inside Rust comments and strings, so both
-the block walk and the `total - placed` audit are unreliable.
-- :244-244 [medium/bug] `methods` is merged per class across all files and all
-`#[godot_api]`/`#[godot_api(secondary)]` blocks, and a repeated method name silently ...
-- :258-259 [medium/bug] Handle detection misses the two most common GDScript declaration forms, so
-every call on those handles goes silently unchecked ...
-- :285-285 [medium/bug] Missing-file conditions escape as an uncaught traceback instead of the
-documented "0 clean, 1 problems found" contract.
-- :370-370 [medium/bug] Comment stripping truncates at any `#`, including ones inside string
-literals — so a real call can vanish from both the handle-detection and the call ...
-- :187-187 [low/test] `--selftest` only covers `split_args`/`balanced_args`; the parts that actually
-decide pass/fail are unverified: `impl_blocks` (secondary blocks, a ...
-- :230-231 [low/performance] Every `.rs` file under `GEXT_SRC` is read up to three times (here,
-`doc_problems()` for `crate_fns`, and `crate_docs()` for doc comments), and the ...
-- :243-243 [low/bug] Arity is computed by exact-string matching of the receiver.
-Each member: mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member
-per commit where independent; reproduce the failure mode before changing code.
+**`scripts/check-ffi-surface`: 8 verified sweep findings (5 medium, 3 low)** - closed 2026-12-17:
+the Rust/GDScript lexers and export-surface checks are explicit and selftested.
+
+- `strip_rust_code()` blanks comments (nested block), ordinary/raw/byte strings and char literals while preserving offsets before locating `#[godot_api]`/`#[func]`; impl blocks are bounded by their matching brace so a stray `#[func]` after a block is reported outside one.
+- `surface_from_sources()` reports duplicate `#[func]` names per class across primary/secondary blocks and files with both arities instead of overwriting.
+- `gdscript_handles()` detects `:=`, typed `var name: Type =`, untyped `var` and line-start assignment forms for `.new()`, `ClassDB.instantiate()` and `_terminal`/`get_terminal_for_ffi()`, escaping the class name.
+- `strip_gdscript_comments()` skips single/double/triple-quoted strings so `#` inside a value cannot truncate a line carrying a real call.
+- GDScript `.rs` sources, the README and `ipc_handlers.gd` are read once; missing/unreadable files become reported problems with exit 1 instead of tracebacks.
+- Rust method signatures parse lifetimes/char literals (`balanced_args`/`split_args` rust mode), `FN_RE` tolerates generics, and receivers match `&'a mut self`/`self: &Self` via `RECEIVER_RE`.
+- `--selftest` grew from 6 to 27 checks covering split/balanced walkers (including lifetimes), Rust stripping, impl blocks, arities/duplicates/stray, handle forms, triple-string comments, doc and refusal checks; tooling-smoke adds a missing-README case.
+
+Test: `./scripts/check-ffi-surface --selftest` (27 checks), repo run (132 calls, 117 prose names),
+tooling-smoke `check-ffi-surface refusal fixture` with nonexistent `GPTY_GEXT_README`.
+
+Commits: 3f9ba3f
 
 ## BUILD-245
 
-**`scripts/check-github-settings`: 4 verified sweep findings (2 medium, 2 low)** - confirmed
-medium/low findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.14.11 on the
-local basalt model; each claim verified against the cited code), listed for batch fixing:
-- :141-142 [medium/bug] Unguarded indexing on API payloads: `item["name"]` and `item["id"]` assume
-every entry in the `rulesets` list is a dict with both keys.
-- :289-293 [medium/bug] `reviewer.get("reviewer", {}).get("login")` yields `None` when a reviewer
-entry has no `login`, so `sorted(reviewers)` in the failure message raises ...
-- :134-134 [low/bug] `os.environ.get("GPTY_RELEASE_REVIEWER", "1nv1n")` returns `""` when the
-variable is set but blank, so the reviewer check then fails (or, worse ...
-- :230-232 [low/maintainability] The main and release pull-request expectations are copy-pasted with
-only two extra release-specific assertions ... Each member: mechanism confirmed in the cited file;
-consequence inferred. Fix top-down, one member per commit where independent; reproduce the failure
-mode before changing code.
+**`scripts/check-github-settings`: 4 verified sweep findings (2 medium, 2 low)** - closed
+2026-12-17: payload shapes are validated, the reviewer default handled, and the pull-request policy
+helper shared.
+
+- Ruleset listing entries are validated as objects with a string `name` and integer `id`; malformed entries produce `FAIL rulesets: entries carry a string name and integer id` instead of unguarded indexing or silent omission.
+- Blank `GPTY_RELEASE_REVIEWER` falls back to `1nv1n`; an explicit empty `--reviewer` exits 2 before API calls.
+- The main and release pull-request expectations moved into `check_pull_request_policy(prefix, pr)` with identical check labels.
+- Already fixed on dev before this batch: unguarded `item["name"]`/`item["id"]` indexing and non-object payload reporting landed in 7e7ce90/1c11ac3, and the reviewer `.get(...).get("login")` None crash was replaced by `field()`/string filtering in 7e7ce90.
+
+Test: tooling-smoke `check-github-settings payload fixture` covers malformed ruleset entries,
+blank-env fallback, and empty `--reviewer` exit 2; API failure and repo validation fixtures stay
+green.
+
+Commits: 7669654
 
 ## BUILD-246
 
-**`scripts/check-log-hygiene`: 7 verified sweep findings (3 medium, 4 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :132-134 [medium/bug] `balanced_call` only skips `"` string literals, so a `)` inside a char
-literal (`log::debug!("{:?}", c == ')')`, `'}'`, `')'`) decrements `depth` ...
-- :170 [medium/bug] path.read_text() without encoding= decodes via locale; non-UTF-8 default breaks
-on non-ASCII .rs files. (Funnel dropped it on a case technicality ...
-- :86-87 [medium/bug] `strip_comments` only understands ordinary `"..."` strings; Rust raw strings
-(`r"..."`, `r#"..."#`) are passed through as code.
-- :181-181 [low/performance] `source.count("\n", 0, match.start())` rescans the whole prefix for
-every match, making the scan O(file_size × number_of_log_calls).
-- :182-183 [low/bug] The allow-marker window is a plain substring search over up to 5 lines, so a
-single `// log-ok:` comment intended for one call also waives every ...
-- :193-193 [low/bug] `CRATES.rglob("*.rs")` raises `FileNotFoundError` (a bare traceback, exit code
-1 for the wrong reason) when `crates/` does not exist — e.g. the ...
-- :71-71 [low/test] The hand-rolled comment/string tokenizer and the allow-marker matching are the
-sole determinant of whether leaks are detected, yet there is no ... Each member: mechanism confirmed
-in the cited file; consequence inferred. Fix top-down, one member per commit where independent;
-reproduce the failure mode before changing code.
+**`scripts/check-log-hygiene`: 7 verified sweep findings (3 medium, 4 low)** - closed 2026-12-17:
+the Rust lexer handles literals/comments, marker scope is tightened, and a selftest is added.
+
+- `strip_comments()`/`comments_only()`/`balanced_call()` understand nested block comments, line comments, ordinary/byte strings, raw strings (`r#"..."#`) and char literals vs lifetimes, preserving newlines; a `)` in `')'` or `//` in a raw string no longer truncates a call scan.
+- Allow markers must be in a comment (string-literal text does not waive) on the call's line or in the contiguous comment block immediately above it; code or a blank line breaks the window. The existing multi-line `// log-ok:` block in `crates/gpty-ai/src/logtext.rs` stays valid.
+- Line numbers use `bisect` over precomputed newline offsets; files are read as UTF-8 with per-file OSError/UnicodeDecodeError reported.
+- Missing `crates/` exits 2 with a layout message instead of FileNotFoundError.
+- `--selftest` added (15 checks: raw strings, nested comments, char-literal paren, marker placement/window/block/string, line numbers, strip length); tooling-smoke runs it plus a missing-crates layout fixture.
+
+Test: `./scripts/check-log-hygiene --selftest`, `./scripts/check-log-hygiene` (104 Rust files),
+tooling-smoke `check-log-hygiene layout fixture`.
+
+Commits: 796c56d
 
 ## BUILD-247
 
-**`scripts/check-macos-minos`: 2 verified sweep findings (0 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :52-55 [low/bug] Loop returns on the first matching load command instead of preferring
-LC_BUILD_VERSION when a slice carries both.
-- :71-73 [low/bug] The fat-header loop reads each slice entry with `struct.unpack_from(">...", data,
-pos)` without checking that `pos + width <= len(data)`. Each member: mechanism confirmed in the
-cited file; consequence inferred. Fix top-down, one member per commit where independent; reproduce
-the failure mode before changing code.
+**`scripts/check-macos-minos`: 2 verified sweep findings (0 medium, 2 low)** - closed 2026-12-17:
+build-version preference and header bounds checks.
+
+- `slice_min()` scans all load commands, tracks the minimum of each kind and prefers `LC_BUILD_VERSION` over `LC_VERSION_MIN_MACOSX`; load-command payload bounds are checked against the slice.
+- Fat-header parsing checks `len(data) >= 8`, the full slice table size and each entry's width before `struct.unpack_from`, reporting `truncated fat header` instead of a raw `struct.error`.
+
+Test: tooling-smoke `check-macos-minos fixture` covers a slice carrying legacy 12.0 then build 10.13
+(must pass a 10.13 floor), an over-floor LC_BUILD_VERSION, and a truncated fat header.
+
+Commits: ec455a0
 
 ## BUILD-248
 
-**`scripts/check-secrets`: 3 verified sweep findings (1 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :72 [medium/documentation] Failure message tells the user to add an allowlist entry that the
-script does not implement (exclusions are hardcoded pathspecs).
-- :27-29 [low/bug] Two argument-handling gaps: (1) `--root=` with an empty value sets ROOT to "" and
-is then silently ignored by the `[ -n "$ROOT" ]` test, so the check ...
-- :64-64 [low/bug] Parsing `git grep` output by splitting on `:` breaks for paths that contain a
-colon (legal on POSIX filesystems) — the file name gets truncated and ... Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/check-secrets`: 3 verified sweep findings (1 medium, 2 low)** - closed 2026-12-17:
+accurate refusal text, strict arguments, colon-safe paths.
+
+- The failure message now names the real escape hatch: remove the value, or add a path exclusion to the git grep pathspecs in `scripts/check-secrets` with a comment for a verified false positive (there is no allowlist mechanism).
+- Argument parsing loops: `--root=`, `--root ""` and trailing arguments exit 2 with a message; `--root DIR` works as before.
+- `git grep --null` output is written to a temp file and read as NUL-delimited path/line fields, so a filename containing `:` is reported intact.
+
+Test: tooling-smoke `check-secrets fixture` adds empty `--root`, trailing argument and a
+`with:colon.txt` leak assertion; git-error fixture and repo check remain green.
+
+Commits: 56d08d8
 
 ## BUILD-249
 
-**`scripts/check-test-guards`: 5 verified sweep findings (3 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :52-52 [medium/bug] This is a tripwire: if `TESTS` does not exist (wrong checkout layout, renamed
-directory, script moved), `rglob` yields nothing, `checked` stays 0 and ...
-- :61-61 [medium/bug] `read_text()` is called without an explicit encoding, so Python uses the
-platform/locale default.
-- :65-69 [medium/bug] Only whole-line comments are skipped (`stripped.startswith("#")`).
-- :57-58 [low/bug] The skip only applies to a top-level `tests/bench/` directory, because
-`rel.parts[0]` is the first component under `TESTS`.
-- :78-79 [low/maintainability] `len(reports) // 2` reconstructs the violation count from the flat
-report list, coupling the message to the two-entries-per-violation encoding. Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/check-test-guards`: 5 verified sweep findings (3 medium, 2 low)** - closed 2026-12-17:
+layout failure, string/comment-aware scan, bench skip, explicit count.
+
+- Missing `godot/tests` or zero GDScript tests exits 2 with a layout message instead of reporting clean; files are read as UTF-8.
+- Lines pass through a string-aware code/comment split (single/double/triple strings across lines): trailing comments and string literals containing `)[0]` are ignored, and `guard-ok:` only counts inside a comment.
+- Any `bench` component under `godot/tests` is skipped, including nested `unit/bench/`.
+- Violations are counted explicitly instead of `len(reports) // 2`; unreadable files are reported.
+
+Test: tooling-smoke `check-test-guards fixture` covers clean string/comment/nested-bench files, a
+real violation, comment vs string marker, and missing-tests exit 2; repo check (149 test files)
+passes.
+
+Commits: d1713e3
 
 ## BUILD-250
 
-**`scripts/check-theme-tokens`: 1 verified sweep finding (0 medium, 1 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :98-100 [low/performance] Performance: The file is read twice — once inside `violations()` and
-again in `main()` to get the line text. Each member: mechanism confirmed in the cited file;
-consequence inferred. Fix top-down, one member per commit where independent; reproduce the failure
-mode before changing code.
+**`scripts/check-theme-tokens`: 1 verified sweep finding (0 medium, 1 low)** - closed 2026-12-17:
+single read per file.
+
+- `violations()` returns `(line, reason, line_text)` from the one `read_text()` of each file; `main()` uses the returned text instead of reopening and splitting the file. Output format and repo check (93 GDScript files) unchanged.
+
+Commits: 5afbfe4
 
 ## BUILD-251
 
-**`scripts/check-ui-widgets`: 4 verified sweep findings (0 medium, 4 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :112-114 [low/bug] Only the first gated constructor on a line is reported.
-- :250-251 [low/test] The self-test hardcodes a brittle count.
-- :260-263 [low/test] The `--root` with no scene tree branch (exit 2) is never actually exercised.
-- :80-80 [low/maintainability] Undocumented bypasses of the constructor rule.
-Each member: mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member
-per commit where independent; reproduce the failure mode before changing code.
+**`scripts/check-ui-widgets`: 4 verified sweep findings (0 medium, 4 low)** - closed 2026-12-17: all
+constructors per line, selftest cleanup, documented limits.
+
+- `violations()` iterates `FIND.finditer(code_half)` so every gated constructor on a line is reported (e.g. Button and LineEdit).
+- The self-test scans a dedicated two-file tree with expected findings derived from the fixture instead of hardcoded 14/9 totals, adds the two-constructors-on-one-line case, and calls `main(["--root", missing])` asserting exit 2 plus the stderr diagnostic.
+- The docstring lists the dynamic routes the scan cannot see: `ClassDB.instantiate("Button")` and `preload("res://.../some_control.gd").new()` alongside subclass constructors.
+
+Test: `./scripts/check-ui-widgets --self-test` (12 checks), `./scripts/check-ui-widgets` (93 files).
+
+Commits: b4689fa
 
 ## BUILD-252
 
