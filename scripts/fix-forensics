@@ -211,7 +211,13 @@ INFER_RULES: list[tuple[str, re.Pattern[str]]] = [
 
 def git(*args: str) -> str:
     result = subprocess.run(
-        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=False
+        ["git", *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
     )
     if result.returncode != 0:
         sys.stderr.write(result.stderr)
@@ -249,7 +255,12 @@ def load_commits(range_args_: list[str]) -> list[Commit]:
 def load_files(range_args_: list[str]) -> dict[str, list[str]]:
     """Changed paths per commit, one `git log` call instead of 402."""
     out = git(
-        "log", "--no-renames", "--name-only", "--format=%x1e%H", *range_args_
+        "log",
+        "--no-renames",
+        "--diff-merges=first-parent",
+        "--name-only",
+        "--format=%x1e%H",
+        *range_args_,
     )
     files: dict[str, list[str]] = {}
     current = ""
@@ -265,10 +276,41 @@ def load_files(range_args_: list[str]) -> dict[str, list[str]]:
 
 
 def declared_class(body: str) -> str | None:
-    match = CAUSE_LINE.search(body)
-    if match and match.group(1) in CLASSES:
-        return match.group(1)
+    matches = CAUSE_LINE.findall(body)
+    if len(matches) == 1 and matches[0] in CLASSES:
+        return matches[0]
     return None
+
+
+def check_message(path: Path) -> int:
+    """Validate the Cause trailer of a staged commit message (commit-msg hook)."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        print(f"ERROR: cannot read commit message {path}: {exc}")
+        return 2
+    subject = next(
+        (
+            line
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ),
+        "",
+    )
+    if not FIX_SUBJECT.match(subject):
+        return 0
+    causes = CAUSE_LINE.findall(text)
+    if len(causes) == 1 and causes[0] in CLASSES:
+        return 0
+    print("ERROR: a fix commit needs exactly one 'Cause: <class>' trailer.")
+    print("")
+    print("Valid classes:")
+    for class_id in CLASSES:
+        print(f"  {class_id}")
+    print("")
+    print(f"Guide: {GUIDE}")
+    print("Trailer: Cause: one-fact-two-copies")
+    return 1
 
 
 def infer(commit: Commit) -> str:
@@ -428,7 +470,7 @@ def check(args: argparse.Namespace) -> int:
     print(f"{before} before {TRAILER_FROM} skipped")
     if skipped:
         print(f"{skipped} merge/revert commits skipped")
-    print(f"declared causes: {len(recent) - skipped}/{len(recent) - skipped}")
+    print(f"declared causes: {len(recent) - skipped}/{len(recent)}")
     return 0
 
 
@@ -500,6 +542,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--classes", action="store_true", help="one class id per line")
     parser.add_argument("--classes-md", action="store_true", help="the guide's markdown table")
+    parser.add_argument(
+        "--check-message",
+        metavar="FILE",
+        help="validate the Cause trailer of a commit message file",
+    )
     return parser
 
 
@@ -510,6 +557,8 @@ def main() -> int:
         return 0
     if args.classes_md:
         return classes_md()
+    if args.check_message:
+        return check_message(Path(args.check_message))
     if args.check_guide:
         return check_guide()
     if args.check:

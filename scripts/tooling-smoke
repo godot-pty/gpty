@@ -5841,6 +5841,94 @@ check_fix_forensics_check_range_fixture() {
 }
 check "fix-forensics check range fixture" check_fix_forensics_check_range_fixture
 
+# BUILD-264: fix-forensics decodes git output as UTF-8, flags bodies with more
+# than one Cause line, counts merge first-parent paths, reports validated/recent
+# fixes, and the commit-msg hook validates through --check-message.
+check_fix_forensics_sweep_fixture() {
+    local repo="$tmp/fix-forensics-sweep" out rc base
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/githooks"
+    cp scripts/fix-forensics "$repo/scripts/fix-forensics"
+    cp githooks/commit-msg "$repo/githooks/commit-msg"
+    chmod +x "$repo/scripts/fix-forensics" "$repo/githooks/commit-msg"
+    git -C "$repo" init -q
+    git -C "$repo" config user.name "Test"
+    git -C "$repo" config user.email "test@example.com"
+    git -C "$repo" config commit.gpgsign false
+    git -C "$repo" config core.hooksPath nohooks
+    git -C "$repo" add -A
+    git -C "$repo" commit -qm "chore: base"
+    base="$(git -C "$repo" rev-parse HEAD)"
+    printf 'chore: latin1 body\n\nbyte \377 here\n' >"$repo/msg"
+    git -C "$repo" commit --allow-empty -q --cleanup=verbatim -F "$repo/msg"
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --since "$base" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || grep -q Traceback <<<"$out"; then
+        printf 'fix-forensics failed on a non-UTF-8 commit body:\n%s\n' "$out"
+        return 1
+    fi
+    git -C "$repo" checkout -qb side
+    printf 'hot\n' >"$repo/hotspot.txt"
+    git -C "$repo" add hotspot.txt
+    git -C "$repo" commit -qm "feat(ci): side change"
+    git -C "$repo" checkout -q -
+    GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+        git -C "$repo" merge --no-ff -q side -m "fix(ci): merged fix" -m "Cause: race"
+    GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+        git -C "$repo" commit --allow-empty -q -m "fix(ci): valid cause" -m "Cause: race"
+    out="$("$repo/scripts/fix-forensics" --check --since "$base" 2>&1)" || {
+        printf 'fix-forensics --check rejected valid single-Cause fixes:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^declared causes: 1/2$' <<<"$out" || {
+        printf 'fix-forensics did not report validated/recent fixes:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^1 merge/revert commits skipped$' <<<"$out" || {
+        printf 'fix-forensics did not report the skipped merge:\n%s\n' "$out"
+        return 1
+    }
+    out="$("$repo/scripts/fix-forensics" --hotspots 5 --since "$base" 2>&1)" || return 1
+    grep -q 'hotspot.txt' <<<"$out" || {
+        printf 'fix-forensics --hotspots missed a merge fix path:\n%s\n' "$out"
+        return 1
+    }
+    GIT_AUTHOR_DATE="2026-12-03T12:00:00Z" GIT_COMMITTER_DATE="2026-12-03T12:00:00Z" \
+        git -C "$repo" commit --allow-empty -q -m "fix(ci): two causes" -m "Cause: race" -m "Cause: silent-failure"
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check --since "$base" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'fix(ci): two causes' <<<"$out"; then
+        printf 'fix-forensics --check accepted two Cause lines:\n%s\n' "$out"
+        return 1
+    fi
+    printf 'fix(ci): ok\n\nCause: race\n\nSigned-off-by: Test <t@example.invalid>\n' >"$repo/msg"
+    "$repo/scripts/fix-forensics" --check-message "$repo/msg" >/dev/null || {
+        echo 'fix-forensics --check-message rejected a valid fix message'
+        return 1
+    }
+    printf 'fix(ci): none\n\nSigned-off-by: Test <t@example.invalid>\n' >"$repo/msg"
+    if "$repo/scripts/fix-forensics" --check-message "$repo/msg" >/dev/null 2>&1; then
+        echo 'fix-forensics --check-message accepted a fix without Cause'
+        return 1
+    fi
+    printf 'fix(ci): two\n\nCause: race\nCause: silent-failure\n\nSigned-off-by: Test <t@example.invalid>\n' >"$repo/msg"
+    if (cd "$repo" && bash "$repo/githooks/commit-msg" "$repo/msg" >/dev/null 2>&1); then
+        echo 'commit-msg hook accepted two Cause lines'
+        return 1
+    fi
+    printf 'chore(ci): not a fix\n' >"$repo/msg"
+    if (cd "$repo" && bash "$repo/githooks/commit-msg" "$repo/msg" >/dev/null 2>&1); then
+        echo 'commit-msg hook accepted a non-fix message without a sign-off'
+        return 1
+    fi
+    printf 'fix(ci): hook ok\n\nCause: race\n\nSigned-off-by: Test <t@example.invalid>\n' >"$repo/msg"
+    (cd "$repo" && bash "$repo/githooks/commit-msg" "$repo/msg") || {
+        echo 'commit-msg hook rejected a valid fix message'
+        return 1
+    }
+}
+check "fix-forensics sweep fixture" check_fix_forensics_sweep_fixture
+
 # BUILD-205: a loop header line and a one-line loop body were mis-scoped as
 # not in-loop, changing the score and dropping string-append/container hits.
 check_gdscript_audit_loop_fixture() {
