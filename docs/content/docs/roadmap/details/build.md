@@ -6175,3 +6175,16 @@ keeps a heading that already owns a suffixed slug and moves the duplicate.
 Fix: mirror build-docs's duplicate-suffix map and `unquote()` fragment lookup in docs-check's link
 check. Test: extend `docs-check evidence fixture` with a percent-encoded fragment and a
 duplicate-slug collision case, passing docs-check.
+
+## BUILD-317
+
+**`scripts/install-cli` leaks its archive extraction temp directory** - found 2026-12-17 during
+BUILD-268. `install_bundle "$(resolve_bundle "$BUNDLE")"` runs `resolve_bundle` in a
+command-substitution subshell, so its `TMP_EXTRACT=$(mktemp -d
+"${TMPDIR:-/tmp}/gpty-install.XXXXXX")` assignment never reaches the parent's `EXIT` cleanup trap.
+Every archive install leaves a `gpty-install.XXXXXX` directory behind (275 accumulated in `/tmp`
+from the tooling-smoke fixtures on this machine).
+
+Fix: assign `TMP_EXTRACT` in the parent (call `resolve_bundle` into a variable, then `install_bundle
+"$bundle_dir"`), or clean the temp root in the same subshell; add a fixture that installs from an
+archive under a private `TMPDIR` and asserts no `gpty-install.*` remains.
