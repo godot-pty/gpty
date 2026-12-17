@@ -7735,9 +7735,12 @@ chmod +x "$d/configure"
 SH
     cat > "$base/bin/make" <<'SH'
 #!/bin/sh
-if [ "$1" = "install" ]; then
+    if [ "$1" = "install" ]; then
     prefix=$(cat .prefix)
     mkdir -p "$prefix/lib"
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        printf 'fresh\n' > "$prefix/lib/$lib.so"
+    done
     printf 'fresh\n' > "$prefix/lib/libavcodec.so.63"
     : > "$prefix/lib/libfresh.so"
 fi
@@ -7874,6 +7877,276 @@ SH
     }
 }
 check "media-deps Windows checks fixture" check_media_deps_windows_checks_fixture
+
+# BUILD-275: media-deps validates stamped artifacts on cache hits and before
+# stamping, serializes concurrent runs and uses a per-PID partial download,
+# checks the vcpkg status record, adds the @executable_path rpath fallback,
+# guards an empty EXTRA array and fails early without a sha256 tool.
+check_media_deps_sweep_fixture() {
+    local base="$tmp/media-deps-sweep" out rc
+    local repo="$base/repo"
+    local h p1 p2 r1 r2 dead
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
+        "$base/macbin" "$base/nohash" "$base/winbin" "$base/win/vcpkg"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    printf 'fake tarball\n' > "$base/fake.tar"
+    h="$(sha256sum "$base/fake.tar" | cut -d' ' -f1)"
+    sed "s/^SHA256=.*/SHA256=\"$h\"/" "$repo/scripts/media-deps" > "$base/media-deps.tmp"
+    mv "$base/media-deps.tmp" "$repo/scripts/media-deps"
+    cat > "$base/bin/curl" <<'SH'
+#!/bin/sh
+if [ -n "${CURL_LOG:-}" ]; then printf '%s\n' "$*" >> "$CURL_LOG"; fi
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) cp "$FAKE_TARBALL" "$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+SH
+    cat > "$base/bin/nasm" <<'SH'
+#!/bin/sh
+exit 0
+SH
+    cat > "$base/bin/tar" <<'SH'
+#!/bin/sh
+d="$4/ffmpeg-9.0.2"
+mkdir -p "$d"
+cat > "$d/configure" <<'EOS'
+#!/bin/sh
+prefix=""
+for arg in "$@"; do
+    case "$arg" in --prefix=*) prefix=${arg#--prefix=} ;; esac
+done
+printf '%s\n' "$prefix" > .prefix
+if [ -n "${CONFIGURE_LOG:-}" ]; then printf '%s\n' "$*" >> "$CONFIGURE_LOG"; fi
+if [ -n "${FAKE_CONFIGURE_SLEEP:-}" ]; then sleep "$FAKE_CONFIGURE_SLEEP"; fi
+printf 'lgpl\n' > COPYING.LGPLv2.1
+printf 'lgpl\n' > COPYING.LGPLv3
+EOS
+chmod +x "$d/configure"
+SH
+    cat > "$base/bin/make" <<'SH'
+#!/bin/sh
+if [ -n "${MAKE_LOG:-}" ]; then printf '%s\n' "$1" >> "$MAKE_LOG"; fi
+if [ "$1" = "install" ]; then
+    prefix=$(cat .prefix)
+    if [ "${FAKE_SKIP_LIBS:-}" = "1" ]; then exit 0; fi
+    mkdir -p "$prefix/lib"
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        printf 'fresh\n' > "$prefix/lib/$lib.so"
+        printf 'fresh\n' > "$prefix/lib/$lib.dylib"
+    done
+fi
+exit 0
+SH
+    chmod +x "$base/bin/curl" "$base/bin/nasm" "$base/bin/tar" "$base/bin/make"
+
+    true &
+    dead=$!
+    wait "$dead" 2>/dev/null || true
+    mkdir -p "$repo/dist/ffmpeg/.lock"
+    printf '%s\n' "$dead" >"$repo/dist/ffmpeg/.lock/pid"
+    env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix1" PATH="$base/bin:$PATH" \
+        CONFIGURE_LOG="$base/conf.log" MAKE_LOG="$base/make.log" \
+        CURL_LOG="$base/curl.log" FAKE_CONFIGURE_SLEEP=1 \
+        "$BASH" "$repo/scripts/media-deps" >"$base/run1.out" 2>&1 &
+    p1=$!
+    local waited=0
+    while [ "$waited" -lt 50 ]; do
+        if [ -f "$repo/dist/ffmpeg/.lock/pid" ] \
+            && [ "$(cat "$repo/dist/ffmpeg/.lock/pid" 2>/dev/null)" = "$p1" ]; then
+            break
+        fi
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    if [ "$(cat "$repo/dist/ffmpeg/.lock/pid" 2>/dev/null)" != "$p1" ]; then
+        printf 'media-deps did not take the lock (or left the stale lock):\n%s\n' \
+            "$(cat "$base/run1.out" 2>/dev/null)"
+        kill -KILL "$p1" 2>/dev/null || true
+        return 1
+    fi
+    env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix1" PATH="$base/bin:$PATH" \
+        CONFIGURE_LOG="$base/conf.log" MAKE_LOG="$base/make.log" \
+        CURL_LOG="$base/curl.log" \
+        "$BASH" "$repo/scripts/media-deps" >"$base/run2.out" 2>&1 &
+    p2=$!
+    r1=0
+    r2=0
+    wait "$p1" || r1=$?
+    wait "$p2" || r2=$?
+    if [ "$r1" -ne 0 ] || [ "$r2" -ne 0 ]; then
+        printf 'concurrent media-deps runs failed (%s/%s):\n%s\n%s\n' \
+            "$r1" "$r2" "$(cat "$base/run1.out")" "$(cat "$base/run2.out")"
+        return 1
+    fi
+    grep -q 'removing stale media-deps lock' "$base/run1.out" || {
+        printf 'media-deps did not report the stale lock:\n%s\n' "$(cat "$base/run1.out")"
+        return 1
+    }
+    grep -q 'already built' "$base/run2.out" || {
+        printf 'the second concurrent run did not reuse the stamped prefix:\n%s\n' "$(cat "$base/run2.out")"
+        return 1
+    }
+    [ "$(wc -l <"$base/conf.log")" -eq 1 ] || {
+        printf 'concurrent runs both configured:\n%s\n' "$(cat "$base/conf.log")"
+        return 1
+    }
+    [ "$(grep -c '^install$' "$base/make.log" || true)" -eq 1 ] || {
+        printf 'concurrent runs both installed:\n%s\n' "$(cat "$base/make.log")"
+        return 1
+    }
+    if grep -q -- '--disable-x86asm' "$base/conf.log"; then
+        printf 'empty EXTRA array leaked the noasm flag:\n%s\n' "$(cat "$base/conf.log")"
+        return 1
+    fi
+    grep -qE -- '\.tar\.xz\.part\.[0-9]+' "$base/curl.log" || {
+        printf 'download did not use a per-PID partial file:\n%s\n' "$(cat "$base/curl.log")"
+        return 1
+    }
+    if find "$repo/dist/ffmpeg/src" -name '*.part.*' | grep -q .; then
+        echo 'media-deps left a partial tarball behind'
+        return 1
+    fi
+
+    # A matching stamp with a missing library is not a valid cache hit.
+    rm -f "$base/prefix1/lib/libavformat.so"
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix1" PATH="$base/bin:$PATH" \
+        CONFIGURE_LOG="$base/conf-rebuild.log" MAKE_LOG="$base/make-rebuild.log" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || {
+        printf 'media-deps failed to rebuild a stamped prefix with missing libs:\n%s\n' "$out"
+        return 1
+    }
+    [ -f "$base/prefix1/lib/libavformat.so" ] || {
+        echo 'media-deps did not restore the missing library'
+        return 1
+    }
+    [ "$(wc -l <"$base/conf-rebuild.log")" -eq 1 ] || {
+        printf 'media-deps trusted a stamped prefix with missing libs:\n%s\n' "$out"
+        return 1
+    }
+
+    # An install that produced no libraries must not be stamped.
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix-broken" PATH="$base/bin:$PATH" \
+        FAKE_SKIP_LIBS=1 "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'incomplete FFmpeg prefix' <<<"$out"; then
+        printf 'media-deps stamped an incomplete prefix (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    [ ! -e "$base/prefix-broken/.stamp" ] || {
+        echo 'media-deps wrote a stamp for an incomplete prefix'
+        return 1
+    }
+
+    # macOS ldflags carry both @loader_path and the @executable_path fallback.
+    cat > "$base/macbin/uname" <<'SH'
+#!/bin/sh
+case "$1" in
+    -s) printf 'Darwin\n' ;;
+    -m) printf 'arm64\n' ;;
+    *) exit 1 ;;
+esac
+SH
+    chmod +x "$base/macbin/uname"
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix-mac" PATH="$base/macbin:$base/bin:$PATH" \
+        CONFIGURE_LOG="$base/conf-mac.log" MAKE_LOG="$base/make-mac.log" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || {
+        printf 'media-deps macOS fixture failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q -- '-Wl,-rpath,@loader_path' "$base/conf-mac.log" \
+        && grep -q -- '-Wl,-rpath,@executable_path/../Frameworks' "$base/conf-mac.log" \
+        && grep -q -- '-mmacosx-version-min=11.0' "$base/conf-mac.log" || {
+        printf 'media-deps macOS ldflags lost an rpath fallback:\n%s\n' "$(cat "$base/conf-mac.log")"
+        return 1
+    }
+
+    # Neither sha256sum nor shasum: fail early with the reason, before curl.
+    cp scripts/media-deps "$base/nohash/media-deps"
+    sed "s/^SHA256=.*/SHA256=\"$h\"/" "$base/nohash/media-deps" > "$base/nohash/tmp"
+    mv "$base/nohash/tmp" "$base/nohash/media-deps"
+    cat > "$base/nohash/uname" <<'SH'
+#!/bin/sh
+case "$1" in
+    -s) printf 'Linux\n' ;;
+    -m) printf 'x86_64\n' ;;
+    *) exit 1 ;;
+esac
+SH
+    chmod +x "$base/nohash/uname"
+    for tool in dirname sed head; do
+        ln -s "$(type -P "$tool")" "$base/nohash/$tool"
+    done
+    rm -f "$base/bin/curl-called"
+    cat > "$base/nohash/curl" <<SH
+#!/bin/sh
+: > "$base/curl-called"
+SH
+    chmod +x "$base/nohash/curl"
+    mkdir -p "$base/nohash-repo/scripts" "$base/nohash-repo/crates/gpty-media"
+    cp "$base/nohash/media-deps" "$base/nohash-repo/scripts/media-deps"
+    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+        > "$base/nohash-repo/crates/gpty-media/components.txt"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH PATH="$base/nohash" \
+        GPTY_MEDIA_PREFIX="$base/prefix-nohash" \
+        "$BASH" "$base/nohash-repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'sha256sum nor shasum' <<<"$out"; then
+        printf 'media-deps without a sha256 tool did not fail clearly (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    [ ! -e "$base/curl-called" ] || {
+        echo 'media-deps downloaded before checking for a sha256 tool'
+        return 1
+    }
+
+    # Missing and malformed vcpkg status records name the real cause.
+    cat > "$base/winbin/uname" <<'SH'
+#!/bin/sh
+case "$1" in
+    -s) printf 'MINGW64_NT-10.0\n' ;;
+    -m) printf 'x86_64\n' ;;
+    *) exit 1 ;;
+esac
+SH
+    cat > "$base/win/vcpkg/vcpkg" <<'SH'
+#!/bin/sh
+exit 0
+SH
+    chmod +x "$base/winbin/uname" "$base/win/vcpkg/vcpkg"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/win-prefix" \
+        VCPKG_ROOT="$base/win/vcpkg" PATH="$base/winbin:$base/bin:$PATH" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'status file missing' <<<"$out"; then
+        printf 'a missing vcpkg status file was not diagnosed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    cat > "$base/win/vcpkg/vcpkg" <<'SH'
+#!/bin/sh
+mkdir -p "$(dirname "$0")/installed/vcpkg"
+printf 'Package: ffmpeg\nPort-Version: 1\n\n' > "$(dirname "$0")/installed/vcpkg/status"
+SH
+    chmod +x "$base/win/vcpkg/vcpkg"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/win-prefix" \
+        VCPKG_ROOT="$base/win/vcpkg" PATH="$base/winbin:$base/bin:$PATH" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'could not read the ffmpeg Version' <<<"$out"; then
+        printf 'a vcpkg status record without Version was not diagnosed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+check "media-deps sweep fixture" check_media_deps_sweep_fixture
 
 # BUILD-215: the range GDScript mirror must base files on the three-dot diff's
 # merge-base, not the target tip when the target has advanced.
