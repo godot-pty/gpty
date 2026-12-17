@@ -29,10 +29,12 @@ A line that is genuinely fine says so, and the claim is what a reviewer checks:
 
     var b := Button.new()  # widgets-ok: subclass ctor needs a raw base
 
-A subclass of a gated control (today `SchemePicker extends OptionButton`) is
-constructed by its own name, which this scan cannot see: it stamps
-`UiWidgets.META` in its `_init` instead, and `test_ui_widgets.gd`'s scene-tree
-walk is what holds that to the standard.
+Three routes stay outside this regex: a subclass of a gated control (today
+`SchemePicker extends OptionButton`) is constructed by its own name and stamps
+`UiWidgets.META` in its `_init` instead, held by `test_ui_widgets.gd`'s
+scene-tree walk; `ClassDB.instantiate("Button")`; and
+`preload("res://.../some_control.gd").new()`. The first has a runtime holder;
+the two dynamic constructors are known limits a reviewer checks by hand.
 
 The scan also refuses a hand-built copy of a composite the factory owns: a
 caller that writes an `IconTextRow`-shaped `HBoxContainer` of glyph and text
@@ -55,6 +57,8 @@ directory.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
 import sys
 import tempfile
@@ -107,10 +111,10 @@ def violations(path: Path) -> list[tuple[int, str, str]]:
             continue
         if ALLOW in "\n".join(lines[max(0, i - MARKER_WINDOW + 1) : i + 1]):
             continue
-        # Match on the code half so a trailing comment never hides a call.
+        # Match on the code half so a trailing comment never hides a call, and
+        # report every gated constructor on the line, not only the first.
         code_half = line.split("#", 1)[0]
-        match = FIND.search(code_half)
-        if match:
+        for match in FIND.finditer(code_half):
             found.append((i + 1, match.group(1), stripped))
         # A named copy of the factory's composite, or the factory's own
         # constants, outside the factory. A read (lookup or comparison) is not
@@ -207,6 +211,7 @@ row.name = "IconTextRow"
 CLEAN_ROW_USE = '''var g := UiWidgets.icon_text_glyph(btn)
 var path := NodePath(str(UiWidgets.ICON_TEXT_GLYPH))
 '''
+TWO_ON_ONE_LINE = "var a := Button.new(); var b := LineEdit.new()\n"
 
 
 def self_test() -> int:
@@ -240,16 +245,23 @@ def self_test() -> int:
                        not classes(write("row_marked.gd", ROW_MARKED))))
         checks.append(("a read-only use of the composite names passes",
                        not classes(write("clean_row_use.gd", CLEAN_ROW_USE))))
+        checks.append(("every gated constructor on a line is named",
+                       classes(write("two.gd", TWO_ON_ONE_LINE))
+                       == ["Button", "LineEdit"]))
 
-        write("four.gd", FOUR)
-        (scenes / "ui_widgets.gd").write_text(FOUR, encoding="utf-8")
-        reports, files = scan(root)
-        # four.gd (4) + wrap.gd (1) + edge.gd's one real `CheckBox.new()`
-        # + row.gd's one named copy = 7 findings, two lines each; the factory
-        # file's four are exempt.
-        checks.append(("the factory file is exempt and every file is counted",
-                       len(reports) == 14 and files == 9))
-        (scenes / "ui_widgets.gd").unlink()
+        scan_root = root / "scan"
+        scan_scenes = scan_root / "godot" / "scenes" / "ui"
+        scan_scenes.mkdir(parents=True)
+        (scan_scenes / "four.gd").write_text(FOUR, encoding="utf-8")
+        (scan_scenes / "ui_widgets.gd").write_text(FOUR, encoding="utf-8")
+        reports, files = scan(scan_root)
+        expected_findings = sum(line.count(".new()") for line in FOUR.splitlines())
+        checks.append((
+            "the factory file is exempt and every file is counted",
+            files == len(list(scan_scenes.glob("*.gd")))
+            and len(reports) == 2 * expected_findings
+            and all("four.gd" in r for r in reports if r.startswith("check-ui-widgets:")),
+        ))
 
         scenes_bad = scenes / "other.gd"
         scenes_bad.write_text("var x := SpinBox.new()\n", encoding="utf-8")
@@ -259,8 +271,11 @@ def self_test() -> int:
 
         missing = Path(tmp) / "nowhere"
         missing.mkdir()
-        checks.append(("a root with no scene tree is not silently clean",
-                       not (missing / "godot" / "scenes").is_dir()))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            missing_rc = main(["--root", str(missing)])
+        checks.append(("a root with no scene tree exits 2",
+                       missing_rc == 2 and "to scan" in err.getvalue()))
 
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
