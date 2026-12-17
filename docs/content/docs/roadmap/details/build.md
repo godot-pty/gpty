@@ -4489,214 +4489,195 @@ Commits: dbecdd2, 4861404
 
 ## BUILD-228
 
-**`check_fails` treats any nonzero exit as "correctly refused"** - found 2026-12-11 by the OCR sweep
-of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/tooling-smoke`:51-56 [high/test]:
-`check_fails` treats any nonzero exit as "correctly refused", so a script that dies for the wrong
-reason — 127 (missing command on PATH), 2 only coincidentally, a bash syntax error, or a segfault —
-passes the unknown-option contract. The documented contract is a usage message plus exit 2; assert
-that explicitly, e.g. capture `rc=$?` and require `[ "$rc" -eq 2 ]`, otherwise report "exited $rc,
-not 2".
+**`check_fails` treats any nonzero exit as "correctly refused"** - closed 2026-12-17: the tooling
+help contract asserts exit 2.
 
-Verification: check_fails only tests for nonzero exit; does not assert specific exit code 2 as
-documented.. Consequence inferred, not reproduced. Fix direction: repair as described; reproduce the
-failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is the natural
-home where the script is smoke-covered.
+`scripts/tooling-smoke`'s `check_fails` now takes the expected exit code and reports `exited X,
+expected Y`; the unknown-option loop requires 2 while `dev-linker --check` keeps its documented 1.
+Tightening it exposed two scripts exiting 1 on an unknown option (`scripts/render-cost-chart`,
+`scripts/install-cli`), both now exit 2; their parse-time failures route through exit 2 too
+(`die(..., 2)` / `usage_error`) and missing `--record`/`--require` values are named.
+
+Test: `tooling check_fails contract` extracts the helper and asserts a 127 exit fails against
+expected 2 while the expected code passes; the existing `unknown option` loop enforces exit 2 for
+every tooling script; `tooling usage error fixture` covers the parse-time errors.
+
+Commits: 8155a83, 2d773eb
 
 ## BUILD-229
 
-**Empty-array expansion under `set -u` breaks on bash < 4.4.** - found 2026-12-11 by the OCR sweep
-of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/ui-capture`:69-70 [high/bug]: Empty-array
-expansion under `set -u` breaks on bash < 4.4. `"${RENDER_FLAGS[@]}"` and `"${EXTRA[@]}"` are
-expanded unconditionally on every capture/audit invocation, but both are empty on the default path
-(no `--renderer`, no `--perturb`/`--unpinned-arrival`/`--save`). On bash 3.2 (macOS's system
-/bin/bash, which `#!/usr/bin/env bash` picks up when no newer bash is on PATH — and the display
-guard below only special-cases Linux, so macOS is an intended target) an empty-array expansion under
-`set -u` aborts with "unbound variable", failing every default capture. Either require bash >= 4.4
-explicitly, or use the safe expansion idiom at every use site.
+**Empty-array expansion under `set -u` breaks on bash < 4.4.** - closed 2026-12-17: capture launches
+use the safe empty-array expansion.
 
-Verification: Empty array expansion under set -u on bash <4.4 raises unbound variable, aborting the
-script.. Consequence inferred, not reproduced. Fix direction: repair as described; reproduce the
-failure mode first. Test: a case that fails before the fix; scripts/tooling-smoke is the natural
-home where the script is smoke-covered.
+`scripts/ui-capture` now expands `RENDER_FLAGS` and `EXTRA` with the `${arr[@]+"${arr[@]}"}` idiom
+at every launch site and for the probe-file cleanup, so the default audit/capture path no longer
+aborts on bash 3.2 (macOS's system shell) under `set -u`.
+
+Test: `ui-capture empty flags fixture` runs the default `--audit-focus` path with a stub Godot and
+asserts the launch and sandbox cleanup. (bash 3.2 is not installed on this Linux host; the defect
+mechanism is the documented pre-4.4 empty-array expansion rule.)
+
+Commits: fb50913
 
 ## BUILD-230
 
-**The perturbed-capture loop only guards that the *perturbed* PNG exists** - found 2026-12-11 by the
-OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim
-verified against the cited code by a second model pass). `scripts/ui-capture-check`:284 [high/bug]:
-The perturbed-capture loop only guards that the *perturbed* PNG exists; the baseline is not checked.
-A state whose determinism-leg capture failed (the loop above `continue`s on it) therefore has no
-`$WORK/first/$state.png`, and `--compare` with a missing input exits non-zero. Because stdout/stderr
-are silenced, that comparator error is indistinguishable from a real pixel difference and the state
-is appended to `differing`, blaming the wrong cause ("expected only '$PERTURB' to change, but
-[missing-state] did") instead of the capture failure already reported. Guard on the baseline too,
-and report states without images separately.
+**The perturbed-capture loop only guards that the *perturbed* PNG exists** - closed 2026-12-17:
+missing baselines are reported as capture failures.
 
-Verification: Line 284 only checks perturbed PNG exists; missing baseline causes silent --compare
-failure misattributed as pixel difference.. Consequence inferred, not reproduced. Fix direction:
-repair as described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+Fixed by 4b9d176 (the perturbed leg now guards `$WORK/first/$state.png` and
+`$WORK/perturbed/$state.png` together, reports `has no captured baseline/perturbed frame to
+compare`, and skips the pixel-diff verdict when a frame is missing) and pinned by 3e8f234.
+
+Test: `ui-capture-check baseline fixture` fails the determinism leg's first capture while the
+perturbed capture succeeds, asserting the baseline/perturbed diagnostic and no "expected only
+'settings' to change" misattribution.
+
+Commits: 3e8f234
 
 ## BUILD-231
 
-**Both early-return paths SKIP the uniqueness leg without setting `FAILED`** - found 2026-12-11 by
-the OCR sweep of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every
-claim verified against the cited code by a second model pass). `scripts/ui-capture-check`:73-76
-[high/bug]: Both early-return paths SKIP the uniqueness leg without setting `FAILED`, so a run where
-the named states failed to capture (or where `--unique` lists fewer than two existing states) still
-prints `PASS (N states)` and exits 0. The `|| continue` on the missing-PNG line has the same effect
-per pair: a capture failure silently drops the pair and `pairs` can end up 0 while the run exits
-green — the exact false negative BUILD-179 exists to prevent. Fail (or at least loudly mark the run
-non-passing) when no pair could actually be compared.
+**Both early-return paths SKIP the uniqueness leg without setting `FAILED`** - closed 2026-12-17: a
+lone explicitly named state fails the uniqueness leg.
 
-Verification: Lines 73-76 return 0 without setting FAILED; line 81 skips missing PNGs so pairs=0
-exits green despite BUILD-179 goal.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`scripts/ui-capture-check` refuses a single explicitly named state (`only 1 named state - a pair
+needs at least two`, sets `FAILED`); the `--unique` parser requires at least two states and exits 2.
+A single auto-derived release-named state is reported as `SKIP only one release-named state` instead
+of failing an audit run that never asked for a pair; zero named states (a subset run) still SKIP.
+Missing-frame and comparison-error failures from 4b9d176 stay, and the unreachable `pairs==0`
+fallback was removed.
+
+Test: `ui-capture-check selftest` adds the single-state refusal; `ui-capture-check unique fixture`
+asserts `--unique only-one --selftest` exits 2; `ui-capture-check empty array fixture` adds a
+one-release-named-state `--list` run and asserts the skip and PASS.
+
+Commits: 11e1ccb, 51f3aac
 
 ## BUILD-232
 
-**RENDER_ARGS and UNIQUE array expansions break on bash < 4.4** - found 2026-12-11 by the OCR sweep
-of `scripts/` (open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified
-against the cited code by a second model pass). `scripts/ui-capture-check`:301 [high/bug]:
-`"${RENDER_ARGS[@]}"` and `"${UNIQUE[@]}"` are expanded unquoted-as-scalar here. On bash < 4.4 an
-empty array expansion under `set -u` raises "unbound variable", so the default path (no
-`--renderer`, and no `v<ver>-*` states so `UNIQUE=()` is empty) aborts with a bash error instead of
-reporting a real capture failure. Use the `${arr[@]+"${arr[@]}"}` guard or `${arr[@]:-}`-style
-handling (or require bash >= 4.4 explicitly at startup).
+**RENDER_ARGS and UNIQUE array expansions break on bash < 4.4** - closed 2026-12-17: the default
+subset run expands empty arrays safely.
 
-Verification: On bash <4.4, empty array expansion under set -u raises 'unbound variable', aborting
-instead of reporting capture failure.. Consequence inferred, not reproduced. Fix direction: repair
-as described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`scripts/ui-capture-check` uses the `${arr[@]+"${arr[@]}"}` idiom at the capture, uniqueness-leg and
+unpinned-arrival call sites and initialises the `states` array empty before copying `$@`, so the
+default subset run no longer aborts on bash 3.2 under `set -u`.
+
+Test: `ui-capture-check empty array fixture` drives the real script through a default `settings`
+subset with a stub capture, covering determinism, perturb, empty uniqueness SKIP and the unpinned
+negative control.
+
+Commits: b5ad6a9
 
 ## BUILD-233
 
-**`mktemp -d` failure is not checked.** - found 2026-12-11 by the OCR sweep of `scripts/`
-(open-code-review v1.13.13, finder: local basalt Qwen4-35B-A3B; every claim verified against the
-cited code by a second model pass). `scripts/ui-sandbox`:40-42 [high/bug]: `mktemp -d` failure is
-not checked. If `mktemp` fails (e.g. TMPDIR not writable, out of inodes), `GPTY_SANDBOX` becomes an
-empty string, and the subsequent `chmod 700 ""` and `mkdir -p "$GPTY_SANDBOX"/{...}` will operate on
-the wrong path (or fail with a confusing error), and later `rm -rf "$GPTY_SANDBOX"` in cleanup would
-be a no-op while leaving the shell in a half-sandboxed state. Add an explicit failure check after
-`mktemp`.
+**`mktemp -d` failure is not checked.** - closed 2026-12-17: failed sandbox creation stops before
+touching paths.
 
-Verification: No exit-code check after mktemp; empty GPTY_SANDBOX leads to chmod/mkdir on wrong path
-and ineffective rm -rf cleanup.. Consequence inferred, not reproduced. Fix direction: repair as
-described; reproduce the failure mode first. Test: a case that fails before the fix;
-scripts/tooling-smoke is the natural home where the script is smoke-covered.
+`scripts/ui-sandbox`'s `gpty_sandbox_init` now checks `mktemp -d`, prints a diagnostic and returns 1
+without setting `GPTY_SANDBOX`; it also checks chmod/mkdir/chmod failures explicitly (the caller's
+`|| missing` suppresses errexit inside the function), removes the half-created sandbox, and only
+exports `GPTY_SANDBOX` after setup succeeds. `gpty_sandbox_cleanup` uses the safe empty-array
+expansion for `GPTY_SANDBOX_SAVED`, so cleanup after a failed init stays safe under `set -u` on bash
+3.2.
+
+Test: `ui-sandbox mktemp failure fixture` stubs a failing `mktemp` with logging `chmod`/`mkdir` and
+asserts the diagnostic, `rc=1`, unset `GPTY_SANDBOX` and no `chmod`/`mkdir` call; it also covers
+cleanup after failed init and a failing `chmod` that removes the sandbox.
+
+Commits: fe717c1, 6d5ee06
 
 ## BUILD-234
 
-**`scripts/accessibility-probe`: 7 verified sweep findings (5 medium, 2 low)** - confirmed
-medium/low findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the
-local basalt model; each claim verified against the cited code), listed for batch fixing:
-- :122-123 [medium/bug] `org.a11y.Status.IsEnabled` is a machine-wide (session-wide) setting with no
-mutual exclusion.
-- :310-310 [medium/maintainability] The application node is matched by exact equality on the hard-
-coded name `"gpty"`.
-- :332-333 [medium/performance] Two issues in the sweep: (1) `GetRoleName` is attempted for every
-node even though the header records that the adapter implements no role method — ...
-- :387-387 [medium/maintainability] Every REQUIRED name is matched as a substring of `joined`, a
-newline-joined list that includes empty node names.
-- :95-96 [medium/bug] Sourcing `scripts/ui-sandbox` without an existence check means an
-absent/unreadable file aborts with status 127 ("No such file or directory") from ...
-- :346-346 [low/test] `marker_in_value` also tracks matches found in `Text` answers, not just
-`Value` ones, so the printed `marker-in-value=` field conflates two different ...
-- :86-86 [low/bug] An explicitly supplied `GPTY_CLI` that is not executable is silently replaced by
-a build from `target/` without any warning. Each member: mechanism confirmed in the cited file;
-consequence inferred. Fix top-down, one member per commit where independent; reproduce the failure
-mode before changing code.
+**`scripts/accessibility-probe`: 7 verified sweep findings (5 medium, 2 low)** - closed 2026-12-17:
+all seven members fixed.
+
+- `flock` on a lock in a private per-user directory (0700, owned by this uid) under the caller's runtime dir serializes the session-wide `org.a11y.Status.IsEnabled` read/set/restore window; the wait is bounded by `PROBE_TIMEOUT` and a held lock exits 3 with a diagnostic.
+- The registry application node is matched case-insensitively with an `A11Y_APP_NAME` override (empty treated as unset, default `gpty`).
+- `GetRoleName` is tried once and its refusal cached, so 4.7.2 pays one roundtrip instead of one per node.
+- REQUIRED names and the marker match per node name through `missing_names()` (no joined string); `marker-in-text` and `marker-in-value` are separate report fields.
+- `scripts/ui-sandbox` is checked readable before sourcing; an explicit non-executable `GPTY_CLI` is a prerequisite failure, not a silent fallback.
+
+Test: `accessibility-probe findings fixture` covers mixed-case app name, one GetRoleName call in
+no-roles mode, separated marker fields, non-executable `GPTY_CLI` exit 3, missing ui-sandbox exit 3,
+two concurrent probes never interleaving `IsEnabled`, and a held-lock timeout; `accessibility-probe
+polling fixture` asserts the separated fields.
+
+Commits: 88bbc0f, a4731b6
 
 ## BUILD-235
 
-**`scripts/audit-probes.py`: 5 verified sweep findings (3 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :296-296 [medium/bug] `pane_b` is interpolated raw into the injected shell line while `cli` and
-`work` are quoted.
-- :682-682 [medium/bug] `answers` is already bound to a `list` in Shape 1 (`answers =
-[json.loads(line) for line in lines]`) and is rebound here to a `dict` with a different ...
-- :696-698 [medium/bug] `join(timeout=40)` returns silently if a thread is still running, and the
-assertions below read `answers`/`failures` immediately afterwards — a late ...
-- :74-76 [low/maintainability] `READY_TIMEOUT_S` is imported but never referenced anywhere in this
-file — drop it to avoid a dead dependency on `smoke_pane_api`'s public surface.
-- :844-844 [low/maintainability] The registry types every probe as `object`, so `fn()` in `main`
-cannot be type-checked (and any signature drift in a probe goes unnoticed). Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/audit-probes.py`: 5 verified sweep findings (3 medium, 2 low)** - closed 2026-12-17: all
+five members fixed.
+
+- `pane_b` is shell-quoted with `shlex.quote` in the injected command.
+- The Shape 1 answer list is `pipelined_answers` (no list-to-dict rebinding); Shape 2 checks `thread.is_alive()` after `join(timeout=40)` and fails on any live thread before reading the shared answers/failures.
+- Dropped the unused `READY_TIMEOUT_S` import; `PROBES` is typed with `Callable[[], None]`.
+
+Test: `audit-probes findings fixture` drives a pane id containing shell metacharacters through the
+two-pane probe and proves an alive request thread fails with the liveness message.
+
+Commits: 5051101, 1f0f0d5
 
 ## BUILD-236
 
-**`scripts/backfill-cost-history`: 5 verified sweep findings (3 medium, 2 low)** - confirmed
-medium/low findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the
-local basalt model; each claim verified against the cited code), listed for batch fixing:
-- :125-127 [medium/bug] Bug: When `render-cost-chart --record` fails after `measure-cost` succeeds,
-the script's `if/else` structure means the failure is silently attributed ...
-- :94-94 [medium/maintainability] The `find` command for archives uses `-name '*-linux-*.tar.gz'`
-which is broader than the directory pattern (`gpty-v*-linux-*` / ...
-- :99-105 [medium/bug] Bug: If the ledger file (`$LEDGER`) does not exist,
-`json.load(open(sys.argv[1]))` will raise `FileNotFoundError` and crash the script.
-- :39-39 [low/maintainability] The `sed` command for `--help` uses a hardcoded line range `2,25p`
-that is fragile — if the header comment block is extended or reordered, the help ...
-- :92-93 [low/bug] Bug: When `find` returns no `.pck` files, the fallback `dirname` of an empty
-`find` result gives the directory `/`, which is almost certainly wrong. Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/backfill-cost-history`: 5 verified sweep findings (3 medium, 2 low)** - closed
+2026-12-17: all five members fixed.
+
+- A `render-cost-chart --record` failure is reported against its version (`recording/rendering failed - the ledger may already hold it`) and the remaining releases continue.
+- Archive discovery uses the same `gpty-v*`/`godopty-v*` prefix as directories; a corrupt archive is warned and skipped, an archive with no `.pck` is named and skipped instead of falling back to `dirname` of an empty find, and the `.pck` pick is deterministic (sorted).
+- The ledger reader catches missing/malformed ledgers and exits 2 with a message; `--help` derives from the leading comment block.
+
+Test: `backfill archive fixture` covers the help body leak, missing-ledger exit 2, a broad archive
+prefix ignored, corrupt and no-`.pck` archives refused; `backfill record failure fixture` proves the
+next release is still recorded after a record failure.
+
+Commits: fb7ca7d, b4e122b
 
 ## BUILD-237
 
-**`scripts/bot-token`: 3 verified sweep findings (1 medium, 2 low)** - confirmed medium/low findings
-from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt model;
-each claim verified against the cited code), listed for batch fixing:
-- :83-84 [medium/bug] This treats *any* failure of the installation lookup as "the bot is not
-installed on the repo".
-- :15-15 [low/bug] `usage()` prints lines 2–11, but line 11 is `set -euo pipefail` (the comment
-block ends at line 10).
-- :69-69 [low/maintainability] The script depends on `curl`, `jq`, `openssl` and `stat`, but only
-fails deep inside the logic with a confusing "command not found" / empty-output ... Each member:
-mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per commit
-where independent; reproduce the failure mode before changing code.
+**`scripts/bot-token`: 3 verified sweep findings (1 medium, 2 low)** - closed 2026-12-17: all three
+members fixed.
+
+- Installation lookup inspects curl/HTTP status: 200 validates the installation id, 404 reports not installed, and other HTTP codes or transport failures report that failure with a truncated body detail instead of claiming the app is not installed.
+- `--help` derives from the leading comment block (no `set -euo pipefail` leak) and documents exit codes; the tools the script uses (`curl jq openssl date mktemp tr awk rm dirname`) are prerequisite-checked up front with exit 3 naming the missing tool.
+
+Test: `bot-token fixture` stubs curl/openssl and covers the help leak, empty-PATH missing curl exit
+3, 404 vs 500/network/200 outcomes, and a 200 response without a valid installation id. Remaining
+app/token API diagnostics are filed as BUILD-315.
+
+Commits: 34a0641, 0f6152f
 
 ## BUILD-238
 
-**`scripts/build`: 1 verified sweep finding (1 medium, 0 low)** - confirmed medium/low findings from
-the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt model; each
-claim verified against the cited code), listed for batch fixing:
-- :121-123 [medium/bug] `$LIB_DST.new` is a fixed path, so two concurrent builds (or a build plus an
-aborted one) race on the same staging file and can rename a partially ... Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/build`: 1 verified sweep finding (1 medium, 0 low)** - closed 2026-12-17: the staged
+library path is unique per build.
+
+`scripts/build` stages the gdext library with `mktemp "$LIB_DST.XXXXXX"` beside the destination,
+cleans the staging file on `cp`/`chmod`/install failure, and renames it into place via
+`install_atomic`; the fixed `$LIB_DST.new` path that concurrent builds raced on is gone. The
+EXIT/INT/TERM cleanup trap is installed before the library step and removes `LIB_STAGE`, so an
+interrupt between mktemp and rename leaves no staged file.
+
+Test: `build library staging fixture` runs two builds with a logging `cp` stub and asserts distinct
+staging paths and no leftover staging file, then sends SIGTERM during a slow library copy and
+asserts no staging file survives.
+
+Commits: ec14a58, 84358b5
 
 ## BUILD-239
 
-**`scripts/build-docs`: 11 verified sweep findings (5 medium, 6 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.14.11 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :142-144 [medium/bug] The badge-block scan bails out on the first `</div>` anywhere in the block.
-- :145-146 [medium/bug] `transform()` can return an empty document with no diagnostic.
-- :52-52 [medium/bug] `INLINE_CODE` is `` `[^`\n]*` ``, which mis-pairs the interior backticks of a
-longer run: in `` ``a`b`` `` the inner `` `b` `` is reported as a code ...
-- :63-66 [medium/bug] Unbounded read: the `MAX_DOC_BYTES` cap is only checked after `body` is
-already materialized, and `read()` slurps the whole file with no size guard.
-- :73-74 [medium/security] No containment check on crawled paths: `read()`/`exists()` join the
-discovered repo path straight onto `ROOT`, so a `.md` symlink inside the tree ...
-- :236-237 [low/bug] `resolve()` returns a target for every blob URL whose path ends in `.md`,
-including one from a *different* branch or commit; `rewrite` then leaves it ...
-- :240-242 [low/bug] `slug()` never handles GitHub's duplicate-heading suffix (`-1`, `-2`, …) and
-the fragment is not percent-decoded, so a legitimately linked duplicate ...
-- :281-281 [low/performance] `queue.pop(0)` on a list is O(n) per dequeue, making the whole crawl
-O(n^2) in the number of shipped documents (up to `MAX_DOCS` = 2000 here, and ...
-- :347-348 [low/maintainability] `os.chmod` is a separate syscall after the write, so the temp file
-exists with 0600 for a window before `os.replace`; on an NFS/ACL filesystem ...
-- :348-349 [low/test] The non-`--check` write path never verifies what it produced, so a bug here is
-only caught later by `--check` or by a user seeing a broken About page.
-- :69-70 [low/maintainability] I/O and JSON errors bypass the `fail()` path: a permission error, a
-directory named `README.md`, or a `docs.json` that is not readable raises a raw ... Each member:
-mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per commit
-where independent; reproduce the failure mode before changing code.
+**`scripts/build-docs`: 11 verified sweep findings (5 medium, 6 low)** - closed 2026-12-17: all
+eleven members fixed.
+
+- Badge block removal balances nested `<div>` tags; an empty `transform()` fails; CommonMark backtick runs define inline code spans in linear time.
+- Reads are capped at `MAX_DOC_BYTES` before decoding and `read_bundle()` is capped at `MAX_BUNDLE_BYTES + 1`; `read()`/`exists()` check realpath containment so a symlink cannot leave the repository; only same-repo `blob/main/` URLs resolve.
+- Duplicate headings map GitHub `-1`, `-2`, ... suffixes; fragments are percent-decoded; the crawl uses `deque`.
+- Writes use `fchmod` before data, flush/fsync, verify the written bytes, close the temp fd on a write error, and route I/O errors through `fail()`; `read_bundle()` reports missing/unreadable `godot/docs.json` without a traceback.
+
+Test: `build-docs fixture` covers nested badges, a double-backtick code span around a bundled link,
+duplicate/encoded anchors, main-vs-dev blobs, empty transforms, oversize reads, symlink escape,
+unreadable README/docs.json and corrupt-write detection.
+
+Commits: 3fdfbf5, 7c564a0
 
 ## BUILD-240
 
@@ -6031,3 +6012,44 @@ the Build workflow's `tools/check --no-shell gpty` verdict. oss-fuzz needs no ch
 Godot pin). Update the skill's "pinned Godot 4.7.2 (SHA512 from ci.yml)" note to 4.8.
 
 Acceptance: the external PR's Build workflow passes; the skill note matches.
+
+## BUILD-314
+
+**`scripts/install-cli` `--help` prints `set -euo pipefail`** - found 2026-12-17 while tightening
+the tooling help contract (BUILD-228). `scripts/install-cli:62-63` `usage()` runs `sed -n '2,/^$/p'
+"$0"`; the header comment block ends at line 33, `set -euo pipefail` is line 34 and the first blank
+line is line 35, so `--help` prints the script body line. The same defect in
+`scripts/git-askpass-token` is already tracked by BUILD-266.
+
+Fix: derive the usage text from the leading comment block (stop at `^set -euo pipefail$`, as
+`measure-cost`, `backfill-cost-history`, `bot-token` now do), or end the range at line 33. Test: run
+`scripts/install-cli --help` and assert no `set -euo pipefail` line; consider extending the tooling
+help contract to reject it for every tooling script.
+
+## BUILD-315
+
+**`scripts/bot-token` reports every app/token API failure as auth or mint failure** - found
+2026-12-17 by the batch-4 OCR scan (`TEMP/ocr-review-dev-20261217-112330.json`, finding 30,
+medium/maintainability) after BUILD-237 fixed only the installation lookup.
+`scripts/bot-token:88-91` still uses bare `curl -fsS` for `GET /app`, so a DNS/network/403/503
+failure prints "the app id or private key is wrong"; `scripts/bot-token:154-157` pipes a bare `curl
+-fsS` token-mint POST into `json '.token'`, so a transport/HTTP failure is reported only as "could
+not mint an installation token". The installation lookup now distinguishes transport, 404 and other
+HTTP codes; the other two calls should share the same status/transport reporting.
+
+Fix: extract a small API request helper that captures the HTTP status and body (or use `curl -sS -o
+file -w '%{http_code}'`) and report the failing endpoint/status for all three calls. Test: extend
+`bot-token fixture` with app-lookup and token-mint HTTP/transport failure cases.
+
+## BUILD-316
+
+**`scripts/docs-check` rejects duplicate-heading and percent-encoded fragments that build-docs accepts** - found
+2026-12-17 while fixing BUILD-239. `scripts/docs-check:81-86` `slug()` and `:95` `ANCHORS` collapse
+duplicate headings to one slug and compare `slug(frag)` without percent-decoding at `:115`, so a
+link to GitHub's `#heading-1` duplicate suffix or `#hello%2Dworld` fails docs-check even though
+`scripts/build-docs` now resolves it to the heading text for the bundle. Keep the two anchor rules
+in step (the build-docs comment names docs-check as the site's anchor rule).
+
+Fix: mirror build-docs's duplicate-suffix map and `unquote()` fragment lookup in docs-check's link
+check. Test: extend `docs-check evidence fixture` with two identical headings plus `#heading-1` and
+a percent-encoded fragment, passing docs-check.
