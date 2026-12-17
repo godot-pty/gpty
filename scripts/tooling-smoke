@@ -6097,6 +6097,70 @@ PY
 }
 check "gdscript-audit sweep fixture" check_gdscript_audit_sweep_fixture
 
+# BUILD-266: a set token-file variable that points at a missing/empty file
+# fails loudly instead of falling back to another identity; --help prints only
+# the header comments (no `set -euo pipefail` leak).
+check_git_askpass_token_fixture() {
+    local base="$tmp/askpass" out rc
+    rm -rf "$base"
+    mkdir -p "$base"
+    printf 'maintainer-token\n' >"$base/git-token"
+    printf 'bot-token\n' >"$base/bot-token"
+    : >"$base/empty-token"
+    out="$(env GPTY_GIT_TOKEN_FILE="$base/git-token" GPTY_BOT_TOKEN=bot-env \
+        ./scripts/git-askpass-token 'Password: ')" || {
+        printf 'git-askpass-token failed with a valid token file:\n%s\n' "$out"
+        return 1
+    }
+    [ "$out" = 'maintainer-token' ] || {
+        printf 'git-askpass-token returned the wrong credential: %q\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_BOT_TOKEN_FILE="$base/bot-token" GPTY_GIT_TOKEN=main-env \
+        ./scripts/git-askpass-token 'Password: ')" || {
+        printf 'git-askpass-token failed with a valid bot token file:\n%s\n' "$out"
+        return 1
+    }
+    [ "$out" = 'bot-token' ] || {
+        printf 'git-askpass-token returned the wrong bot credential: %q\n' "$out"
+        return 1
+    }
+    rc=0
+    out="$(env GPTY_GIT_TOKEN_FILE="$base/missing" GPTY_BOT_TOKEN=bot-env \
+        ./scripts/git-askpass-token 'Password: ' 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'GPTY_GIT_TOKEN_FILE' <<<"$out" \
+        || grep -q 'bot-env' <<<"$out"; then
+        printf 'a missing GPTY_GIT_TOKEN_FILE fell back to another credential: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env GPTY_GIT_TOKEN_FILE="$base/empty-token" GPTY_BOT_TOKEN=bot-env \
+        ./scripts/git-askpass-token 'Password: ' 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'GPTY_GIT_TOKEN_FILE' <<<"$out" \
+        || grep -q 'bot-env' <<<"$out"; then
+        printf 'an empty GPTY_GIT_TOKEN_FILE fell back to another credential: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env GPTY_BOT_TOKEN_FILE="$base/missing" GPTY_GIT_TOKEN=main-env \
+        ./scripts/git-askpass-token 'Password: ' 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'GPTY_BOT_TOKEN_FILE' <<<"$out" \
+        || grep -q 'main-env' <<<"$out"; then
+        printf 'a missing GPTY_BOT_TOKEN_FILE fell back to another credential: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    out="$(./scripts/git-askpass-token --help)" || return 1
+    grep -q '^GIT_ASKPASS helper' <<<"$out" || {
+        printf 'git-askpass-token --help lost its header:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'set -euo pipefail' <<<"$out" || grep -q '^#' <<<"$out"; then
+        printf 'git-askpass-token --help leaked the script body or comment markers:\n%s\n' "$out"
+        return 1
+    fi
+}
+check "git-askpass-token fixture" check_git_askpass_token_fixture
+
 # BUILD-207/208: the version becomes a path segment and comes from VERSION
 # metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.
 check_install_cli_version_fixture() {

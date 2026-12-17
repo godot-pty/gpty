@@ -5,13 +5,23 @@
 set -euo pipefail
 case "${1:-}" in
     -h | --help)
-        sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+        awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
         exit 0
         ;;
 esac
-if [ -n "${GPTY_GIT_TOKEN_FILE:-}" ] && [ -f "$GPTY_GIT_TOKEN_FILE" ]; then
+if [ -n "${GPTY_GIT_TOKEN_FILE:-}" ]; then
+    if [ ! -f "$GPTY_GIT_TOKEN_FILE" ] || [ ! -r "$GPTY_GIT_TOKEN_FILE" ] \
+        || [ ! -s "$GPTY_GIT_TOKEN_FILE" ]; then
+        echo "git-askpass-token: GPTY_GIT_TOKEN_FILE is not a readable non-empty file: $GPTY_GIT_TOKEN_FILE" >&2
+        exit 1
+    fi
     cat "$GPTY_GIT_TOKEN_FILE"
-elif [ -n "${GPTY_BOT_TOKEN_FILE:-}" ] && [ -f "$GPTY_BOT_TOKEN_FILE" ]; then
+elif [ -n "${GPTY_BOT_TOKEN_FILE:-}" ]; then
+    if [ ! -f "$GPTY_BOT_TOKEN_FILE" ] || [ ! -r "$GPTY_BOT_TOKEN_FILE" ] \
+        || [ ! -s "$GPTY_BOT_TOKEN_FILE" ]; then
+        echo "git-askpass-token: GPTY_BOT_TOKEN_FILE is not a readable non-empty file: $GPTY_BOT_TOKEN_FILE" >&2
+        exit 1
+    fi
     cat "$GPTY_BOT_TOKEN_FILE"
 elif [ -n "${GPTY_GIT_TOKEN:-}" ]; then
     printf '%s\n' "$GPTY_GIT_TOKEN"
