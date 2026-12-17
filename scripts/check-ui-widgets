@@ -211,7 +211,8 @@ row.name = "IconTextRow"
 CLEAN_ROW_USE = '''var g := UiWidgets.icon_text_glyph(btn)
 var path := NodePath(str(UiWidgets.ICON_TEXT_GLYPH))
 '''
-TWO_ON_ONE_LINE = "var a := Button.new(); var b := LineEdit.new()\n"
+TWO_ON_ONE_LINE = "var view: Control = Button.new() if cond else LineEdit.new()\n"
+COMBINED_ON_ONE_LINE = 'var b := Button.new(); row.name = "IconTextRow"\n'
 
 
 def self_test() -> int:
@@ -248,6 +249,9 @@ def self_test() -> int:
         checks.append(("every gated constructor on a line is named",
                        classes(write("two.gd", TWO_ON_ONE_LINE))
                        == ["Button", "LineEdit"]))
+        checks.append(("a constructor and a named composite on one line both report",
+                       classes(write("combined.gd", COMBINED_ON_ONE_LINE))
+                       == ["Button", "IconTextRow"]))
 
         scan_root = root / "scan"
         scan_scenes = scan_root / "godot" / "scenes" / "ui"
@@ -255,10 +259,12 @@ def self_test() -> int:
         (scan_scenes / "four.gd").write_text(FOUR, encoding="utf-8")
         (scan_scenes / "ui_widgets.gd").write_text(FOUR, encoding="utf-8")
         reports, files = scan(scan_root)
-        expected_findings = sum(line.count(".new()") for line in FOUR.splitlines())
+        # FOUR names exactly four gated constructors and emits two lines each;
+        # the factory file is exempt, leaving two files scanned.
+        expected_findings = 4
         checks.append((
             "the factory file is exempt and every file is counted",
-            files == len(list(scan_scenes.glob("*.gd")))
+            files == 2
             and len(reports) == 2 * expected_findings
             and all("four.gd" in r for r in reports if r.startswith("check-ui-widgets:")),
         ))
