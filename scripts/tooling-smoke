@@ -7567,6 +7567,128 @@ SH
 }
 check "measure-cost sample_rss fixture" check_measure_cost_sample_rss_fixture
 
+# BUILD-274: release BIN ignores GPTY_GUI_BIN, --check+--json is refused, the
+# idle-cpu stat parse survives a comm with spaces, CLK_TCK is validated, the
+# flood label follows MEASURE_FLOOD_LINES, and cleanup is safe without a
+# sandbox.
+check_measure_cost_sweep_fixture() {
+    local base="$tmp/measure-cost-sweep" out rc
+    rm -rf "$base"
+    mkdir -p "$base/bin"
+    rc=0
+    out="$(./scripts/measure-cost --check --json 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'does not pair with --json' <<<"$out"; then
+        printf 'measure-cost accepted --check --json (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    {
+        sed -n '/^die() {/,/^}/p' scripts/measure-cost
+        sed -n '/^format_thousands() {/,/^}/p' scripts/measure-cost
+        sed -n '/^resolve_release_dir() {/,/^}/p' scripts/measure-cost
+        sed -n '/^cleanup() {/,/^}/p' scripts/measure-cost
+        sed -n '/^idle_cpu_ticks() {/,/^}/p' scripts/measure-cost
+        sed -n '/^clock_ticks() {/,/^}/p' scripts/measure-cost
+    } > "$base/fn.sh"
+    [ -s "$base/fn.sh" ] || { echo "could not extract measure-cost functions"; return 1; }
+    cat > "$base/run.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+. "$1/fn.sh"
+base="$1"
+stop_app() { :; }
+gpty_sandbox_cleanup() { echo cleaned; }
+
+mkdir -p "$base/empty-release"
+printf '#!/bin/sh\nexit 0\n' > "$base/stale-bin"
+chmod +x "$base/stale-bin"
+BIN="$base/stale-bin"
+RELEASE_DIR="$base/empty-release"
+APP_DIR=""
+RELEASE_VERSION=""
+rc=0
+( resolve_release_dir ) 2>"$base/err" || rc=$?
+[ "$rc" -eq 3 ] || { echo "stale BIN bypassed release candidate check (rc=$rc)"; exit 1; }
+grep -q 'no GUI binary with a .pck' "$base/err" || {
+    echo "missing release diagnostic"; cat "$base/err"; exit 1
+}
+rel="$base/gpty-v1.2.3-linux-x86_64"
+mkdir -p "$rel"
+printf '#!/bin/sh\nexit 0\n' > "$rel/gpty-gui"
+: > "$rel/gpty-gui.pck"
+chmod +x "$rel/gpty-gui"
+BIN="$base/stale-bin"
+RELEASE_DIR="$rel"
+resolve_release_dir
+[ "$BIN" = "$rel/gpty-gui" ] || { echo "release candidate not selected: $BIN"; exit 1; }
+[ "$APP_DIR" = "$rel" ] && [ "$RELEASE_VERSION" = "1.2.3" ] || {
+    echo "release metadata wrong: $APP_DIR $RELEASE_VERSION"; exit 1
+}
+
+stat="$base/fake-stat"
+{
+    printf '4242 (Godot Engine (x))'
+    i=3
+    while [ "$i" -le 52 ]; do
+        if [ "$i" -eq 14 ]; then printf ' 100'
+        elif [ "$i" -eq 15 ]; then printf ' 25'
+        else printf ' 0'
+        fi
+        i=$((i + 1))
+    done
+    printf '\n'
+} > "$stat"
+ticks="$(idle_cpu_ticks "$stat" || true)"
+[ "$ticks" = "125" ] || { echo "idle_cpu_ticks parsed '$ticks', expected 125"; exit 1; }
+printf '1 (x) S 0\n' > "$base/short-stat"
+if ticks="$(idle_cpu_ticks "$base/short-stat")"; then
+    echo "short stat accepted: '$ticks'"; exit 1
+fi
+
+for val in empty zero text; do
+    case "$val" in
+        empty) printf '#!/bin/sh\nexit 0\n' > "$base/bin/getconf" ;;
+        zero) printf '#!/bin/sh\necho 0\n' > "$base/bin/getconf" ;;
+        text) printf '#!/bin/sh\necho nope\n' > "$base/bin/getconf" ;;
+    esac
+    chmod +x "$base/bin/getconf"
+    rc=0
+    ( PATH="$base/bin:$PATH"; clock_ticks ) >"$base/out" 2>"$base/err" || rc=$?
+    [ "$rc" -eq 5 ] || { echo "clock_ticks accepted $val hz (rc=$rc)"; exit 1; }
+    grep -q 'CLK_TCK' "$base/err" || {
+        echo "clock_ticks missing CLK_TCK diagnostic"; cat "$base/err"; exit 1
+    }
+done
+printf '#!/bin/sh\necho 100\n' > "$base/bin/getconf"
+chmod +x "$base/bin/getconf"
+[ "$(PATH="$base/bin:$PATH"; clock_ticks)" = "100" ] || {
+    echo "clock_ticks did not return 100"; exit 1
+}
+
+[ "$(format_thousands 30000)" = "30,000" ] || { echo "format_thousands 30000 failed"; exit 1; }
+[ "$(format_thousands 1200)" = "1,200" ] || { echo "format_thousands 1200 failed"; exit 1; }
+[ "$(format_thousands 999)" = "999" ] || { echo "format_thousands 999 failed"; exit 1; }
+
+unset GPTY_SANDBOX
+export MEASURE_KEEP_SANDBOX=1
+out="$(cleanup 2>&1)"
+[ -z "$out" ] || { echo "cleanup printed with no sandbox: $out"; exit 1; }
+unset MEASURE_KEEP_SANDBOX
+out="$(cleanup 2>&1)"
+[ "$out" = "cleaned" ] || { echo "cleanup did not clean sandbox: $out"; exit 1; }
+GPTY_SANDBOX="$base/sandbox"
+export MEASURE_KEEP_SANDBOX=1
+out="$(cleanup 2>&1)"
+grep -q "kept sandbox $base/sandbox" <<<"$out" || {
+    echo "cleanup did not report the kept sandbox: $out"; exit 1
+}
+SH
+    if ! out="$("$BASH" "$base/run.sh" "$base" 2>&1)"; then
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "measure-cost sweep fixture" check_measure_cost_sweep_fixture
+
 # BUILD-213: a rebuild of an existing prefix must not keep libraries, headers
 # or pkgconfig files from a previous component set.
 check_media_deps_stale_prefix_fixture() {

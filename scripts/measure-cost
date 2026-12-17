@@ -86,6 +86,18 @@ SETTLE="${MEASURE_SETTLE:-5}"
 SAMPLES="${MEASURE_SAMPLES:-5}"
 TOLERANCE="${MEASURE_TOLERANCE:-10}"
 FLOOD_LINES="${MEASURE_FLOOD_LINES:-30000}"
+format_thousands() {
+    awk -v n="$1" 'BEGIN {
+        s = sprintf("%d", n)
+        out = ""
+        while (length(s) > 3) {
+            out = "," substr(s, length(s) - 2) out
+            s = substr(s, 1, length(s) - 3)
+        }
+        print s out
+    }'
+}
+FLOOD_LABEL="$(format_thousands "$FLOOD_LINES")"
 PANE_OPS=1
 RSS_FLOOR="${MEASURE_RSS_FLOOR:-150}"
 
@@ -163,6 +175,23 @@ if [[ -n "$RELEASE_DIR" ]]; then
         die "--release-dir measures one shipped build; --check and --stamp belong to the workspace" 2
     MODE=release
 fi
+if [[ "$MODE" == check && "$JSON" -eq 1 ]]; then
+    die "--check does not pair with --json" 2
+fi
+
+# Row indices into ROWS; release records three rows, the workspace six.
+ROW_COLD=0
+ROW_ONE_PANE=1
+ROW_ZERO_PANE=""
+ROW_FLOOD=""
+ROW_EIGHT_PANES=""
+ROW_OPENGL3=2
+if [[ "$MODE" != release ]]; then
+    ROW_ZERO_PANE=2
+    ROW_FLOOD=3
+    ROW_EIGHT_PANES=4
+    ROW_OPENGL3=5
+fi
 
 # One clock: every date this script writes is UTC (`date -u`), the clock the
 # changelog, blog and release notes use. It is captured once at the start so
@@ -194,6 +223,25 @@ readme_stamp() {
 
 newest_ledger_version() {
     sed -n 's/.*"version": "\([0-9][0-9.]*\)".*/\1/p' "$ROOT/docs/data/cost-history.json" | sort -V | tail -1
+}
+
+resolve_release_dir() {
+    RELEASE_DIR="$(cd "$RELEASE_DIR" && pwd)" || die "$RELEASE_DIR does not exist" 3
+    # gpty-gui from v0.7.0, the single gpty binary before it (godopty at v0.1.0);
+    # every one of them is an engine export with its .pck beside it. Clear BIN so
+    # an exported GPTY_GUI_BIN cannot bypass the candidate loop.
+    BIN=""
+    local candidate
+    for candidate in gpty-gui gpty godopty; do
+        if [[ -x "$RELEASE_DIR/$candidate" && -f "$RELEASE_DIR/$candidate.pck" ]]; then
+            BIN="$RELEASE_DIR/$candidate"
+            break
+        fi
+    done
+    [[ -n "$BIN" && -x "$BIN" ]] || die "no GUI binary with a .pck beside it in $RELEASE_DIR" 3
+    APP_DIR="$RELEASE_DIR"
+    RELEASE_VERSION="$(basename "$RELEASE_DIR" | sed -n 's/.*-v\([0-9][0-9.]*\)-linux.*/\1/p')"
+    [[ -n "$RELEASE_VERSION" ]] || die "cannot read a version out of $(basename "$RELEASE_DIR")" 3
 }
 
 # ── --check: provenance first, before any launch ─────────────────────────
@@ -236,19 +284,7 @@ fi
 RELEASE_VERSION=""
 APP_DIR="$ROOT"
 if [[ "$MODE" == release ]]; then
-    RELEASE_DIR="$(cd "$RELEASE_DIR" && pwd)" || die "$RELEASE_DIR does not exist" 3
-    # gpty-gui from v0.7.0, the single gpty binary before it (godopty at v0.1.0);
-    # every one of them is an engine export with its .pck beside it.
-    for candidate in gpty-gui gpty godopty; do
-        if [[ -x "$RELEASE_DIR/$candidate" && -f "$RELEASE_DIR/$candidate.pck" ]]; then
-            BIN="$RELEASE_DIR/$candidate"
-            break
-        fi
-    done
-    [[ -n "$BIN" && -x "$BIN" ]] || die "no GUI binary with a .pck beside it in $RELEASE_DIR" 3
-    APP_DIR="$RELEASE_DIR"
-    RELEASE_VERSION="$(basename "$RELEASE_DIR" | sed -n 's/.*-v\([0-9][0-9.]*\)-linux.*/\1/p')"
-    [[ -n "$RELEASE_VERSION" ]] || die "cannot read a version out of $(basename "$RELEASE_DIR")" 3
+    resolve_release_dir
 fi
 [[ -x "$BIN" ]] || die "$BIN is not executable - run './scripts/build' first (or set GPTY_GUI_BIN)" 3
 # One client for every release: the workspace CLI speaks the protocol all of
@@ -265,7 +301,9 @@ APP_LOG=""
 cleanup() {
     stop_app
     if [[ -n "${MEASURE_KEEP_SANDBOX:-}" ]]; then
-        echo "measure-cost: kept sandbox $GPTY_SANDBOX (MEASURE_KEEP_SANDBOX)" >&2
+        if [[ -n "${GPTY_SANDBOX:-}" ]]; then
+            echo "measure-cost: kept sandbox $GPTY_SANDBOX (MEASURE_KEEP_SANDBOX)" >&2
+        fi
     else
         gpty_sandbox_cleanup
     fi
@@ -464,19 +502,39 @@ measure_release() {
 # bench does not manage window focus; the focus transition is the unit test's
 # job. /proc fields 14+15 are utime+stime in clock ticks.
 idle_cpu_ticks() {
-    awk '{ print $14 + $15 }' "/proc/$APP_PID/stat" 2>/dev/null
+    local stat="${1:-/proc/$APP_PID/stat}"
+    [[ -r "$stat" ]] || return 1
+    awk '{
+        line = $0
+        idx = 0
+        for (i = length(line); i > 0; i--) {
+            if (substr(line, i, 1) == ")") { idx = i; break }
+        }
+        if (idx == 0) exit 1
+        n = split(substr(line, idx + 2), field, " ")
+        if (n < 13) exit 1
+        print field[12] + field[13]
+    }' "$stat" 2>/dev/null
+}
+
+clock_ticks() {
+    local hz
+    hz="$(getconf CLK_TCK 2>/dev/null || true)"
+    [[ -n "$hz" && "$hz" =~ ^[0-9]+$ && "$hz" -gt 0 ]] \
+        || die "could not read a positive CLK_TCK from getconf" 5
+    printf '%s\n' "$hz"
 }
 
 measure_idle_cpu() {
     launch idle-cpu "$BIN"
     sleep "$SETTLE"
     local start end hz
-    start="$(idle_cpu_ticks)"
+    start="$(idle_cpu_ticks || true)"
     [[ -n "$start" ]] || die "could not read /proc/$APP_PID/stat - the app exited?" 5
     sleep 30
-    end="$(idle_cpu_ticks)"
+    end="$(idle_cpu_ticks || true)"
     [[ -n "$end" ]] || die "could not read /proc/$APP_PID/stat after the sample" 5
-    hz="$(getconf CLK_TCK)"
+    hz="$(clock_ticks)"
     awk -v s="$start" -v e="$end" -v hz="$hz" 'BEGIN { printf "idle_cpu_pct=%.2f\n", (e - s) / hz / 30 * 100 }'
     stop_app
 }
@@ -533,7 +591,7 @@ done
 ((flooded)) || die "the flood pane never reached line $FLOOD_LINES - raise MEASURE_TIMEOUT or check the pane's shell" 5
 sample_rss_into flood
 delta=$(( ${flood% *} - ${one% *} ))
-record "30,000 lines through one pane, past the 10,000-row scrollback cap" "$flood" "1" "+${delta} MB"
+record "${FLOOD_LABEL} lines through one pane, past the 10,000-row scrollback cap" "$flood" "1" "+${delta} MB"
 stop_app
 
 # ── Eight panes idle, in a fresh warm launch ───────────────────────────
@@ -586,9 +644,9 @@ emit_json() {
         printf '  "driver": "%s",\n' "$(driver_note)"
         printf '  "panes": %s,\n' "$(panes_json)"
         printf '  "values": {\n'
-        printf '    "idle_forward": %s,\n' "$(row_med 1)"
-        printf '    "idle_opengl3": %s,\n' "$(row_med 2)"
-        printf '    "cold": %s\n' "$(row_med 0)"
+        printf '    "idle_forward": %s,\n' "$(row_med "$ROW_ONE_PANE")"
+        printf '    "idle_opengl3": %s,\n' "$(row_med "$ROW_OPENGL3")"
+        printf '    "cold": %s\n' "$(row_med "$ROW_COLD")"
         printf '  }\n'
         printf '}\n'
         return
@@ -599,9 +657,9 @@ emit_json() {
     printf '  "source": "scripts/measure-cost on the v%s build",\n' "$(crate_version)"
     printf '  "driver": "%s",\n' "$(driver_note)"
     printf '  "values": {\n'
-    printf '    "idle_forward": %s,\n' "$(row_med 1)"
-    printf '    "idle_opengl3": %s,\n' "$(row_med 5)"
-    printf '    "cold": %s\n' "$(row_med 0)"
+    printf '    "idle_forward": %s,\n' "$(row_med "$ROW_ONE_PANE")"
+    printf '    "idle_opengl3": %s,\n' "$(row_med "$ROW_OPENGL3")"
+    printf '    "cold": %s\n' "$(row_med "$ROW_COLD")"
     printf '  }\n'
     printf '}\n'
 }
@@ -671,29 +729,29 @@ compare() {
     fi
 }
 
-compare "$(row_med 0)" "first-launch-cold" "First launch, cold pipeline cache"
-compare "$(row_med 1)" "one-pane" "One pane, idle"
-compare "$(row_med 2)" "zero-pane" "Zero panes, renderer still up"
-compare "$(row_med 4)" "eight-panes" "Eight panes, idle"
-compare "${delta}" "scrollback-delta" "30,000 lines"
-compare "$(row_med 5)" "opengl3" "Same build,"
+compare "$(row_med "$ROW_COLD")" "first-launch-cold" "First launch, cold pipeline cache"
+compare "$(row_med "$ROW_ONE_PANE")" "one-pane" "One pane, idle"
+compare "$(row_med "$ROW_ZERO_PANE")" "zero-pane" "Zero panes, renderer still up"
+compare "$(row_med "$ROW_EIGHT_PANES")" "eight-panes" "Eight panes, idle"
+compare "$(( $(row_med "$ROW_FLOOD") - $(row_med "$ROW_ONE_PANE") ))" "scrollback-delta" "${FLOOD_LABEL} lines"
+compare "$(row_med "$ROW_OPENGL3")" "opengl3" "Same build,"
 
 # The claims an absolute tolerance cannot see.
-if (( $(row_med 2) > $(row_med 1) * 115 / 100 )); then
-    echo "measure-cost: CLAIM BROKEN: killing every pane grew the figure ($(row_med 2) MB > $(row_med 1) MB) - the prose says the renderer, not the terminals, owns the memory" >&2
+if (( $(row_med "$ROW_ZERO_PANE") > $(row_med "$ROW_ONE_PANE") * 115 / 100 )); then
+    echo "measure-cost: CLAIM BROKEN: killing every pane grew the figure ($(row_med "$ROW_ZERO_PANE") MB > $(row_med "$ROW_ONE_PANE") MB) - the prose says the renderer, not the terminals, owns the memory" >&2
     fail=1
 fi
-if (( $(row_med 4) > $(row_med 1) * 115 / 100 )); then
-    echo "measure-cost: CLAIM BROKEN: eight panes grew the figure ($(row_med 4) MB > $(row_med 1) MB) - the prose says the panes are cheap and the renderer owns the memory" >&2
+if (( $(row_med "$ROW_EIGHT_PANES") > $(row_med "$ROW_ONE_PANE") * 115 / 100 )); then
+    echo "measure-cost: CLAIM BROKEN: eight panes grew the figure ($(row_med "$ROW_EIGHT_PANES") MB > $(row_med "$ROW_ONE_PANE") MB) - the prose says the panes are cheap and the renderer owns the memory" >&2
     fail=1
 fi
 claimed_ratio="$(sed -n 's/.*Compatibility (OpenGL3) is \([0-9][0-9.]*\)x lighter.*/\1/p' README.md | head -1)"
 if [[ -n "$claimed_ratio" ]]; then
     # measured ratio in hundredths, compared against the claim less the tolerance
-    measured_hundredths=$(( $(row_med 1) * 100 / ($(row_med 5) == 0 ? 1 : $(row_med 5)) ))
+    measured_hundredths=$(( $(row_med "$ROW_ONE_PANE") * 100 / ($(row_med "$ROW_OPENGL3") == 0 ? 1 : $(row_med "$ROW_OPENGL3")) ))
     claimed_hundredths="$(awk -v r="$claimed_ratio" -v t="$TOLERANCE" 'BEGIN { printf "%d", r * 100 * (100 - t) / 100 }')"
     if (( measured_hundredths < claimed_hundredths )); then
-        echo "measure-cost: CLAIM BROKEN: Forward+ $(row_med 1) MB against opengl3 $(row_med 5) MB is $(awk -v m="$measured_hundredths" 'BEGIN { printf "%.2f", m / 100 }')x, below the README's ${claimed_ratio}x less ${TOLERANCE}%" >&2
+        echo "measure-cost: CLAIM BROKEN: Forward+ $(row_med "$ROW_ONE_PANE") MB against opengl3 $(row_med "$ROW_OPENGL3") MB is $(awk -v m="$measured_hundredths" 'BEGIN { printf "%.2f", m / 100 }')x, below the README's ${claimed_ratio}x less ${TOLERANCE}%" >&2
         fail=1
     fi
 fi
