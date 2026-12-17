@@ -627,7 +627,7 @@ a11y_fixture_setup() {
     cat > "$base/bin/busctl" <<'SH'
 #!/bin/sh
 case " $* " in
-    *" get-property "*) echo "b false" ;;
+    *" get-property "*) printf 'get\n' >> "$A11Y_TEST_BUSCTL_LOG"; echo "b false" ;;
     *" set-property "*) printf '%s\n' "$*" >> "$A11Y_TEST_BUSCTL_LOG" ;;
     *" GetAddress "*) echo 's "unix:path=/tmp/fake-atspi"' ;;
     *) exit 1 ;;
@@ -636,6 +636,7 @@ SH
     cat > "$base/bin/fake-app" <<'SH'
 #!/bin/sh
 # AccessKit driver loaded
+if [ -n "${FAKE_A11Y_START_DELAY:-}" ]; then sleep "$FAKE_A11Y_START_DELAY"; fi
 echo "Accessibility: adapter created."
 trap 'exit 0' TERM INT
 while :; do sleep 0.1; done
@@ -703,6 +704,15 @@ class BusConnection:
         self.marker_visible = False
         self.refusal_written = False
 
+    def _role(self, name):
+        role_log = os.environ.get("A11Y_TEST_ROLE_LOG", "")
+        if role_log:
+            with open(role_log, "a", encoding="utf-8") as log:
+                log.write("role\n")
+        if self.mode == "no-roles":
+            raise DBusException("org.freedesktop.DBus.Error.UnknownMethod: GetRoleName")
+        return name
+
     def call_blocking(self, dest, path, dbus_interface, method, signature,
                       args=(), timeout=-1.0, **kwargs):
         if self.mode == "timeout":
@@ -739,9 +749,9 @@ class BusConnection:
                     return (APP_DEST, APP_PATH + "/child%d" % index)
                 return ("", "/org/a11y/atspi/accessible/null")
             if method == "Get":
-                return "gpty" if args[1] == "Name" else ""
+                return os.environ.get("FAKE_A11Y_APP_NAME", "gpty") if args[1] == "Name" else ""
             if method == "GetRoleName":
-                return "application"
+                return self._role("application")
             if method == "GetText":
                 return ""
         if path.startswith(APP_PATH + "/child"):
@@ -756,7 +766,7 @@ class BusConnection:
                             if self.marker_visible else CHILDREN[index])
                 return CHILDREN[index]
             if method == "GetRoleName":
-                return "label"
+                return self._role("label")
             if method == "GetText":
                 if index == len(CHILDREN) - 1 and self.marker_visible:
                     return "A11Y_PROBE_MARKER"
@@ -910,6 +920,8 @@ check_accessibility_probe_polling_fixture() {
     fi
     grep -q 'a11y-probe: asserted' "$log" \
         || { echo "the probe did not assert the polled tree"; cat "$log"; return 1; }
+    grep -q 'marker-in-text=yes marker-in-value=no' "$log" \
+        || { echo "the a11y-values line conflated Text and Value markers"; cat "$log"; return 1; }
     [ -s "$base/marker" ] || { echo "the probe never injected its marker"; return 1; }
     [ -e "$base/cli-failed" ] || { echo "the probe did not retry a refused inject"; cat "$base/cli.log"; return 1; }
     [ "$(grep -c . "$base/cli.log")" -ge 2 ] \
@@ -956,6 +968,144 @@ check_accessibility_probe_polling_fixture() {
         || { echo "a missing registry entry lost its application count"; cat "$no_reg"; return 1; }
 }
 check "accessibility-probe polling fixture" check_accessibility_probe_polling_fixture
+
+# BUILD-234: the probe serializes the session-wide IsEnabled toggle, matches
+# the registry app name case-insensitively, stops asking for unsupported role
+# names after the first refusal, refuses a non-executable GPTY_CLI instead of
+# falling back, and reports the marker's Text and Value answers separately.
+check_accessibility_probe_findings_fixture() {
+    local base="$tmp/a11y-findings" log out rc p1 p2 status waited
+    a11y_fixture_setup "$base"
+    mkdir -p "$base/run"
+    out=""
+    rc=0
+    # 1. Mixed-case app name, no role method: one GetRoleName attempt and
+    # separate Text/Value marker fields.
+    log="$base/ok-case.log"
+    if ! env XDG_RUNTIME_DIR="$base/run" \
+        FAKE_A11Y_APP_NAME=gPTY \
+        FAKE_A11Y_MODE=no-roles \
+        A11Y_TEST_ROLE_LOG="$base/roles.log" \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        A11Y_TEST_MARKER_FILE="$base/marker" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/fake-cli" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=10 \
+        bash "$base/repo/scripts/accessibility-probe" >"$log" 2>&1; then
+        echo "the mixed-case no-roles probe failed"
+        cat "$log"
+        return 1
+    fi
+    grep -q 'marker-in-text=yes marker-in-value=no' "$log" \
+        || { echo "the probe did not separate Text and Value markers"; cat "$log"; return 1; }
+    grep -q 'role-names=-' "$log" \
+        || { echo "the no-roles probe reported role names"; cat "$log"; return 1; }
+    [ "$(grep -c . "$base/roles.log" 2>/dev/null || true)" -eq 1 ] \
+        || { echo "GetRoleName was attempted more than once after refusal"; cat "$base/roles.log" 2>/dev/null; return 1; }
+    # 2. An explicitly supplied non-executable GPTY_CLI is a prerequisite
+    # failure, not a silent fallback to target/release/gpty.
+    printf '#!/bin/sh\nexit 0\n' >"$base/bin/not-exec"
+    chmod 644 "$base/bin/not-exec"
+    mkdir -p "$base/repo/target/release"
+    printf '#!/bin/sh\nexit 0\n' >"$base/repo/target/release/gpty"
+    chmod +x "$base/repo/target/release/gpty"
+    rc=0
+    out="$(env XDG_RUNTIME_DIR="$base/run" \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/not-exec" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=10 \
+        bash "$base/repo/scripts/accessibility-probe" 2>&1)" || rc=$?
+    [ "$rc" -eq 3 ] || {
+        printf 'a non-executable GPTY_CLI exited %s, expected 3:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'not executable' <<<"$out" || {
+        printf 'the non-executable GPTY_CLI diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    # 3. An absent ui-sandbox is a prerequisite failure with its own message.
+    mv "$base/repo/scripts/ui-sandbox" "$base/repo/scripts/ui-sandbox.moved"
+    rc=0
+    out="$(env XDG_RUNTIME_DIR="$base/run" \
+        FAKE_A11Y_MODE=ok \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        A11Y_TEST_MARKER_FILE="$base/marker" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/fake-cli" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=10 \
+        bash "$base/repo/scripts/accessibility-probe" 2>&1)" || rc=$?
+    mv "$base/repo/scripts/ui-sandbox.moved" "$base/repo/scripts/ui-sandbox"
+    [ "$rc" -eq 3 ] || {
+        printf 'a missing ui-sandbox exited %s, expected 3:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'ui-sandbox is missing or unreadable' <<<"$out" || {
+        printf 'the missing ui-sandbox diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    # 4. Two concurrent probes serialize the session-wide IsEnabled window.
+    rm -f "$base/busctl.log" "$base/cli.log" "$base/marker"
+    env XDG_RUNTIME_DIR="$base/run" \
+        FAKE_A11Y_MODE=ok \
+        FAKE_A11Y_START_DELAY=0.3 \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        A11Y_TEST_MARKER_FILE="$base/marker" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/fake-cli" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=10 \
+        bash "$base/repo/scripts/accessibility-probe" >"$base/p1.log" 2>&1 &
+    p1=$!
+    env XDG_RUNTIME_DIR="$base/run" \
+        FAKE_A11Y_MODE=ok \
+        FAKE_A11Y_START_DELAY=0.3 \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        A11Y_TEST_MARKER_FILE="$base/marker" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/fake-cli" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=10 \
+        bash "$base/repo/scripts/accessibility-probe" >"$base/p2.log" 2>&1 &
+    p2=$!
+    status=0
+    wait "$p1" || status=1
+    wait "$p2" || status=1
+    [ "$status" -eq 0 ] || {
+        echo "a concurrent probe failed"
+        cat "$base/p1.log" "$base/p2.log"
+        return 1
+    }
+    if ! awk '
+        /^get$/ { if (active) bad = 1; next }
+        /IsEnabled b true/ { active = 1; next }
+        /IsEnabled b false/ { active = 0; next }
+        END { exit bad }
+    ' "$base/busctl.log"; then
+        echo "concurrent probes interleaved their IsEnabled read/set/restore window"
+        cat "$base/busctl.log"
+        return 1
+    fi
+}
+check "accessibility-probe findings fixture" check_accessibility_probe_findings_fixture
 
 # bundle-media's macos-zip rebuild is artifact-safe (BUILD-293): the rebuild
 # used to delete the export archive first and zip from a subshell that had
