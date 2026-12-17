@@ -13,10 +13,11 @@
 # is what makes a skip safe to require: a bit that is true with a job that is
 # not `success` fails the gate and names the language.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+cd "$(dirname "$self")/.."
 
 usage() {
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
 case "${1:-}" in
@@ -68,10 +69,19 @@ if [ "$changes" != success ]; then
     printf 'codeql-gate: the changes job is %s; the analyses cannot be trusted\n' "$changes" >&2
     fail=1
 fi
-gate_language actions "${ACTIONS:-missing}" "${ACTIONS_RESULT:-missing}"
-gate_language javascript "${JS:-missing}" "${JS_RESULT:-missing}"
-gate_language python "${PYTHON:-missing}" "${PYTHON_RESULT:-missing}"
-gate_language rust "${RUST:-missing}" "${RUST_RESULT:-missing}"
+# Single gated-language table: <report name>:<bit env var>:<result env var>.
+# Adding a language means adding its row here and the matching analyze job,
+# output and env var in .github/workflows/codeql.yml.
+LANGUAGES=(
+    "actions:ACTIONS:ACTIONS_RESULT"
+    "javascript:JS:JS_RESULT"
+    "python:PYTHON:PYTHON_RESULT"
+    "rust:RUST:RUST_RESULT"
+)
+for row in "${LANGUAGES[@]}"; do
+    IFS=: read -r lang bit_var result_var <<<"$row"
+    gate_language "$lang" "${!bit_var:-missing}" "${!result_var:-missing}"
+done
 
 [ "$fail" -eq 0 ] || exit 1
 echo "codeql-gate: OK"

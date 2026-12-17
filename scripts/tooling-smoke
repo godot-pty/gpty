@@ -3841,6 +3841,31 @@ check_codeql_gate() {
         echo 'codeql-gate passed a skipped Rust analysis'
         return 1
     }
+    # Every language in the table is gated and named in its failure.
+    local lang bit result
+    for lang in actions JS PYTHON RUST; do
+        case "$lang" in
+            actions) bit=ACTIONS; result=ACTIONS_RESULT; name=actions ;;
+            JS) bit=JS; result=JS_RESULT; name=javascript ;;
+            PYTHON) bit=PYTHON; result=PYTHON_RESULT; name=python ;;
+            RUST) bit=RUST; result=RUST_RESULT; name=rust ;;
+        esac
+        out=$(env "${need[@]}" "$bit=true" "$result=skipped" ./scripts/codeql-gate 2>&1 || true)
+        printf '%s\n' "$out" | grep -q "the $name analysis was needed but the job is skipped" || {
+            printf 'codeql-gate did not gate the %s language:\n%s\n' "$name" "$out"
+            return 1
+        }
+    done
+    out=$(env "${need[@]}" JS=maybe ./scripts/codeql-gate 2>&1 || true)
+    printf '%s\n' "$out" | grep -q 'the classifier produced no javascript bit' || {
+        printf 'codeql-gate did not report a malformed bit:\n%s\n' "$out"
+        return 1
+    }
+    out="$(cd scripts && ./codeql-gate --help)" || return 1
+    grep -q '^Fail unless every CodeQL analysis the diff needs actually ran' <<<"$out" || {
+        printf 'codeql-gate --help from scripts/ lost its header:\n%s\n' "$out"
+        return 1
+    }
     return 0
 }
 
