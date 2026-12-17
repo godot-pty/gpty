@@ -24,27 +24,50 @@ import platform
 import shutil
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "scripts" / "godot-version.json"
 USER_AGENT = "gpty-godot-install (github.com/godot-pty/gpty)"
 
 
-def fail(message: str, code: int = 1) -> "NoReturn":
+def fail(message: str, code: int = 1) -> NoReturn:
     print(f"install-godot: {message}", file=sys.stderr)
     raise SystemExit(code)
 
 
 def config() -> dict:
     try:
-        return json.loads(CONFIG.read_text(encoding="utf-8"))
+        data = json.loads(CONFIG.read_text(encoding="utf-8"))
     except FileNotFoundError:
         fail(f"{CONFIG} is missing")
     except json.JSONDecodeError as exc:
         fail(f"{CONFIG} is not valid JSON: {exc}")
+    if not isinstance(data, dict):
+        fail(f"{CONFIG}: top-level value must be an object")
+    for field in ("version", "release"):
+        if not isinstance(data.get(field), str) or not data[field]:
+            fail(f"{CONFIG}: missing a valid '{field}'")
+    if not isinstance(data.get("archives"), dict):
+        fail(f"{CONFIG}: missing an 'archives' object")
+    return data
+
+
+def archive_entry(data: dict, key: str, required: tuple[str, ...]) -> dict:
+    entry = data["archives"].get(key)
+    if not isinstance(entry, dict):
+        fail(f"{CONFIG}: missing archive entry '{key}'")
+    for field in required:
+        value = entry.get(field)
+        if not isinstance(value, str) or not value:
+            fail(f"{CONFIG}: archive '{key}' is missing a valid '{field}'")
+    return entry
 
 
 def platform_key() -> str:
@@ -73,46 +96,79 @@ def append_path(value: str) -> None:
             fh.write(f"{value}\n")
 
 
-def download(url: str, expected: str, destination: Path) -> None:
+def _download_once(url: str, expected: str, destination: Path) -> None:
     digest = hashlib.sha512()
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as fh:
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-            fh.write(chunk)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as fh:
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                fh.write(chunk)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
     actual = digest.hexdigest()
     if actual != expected:
         destination.unlink(missing_ok=True)
         fail(f"{url}: sha512 mismatch (expected {expected}, got {actual})")
 
 
-def ensure_alias(destination: Path, executable: Path) -> None:
-    """Expose the versioned archive as `godot` / `godot.exe` beside it."""
-    alias = executable.parent / ("godot.exe" if os.name == "nt" else "godot")
-    if alias.exists() and not alias.is_symlink():
-        return
-    if alias.is_symlink():
-        alias.unlink()
-    if os.name == "nt":
+def download(url: str, expected: str, destination: Path) -> None:
+    if urllib.parse.urlparse(url).scheme != "https":
+        fail(f"{url}: refusing to download over a non-https URL")
+    attempts = 3
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
         try:
-            os.link(executable, alias)
-        except OSError:
-            shutil.copy2(executable, alias)
-    else:
-        alias.symlink_to(executable.name)
+            _download_once(url, expected, destination)
+            return
+        except urllib.error.URLError as exc:
+            last_error = exc
+        except (TimeoutError, OSError) as exc:
+            last_error = exc
+        if attempt < attempts:
+            time.sleep(0.5 * attempt)
+    fail(f"{url}: download failed after {attempts} attempts: {last_error}")
+
+
+def ensure_alias(executable: Path) -> None:
+    """Atomically expose the versioned archive as `godot` / `godot.exe` beside it."""
+    alias = executable.parent / ("godot.exe" if os.name == "nt" else "godot")
+    if alias.is_dir() and not alias.is_symlink():
+        fail(f"{alias} is a directory; remove it to install the godot alias")
+    tmp = alias.with_name(f"{alias.name}.tmp-{os.getpid()}")
+    try:
+        if tmp.exists() or tmp.is_symlink():
+            tmp.unlink()
+        if os.name == "nt":
+            try:
+                os.link(executable, tmp)
+            except OSError:
+                shutil.copy2(executable, tmp)
+        else:
+            tmp.symlink_to(os.path.relpath(executable, alias.parent))
+        os.replace(tmp, alias)
+    finally:
+        if tmp.exists() or tmp.is_symlink():
+            tmp.unlink(missing_ok=True)
 
 
 def install_editor(dest_arg: str) -> Path:
     data = config()
-    entry = data["archives"][platform_key()]
+    entry = archive_entry(data, platform_key(), ("url", "sha512", "executable"))
     destination = Path(dest_arg).expanduser().resolve()
     destination.mkdir(parents=True, exist_ok=True)
     executable = destination / entry["executable"]
-    if executable.is_file():
-        ensure_alias(destination, executable)
+    marker = destination / ".gpty-godot-sha512"
+    try:
+        cached = marker.is_file() and marker.read_text(encoding="utf-8").strip() == entry["sha512"]
+    except OSError:
+        cached = False
+    if executable.is_file() and cached:
+        ensure_alias(executable)
         print(executable)
         append_path(str(executable.parent))
         append_env("GODOT", str(executable))
@@ -128,16 +184,26 @@ def install_editor(dest_arg: str) -> Path:
         fail(f"{entry['url']} did not contain {entry['executable']}")
     if os.name != "nt":
         executable.chmod(0o755)
-    ensure_alias(destination, executable)
+    marker.write_text(entry["sha512"] + "\n", encoding="utf-8")
+    ensure_alias(executable)
     print(executable)
     append_path(str(executable.parent))
     append_env("GODOT", str(executable))
     return executable
 
 
+def unpack_macos_templates(destination: Path) -> None:
+    macos_zip = destination / "macos.zip"
+    if macos_zip.is_file():
+        with zipfile.ZipFile(macos_zip) as zip_file:
+            for member in zip_file.namelist():
+                if member.startswith("macos_template.app/Contents/MacOS/"):
+                    zip_file.extract(member, destination)
+
+
 def install_templates() -> Path:
     data = config()
-    entry = data["archives"]["export-templates"]
+    entry = archive_entry(data, "export-templates", ("url", "sha512"))
     version = data["version"]
     release = data["release"]
     destination = (
@@ -148,7 +214,20 @@ def install_templates() -> Path:
         / "export_templates"
         / f"{version}.{release}"
     )
-    if destination.is_dir() and any(destination.iterdir()):
+    marker = destination / ".gpty-templates-sha512"
+    ready = False
+    if destination.is_dir() and marker.is_file():
+        try:
+            ready = (
+                marker.read_text(encoding="utf-8").strip() == entry["sha512"]
+                and any(p.name != marker.name for p in destination.iterdir())
+            )
+        except OSError:
+            ready = False
+    if ready:
+        # The release export needs the macOS app template unpacked beside
+        # macos.zip; run it on every invocation since it is idempotent.
+        unpack_macos_templates(destination)
         print(destination)
         return destination
 
@@ -168,16 +247,9 @@ def install_templates() -> Path:
                 shutil.copytree(item, target, dirs_exist_ok=True)
             else:
                 shutil.copy2(item, target)
+        marker.write_text(entry["sha512"] + "\n", encoding="utf-8")
 
-    # The release export needs the macOS app template unpacked beside
-    # macos.zip; the old workflow did this inline.
-    macos_zip = destination / "macos.zip"
-    if macos_zip.is_file():
-        with zipfile.ZipFile(macos_zip) as zip_file:
-            for member in zip_file.namelist():
-                if member.startswith("macos_template.app/Contents/MacOS/"):
-                    zip_file.extract(member, destination)
-
+    unpack_macos_templates(destination)
     print(destination)
     return destination
 

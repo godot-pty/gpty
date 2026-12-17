@@ -6648,6 +6648,249 @@ PY
 }
 check "install-cli sweep fixture" check_install_cli_sweep_fixture
 
+# BUILD-269: install-godot records cache markers, re-points a stale alias,
+# validates config/URLs, retries transient downloads without a partial file,
+# and treats a partial templates directory as incomplete (re-unpacking
+# macos.zip on cached runs).
+check_install_godot_sweep_fixture() {
+    python3 - "$PWD/scripts/install-godot" "$tmp/install-godot-sweep" <<'PY'
+import contextlib
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import zipfile
+from pathlib import Path
+
+script = Path(sys.argv[1])
+base = Path(sys.argv[2])
+base.mkdir(parents=True, exist_ok=True)
+loader = importlib.machinery.SourceFileLoader("install_godot", str(script))
+spec = importlib.util.spec_from_loader("install_godot", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+os.environ.pop("GITHUB_ENV", None)
+os.environ.pop("GITHUB_PATH", None)
+real_download = mod.download
+exe_name = "Godot.exe" if os.name == "nt" else "Godot_vTEST"
+sha = "a" * 128
+tpl_sha = "b" * 128
+config_path = base / "godot-version.json"
+config_path.write_text(
+    json.dumps(
+        {
+            "version": "4.7.2",
+            "release": "stable",
+            "archives": {
+                "linux-x86_64": {
+                    "url": "https://example.invalid/godot.zip",
+                    "sha512": sha,
+                    "executable": exe_name,
+                },
+                "export-templates": {
+                    "url": "https://example.invalid/templates.tpz",
+                    "sha512": tpl_sha,
+                },
+            },
+        }
+    ),
+    encoding="utf-8",
+)
+mod.CONFIG = config_path
+mod.platform_key = lambda: "linux-x86_64"
+
+downloads = []
+
+
+def fake_download(url, expected, archive):
+    downloads.append(url)
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(exe_name, b"#!/bin/sh\necho fake-godot\n")
+
+
+mod.download = fake_download
+dest = base / "editor"
+exe = mod.install_editor(str(dest))
+if not exe.is_file():
+    raise SystemExit("editor install did not produce the executable")
+alias = exe.parent / ("godot.exe" if os.name == "nt" else "godot")
+if not alias.exists():
+    raise SystemExit("editor install did not create the alias")
+if os.name != "nt" and (not alias.is_symlink() or os.readlink(alias) != exe_name):
+    raise SystemExit(f"alias is wrong: {alias}")
+marker = dest / ".gpty-godot-sha512"
+if marker.read_text(encoding="utf-8").strip() != sha:
+    raise SystemExit("editor install did not record the archive sha512")
+if len(downloads) != 1:
+    raise SystemExit(f"unexpected downloads after first install: {downloads}")
+mod.install_editor(str(dest))
+if len(downloads) != 1:
+    raise SystemExit("cached editor install downloaded again")
+if alias.is_symlink():
+    alias.unlink()
+alias.write_bytes(b"stale\n")
+mod.install_editor(str(dest))
+if os.name != "nt":
+    if not alias.is_symlink() or os.readlink(alias) != exe_name:
+        raise SystemExit("stale plain alias was not re-pointed")
+elif alias.read_bytes() != exe.read_bytes():
+    raise SystemExit("stale plain alias was not re-pointed on Windows")
+marker.write_text("old-sha\n", encoding="utf-8")
+mod.install_editor(str(dest))
+if len(downloads) != 2:
+    raise SystemExit(f"stale marker did not trigger a re-download: {downloads}")
+
+home = base / "home"
+home.mkdir()
+os.environ["HOME"] = str(home)
+os.environ["USERPROFILE"] = str(home)
+tpl_downloads = []
+
+
+def fake_templates(url, expected, archive):
+    tpl_downloads.append(url)
+    macos = io.BytesIO()
+    with zipfile.ZipFile(macos, "w") as zf:
+        zf.writestr("macos_template.app/Contents/MacOS/godot_macos", b"mac")
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("templates/version.txt", "4.7.2.stable\n")
+        zf.writestr("templates/macos.zip", macos.getvalue())
+
+
+mod.download = fake_templates
+tpl_dest = home / ".local/share/godot/export_templates/4.7.2.stable"
+tpl_dest.mkdir(parents=True)
+(tpl_dest / "version.txt").write_text("partial\n", encoding="utf-8")
+mod.install_templates()
+if len(tpl_downloads) != 1:
+    raise SystemExit("a partial templates directory was trusted as complete")
+if not (tpl_dest / "macos_template.app/Contents/MacOS/godot_macos").is_file():
+    raise SystemExit("templates install did not unpack macos_template.app")
+if not (tpl_dest / ".gpty-templates-sha512").is_file():
+    raise SystemExit("templates install did not write its completion marker")
+shutil.rmtree(tpl_dest / "macos_template.app")
+mod.install_templates()
+if len(tpl_downloads) != 1:
+    raise SystemExit("cached templates install downloaded again")
+if not (tpl_dest / "macos_template.app/Contents/MacOS/godot_macos").is_file():
+    raise SystemExit("cached templates install skipped the macos.zip unpack")
+(tpl_dest / ".gpty-templates-sha512").write_text("old\n", encoding="utf-8")
+mod.install_templates()
+if len(tpl_downloads) != 2:
+    raise SystemExit("a stale templates marker was trusted")
+
+partial = base / "download.zip"
+rc = 0
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        real_download("http://example.invalid/x.zip", sha, partial)
+except SystemExit as exc:
+    rc = exc.code if isinstance(exc.code, int) else 1
+if rc == 0 or "non-https" not in err.getvalue():
+    raise SystemExit(f"an http URL was not refused: rc={rc} err={err.getvalue()}")
+if partial.exists():
+    raise SystemExit("http refusal left a partial file")
+
+payload = b"payload-data"
+payload_sha = hashlib.sha512(payload).hexdigest()
+state = {"calls": 0, "sent": False}
+
+
+class BadResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, size=-1):
+        if not state["sent"]:
+            state["sent"] = True
+            return b"partial"
+        raise OSError("connection dropped")
+
+
+class GoodResponse:
+    def __init__(self):
+        self.done = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, size=-1):
+        if self.done:
+            return b""
+        self.done = True
+        return payload
+
+
+def fake_urlopen(request, timeout=0):
+    state["calls"] += 1
+    if state["calls"] == 1:
+        return BadResponse()
+    if partial.exists():
+        raise AssertionError("partial download was not removed before the retry")
+    return GoodResponse()
+
+
+origin_urlopen = mod.urllib.request.urlopen
+origin_sleep = mod.time.sleep
+mod.urllib.request.urlopen = fake_urlopen
+mod.time.sleep = lambda _: None
+try:
+    real_download("https://example.invalid/x.zip", payload_sha, partial)
+finally:
+    mod.urllib.request.urlopen = origin_urlopen
+    mod.time.sleep = origin_sleep
+if state["calls"] != 2 or partial.read_bytes() != payload:
+    raise SystemExit(f"transient download failure was not retried cleanly: {state}")
+
+bad_config = base / "bad.json"
+bad_config.write_text(json.dumps({"version": "4.7.2"}), encoding="utf-8")
+mod.CONFIG = bad_config
+err = io.StringIO()
+rc = 0
+try:
+    with contextlib.redirect_stderr(err):
+        mod.config()
+except SystemExit as exc:
+    rc = exc.code if isinstance(exc.code, int) else 1
+if rc == 0 or "release" not in err.getvalue():
+    raise SystemExit(f"a malformed config was not diagnosed: rc={rc} err={err.getvalue()}")
+bad_entry = base / "bad-entry.json"
+bad_entry.write_text(
+    json.dumps(
+        {
+            "version": "4.7.2",
+            "release": "stable",
+            "archives": {"linux-x86_64": {"url": "https://x", "sha512": sha}},
+        }
+    ),
+    encoding="utf-8",
+)
+mod.CONFIG = bad_entry
+err = io.StringIO()
+rc = 0
+try:
+    with contextlib.redirect_stderr(err):
+        mod.install_editor(str(base / "never"))
+except SystemExit as exc:
+    rc = exc.code if isinstance(exc.code, int) else 1
+if rc == 0 or "executable" not in err.getvalue():
+    raise SystemExit(f"a missing archive field was not diagnosed: rc={rc} err={err.getvalue()}")
+PY
+}
+check "install-godot sweep fixture" check_install_godot_sweep_fixture
+
 # BUILD-211: die is called by argument validation, so it must be defined
 # before the parse loop executes; a misuse reports status 2, not 127.
 check_measure_cost_die_fixture() {
