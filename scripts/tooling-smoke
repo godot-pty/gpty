@@ -2411,6 +2411,99 @@ check_secret_fixture() {
 }
 check "check-secrets fixture" check_secret_fixture
 
+# BUILD-243: check-conflict-markers covers untracked non-ignored files, reads
+# each file once with strict UTF-8, and only honors a marker in comment form.
+check_conflict_markers_fixture() {
+    local repo="$tmp/conflict-markers" out rc
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts"
+    cp scripts/check-conflict-markers "$repo/scripts/check-conflict-markers"
+    git -C "$repo" init -q
+    git -C "$repo" config user.name 'Tooling fixture'
+    git -C "$repo" config user.email 'fixture@example.invalid'
+    printf 'clean\n' > "$repo/clean.txt"
+    git -C "$repo" add clean.txt
+    "$repo/scripts/check-conflict-markers" >/dev/null || {
+        echo "check-conflict-markers failed on a clean tree"
+        return 1
+    }
+    printf '<<<<<<< HEAD\n' > "$repo/clean.txt"
+    rc=0
+    out="$("$repo/scripts/check-conflict-markers" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'clean.txt:1:' <<<"$out" || {
+        echo "a tracked marker was not reported"
+        printf '%s\n' "$out"
+        return 1
+    }
+    printf '# conflict-marker-ok: fenced example\n<<<<<<< HEAD\n' > "$repo/clean.txt"
+    "$repo/scripts/check-conflict-markers" >/dev/null || {
+        echo "a leading comment marker above the line was refused"
+        return 1
+    }
+    printf 'see conflict-marker-ok: in docs\n<<<<<<< HEAD\n' > "$repo/clean.txt"
+    rc=0
+    out="$("$repo/scripts/check-conflict-markers" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "a prose mention of the escape waived a marker"
+        return 1
+    fi
+    printf '<<<<<<< HEAD  # conflict-marker-ok: example\n' > "$repo/clean.txt"
+    "$repo/scripts/check-conflict-markers" >/dev/null || {
+        echo "an inline comment marker on the marker line was refused"
+        return 1
+    }
+    printf 'clean\n' > "$repo/clean.txt"
+    printf '<<<<<<< HEAD\n' > "$repo/untracked.txt"
+    rc=0
+    out="$("$repo/scripts/check-conflict-markers" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'untracked.txt:1:' <<<"$out" || {
+        echo "an untracked non-ignored marker was not reported"
+        printf '%s\n' "$out"
+        return 1
+    }
+    printf 'ignored.txt\n' > "$repo/.gitignore"
+    printf '<<<<<<< HEAD\n' > "$repo/ignored.txt"
+    rm -f "$repo/untracked.txt"
+    git -C "$repo" add .gitignore
+    "$repo/scripts/check-conflict-markers" >/dev/null || {
+        echo "an ignored file was scanned"
+        return 1
+    }
+    printf '\xe9\n<<<<<<< HEAD\n' > "$repo/latin1.txt"
+    git -C "$repo" add latin1.txt
+    rc=0
+    out="$("$repo/scripts/check-conflict-markers" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'not valid UTF-8' <<<"$out" || {
+        echo "an undecodable file was masked"
+        printf '%s\n' "$out"
+        return 1
+    }
+    git -C "$repo" rm -q --cached latin1.txt
+    rm -f "$repo/latin1.txt"
+    python3 - "$repo" <<'PY' || return 1
+import os
+import subprocess
+import sys
+
+repo = os.fsencode(sys.argv[1])
+name = b"bad-\xff-name.txt"
+with open(os.path.join(repo, name), "wb") as handle:
+    handle.write(b"<<<<<<< HEAD\n")
+subprocess.run([b"git", b"-C", repo, b"add", b"--", name], check=True)
+PY
+    rc=0
+    out="$("$repo/scripts/check-conflict-markers" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] || {
+        echo "a non-UTF-8 filename was not reported"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'a non-UTF-8 filename raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+}
+check "check-conflict-markers fixture" check_conflict_markers_fixture
+
 # The PR tool's pure decision functions: the workflow split, the W==HEAD
 # refusal and the land refusals. No gh, no network.
 check "pr selftest" ./scripts/pr selftest
