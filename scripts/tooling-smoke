@@ -2385,6 +2385,23 @@ check_ffi_refusal_fixture() {
         printf "the refusal failure does not name the 'writer' token:\n%s\n" "$out"
         return 1
     }
+    # BUILD-244: a missing README (as through a stale GPTY_GEXT_README) is a
+    # reported problem with exit 1, not an uncaught traceback.
+    local rc=0
+    out="$(env GPTY_GEXT_README="$tmp/does-not-exist.md" ./scripts/check-ffi-surface 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "a missing GPTY_GEXT_README exited $rc, expected 1"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'a missing GPTY_GEXT_README raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'does-not-exist.md' <<<"$out" || {
+        printf 'the missing README problem did not name the path:\n%s\n' "$out"
+        return 1
+    }
 }
 check "check-ffi-surface refusal fixture" check_ffi_refusal_fixture
 

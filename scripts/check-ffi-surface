@@ -45,11 +45,16 @@ GEXT_SRC = ROOT / "crates" / "gpty-gdext" / "src"
 GODOT_SCENES = ROOT / "godot" / "scenes"
 
 FUNC_RE = re.compile(r"#\[func\]")
-FN_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\s*\(")
+FN_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\s*(?:<[^>()]*>\s*)?\(")
 # `#[godot_api]` / `#[godot_api(secondary)]` markers, and the impl header that
 # follows one: `impl Foo {` or `impl Trait for Foo {`.
 GODOT_API_RE = re.compile(r"#\[godot_api(?:\([^)]*\))?\]")
 IMPL_RE = re.compile(r"\bimpl\s+(?:[A-Za-z_][A-Za-z0-9_:]*\s+for\s+)?([A-Z][A-Za-z0-9_]*)\s*(?:where[^{]*)?\{")
+# A method's leading receiver: `&self`, `&mut self`, `self`, `mut self`,
+# `&'a self`, `self: &Self`. Applied only to the first parameter.
+RECEIVER_RE = re.compile(
+    r"^(?:&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s+)?(?:mut\s+)?self\b|(?:mut\s+)?self\b)(?:\s*:.*)?$"
+)
 
 # Members GDScript may legitimately call on a GDExtension object without a
 # `#[func]`: they come from Godot's Object/Node rather than the class itself.
@@ -113,12 +118,174 @@ def gext_readme_label() -> str:
         return str(GEXT_README)
 
 
-def balanced_args(text: str, open_paren: int) -> str:
+def _raw_string_end(source: str, start: int) -> int | None:
+    """End of a Rust raw string starting at `start`, or None."""
+    if start > 0 and (source[start - 1].isalnum() or source[start - 1] == "_"):
+        return None
+    if source.startswith(("br", "cr"), start):
+        j = start + 2
+    elif source[start] == "r":
+        j = start + 1
+    else:
+        return None
+    hashes = 0
+    while j < len(source) and source[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= len(source) or source[j] != '"':
+        return None
+    end = source.find('"' + "#" * hashes, j + 1)
+    return len(source) if end == -1 else end + 1 + hashes
+
+
+def _string_end(source: str, start: int) -> int:
+    """End of a normal Rust string literal whose quote is at `start`."""
+    j = start + 1
+    while j < len(source):
+        if source[j] == "\\":
+            j += 2
+            continue
+        if source[j] == '"':
+            return j + 1
+        j += 1
+    return len(source)
+
+
+def _char_literal_end(source: str, start: int) -> int | None:
+    """End of a Rust char literal at `start`, or None for a lifetime."""
+    n = len(source)
+    if start + 1 >= n:
+        return None
+    if source[start + 1] == "\\":
+        if (
+            start + 3 < n
+            and source[start + 2] == "u"
+            and source[start + 3] == "{"
+        ):
+            close = source.find("}", start + 4)
+            if close != -1 and source[close + 1 : close + 2] == "'":
+                return close + 2
+            return None
+        if start + 2 < n and source[start + 2] == "x":
+            if start + 5 < n and source[start + 5] == "'":
+                return start + 6
+            return None
+        if start + 3 < n and source[start + 3] == "'":
+            return start + 4
+        return None
+    if source[start + 2 : start + 3] == "'":
+        return start + 3
+    return None
+
+
+def strip_rust_code(source: str) -> str:
+    """Blank Rust comments and string/char literals, preserving offsets."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        c = source[i]
+        if source.startswith("//", i):
+            j = source.find("\n", i)
+            if j == -1:
+                j = n
+            out.append(" " * (j - i))
+            i = j
+            continue
+        if source.startswith("/*", i):
+            depth = 1
+            j = i + 2
+            while j < n and depth:
+                if source.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif source.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            out.append("".join("\n" if ch == "\n" else " " for ch in source[i:j]))
+            i = j
+            continue
+        raw_end = _raw_string_end(source, i)
+        if raw_end is not None:
+            out.append(
+                "".join("\n" if ch == "\n" else " " for ch in source[i:raw_end])
+            )
+            i = raw_end
+            continue
+        if c == '"':
+            end = _string_end(source, i)
+            out.append("".join("\n" if ch == "\n" else " " for ch in source[i:end]))
+            i = end
+            continue
+        if c == "'":
+            end = _char_literal_end(source, i)
+            if end is not None:
+                out.append(" " * (end - i))
+                i = end
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def strip_gdscript_comments(text: str) -> str:
+    """Blank `#` comments, keeping `#` inside single/double/triple strings."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote: str | None = None
+    while i < n:
+        c = text[i]
+        if quote is not None:
+            if c == "\\" and i + 1 < n:
+                out.append(text[i : i + 2])
+                i += 2
+                continue
+            if len(quote) == 3:
+                if text.startswith(quote, i):
+                    out.append(quote)
+                    i += 3
+                    quote = None
+                    continue
+            elif c == quote:
+                out.append(c)
+                i += 1
+                quote = None
+                continue
+            out.append(c)
+            i += 1
+            continue
+        if c == "#":
+            j = text.find("\n", i)
+            if j == -1:
+                j = n
+            out.append(" " * (j - i))
+            i = j
+            continue
+        if text.startswith('"""', i) or text.startswith("'''", i):
+            quote = text[i : i + 3]
+            out.append(quote)
+            i += 3
+            continue
+        if c in "\"'":
+            quote = c
+            out.append(c)
+            i += 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def balanced_args(text: str, open_paren: int, *, rust: bool = False) -> str:
     """Return the argument list of a call whose '(' is at `open_paren`.
 
     A bracket inside a string literal is text, not structure: the walk skips
     single- and double-quoted strings (and their backslash escapes) before it
-    counts a paren.
+    counts a paren. In `rust` mode a single quote is a char literal or a
+    lifetime, never a GDScript string delimiter.
     """
     depth, quote = 0, None
     i = open_paren
@@ -131,6 +298,13 @@ def balanced_args(text: str, open_paren: int) -> str:
             if ch == quote:
                 quote = None
         elif ch in "\"'":
+            if ch == "'" and rust:
+                end = _char_literal_end(text, i)
+                if end is not None:
+                    i = end
+                    continue
+                i += 1
+                continue
             quote = ch
         elif ch == "(":
             depth += 1
@@ -142,12 +316,13 @@ def balanced_args(text: str, open_paren: int) -> str:
     return ""
 
 
-def split_args(arglist: str) -> list[str]:
+def split_args(arglist: str, *, rust: bool = False) -> list[str]:
     """Split on top-level commas (generics and nested calls included).
 
     String literals are skipped first: a comma inside `","` is text, not a
     separator (BUILD-90's `set_palette(",".join(...))` was read as two
-    arguments and failed the gate on a correct call).
+    arguments and failed the gate on a correct call). `rust` mode treats a
+    single quote as a char literal or lifetime, not a string delimiter.
     """
     out, depth, current, quote = [], 0, [], None
     i = 0
@@ -164,6 +339,15 @@ def split_args(arglist: str) -> list[str]:
             i += 1
             continue
         if ch in "\"'":
+            if ch == "'" and rust:
+                end = _char_literal_end(arglist, i)
+                if end is not None:
+                    current.append(arglist[i:end])
+                    i = end
+                    continue
+                current.append(ch)
+                i += 1
+                continue
             quote = ch
             current.append(ch)
         elif ch in "(<[{":
@@ -184,82 +368,281 @@ def split_args(arglist: str) -> list[str]:
 
 
 def selftest() -> int:
-    """The argument walkers' own cases, built from BUILD-90's CSV failure."""
-    cases = [
-        ("split_args", split_args('",".join(x)'), ['",".join(x)']),
-        ("split_args", split_args('"a,b", "c"'), ['"a,b"', '"c"']),
-        ("split_args", split_args("'x,y', z"), ["'x,y'", "z"]),
-        ("balanced_args", balanced_args('f(")", x)', 1), '")", x'),
-        ("balanced_args", balanced_args('f("(", x)', 1), '"(", x'),
-        ("split_args", split_args("f(a, (b, c)), d"), ["f(a, (b, c))", "d"]),
-    ]
+    """Exercise the walkers and the gates that actually decide pass/fail."""
     failures = 0
-    for name, got, want in cases:
+    checks = 0
+
+    def expect(name: str, got, want) -> None:
+        nonlocal failures, checks
+        checks += 1
         if got != want:
             print(f"  {name}: {got!r} != {want!r}")
             failures += 1
+
+    # Argument walkers (BUILD-90).
+    expect("split_args csv", split_args('",".join(x)'), ['",".join(x)'])
+    expect("split_args string comma", split_args('"a,b", "c"'), ['"a,b"', '"c"'])
+    expect("split_args single quote", split_args("'x,y', z"), ["'x,y'", "z"])
+    expect("balanced_args close in string", balanced_args('f(")", x)', 1), '")", x')
+    expect("balanced_args open in string", balanced_args('f("(", x)', 1), '"(", x')
+    expect("split_args nested", split_args("f(a, (b, c)), d"), ["f(a, (b, c))", "d"])
+    expect(
+        "balanced_args lifetime",
+        balanced_args("f(&'a mut self, x: i32)", 1, rust=True),
+        "&'a mut self, x: i32",
+    )
+    expect(
+        "split_args lifetime",
+        split_args("&'a mut self, x: i32", rust=True),
+        ["&'a mut self", "x: i32"],
+    )
+
+    # Rust lexer: comments and strings create no phantom markers or exports.
+    rust = '''//! #[godot_api(secondary)]
+/* outer /* inner */ #[func] fn ghost() {} */
+const S: &str = "https://example.invalid/#[func]";
+const R: &str = r#"#[godot_api]" // comment"#;
+#[godot_api]
+impl Alpha {
+    #[func]
+    fn real(&self, x: i32) {}
+}
+'''
+    stripped = strip_rust_code(rust)
+    expect("strip keeps length", len(stripped), len(rust))
+    expect("strip blanks ghost fn", "ghost" in stripped, False)
+    expect("strip keeps only the real marker", stripped.count("#[func]"), 1)
+    expect("strip keeps only the real godot_api", stripped.count("#[godot_api]"), 1)
+    expect("impl_blocks finds Alpha", [b[0] for b in impl_blocks(rust)], ["Alpha"])
+
+    # Primary + secondary blocks, receivers, duplicate and stray exports.
+    surface, issues = surface_from_sources(
+        {
+            "sample.rs": '''//! mentions #[godot_api(secondary)] and #[func]
+#[godot_api]
+impl Beta {
+    #[func]
+    fn a(&self) {}
+    #[func]
+    fn b(&'a mut self, x: i32, y: i32) {}
+    #[func]
+    fn c(self: &Self, z: i32) {}
+    #[func]
+    fn dup(&self, x: i32) {}
+}
+#[godot_api(secondary)]
+impl Beta {
+    #[func]
+    fn dup(&self, x: i32, y: i32) {}
+    #[func]
+    fn generic<T: Copy>(&mut self, value: T) {}
+}
+#[func]
+fn stray() {}
+'''
+        }
+    )
+    expect(
+        "surface methods",
+        sorted(surface["Beta"]),
+        ["a", "b", "c", "dup", "generic"],
+    )
+    expect(
+        "receiver arities",
+        (
+            surface["Beta"]["a"],
+            surface["Beta"]["b"],
+            surface["Beta"]["c"],
+            surface["Beta"]["generic"],
+        ),
+        (0, 2, 1, 1),
+    )
+    expect(
+        "duplicate reported",
+        any("duplicate #[func] 'Beta.dup'" in item for item in issues),
+        True,
+    )
+    expect(
+        "stray reported",
+        any("1 #[func] outside" in item for item in issues),
+        True,
+    )
+
+    # GDScript handle declarations (:=, typed, ClassDB, _terminal handouts).
+    handles = gdscript_handles(
+        '''var t := GptyTerminal.new()
+var u: GptyTerminal = GptyTerminal.new()
+var w = ClassDB.instantiate("GptyTerminal")
+var v: GptyTerminal = node.get("_terminal")
+var z := get_terminal_for_ffi()
+GptyTerminal.static_call()
+''',
+        {"GptyTerminal"},
+    )
+    expect(
+        "handles",
+        handles,
+        {
+            "t": "GptyTerminal",
+            "u": "GptyTerminal",
+            "w": "GptyTerminal",
+            "v": "GptyTerminal",
+            "z": "GptyTerminal",
+            "GptyTerminal": "GptyTerminal",
+        },
+    )
+
+    # GDScript comment stripping keeps '#' inside strings and triple strings.
+    gd = '''var a := "#" + term.name()  # term.hidden()
+var b := """line # still string
+term.hidden()"""
+term.visible() # term.also_hidden()
+'''
+    gd_stripped = strip_gdscript_comments(gd)
+    expect("gd keeps string hash", "term.name()" in gd_stripped, True)
+    expect("gd keeps triple body", "term.hidden()" in gd_stripped, True)
+    expect("gd drops comments", "also_hidden" in gd_stripped, False)
+    expect("gd keeps real call", "term.visible()" in gd_stripped, True)
+
+    # Prose checks: exports, crate fns and allowed names pass; unknown fails.
+    doc_checked, doc_issues = doc_problems(
+        surface,
+        {"helper"},
+        [("README", "`a()` `helper()` `_ready()` `missing()`")],
+    )
+    expect("doc count", doc_checked, 4)
+    expect(
+        "doc issues",
+        doc_issues,
+        ["README: `missing()` — not an export of this crate and not a plain fn"],
+    )
+
+    # The refusal sentence and the README row must name both causes.
+    handler = "refused(\"Pane '%s' refused input: queue is not reading or the writer stopped\")"
+    readme = "| `send_text(handle, text)` | returns false when not reading or the writer stopped |\n"
+    checked, refusal = refusal_problems(handler, readme, "handler.gd", "README")
+    expect("refusal count", checked, 2)
+    expect("refusal clean", refusal, [])
+    _, refusal = refusal_problems(
+        handler, readme.replace("writer", "peer"), "handler.gd", "README"
+    )
+    expect(
+        "refusal missing token",
+        refusal,
+        ["README: the send_text row no longer says 'writer'"],
+    )
+
     if failures:
-        print(f"check-ffi-surface selftest: {failures} of {len(cases)} cases failed")
+        print(f"check-ffi-surface selftest: {failures} failure(s) in {checks} checks")
         return 1
-    print(f"check-ffi-surface selftest: {len(cases)} cases pass")
+    print(f"check-ffi-surface selftest: {checks} checks pass")
     return 0
 
 
 def impl_blocks(text: str) -> list[tuple[str, int, int]]:
     """(class, start, end) for every `#[godot_api]` impl block in a file.
 
+    Comments and string literals are blanked before the markers are located,
+    so a doc comment quoting `#[godot_api(secondary)]` is not a phantom marker.
     A block runs from its marker to the next marker (or the end of the file):
     a `#[func]` cannot live outside an impl block, so the region is exactly the
     block for this purpose, and brace-counting would have to survive braces
     inside string literals.
     """
-    markers = [m.start() for m in GODOT_API_RE.finditer(text)]
+    return impl_blocks_in_code(strip_rust_code(text))
+
+
+def impl_blocks_in_code(code: str) -> list[tuple[str, int, int]]:
+    markers = [m.start() for m in GODOT_API_RE.finditer(code)]
     blocks = []
     for n, start in enumerate(markers):
-        header = IMPL_RE.search(text, start, markers[n + 1] if n + 1 < len(markers) else len(text))
+        limit = markers[n + 1] if n + 1 < len(markers) else len(code)
+        header = IMPL_RE.search(code, start, limit)
         if header is None:
             continue
-        blocks.append((header.group(1), start, markers[n + 1] if n + 1 < len(markers) else len(text)))
+        # Bound the block at its matching closing brace so a #[func] after the
+        # impl (or after the last block in the file) is not swallowed into it.
+        depth = 0
+        end = limit
+        for i in range(header.end() - 1, limit):
+            if code[i] == "{":
+                depth += 1
+            elif code[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    break
+        blocks.append((header.group(1), start, end))
     return blocks
 
 
-def exported_surface() -> tuple[dict[str, dict[str, int]], list[str]]:
-    """class name -> {method: arity}; plus any `#[func]` the walk could not place."""
+def method_arity(params: list[str]) -> int:
+    if params and RECEIVER_RE.match(params[0]):
+        return len(params) - 1
+    return len(params)
+
+
+def surface_from_sources(
+    sources: dict[str, str],
+) -> tuple[dict[str, dict[str, int]], list[str]]:
+    """class name -> {method: arity}; plus placement/duplicate problems."""
     surface: dict[str, dict[str, int]] = {}
-    unplaced: list[str] = []
-    for path in sorted(GEXT_SRC.glob("*.rs")):
-        text = path.read_text()
-        blocks = impl_blocks(text)
+    problems: list[str] = []
+    for label, raw in sources.items():
+        code = strip_rust_code(raw)
+        blocks = impl_blocks_in_code(code)
         placed = 0
         for class_name, start, end in blocks:
-            region = text[start:end]
+            region = code[start:end]
             methods = surface.setdefault(class_name, {})
             for marker in FUNC_RE.finditer(region):
                 placed += 1
                 fn = FN_RE.search(region, marker.end())
                 if not fn:
+                    problems.append(f"{label}: #[func] is not followed by a fn item")
                     continue
-                params = split_args(balanced_args(region, region.index("(", fn.end() - 1)))
-                params = [p for p in params if p not in ("&self", "&mut self", "self", "mut self")]
-                methods[fn.group(1)] = len(params)
-        total = len(FUNC_RE.findall(text))
+                params = split_args(
+                    balanced_args(region, fn.end() - 1, rust=True), rust=True
+                )
+                arity = method_arity(params)
+                name = fn.group(1)
+                if name in methods:
+                    problems.append(
+                        f"{label}: duplicate #[func] '{class_name}.{name}' "
+                        f"(arity {arity}, earlier {methods[name]})"
+                    )
+                methods[name] = arity
+        total = len(FUNC_RE.findall(code))
         if placed != total:
-            unplaced.append(
-                f"{path.relative_to(ROOT)}: {total - placed} #[func] outside a #[godot_api] impl block"
+            problems.append(
+                f"{label}: {total - placed} #[func] outside a #[godot_api] impl block"
             )
-    return {c: m for c, m in surface.items() if m}, unplaced
+    return {c: m for c, m in surface.items() if m}, problems
+
+
+def _assignment_patterns(rhs: str) -> list[str]:
+    """Patterns binding a name to an expression: var, :=, typed var, assignment."""
+    name = r"([A-Za-z_][A-Za-z0-9_]*)"
+    return [
+        rf"\bvar\s+{name}\s*:=\s*(?:{rhs})",
+        rf"\bvar\s+{name}\s*:\s*[A-Za-z_][A-Za-z0-9_.]*\s*=\s*(?:{rhs})",
+        rf"\bvar\s+{name}\s*=(?!=)\s*(?:{rhs})",
+        rf"(?:^|[;\n])\s*{name}\s*=(?!=)\s*(?:{rhs})",
+    ]
 
 
 def gdscript_handles(text: str, classes: set[str]) -> dict[str, str]:
     """identifier -> class name, for locals/handles holding an FFI class."""
     handles: dict[str, str] = {}
     for cls in classes:
-        for pattern in (
-            rf"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*{cls}\.new\s*\(",
-            rf"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*ClassDB\.instantiate\(\s*\"{cls}\"\s*\)",
+        escaped = re.escape(cls)
+        for rhs in (
+            rf"{escaped}\.new\s*\(",
+            rf"ClassDB\.instantiate\(\s*\"{escaped}\"\s*\)",
         ):
-            for m in re.finditer(pattern, text):
-                handles[m.group(1)] = cls
+            for pattern in _assignment_patterns(rhs):
+                for m in re.finditer(pattern, text):
+                    handles[m.group(1)] = cls
     # The class name itself: GDExtension classes expose `#[func]` methods
     # statically (the engine-global accessors are the established pattern), and
     # `GptyTerminal.history_store_stats()` is as renameable as any handle call.
@@ -271,39 +654,66 @@ def gdscript_handles(text: str, classes: set[str]) -> dict[str, str]:
     # `term.<method>()` call in workspace.gd went unchecked — which is exactly
     # where a renamed export would fail at runtime with no test noticing.
     if "GptyTerminal" in classes:
-        for pattern in (
-            r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[^\n=]*\.get\(\s*\"_terminal\"\s*\)",
-            r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*get_terminal_for_ffi\s*\(\s*\)",
+        for rhs in (
+            r"[^\n=]*\.get\(\s*\"_terminal\"\s*\)",
+            r"get_terminal_for_ffi\s*\(\s*\)",
         ):
-            for m in re.finditer(pattern, text):
-                handles[m.group(1)] = "GptyTerminal"
+            for pattern in _assignment_patterns(rhs):
+                for m in re.finditer(pattern, text):
+                    handles[m.group(1)] = "GptyTerminal"
     return handles
 
 
-def crate_docs() -> list[tuple[str, str]]:
-    """(label, text) for the crate's own prose: README and doc comments."""
-    docs = [(gext_readme_label(), GEXT_README.read_text())]
+def load_sources(problems: list[str]) -> dict[str, str]:
+    """Read crates/gpty-gdext/src/*.rs once, reporting unreadable files."""
+    sources: dict[str, str] = {}
+    if not GEXT_SRC.is_dir():
+        problems.append(f"{GEXT_SRC.relative_to(ROOT)}: source directory is missing")
+        return sources
     for path in sorted(GEXT_SRC.glob("*.rs")):
+        label = str(path.relative_to(ROOT))
+        try:
+            sources[label] = path.read_text(encoding="utf-8")
+        except OSError as error:
+            problems.append(f"{label}: cannot read ({error})")
+    return sources
+
+
+def read_file(path: Path, label: str, problems: list[str]) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as error:
+        problems.append(f"{label}: cannot read ({error})")
+        return None
+
+
+def crate_docs(
+    sources: dict[str, str], readme_text: str | None
+) -> list[tuple[str, str]]:
+    """(label, text) for the crate's own prose: README and doc comments."""
+    docs: list[tuple[str, str]] = []
+    if readme_text is not None:
+        docs.append((gext_readme_label(), readme_text))
+    for label, raw in sources.items():
         lines = [
             line.strip()
-            for line in path.read_text().splitlines()
+            for line in raw.splitlines()
             if line.strip().startswith(("///", "//!"))
         ]
         if lines:
-            docs.append((f"{path.relative_to(ROOT)} doc comments", "\n".join(lines)))
+            docs.append((f"{label} doc comments", "\n".join(lines)))
     return docs
 
 
-def doc_problems(surface: dict[str, dict[str, int]]) -> tuple[int, list[str]]:
+def doc_problems(
+    surface: dict[str, dict[str, int]],
+    crate_fns: set[str],
+    docs: list[tuple[str, str]],
+) -> tuple[int, list[str]]:
     """Backticked `name(...)` in the crate's prose must name something real."""
     exported = {name for methods in surface.values() for name in methods}
-    crate_fns = {
-        m.group(1)
-        for path in GEXT_SRC.glob("*.rs")
-        for m in FN_RE.finditer(path.read_text())
-    }
     checked, problems = 0, []
-    for label, text in crate_docs():
+    for label, text in docs:
         for m in DOC_TOKEN_RE.finditer(text):
             name = m.group(1)
             checked += 1
@@ -315,7 +725,12 @@ def doc_problems(surface: dict[str, dict[str, int]]) -> tuple[int, list[str]]:
     return checked, problems
 
 
-def refusal_problems() -> tuple[int, list[str]]:
+def refusal_problems(
+    handler_text: str,
+    readme_text: str,
+    handler_label: str,
+    readme_label: str,
+) -> tuple[int, list[str]]:
     """The inject refusal and its `send_text` row name the same two causes.
 
     One fact - why the input was not accepted - was copied into the handler,
@@ -324,11 +739,10 @@ def refusal_problems() -> tuple[int, list[str]]:
     so the wiki can point at them instead of keeping a third copy.
     """
     checked, problems = 0, []
-    handler = IPCHANDLERS.read_text()
-    match = INJECT_REFUSAL_RE.search(handler)
+    match = INJECT_REFUSAL_RE.search(handler_text)
     if match is None:
         problems.append(
-            f"{IPCHANDLERS.relative_to(ROOT)}: no inject "
+            f"{handler_label}: no inject "
             "`refused(\"Pane '%s' refused input: …\")` sentence"
         )
     else:
@@ -336,39 +750,50 @@ def refusal_problems() -> tuple[int, list[str]]:
         for token in REFUSAL_TOKENS:
             if token not in match.group(1):
                 problems.append(
-                    f"{IPCHANDLERS.relative_to(ROOT)}: the inject refusal no longer says {token!r}"
+                    f"{handler_label}: the inject refusal no longer says {token!r}"
                 )
-    label = gext_readme_label()
     row = next(
-        (line for line in GEXT_README.read_text().splitlines() if line.startswith("| `send_text(")),
+        (line for line in readme_text.splitlines() if line.startswith("| `send_text(")),
         None,
     )
     if row is None:
-        problems.append(f"{label}: no `send_text` row")
+        problems.append(f"{readme_label}: no `send_text` row")
     else:
         checked += 1
         for token in REFUSAL_TOKENS:
             if token not in row:
-                problems.append(f"{label}: the send_text row no longer says {token!r}")
+                problems.append(
+                    f"{readme_label}: the send_text row no longer says {token!r}"
+                )
     return checked, problems
 
 
 def main() -> int:
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
-    surface, unplaced = exported_surface()
-    if not surface:
+    problems: list[str] = []
+    sources = load_sources(problems)
+    surface, surface_problems = surface_from_sources(sources)
+    problems.extend(surface_problems)
+    readme_text = read_file(GEXT_README, gext_readme_label(), problems)
+    handler_label = str(IPCHANDLERS.relative_to(ROOT))
+    handler_text = read_file(IPCHANDLERS, handler_label, problems)
+
+    if not surface and not problems:
         print("check-ffi-surface: no #[func] exports found — wrong directory?")
         return 1
 
     total_calls = 0
-    problems: list[str] = list(unplaced)
-
     for path in sorted(GODOT_SCENES.rglob("*.gd")):
-        text = path.read_text()
-        # Strip comments so prose mentioning a call is not mistaken for one.
-        stripped = "\n".join(re.sub(r"#.*$", "", line) for line in text.splitlines())
-        rel = path.relative_to(ROOT)
+        rel = str(path.relative_to(ROOT))
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            problems.append(f"{rel}: cannot read ({error})")
+            continue
+        # Strip comments with a string-aware lexer so '#' inside a string
+        # does not truncate a line that still carries a real call.
+        stripped = strip_gdscript_comments(text)
         for handle, cls in gdscript_handles(stripped, set(surface)).items():
             methods = surface[cls]
             for call in re.finditer(rf"\b{re.escape(handle)}\.([a-z_][a-z0-9_]*)\s*\(", stripped):
@@ -388,10 +813,19 @@ def main() -> int:
                         f"but the #[func] takes {methods[name]}"
                     )
 
-    doc_checked, doc_issues = doc_problems(surface)
+    docs = crate_docs(sources, readme_text)
+    crate_fns = {
+        match.group(1)
+        for raw in sources.values()
+        for match in FN_RE.finditer(strip_rust_code(raw))
+    }
+    doc_checked, doc_issues = doc_problems(surface, crate_fns, docs)
     problems.extend(doc_issues)
-    _, refusal_issues = refusal_problems()
-    problems.extend(refusal_issues)
+    if handler_text is not None and readme_text is not None:
+        _, refusal_issues = refusal_problems(
+            handler_text, readme_text, handler_label, gext_readme_label()
+        )
+        problems.extend(refusal_issues)
 
     if problems:
         print(f"check-ffi-surface: {len(problems)} problem(s) across {total_calls} calls")
