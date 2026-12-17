@@ -6161,6 +6161,133 @@ check_git_askpass_token_fixture() {
 }
 check "git-askpass-token fixture" check_git_askpass_token_fixture
 
+# BUILD-267: gut-check dedupes -d, rejects dirs outside the Godot project,
+# treats --timeout 0 as no deadline, flags a path selector matching another
+# tree, echoes the resolved selector, and tears down children on INT/TERM.
+check_gut_check_fixture() {
+    local base="$tmp/gut-check" out rc
+    local repo="$base/repo"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/godot/tests/unit" "$repo/godot/tests/integration"
+    cp scripts/gut-check "$repo/scripts/gut-check"
+    chmod +x "$repo/scripts/gut-check"
+    : >"$repo/godot/tests/unit/test_dup.gd"
+    : >"$repo/godot/tests/unit/test_solo.gd"
+    : >"$repo/godot/tests/integration/test_dup.gd"
+    cat >"$base/fake-godot" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [ -n "${ARGS_FILE:-}" ]; then
+    printf '%s\n' "$@" >> "$ARGS_FILE"
+fi
+if [ -n "${STUB_PID_FILE:-}" ]; then
+    printf '%s\n' "$$" > "$STUB_PID_FILE"
+fi
+printf '* test_fake\n'
+if [ -n "${STUB_CHILD_PID_FILE:-}" ]; then
+    sleep 30 &
+    printf '%s\n' "$!" > "$STUB_CHILD_PID_FILE"
+    trap 'exit 143' TERM
+    wait
+fi
+if [ "${STUB_DELAY:-0}" != "0" ]; then sleep "$STUB_DELAY"; fi
+printf -- '---- Run Summary ----\n'
+printf 'Scripts              %s\n' "${STUB_SCRIPTS:-1}"
+printf 'Tests                %s\n' "${STUB_TESTS:-1}"
+printf -- '---- All tests passed! ----\n'
+SH
+    chmod +x "$base/fake-godot"
+    out="$(env ARGS_FILE="$base/args1" GODOT="$base/fake-godot" \
+        "$repo/scripts/gut-check" -d unit -d unit -s test_dup.gd 2>&1)" || {
+        printf 'gut-check failed with duplicate -d:\n%s\n' "$out"
+        return 1
+    }
+    [ "$(grep -c '^-gdir=res://tests/unit$' "$base/args1")" -eq 1 ] || {
+        printf 'gut-check passed duplicate -gdir args:\n%s\n' "$(cat "$base/args1")"
+        return 1
+    }
+    out="$(env ARGS_FILE="$base/args2" GODOT="$base/fake-godot" \
+        "$repo/scripts/gut-check" -d "$repo/godot/tests/integration" -s test_dup.gd 2>&1)" || {
+        printf 'gut-check failed with an absolute project dir:\n%s\n' "$out"
+        return 1
+    }
+    grep -qx -- '-gdir=res://tests/integration' "$base/args2" || {
+        printf 'gut-check did not normalize an absolute project dir:\n%s\n' "$(cat "$base/args2")"
+        return 1
+    }
+    rc=0
+    out="$(env GODOT="$base/fake-godot" "$repo/scripts/gut-check" -d .. 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'outside the Godot project' <<<"$out"; then
+        printf 'gut-check accepted a dir outside the project: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env GODOT="$base/fake-godot" "$repo/scripts/gut-check" -d /tmp 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'outside the Godot project' <<<"$out"; then
+        printf 'gut-check accepted an absolute outside dir: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    out="$(env STUB_DELAY=0.6 GODOT="$base/fake-godot" \
+        "$repo/scripts/gut-check" --timeout 0 -s test_dup.gd 2>&1)" || {
+        printf 'gut-check --timeout 0 killed the run instantly:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'gut-check: OK' <<<"$out" || {
+        printf 'gut-check --timeout 0 did not report OK:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GODOT="$base/fake-godot" "$repo/scripts/gut-check" -s test_dup.gd 2>&1)" || {
+        printf 'gut-check failed a plain filename selector:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GODOT="$base/fake-godot" "$repo/scripts/gut-check" \
+        -s godot/tests/unit/test_solo.gd 2>&1)" || {
+        printf 'gut-check failed a unique path selector:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'select=godot/tests/unit/test_solo.gd' <<<"$out" || {
+        printf 'gut-check did not echo the resolved selector:\n%s\n' "$out"
+        return 1
+    }
+    rc=0
+    out="$(env GODOT="$base/fake-godot" "$repo/scripts/gut-check" \
+        -s godot/tests/unit/test_dup.gd 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'also matches outside godot/tests/unit' <<<"$out"; then
+        printf 'gut-check did not flag a path selector matching another tree: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*) return 0 ;;
+    esac
+    ( cd "$repo" && exec env STUB_PID_FILE="$base/gut.pid" \
+        STUB_CHILD_PID_FILE="$base/child.pid" GODOT="$base/fake-godot" \
+        "$repo/scripts/gut-check" -s test_dup.gd ) >"$base/term.out" 2>&1 &
+    local gp=$! gut_pid child_pid
+    for _ in $(seq 1 50); do
+        [ -s "$base/child.pid" ] && break
+        sleep 0.1
+    done
+    if [ ! -s "$base/child.pid" ]; then
+        printf 'gut-check TERM fixture never started the stub: %s\n' "$(cat "$base/term.out")"
+        kill -KILL "$gp" 2>/dev/null || true
+        return 1
+    fi
+    gut_pid="$(cat "$base/gut.pid")"
+    child_pid="$(cat "$base/child.pid")"
+    kill -TERM "$gp" 2>/dev/null || true
+    wait "$gp" 2>/dev/null || true
+    for _ in $(seq 1 25); do
+        kill -0 "$gut_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null || break
+        sleep 0.2
+    done
+    if kill -0 "$gut_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null; then
+        echo 'gut-check TERM teardown left the stub or its child running'
+        kill -KILL "$gut_pid" "$child_pid" 2>/dev/null || true
+        return 1
+    fi
+}
+check "gut-check fixture" check_gut_check_fixture
+
 # BUILD-207/208: the version becomes a path segment and comes from VERSION
 # metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.
 check_install_cli_version_fixture() {
