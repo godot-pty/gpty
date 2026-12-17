@@ -184,6 +184,60 @@ check "dev-linker finds a fixture linker" \
 check_fails "dev-linker reports no linker" 1 \
     env DEV_LINKER_BIN_DIR="$tmp/linker/empty" ./scripts/dev-linker --check
 
+# BUILD-260: --write refuses to replace an existing config without --force,
+# rejects conflicting modes, leaves a 0644 config with no temp leftover, and
+# derives --help from the header on a relative invocation.
+check_dev_linker_fixture() {
+    local repo="$tmp/dev-linker-repo" out mode
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/.cargo"
+    cp scripts/dev-linker "$repo/scripts/"
+    printf 'custom = true\n' >"$repo/.cargo/config.toml"
+    if out="$(env DEV_LINKER_BIN_DIR="$tmp/linker/bin" bash "$repo/scripts/dev-linker" --write 2>&1)"; then
+        echo 'dev-linker --write replaced an existing config without --force'
+        return 1
+    fi
+    grep -q 'already exists' <<<"$out" || {
+        printf 'dev-linker did not explain the refusal:\n%s\n' "$out"
+        return 1
+    }
+    [ "$(cat "$repo/.cargo/config.toml")" = 'custom = true' ] || {
+        echo 'dev-linker modified the existing config before refusing'
+        return 1
+    }
+    out="$(env DEV_LINKER_BIN_DIR="$tmp/linker/bin" bash "$repo/scripts/dev-linker" --write --force 2>&1)" || {
+        printf 'dev-linker --write --force failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'fuse-ld=mold' "$repo/.cargo/config.toml" || {
+        echo 'dev-linker --write --force did not write the linker config'
+        return 1
+    }
+    if find "$repo/.cargo" -mindepth 1 -maxdepth 1 -name 'config.toml.*' | grep -q .; then
+        echo 'dev-linker left a temp config behind'
+        return 1
+    fi
+    mode="$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$repo/.cargo/config.toml")"
+    [ "$mode" = '0o644' ] || {
+        printf 'dev-linker wrote mode %s, expected 0o644\n' "$mode"
+        return 1
+    }
+    if out="$(env DEV_LINKER_BIN_DIR="$tmp/linker/bin" bash "$repo/scripts/dev-linker" --check --write 2>&1)"; then
+        echo 'dev-linker accepted conflicting modes'
+        return 1
+    fi
+    grep -q 'choose only one' <<<"$out" || {
+        printf 'dev-linker did not explain the conflicting modes:\n%s\n' "$out"
+        return 1
+    }
+    out="$(cd "$repo/scripts" && bash ./dev-linker --help)" || return 1
+    grep -q '^Usage: scripts/dev-linker \[--check | --write \[--force\]\]' <<<"$out" || {
+        printf 'dev-linker --help from scripts/ lost its header:\n%s\n' "$out"
+        return 1
+    }
+}
+check "dev-linker fixture" check_dev_linker_fixture
+
 # A compile for the Python tools (no imports executed).
 for f in scripts/render-cost-chart scripts/fix-forensics scripts/check-github-settings \
     scripts/install-godot scripts/release-prepare scripts/release-preflight \
