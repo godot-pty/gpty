@@ -3677,6 +3677,33 @@ STUB
         return 1
     fi
 
+    # Help is derived from the script header and survives a relative invocation.
+    out="$(cd "$repo/scripts" && bash ./ci-changes --help)" || return 1
+    grep -q '^Print the CI changed-path bits for a diff\.$' <<<"$out" || {
+        printf 'ci-changes --help from scripts/ lost its header:\n%s\n' "$out"
+        return 1
+    }
+
+    # BUILD-252: a failing classifier falls back to the full set instead of
+    # aborting under set -e with no key=value lines.
+    printf '#!/bin/sh\nexit 1\n' >"$repo/scripts/classify-changes"
+    out=$(env BASE="$base" HEAD="$docs" bash "$repo/scripts/ci-changes") || {
+        printf 'a failing classifier aborted the matrix classification\n'
+        return 1
+    }
+    if [ "$out" != "$(printf 'rust=true\ngodot=true\nnode=true\nmacos=true')" ]; then
+        printf 'a failing classifier did not fall back to the full matrix:\n%s\n' "$out"
+        return 1
+    fi
+    out=$(env BASE="$base" HEAD="$docs" bash "$repo/scripts/ci-changes" --codeql) || {
+        printf 'a failing classifier aborted the codeql classification\n'
+        return 1
+    }
+    if [ "$out" != "$(printf 'actions=true\njs=true\npython=true\nrust=true')" ]; then
+        printf 'a failing classifier did not fall back to all CodeQL analyses:\n%s\n' "$out"
+        return 1
+    fi
+
     printf 'an/unclassified/path\n' | ./scripts/classify-changes | grep -qx 'godot=true' || {
         echo 'classify-changes let an unclassified path skip the matrix'
         return 1
