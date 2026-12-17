@@ -7716,11 +7716,11 @@ SH
 check "measure-cost sample_rss fixture" check_measure_cost_sample_rss_fixture
 
 # BUILD-274: release BIN ignores GPTY_GUI_BIN, --check+--json is refused, the
-# idle-cpu stat parse survives a comm with spaces, CLK_TCK is validated, the
-# flood label follows MEASURE_FLOOD_LINES, and cleanup is safe without a
-# sandbox.
+# idle-cpu stat parse survives a comm with spaces, CLK_TCK is validated, a
+# malformed MEASURE_FLOOD_LINES is rejected while format_thousands works, and
+# cleanup is safe without a sandbox.
 check_measure_cost_sweep_fixture() {
-    local base="$tmp/measure-cost-sweep" out rc
+    local base="$tmp/measure-cost-sweep" out rc fn
     rm -rf "$base"
     mkdir -p "$base/bin"
     rc=0
@@ -7729,6 +7729,18 @@ check_measure_cost_sweep_fixture() {
         printf 'measure-cost accepted --check --json (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
+    rc=0
+    out="$(env MEASURE_FLOOD_LINES=abc ./scripts/measure-cost --date 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'MEASURE_FLOOD_LINES must be a positive integer' <<<"$out"; then
+        printf 'measure-cost accepted a malformed flood override (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    for fn in die format_thousands resolve_release_dir cleanup idle_cpu_ticks clock_ticks; do
+        grep -q "^${fn}() {" scripts/measure-cost || {
+            echo "could not find $fn() in scripts/measure-cost"
+            return 1
+        }
+    done
     {
         sed -n '/^die() {/,/^}/p' scripts/measure-cost
         sed -n '/^format_thousands() {/,/^}/p' scripts/measure-cost
@@ -7758,6 +7770,13 @@ rc=0
 [ "$rc" -eq 3 ] || { echo "stale BIN bypassed release candidate check (rc=$rc)"; exit 1; }
 grep -q 'no GUI binary with a .pck' "$base/err" || {
     echo "missing release diagnostic"; cat "$base/err"; exit 1
+}
+RELEASE_DIR="$base/no-such-release"
+rc=0
+( resolve_release_dir ) 2>"$base/err-missing" || rc=$?
+[ "$rc" -eq 3 ] || { echo "missing release dir accepted (rc=$rc)"; exit 1; }
+grep -q "$base/no-such-release does not exist" "$base/err-missing" || {
+    echo "missing release dir lost its path"; cat "$base/err-missing"; exit 1
 }
 rel="$base/gpty-v1.2.3-linux-x86_64"
 mkdir -p "$rel"
@@ -7883,7 +7902,7 @@ chmod +x "$d/configure"
 SH
     cat > "$base/bin/make" <<'SH'
 #!/bin/sh
-    if [ "$1" = "install" ]; then
+if [ "$1" = "install" ]; then
     prefix=$(cat .prefix)
     mkdir -p "$prefix/lib"
     for lib in libavcodec libavformat libavutil libswresample libswscale; do
@@ -8103,16 +8122,19 @@ SH
         CURL_LOG="$base/curl.log" FAKE_CONFIGURE_SLEEP=1 \
         "$BASH" "$repo/scripts/media-deps" >"$base/run1.out" 2>&1 &
     p1=$!
-    local waited=0
+    local waited=0 owner_now
     while [ "$waited" -lt 50 ]; do
-        if [ -f "$repo/dist/ffmpeg/.lock/pid" ] \
-            && [ "$(cat "$repo/dist/ffmpeg/.lock/pid" 2>/dev/null)" = "$p1" ]; then
-            break
+        if [ -f "$repo/dist/ffmpeg/.lock/pid" ]; then
+            owner_now="$(cat "$repo/dist/ffmpeg/.lock/pid" 2>/dev/null || true)"
+            if [ -n "$owner_now" ] && [ "$owner_now" != "$dead" ]; then
+                break
+            fi
         fi
         sleep 0.1
         waited=$((waited + 1))
     done
-    if [ "$(cat "$repo/dist/ffmpeg/.lock/pid" 2>/dev/null)" != "$p1" ]; then
+    owner_now="$(cat "$repo/dist/ffmpeg/.lock/pid" 2>/dev/null || true)"
+    if [ -z "$owner_now" ] || [ "$owner_now" = "$dead" ]; then
         printf 'media-deps did not take the lock (or left the stale lock):\n%s\n' \
             "$(cat "$base/run1.out" 2>/dev/null)"
         kill -KILL "$p1" 2>/dev/null || true
@@ -8133,6 +8155,10 @@ SH
             "$r1" "$r2" "$(cat "$base/run1.out")" "$(cat "$base/run2.out")"
         return 1
     fi
+    [ ! -d "$repo/dist/ffmpeg/.lock" ] || {
+        echo 'media-deps left its lock directory behind'
+        return 1
+    }
     grep -q 'removing stale media-deps lock' "$base/run1.out" || {
         printf 'media-deps did not report the stale lock:\n%s\n' "$(cat "$base/run1.out")"
         return 1

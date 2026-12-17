@@ -93,17 +93,38 @@ LOCK_DIR="$REPO_ROOT/dist/ffmpeg/.lock"
 MEDIA_LOCKED=0
 release_media_lock() {
     if [ "$MEDIA_LOCKED" = "1" ]; then
-        rm -rf -- "$LOCK_DIR"
+        local owner=""
+        owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        if [ "$owner" = "$$" ]; then
+            rm -rf -- "$LOCK_DIR"
+        fi
         MEDIA_LOCKED=0
     fi
 }
 trap release_media_lock EXIT
+owner_alive() {
+    local err rc=0
+    err="$(LC_ALL=C kill -0 "$1" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        return 0
+    fi
+    case "$err" in
+        *"not permitted"*|*"Permission denied"*) return 0 ;;
+    esac
+    return 1
+}
 acquire_media_lock() {
     mkdir -p "$(dirname "$LOCK_DIR")"
     local owner waited=0
     while ! mkdir "$LOCK_DIR" 2>/dev/null; do
         owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-        if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+        case "$owner" in
+            ''|*[!0-9]*) owner="" ;;
+        esac
+        # Only a numeric same-namespace pid can prove a live owner; a
+        # non-numeric or corrupt pid falls through to the age check instead
+        # of deleting a live build's lock.
+        if [ -n "$owner" ] && ! owner_alive "$owner"; then
             warn "removing stale media-deps lock (pid $owner is gone)"
             rm -rf -- "$LOCK_DIR"
             continue

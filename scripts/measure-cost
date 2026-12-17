@@ -97,7 +97,6 @@ format_thousands() {
         print s out
     }'
 }
-FLOOD_LABEL="$(format_thousands "$FLOOD_LINES")"
 PANE_OPS=1
 RSS_FLOOR="${MEASURE_RSS_FLOOR:-150}"
 
@@ -192,6 +191,9 @@ if [[ "$MODE" != release ]]; then
     ROW_EIGHT_PANES=4
     ROW_OPENGL3=5
 fi
+[[ "$FLOOD_LINES" =~ ^[0-9]+$ && "$FLOOD_LINES" -gt 0 ]] \
+    || die "MEASURE_FLOOD_LINES must be a positive integer (got '$FLOOD_LINES')" 2
+FLOOD_LABEL="$(format_thousands "$FLOOD_LINES")"
 
 # One clock: every date this script writes is UTC (`date -u`), the clock the
 # changelog, blog and release notes use. It is captured once at the start so
@@ -226,7 +228,8 @@ newest_ledger_version() {
 }
 
 resolve_release_dir() {
-    RELEASE_DIR="$(cd "$RELEASE_DIR" && pwd)" || die "$RELEASE_DIR does not exist" 3
+    local requested="$RELEASE_DIR"
+    RELEASE_DIR="$(cd "$requested" && pwd)" || die "$requested does not exist" 3
     # gpty-gui from v0.7.0, the single gpty binary before it (godopty at v0.1.0);
     # every one of them is an engine export with its .pck beside it. Clear BIN so
     # an exported GPTY_GUI_BIN cannot bypass the candidate loop.
@@ -530,10 +533,10 @@ measure_idle_cpu() {
     sleep "$SETTLE"
     local start end hz
     start="$(idle_cpu_ticks || true)"
-    [[ -n "$start" ]] || die "could not read /proc/$APP_PID/stat - the app exited?" 5
+    [[ -n "$start" ]] || die "could not read utime+stime from /proc/$APP_PID/stat - the app exited or the stat format changed?" 5
     sleep 30
     end="$(idle_cpu_ticks || true)"
-    [[ -n "$end" ]] || die "could not read /proc/$APP_PID/stat after the sample" 5
+    [[ -n "$end" ]] || die "could not read utime+stime from /proc/$APP_PID/stat after the sample - the app exited or the stat format changed?" 5
     hz="$(clock_ticks)"
     awk -v s="$start" -v e="$end" -v hz="$hz" 'BEGIN { printf "idle_cpu_pct=%.2f\n", (e - s) / hz / 30 * 100 }'
     stop_app
@@ -588,7 +591,7 @@ for _ in 1 2 3; do
         break
     fi
 done
-((flooded)) || die "the flood pane never reached line $FLOOD_LINES - raise MEASURE_TIMEOUT or check the pane's shell" 5
+((flooded)) || die "the flood pane never reached line $FLOOD_LABEL - raise MEASURE_TIMEOUT or check the pane's shell" 5
 sample_rss_into flood
 delta=$(( ${flood% *} - ${one% *} ))
 record "${FLOOD_LABEL} lines through one pane, past the 10,000-row scrollback cap" "$flood" "1" "+${delta} MB"
