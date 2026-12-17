@@ -45,7 +45,9 @@ GEXT_SRC = ROOT / "crates" / "gpty-gdext" / "src"
 GODOT_SCENES = ROOT / "godot" / "scenes"
 
 FUNC_RE = re.compile(r"#\[func\]")
-FN_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\s*(?:<[^>()]*>\s*)?\(")
+# The `fn name` keyword; the parameter list is located by parse_fn_item so
+# nested generic bounds, parentheses in bounds and lifetimes parse correctly.
+FN_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)")
 # `#[godot_api]` / `#[godot_api(secondary)]` markers, and the impl header that
 # follows one: `impl Foo {` or `impl Trait for Foo {`.
 GODOT_API_RE = re.compile(r"#\[godot_api(?:\([^)]*\))?\]")
@@ -254,6 +256,10 @@ def strip_gdscript_comments(text: str) -> str:
                 i += 1
                 quote = None
                 continue
+            elif c == "\n":
+                # Single/double-quoted GDScript strings are single-line; a
+                # stray quote must not mute every following call.
+                quote = None
             out.append(c)
             i += 1
             continue
@@ -436,6 +442,8 @@ impl Beta {
     fn dup(&self, x: i32, y: i32) {}
     #[func]
     fn generic<T: Copy>(&mut self, value: T) {}
+    #[func]
+    fn nested<T: From<Other>>(&self, value: T) {}
 }
 #[func]
 fn stray() {}
@@ -445,7 +453,7 @@ fn stray() {}
     expect(
         "surface methods",
         sorted(surface["Beta"]),
-        ["a", "b", "c", "dup", "generic"],
+        ["a", "b", "c", "dup", "generic", "nested"],
     )
     expect(
         "receiver arities",
@@ -454,8 +462,9 @@ fn stray() {}
             surface["Beta"]["b"],
             surface["Beta"]["c"],
             surface["Beta"]["generic"],
+            surface["Beta"]["nested"],
         ),
-        (0, 2, 1, 1),
+        (0, 2, 1, 1, 1),
     )
     expect(
         "duplicate reported",
@@ -468,6 +477,39 @@ fn stray() {}
         True,
     )
 
+    # A #[func] not directly followed by a fn is reported, not paired with a
+    # later fn in the same impl; an unmatched impl brace is reported too.
+    bad_surface, bad_issues = surface_from_sources(
+        {
+            "bad.rs": '''#[godot_api]
+impl Gamma {
+    #[func]
+    const NOT_A_FN: u8 = 0;
+    fn later(&self) {}
+}
+#[godot_api]
+impl Broken {
+    #[func]
+    fn x(&self) {}
+'''
+        }
+    )
+    expect(
+        "misplaced func reported",
+        any("not followed by a fn item" in item for item in bad_issues),
+        True,
+    )
+    expect(
+        "later fn not attributed",
+        "later" in bad_surface.get("Gamma", {}),
+        False,
+    )
+    expect(
+        "unmatched impl reported",
+        any("no closing brace" in item for item in bad_issues),
+        True,
+    )
+
     # GDScript handle declarations (:=, typed, ClassDB, _terminal handouts).
     handles = gdscript_handles(
         '''var t := GptyTerminal.new()
@@ -475,6 +517,8 @@ var u: GptyTerminal = GptyTerminal.new()
 var w = ClassDB.instantiate("GptyTerminal")
 var v: GptyTerminal = node.get("_terminal")
 var z := get_terminal_for_ffi()
+_concept_terminal = _workspace.get_terminal_for_ffi()
+self.term = node.get("_terminal")
 GptyTerminal.static_call()
 ''',
         {"GptyTerminal"},
@@ -488,6 +532,8 @@ GptyTerminal.static_call()
             "w": "GptyTerminal",
             "v": "GptyTerminal",
             "z": "GptyTerminal",
+            "_concept_terminal": "GptyTerminal",
+            "term": "GptyTerminal",
             "GptyTerminal": "GptyTerminal",
         },
     )
@@ -503,6 +549,12 @@ term.visible() # term.also_hidden()
     expect("gd keeps triple body", "term.hidden()" in gd_stripped, True)
     expect("gd drops comments", "also_hidden" in gd_stripped, False)
     expect("gd keeps real call", "term.visible()" in gd_stripped, True)
+    stray = 'var a := "unterminated\nterm.visible()\n'
+    expect(
+        "gd stray quote resets at newline",
+        "term.visible()" in strip_gdscript_comments(stray),
+        True,
+    )
 
     # Prose checks: exports, crate fns and allowed names pass; unknown fails.
     doc_checked, doc_issues = doc_problems(
@@ -544,17 +596,19 @@ def impl_blocks(text: str) -> list[tuple[str, int, int]]:
 
     Comments and string literals are blanked before the markers are located,
     so a doc comment quoting `#[godot_api(secondary)]` is not a phantom marker.
-    A block runs from its marker to the next marker (or the end of the file):
-    a `#[func]` cannot live outside an impl block, so the region is exactly the
-    block for this purpose, and brace-counting would have to survive braces
-    inside string literals.
+    Each block runs from its marker through the matching closing brace of its
+    impl header (brace counting is safe because strings and comments are
+    already blanked); a block with no closing brace runs to the next marker or
+    end of file and is reported as a problem by surface_from_sources.
     """
-    return impl_blocks_in_code(strip_rust_code(text))
+    blocks, _unmatched = impl_blocks_in_code(strip_rust_code(text))
+    return blocks
 
 
-def impl_blocks_in_code(code: str) -> list[tuple[str, int, int]]:
+def impl_blocks_in_code(code: str) -> tuple[list[tuple[str, int, int]], int]:
     markers = [m.start() for m in GODOT_API_RE.finditer(code)]
     blocks = []
+    unmatched = 0
     for n, start in enumerate(markers):
         limit = markers[n + 1] if n + 1 < len(markers) else len(code)
         header = IMPL_RE.search(code, start, limit)
@@ -563,7 +617,7 @@ def impl_blocks_in_code(code: str) -> list[tuple[str, int, int]]:
         # Bound the block at its matching closing brace so a #[func] after the
         # impl (or after the last block in the file) is not swallowed into it.
         depth = 0
-        end = limit
+        end = None
         for i in range(header.end() - 1, limit):
             if code[i] == "{":
                 depth += 1
@@ -572,8 +626,61 @@ def impl_blocks_in_code(code: str) -> list[tuple[str, int, int]]:
                 if depth == 0:
                     end = i + 1
                     break
+        if end is None:
+            unmatched += 1
+            end = limit
         blocks.append((header.group(1), start, end))
-    return blocks
+    return blocks, unmatched
+
+
+def _skip_fn_generics(code: str, pos: int) -> int | None:
+    """Index of the '(' after an optional balanced generic list, else None."""
+    i = pos
+    n = len(code)
+    while i < n and code[i].isspace():
+        i += 1
+    if i < n and code[i] == "<":
+        depth = 0
+        while i < n:
+            ch = code[i]
+            if ch == "<":
+                depth += 1
+            elif ch == ">" and (i == 0 or code[i - 1] != "-"):
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        if depth != 0:
+            return None
+        while i < n and code[i].isspace():
+            i += 1
+    if i < n and code[i] == "(":
+        return i
+    return None
+
+
+def parse_fn_item(code: str, pos: int) -> tuple[str, int] | None:
+    """(method name, open-paren index) for a fn item immediately at `pos`."""
+    i = pos
+    n = len(code)
+    while True:
+        while i < n and code[i].isspace():
+            i += 1
+        if code.startswith("#[", i):
+            close = code.find("]", i)
+            if close == -1:
+                return None
+            i = close + 1
+            continue
+        break
+    match = FN_RE.match(code, i)
+    if match is None:
+        return None
+    open_paren = _skip_fn_generics(code, match.end(1))
+    if open_paren is None:
+        return None
+    return match.group(1), open_paren
 
 
 def method_arity(params: list[str]) -> int:
@@ -584,28 +691,36 @@ def method_arity(params: list[str]) -> int:
 
 def surface_from_sources(
     sources: dict[str, str],
+    stripped: dict[str, str] | None = None,
 ) -> tuple[dict[str, dict[str, int]], list[str]]:
     """class name -> {method: arity}; plus placement/duplicate problems."""
+    if stripped is None:
+        stripped = {
+            label: strip_rust_code(raw) for label, raw in sources.items()
+        }
     surface: dict[str, dict[str, int]] = {}
     problems: list[str] = []
-    for label, raw in sources.items():
-        code = strip_rust_code(raw)
-        blocks = impl_blocks_in_code(code)
+    for label, code in stripped.items():
+        blocks, unmatched = impl_blocks_in_code(code)
+        if unmatched:
+            problems.append(
+                f"{label}: {unmatched} #[godot_api] impl block(s) with no closing brace"
+            )
         placed = 0
         for class_name, start, end in blocks:
             region = code[start:end]
             methods = surface.setdefault(class_name, {})
             for marker in FUNC_RE.finditer(region):
                 placed += 1
-                fn = FN_RE.search(region, marker.end())
-                if not fn:
+                parsed = parse_fn_item(region, marker.end())
+                if parsed is None:
                     problems.append(f"{label}: #[func] is not followed by a fn item")
                     continue
+                name, open_paren = parsed
                 params = split_args(
-                    balanced_args(region, fn.end() - 1, rust=True), rust=True
+                    balanced_args(region, open_paren, rust=True), rust=True
                 )
                 arity = method_arity(params)
-                name = fn.group(1)
                 if name in methods:
                     problems.append(
                         f"{label}: duplicate #[func] '{class_name}.{name}' "
@@ -623,11 +738,12 @@ def surface_from_sources(
 def _assignment_patterns(rhs: str) -> list[str]:
     """Patterns binding a name to an expression: var, :=, typed var, assignment."""
     name = r"([A-Za-z_][A-Za-z0-9_]*)"
+    target = rf"(?:[A-Za-z_][A-Za-z0-9_]*\.)*{name}"
     return [
         rf"\bvar\s+{name}\s*:=\s*(?:{rhs})",
         rf"\bvar\s+{name}\s*:\s*[A-Za-z_][A-Za-z0-9_.]*\s*=\s*(?:{rhs})",
         rf"\bvar\s+{name}\s*=(?!=)\s*(?:{rhs})",
-        rf"(?:^|[;\n])\s*{name}\s*=(?!=)\s*(?:{rhs})",
+        rf"(?:^|[;\n])\s*{target}\s*=(?!=)\s*(?:{rhs})",
     ]
 
 
@@ -656,7 +772,7 @@ def gdscript_handles(text: str, classes: set[str]) -> dict[str, str]:
     if "GptyTerminal" in classes:
         for rhs in (
             r"[^\n=]*\.get\(\s*\"_terminal\"\s*\)",
-            r"get_terminal_for_ffi\s*\(\s*\)",
+            r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*get_terminal_for_ffi\s*\(\s*\)",
         ):
             for pattern in _assignment_patterns(rhs):
                 for m in re.finditer(pattern, text):
@@ -674,7 +790,7 @@ def load_sources(problems: list[str]) -> dict[str, str]:
         label = str(path.relative_to(ROOT))
         try:
             sources[label] = path.read_text(encoding="utf-8")
-        except OSError as error:
+        except (OSError, UnicodeDecodeError) as error:
             problems.append(f"{label}: cannot read ({error})")
     return sources
 
@@ -682,7 +798,7 @@ def load_sources(problems: list[str]) -> dict[str, str]:
 def read_file(path: Path, label: str, problems: list[str]) -> str | None:
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         problems.append(f"{label}: cannot read ({error})")
         return None
 
@@ -773,7 +889,10 @@ def main() -> int:
         return selftest()
     problems: list[str] = []
     sources = load_sources(problems)
-    surface, surface_problems = surface_from_sources(sources)
+    stripped_rust = {
+        label: strip_rust_code(raw) for label, raw in sources.items()
+    }
+    surface, surface_problems = surface_from_sources(sources, stripped_rust)
     problems.extend(surface_problems)
     readme_text = read_file(GEXT_README, gext_readme_label(), problems)
     handler_label = str(IPCHANDLERS.relative_to(ROOT))
@@ -788,7 +907,7 @@ def main() -> int:
         rel = str(path.relative_to(ROOT))
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError as error:
+        except (OSError, UnicodeDecodeError) as error:
             problems.append(f"{rel}: cannot read ({error})")
             continue
         # Strip comments with a string-aware lexer so '#' inside a string
@@ -816,8 +935,8 @@ def main() -> int:
     docs = crate_docs(sources, readme_text)
     crate_fns = {
         match.group(1)
-        for raw in sources.values()
-        for match in FN_RE.finditer(strip_rust_code(raw))
+        for code in stripped_rust.values()
+        for match in FN_RE.finditer(code)
     }
     doc_checked, doc_issues = doc_problems(surface, crate_fns, docs)
     problems.extend(doc_issues)
