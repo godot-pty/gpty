@@ -2409,8 +2409,27 @@ check_docs_stamp_hardening_fixture() {
     }
     git -C "$repo" add -A
     git -C "$repo" commit -qm rename
+    cp "$repo/scripts/build-wiki" "$repo/scripts/build-wiki.real"
+    cat >"$repo/scripts/build-wiki" <<'PY'
+#!/usr/bin/env python3
+import subprocess
+import sys
+
+if "--check" in sys.argv:
+    sys.exit(subprocess.call([sys.executable, sys.argv[0] + ".real", "--check"]))
+sys.exit(0)
+PY
+    printf '# N\n\nstale\n' >"$repo/docs/content/wiki/n.md"
+    git -C "$repo" add docs/content/wiki/n.md
+    if out="$("$repo/scripts/docs-stamp" 2>&1)"; then
+        echo 'docs-stamp passed a stale wiki bundle'
+        return 1
+    fi
+    grep -q 'godot/knowledge.json is stale after build-wiki' <<<"$out" || {
+        printf 'docs-stamp did not report a stale bundle:\n%s\n' "$out"
+        return 1
+    }
     rm -f "$repo/godot/knowledge.json"
-    printf '#!/usr/bin/env python3\npass\n' >"$repo/scripts/build-wiki"
     printf '# B\n\nafter\n' >"$repo/docs/content/docs/a.md"
     git -C "$repo" add docs/content/docs/a.md
     if out="$("$repo/scripts/docs-stamp" 2>&1)"; then

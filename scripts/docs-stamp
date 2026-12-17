@@ -83,6 +83,15 @@ if [ ! -f "$ROOT/godot/knowledge.json" ]; then
     printf 'docs-stamp: scripts/build-wiki produced no godot/knowledge.json\n' >&2
     missing=1
 fi
+if [ "$missing" -eq 0 ]; then
+    if ! python3 "$ROOT/scripts/build-docs" --check >/dev/null 2>&1; then
+        printf 'docs-stamp: godot/docs.json is stale after build-docs\n' >&2
+        missing=1
+    elif ! python3 "$ROOT/scripts/build-wiki" --check >/dev/null 2>&1; then
+        printf 'docs-stamp: godot/knowledge.json is stale after build-wiki\n' >&2
+        missing=1
+    fi
+fi
 [ "$missing" -eq 0 ] || exit 1
 git -C "$ROOT" add godot/docs.json godot/knowledge.json
 printf 'docs-stamp: rebuilt godot/docs.json and godot/knowledge.json into the index\n'
