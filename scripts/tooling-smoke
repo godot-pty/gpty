@@ -6668,6 +6668,25 @@ SH
         printf 'gut-check did not echo the resolved selector:\n%s\n' "$out"
         return 1
     }
+    out="$(env GODOT="$base/fake-godot" "$repo/scripts/gut-check" \
+        -s "$repo/godot/tests/unit/test_solo.gd" 2>&1)" || {
+        printf 'gut-check failed an absolute unique path selector:\n%s\n' "$out"
+        return 1
+    }
+    local rootrepo="$base/root-repo"
+    mkdir -p "$rootrepo/scripts" "$rootrepo/godot"
+    cp scripts/gut-check "$rootrepo/scripts/gut-check"
+    chmod +x "$rootrepo/scripts/gut-check"
+    : >"$rootrepo/godot/test_root.gd"
+    out="$(env ARGS_FILE="$base/args-root" GODOT="$base/fake-godot" \
+        "$rootrepo/scripts/gut-check" -d godot -s test_root.gd 2>&1)" || {
+        printf 'gut-check failed the project-root dir:\n%s\n' "$out"
+        return 1
+    }
+    grep -qx -- '-gdir=res://' "$base/args-root" || {
+        printf 'gut-check emitted a broken project-root gdir:\n%s\n' "$(cat "$base/args-root")"
+        return 1
+    }
     rc=0
     out="$(env GODOT="$base/fake-godot" "$repo/scripts/gut-check" \
         -s godot/tests/unit/test_dup.gd 2>&1)" || rc=$?
@@ -6678,32 +6697,37 @@ SH
     case "$(uname -s)" in
         MINGW* | MSYS* | CYGWIN*) return 0 ;;
     esac
-    ( cd "$repo" && exec env STUB_PID_FILE="$base/gut.pid" \
-        STUB_CHILD_PID_FILE="$base/child.pid" GODOT="$base/fake-godot" \
-        "$repo/scripts/gut-check" -s test_dup.gd ) >"$base/term.out" 2>&1 &
-    local gp=$! gut_pid child_pid
-    for _ in $(seq 1 50); do
-        [ -s "$base/child.pid" ] && break
-        sleep 0.1
+    local sig gp gut_pid child_pid
+    for sig in TERM INT; do
+        rm -f "$base/gut.pid" "$base/child.pid"
+        env STUB_PID_FILE="$base/gut.pid" STUB_CHILD_PID_FILE="$base/child.pid" \
+            GODOT="$base/fake-godot" "$repo/scripts/gut-check" -s test_dup.gd \
+            >"$base/term.out" 2>&1 &
+        gp=$!
+        for _ in $(seq 1 50); do
+            [ -s "$base/child.pid" ] && break
+            sleep 0.1
+        done
+        if [ ! -s "$base/child.pid" ]; then
+            printf 'gut-check %s fixture never started the stub: %s\n' \
+                "$sig" "$(cat "$base/term.out")"
+            kill -KILL "$gp" 2>/dev/null || true
+            return 1
+        fi
+        gut_pid="$(cat "$base/gut.pid")"
+        child_pid="$(cat "$base/child.pid")"
+        kill "-$sig" "$gp" 2>/dev/null || true
+        wait "$gp" 2>/dev/null || true
+        for _ in $(seq 1 25); do
+            kill -0 "$gut_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null || break
+            sleep 0.2
+        done
+        if kill -0 "$gut_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null; then
+            printf 'gut-check %s teardown left the stub or its child running\n' "$sig"
+            kill -KILL "$gut_pid" "$child_pid" 2>/dev/null || true
+            return 1
+        fi
     done
-    if [ ! -s "$base/child.pid" ]; then
-        printf 'gut-check TERM fixture never started the stub: %s\n' "$(cat "$base/term.out")"
-        kill -KILL "$gp" 2>/dev/null || true
-        return 1
-    fi
-    gut_pid="$(cat "$base/gut.pid")"
-    child_pid="$(cat "$base/child.pid")"
-    kill -TERM "$gp" 2>/dev/null || true
-    wait "$gp" 2>/dev/null || true
-    for _ in $(seq 1 25); do
-        kill -0 "$gut_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null || break
-        sleep 0.2
-    done
-    if kill -0 "$gut_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null; then
-        echo 'gut-check TERM teardown left the stub or its child running'
-        kill -KILL "$gut_pid" "$child_pid" 2>/dev/null || true
-        return 1
-    fi
 }
 check "gut-check fixture" check_gut_check_fixture
 

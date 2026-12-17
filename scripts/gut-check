@@ -143,9 +143,9 @@ for var in GUT_TIMEOUT GUT_STALL_TIMEOUT; do
     fi
 done
 
+PROJECT_ROOT="$(cd "$ROOT/godot" && pwd -P)"
 if (( ${#CUSTOM_DIRS[@]} > 0 )); then
     TEST_DIRS=()
-    PROJECT_ROOT="$(cd "$ROOT/godot" && pwd -P)"
     for d in "${CUSTOM_DIRS[@]}"; do
         resolved=""
         case "$d" in
@@ -267,7 +267,15 @@ GUT_PID=""
 TAIL_PID=""
 signal_tree() {
     local sig="$1" root="$2" kid
-    if [[ "$IS_WINDOWS" != "1" ]]; then
+    if [[ "$IS_WINDOWS" == "1" ]]; then
+        if command -v taskkill >/dev/null 2>&1; then
+            if [[ "$sig" == "KILL" ]]; then
+                taskkill //PID "$root" //T //F >/dev/null 2>&1 || true
+            else
+                taskkill //PID "$root" //T >/dev/null 2>&1 || true
+            fi
+        fi
+    else
         while IFS= read -r kid; do
             [[ -n "$kid" ]] && signal_tree "$sig" "$kid"
         done < <(ps -eo pid=,ppid= 2>/dev/null | awk -v p="$root" '$2 == p { print $1 }')
@@ -276,6 +284,8 @@ signal_tree() {
 }
 stop_gut() {
     if [[ -z "$GUT_PID" ]] || ! kill -0 "$GUT_PID" 2>/dev/null; then
+        # Once the Godot root is gone its pane children are reparented and can
+        # no longer be discovered by ppid; Godot normally reaps them on exit.
         return 0
     fi
     signal_tree TERM "$GUT_PID"
@@ -314,7 +324,11 @@ trap 'teardown; exit 143' TERM
 # are what judge the run, not Godot's debugger.
 GUT_ARGS=(-s addons/gut/gut_cmdln.gd)
 for dir in "${TEST_DIRS[@]}"; do
-    GUT_ARGS+=("-gdir=res://${dir#godot/}")
+    if [[ "$dir" == "godot" ]]; then
+        GUT_ARGS+=("-gdir=res://")
+    else
+        GUT_ARGS+=("-gdir=res://${dir#godot/}")
+    fi
 done
 if [[ -n "$SELECT" ]]; then
     GUT_ARGS+=("-gselect=$SELECT")
@@ -600,26 +614,44 @@ else
         UNTRUSTED+=("no tests ran matching the filter")
     fi
     if [[ -n "$SELECT_PATH" && "$SELECT_PATH" == */* ]]; then
-        INTENDED_DIR="${SELECT_PATH%/*}"
-        INTENDED_DIR="${INTENDED_DIR#./}"
-        if [[ "$INTENDED_DIR" != godot/* ]]; then
-            INTENDED_DIR="godot/$INTENDED_DIR"
+        selector_dir="${SELECT_PATH%/*}"
+        case "$selector_dir" in
+            /*) selector_candidate="$selector_dir" ;;
+            *)
+                if [[ -d "$ROOT/godot/${selector_dir#./}" ]]; then
+                    selector_candidate="$ROOT/godot/${selector_dir#./}"
+                else
+                    selector_candidate="$ROOT/$selector_dir"
+                fi
+                ;;
+        esac
+        resolved_dir=""
+        if [[ -d "$selector_candidate" ]]; then
+            resolved_dir="$(cd "$selector_candidate" && pwd -P)"
         fi
-        OUTSIDE=()
-        while IFS= read -r file; do
-            [[ -n "$file" ]] || continue
-            case "$(basename "$file")" in
-                *"$SELECT"*) ;;
-                *) continue ;;
-            esac
-            [[ "$file" == "$INTENDED_DIR"/* ]] && continue
-            OUTSIDE+=("$file")
-        done < <(find "${TEST_DIRS[@]}" -name 'test_*.gd' 2>/dev/null | sort)
-        if (( ${#OUTSIDE[@]} > 0 )); then
-            UNTRUSTED+=("the selector '$SELECT_PATH' is filtered by filename '${SELECT}' and also matches outside $INTENDED_DIR:")
-            for file in "${OUTSIDE[@]}"; do
-                UNTRUSTED+=("    $file")
-            done
+        INTENDED_DIR=""
+        if [[ "$resolved_dir" == "$PROJECT_ROOT" ]]; then
+            INTENDED_DIR="godot"
+        elif [[ "$resolved_dir" == "$PROJECT_ROOT"/* ]]; then
+            INTENDED_DIR="godot/${resolved_dir#"$PROJECT_ROOT"/}"
+        fi
+        if [[ -n "$INTENDED_DIR" ]]; then
+            OUTSIDE=()
+            while IFS= read -r file; do
+                [[ -n "$file" ]] || continue
+                case "$(basename "$file")" in
+                    *"$SELECT"*) ;;
+                    *) continue ;;
+                esac
+                [[ "$file" == "$INTENDED_DIR"/* ]] && continue
+                OUTSIDE+=("$file")
+            done < <(find "${TEST_DIRS[@]}" -name 'test_*.gd' 2>/dev/null | sort)
+            if (( ${#OUTSIDE[@]} > 0 )); then
+                UNTRUSTED+=("the selector '$SELECT_PATH' is filtered by filename '${SELECT}' and also matches outside $INTENDED_DIR:")
+                for file in "${OUTSIDE[@]}"; do
+                    UNTRUSTED+=("    $file")
+                done
+            fi
         fi
     fi
 fi
