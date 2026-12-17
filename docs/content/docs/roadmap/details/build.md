@@ -6162,13 +6162,16 @@ file -w '%{http_code}'`) and report the failing endpoint/status for all three ca
 
 ## BUILD-316
 
-**`scripts/docs-check` rejects duplicate-heading and percent-encoded fragments that build-docs accepts** - found
-2026-12-17 while fixing BUILD-239. `scripts/docs-check:81-86` `slug()` and `:95` `ANCHORS` collapse
-duplicate headings to one slug and compare `slug(frag)` without percent-decoding at `:115`, so a
-link to GitHub's `#heading-1` duplicate suffix or `#hello%2Dworld` fails docs-check even though
-`scripts/build-docs` now resolves it to the heading text for the bundle. Keep the two anchor rules
-in step (the build-docs comment names docs-check as the site's anchor rule).
+**`scripts/docs-check` rejects duplicate-heading and percent-encoded fragments that build-docs accepts** - narrowed
+2026-12-17: BUILD-261 added duplicate anchors (`slug`, `slug-1`, ...), indented/blockquoted headings
+and the skipped-file anchor fallback to docs-check; what remains is percent-decoded fragment lookup
+and exact parity with build-docs's duplicate-suffix collision rule.
+
+`scripts/docs-check`'s link check compares `slug(frag)` without percent-decoding, so a link to
+`#hello%2Dworld` fails docs-check even though `scripts/build-docs` resolves it
+(`unquote(fragment)`). The duplicate-suffix rule also differs in the collision case: build-docs
+keeps a heading that already owns a suffixed slug and moves the duplicate.
 
 Fix: mirror build-docs's duplicate-suffix map and `unquote()` fragment lookup in docs-check's link
-check. Test: extend `docs-check evidence fixture` with two identical headings plus `#heading-1` and
-a percent-encoded fragment, passing docs-check.
+check. Test: extend `docs-check evidence fixture` with a percent-encoded fragment and a
+duplicate-slug collision case, passing docs-check.
