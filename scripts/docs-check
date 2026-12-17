@@ -58,9 +58,29 @@ def rel(path):
     return os.path.relpath(path, ROOT).replace(os.sep, '/')
 
 
+_READ_CACHE = {}
+
+
 def read(path):
-    with open(os.path.join(ROOT, path), encoding='utf-8') as f:
-        return f.read()
+    cached = _READ_CACHE.get(path)
+    if cached is not None:
+        return cached
+    try:
+        with open(os.path.join(ROOT, path), encoding='utf-8') as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as error:
+        bad(path, f'cannot read: {error}')
+        text = ''
+    _READ_CACHE[path] = text
+    return text
+
+
+def list_dir(path):
+    try:
+        return sorted(os.listdir(os.path.join(ROOT, path)))
+    except OSError as error:
+        bad(path, f'cannot list directory: {error}')
+        return []
 
 
 def markdown_files():
@@ -86,40 +106,97 @@ def slug(heading):
 
 def strip_code(text):
     text = re.sub(r'```.*?```', '', text, flags=re.S)
-    return re.sub(r'`[^`\n]*`', '', text)
+    # Balanced backtick runs on a line: ``a | b`` is one span, not two empty
+    # single-backtick matches around the content.
+    return re.sub(r'(`+)(?:(?!\1)[^\n])*?\1', '', text)
+
+
+_STRIPPED = {}
+
+
+def stripped(path):
+    text = _STRIPPED.get(path)
+    if text is None:
+        text = strip_code(read(path))
+        _STRIPPED[path] = text
+    return text
+
+
+HEADING_RE = re.compile(r'^[ \t]{0,3}(?:>[ \t]*)*#{1,6}[ \t]+(.+)$', re.M)
+
+
+def heading_anchors(text):
+    anchors = set()
+    counts = {}
+    for m in HEADING_RE.finditer(strip_code(text)):
+        raw = re.sub(r'[ \t]+#+[ \t]*$', '', m.group(1)).strip()
+        base = slug(raw)
+        n = counts.get(base, 0)
+        counts[base] = n + 1
+        anchors.add(base if n == 0 else f'{base}-{n}')
+    return anchors
 
 
 FILES = markdown_files()
-ANCHORS = {}
-for f in FILES:
-    ANCHORS[f] = {slug(m.group(1)) for m in re.finditer(r'^#{1,6} (.+)$', strip_code(read(f)), re.M)}
+ANCHORS = {f: heading_anchors(read(f)) for f in FILES}
+_EXTRA_ANCHORS = {}
+
+
+def anchors_of(path):
+    if path in ANCHORS:
+        return ANCHORS[path]
+    if path not in _EXTRA_ANCHORS:
+        if not os.path.isfile(os.path.join(ROOT, path)):
+            return None
+        _EXTRA_ANCHORS[path] = heading_anchors(read(path))
+    return _EXTRA_ANCHORS[path]
 
 # ── links and anchors ────────────────────────────────────────────────────
 link_re = re.compile(r'(?<!\!)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
-img_re = re.compile(r'!\[[^\]]*\]\(([^)\s]+)\)')
+img_re = re.compile(
+    r'!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))'
+    r'(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*\)'
+)
 # target -> the pages linking it; the screenshot orphan check needs the reverse
 # of a link that resolved, which `bad()` alone cannot see.
 LINKED_BY = {}
 for f in FILES:
-    text = strip_code(read(f))
+    text = stripped(f)
     for m in link_re.finditer(text):
         url = m.group(1)
         if re.match(r'(https?:|mailto:)', url) or url.startswith('/') or '{{' in url:
             continue
         path, _, frag = url.partition('#')
         target = os.path.normpath(os.path.join(os.path.dirname(f), path)).replace(os.sep, '/') if path else f
+        if path and (target == '..' or target.startswith('../') or os.path.isabs(target)):
+            bad(f, f'link escapes the repository: {url}')
+            continue
         if path:
             LINKED_BY.setdefault(target, set()).add(f)
         if path and not os.path.exists(os.path.join(ROOT, target)):
             bad(f, f'link to missing file: {url}')
-        elif frag and target in ANCHORS and slug(frag) not in ANCHORS[target] and frag not in ANCHORS[target]:
-            bad(f, f'link to missing anchor: {url}')
+        elif frag:
+            anchors = ANCHORS.get(target)
+            if anchors is None and target.endswith('.md'):
+                anchors = anchors_of(target)
+            if anchors is not None and slug(frag) not in anchors and frag not in anchors:
+                bad(f, f'link to missing anchor: {url}')
     for m in img_re.finditer(text):
-        url = m.group(1)
-        if not re.match(r'(https?:|/)', url) and not os.path.exists(os.path.join(ROOT, os.path.dirname(f), url)):
-            bad(f, f'image not found: {url}')
-        if url.startswith('/images/') and not os.path.exists(os.path.join(ROOT, 'docs/static', url.lstrip('/'))):
-            bad(f, f'image not found under docs/static/: {url}')
+        url = m.group(1) or m.group(2)
+        if not re.match(r'(https?:|/)', url):
+            img_target = os.path.normpath(
+                os.path.join(os.path.dirname(f), url)).replace(os.sep, '/')
+            if img_target == '..' or img_target.startswith('../') or os.path.isabs(img_target):
+                bad(f, f'image escapes the repository: {url}')
+            elif not os.path.exists(os.path.join(ROOT, img_target)):
+                bad(f, f'image not found: {url}')
+        if url.startswith('/images/'):
+            static_target = os.path.normpath(
+                os.path.join('docs/static/images', url[len('/images/'):])).replace(os.sep, '/')
+            if not static_target.startswith('docs/static/images/'):
+                bad(f, f'image escapes docs/static/images/: {url}')
+            elif not os.path.exists(os.path.join(ROOT, static_target)):
+                bad(f, f'image not found under docs/static/: {url}')
 
 # ── evidence images: every issue-*.png is on a page ──────────────────────
 # A capture saved for a row or a changelog entry is evidence; one no page
@@ -127,10 +204,9 @@ for f in FILES:
 # Only `issue-*` is checked: the release and blog images are not evidence.
 IMAGE_REFS = set()
 for f in FILES:
-    for m in img_re.finditer(strip_code(read(f))):
-        IMAGE_REFS.add(os.path.basename(m.group(1).split('#', 1)[0]))
-IMAGES_DIR = os.path.join(ROOT, 'docs/static/images')
-for name in sorted(os.listdir(IMAGES_DIR)):
+    for m in img_re.finditer(stripped(f)):
+        IMAGE_REFS.add(os.path.basename((m.group(1) or m.group(2)).split('#', 1)[0]))
+for name in list_dir('docs/static/images'):
     if name.startswith('issue-') and name.endswith('.png') and name not in IMAGE_REFS:
         bad(f'docs/static/images/{name}', 'evidence image is not referenced by any markdown page')
 
@@ -141,7 +217,7 @@ for root_md, folder, fields in (
     ('AGENTS.md', 'agents', ('title', 'weight')),
 ):
     d = f'docs/content/docs/{folder}'
-    pages = sorted(p for p in os.listdir(os.path.join(ROOT, d)) if p.endswith('.md') and p != '_index.md')
+    pages = sorted(p for p in list_dir(d) if p.endswith('.md') and p != '_index.md')
     linked = set(re.findall(r'\]\(' + re.escape(d) + r'/([^)#]+\.md)', read(root_md)))
     for p in pages:
         if p not in linked:
@@ -233,8 +309,7 @@ GENERATED_TREES = ('dist', 'target', 'godot/bin', 'godot/.godot',
 GUIDE_TOKEN = re.compile(r'`([\w.+\-/]+)`')
 agent_dir = 'docs/content/docs/agents'
 guides = ['AGENTS.md'] + [
-    f'{agent_dir}/{p}' for p in sorted(os.listdir(os.path.join(ROOT, agent_dir)))
-    if p.endswith('.md')]
+    f'{agent_dir}/{p}' for p in list_dir(agent_dir) if p.endswith('.md')]
 for guide in guides:
     for m in GUIDE_TOKEN.finditer(read(guide)):
         token = m.group(1).rstrip('/')
@@ -257,7 +332,7 @@ index_titles = {}
 index_status = {}
 seen_titles = {}
 rd = 'docs/content/docs/roadmap'
-for p in sorted(os.listdir(os.path.join(ROOT, rd))):
+for p in list_dir(rd):
     if not p.endswith('.md') or p == '_index.md':
         continue
     for n, line in enumerate(read(f'{rd}/{p}').split('\n'), 1):
@@ -286,14 +361,14 @@ for p in sorted(os.listdir(os.path.join(ROOT, rd))):
         if title in seen_titles:
             bad(where, f'title duplicates {seen_titles[title]}: {title[:60]}')
         seen_titles[title] = where
-    title_rows = {title: rid for rid, title in index_titles.items()}
+title_rows = {title: rid for rid, title in index_titles.items()}
 
 details_dir = f'{rd}/details'
 detail_of = {}
 if not os.path.isdir(os.path.join(ROOT, details_dir)):
     bad(details_dir, 'missing: every row needs a detail section')
 else:
-    for p in sorted(os.listdir(os.path.join(ROOT, details_dir))):
+    for p in list_dir(details_dir):
         if not p.endswith('.md'):
             continue
         where = f'{details_dir}/{p}'
@@ -346,8 +421,9 @@ else:
             elif status == '❌':
                 if commits:
                     bad(at, "a won't-fix row must not carry a `Commits:` line")
-            elif commits and not roadmap_lib.COMMIT_RE.match(commits[0]):
-                bad(at, f'bad Commits line: {commits[0][:80]}')
+            elif status == '🚫':
+                if commits:
+                    bad(at, 'a dropped row must not carry a `Commits:` line')
 
 for rid in sorted(set(seen) - set(detail_of)):
     bad(seen[rid], f'{rid} has no detail section')
@@ -356,14 +432,14 @@ for rid in sorted(set(seen) - set(detail_of)):
 # A capture is release-level evidence and often covers rows from several
 # areas, so it lives on its own page per chain; a queue page stays a list of
 # one-line index rows.
-for p in sorted(os.listdir(os.path.join(ROOT, rd))):
+for p in list_dir(rd):
     if p.endswith('.md') and p != '_index.md':
         if re.search(r'(?m)^## Screenshots$', read(f'{rd}/{p}')):
             bad(f'{rd}/{p}',
                 'screenshot sections live in screenshots/<page>.md, not on the queue page')
 shots_dir = f'{rd}/screenshots'
 if os.path.isdir(os.path.join(ROOT, shots_dir)):
-    for p in sorted(os.listdir(os.path.join(ROOT, shots_dir))):
+    for p in list_dir(shots_dir):
         if not p.endswith('.md'):
             continue
         where = f'{shots_dir}/{p}'

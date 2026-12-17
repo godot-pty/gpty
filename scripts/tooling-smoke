@@ -2170,6 +2170,122 @@ EOF
         printf 'the unknown-row message is missing:\n%s\n' "$out"
         return 1
     }
+
+    # BUILD-261: a link that escapes the repository is reported instead of
+    # probing the host filesystem.
+    cp -r "$pass" "$base/escape"
+    printf '\n[x](../../../etc/passwd)\n' >>"$base/escape/README.md"
+    if out="$(env DOCS_ROOT="$base/escape" ./scripts/docs-check 2>&1)"; then
+        echo "a link escaping the repository passed docs-check"
+        return 1
+    fi
+    grep -q 'link escapes the repository' <<<"$out" || {
+        printf 'the escape message is missing:\n%s\n' "$out"
+        return 1
+    }
+
+    # Missing directories and files become problems, never tracebacks, and a
+    # cached read reports a missing file once.
+    cp -r "$pass" "$base/trimmed"
+    rm -rf "$base/trimmed/docs/static/images" \
+        "$base/trimmed/AGENTS.md" \
+        "$base/trimmed/docs/content/docs/agents"
+    if out="$(env DOCS_ROOT="$base/trimmed" ./scripts/docs-check 2>&1)"; then
+        echo "a trimmed tree passed docs-check"
+        return 1
+    fi
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'a trimmed tree raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'cannot list directory' <<<"$out" && grep -q 'cannot read' <<<"$out" || {
+        printf 'a trimmed tree did not report the missing paths:\n%s\n' "$out"
+        return 1
+    }
+    [ "$(grep -c 'AGENTS.md: cannot read' <<<"$out")" -eq 1 ] || {
+        printf 'a cached missing read was reported more than once:\n%s\n' "$out"
+        return 1
+    }
+
+    # No roadmap chain pages: the screenshot caption check must still run
+    # without an unbound title_rows NameError.
+    cp -r "$pass" "$base/noroadmap"
+    rm "$base/noroadmap/docs/content/docs/roadmap/v0.0.md"
+    if out="$(env DOCS_ROOT="$base/noroadmap" ./scripts/docs-check 2>&1)"; then
+        echo "a tree with no roadmap pages passed docs-check"
+        return 1
+    fi
+    if grep -q 'Traceback' <<<"$out"; then
+        printf 'a tree with no roadmap pages raised a traceback:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'TEST-1 has no index row' <<<"$out" || {
+        printf 'the no-roadmap-page diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+
+    # BUILD-261: indented/quoted/duplicate headings, skipped-file anchors,
+    # double-backtick code spans, image titles/angle/paren targets, and the
+    # explicit dropped-row Commits rule.
+    cp -r "$pass" "$base/anchors"
+    mkdir -p "$base/anchors/TEMP"
+    printf '# Notes\n\n## Hidden Target\n' >"$base/anchors/TEMP/notes.md"
+    cat >"$base/anchors/extra.md" <<'EOF'
+# Extra
+
+   ## Step Three
+
+> ## Quoted Heading
+
+## Dup
+## Dup
+## Dup
+
+Self: [step](#step-three), [quoted](#quoted-heading), [dup](#dup),
+[dup1](#dup-1), [dup2](#dup-2), [hidden](TEMP/notes.md#hidden-target).
+Inline code ``[missing](absent.md)`` is ignored.
+![one](docs/static/images/issue-1.png "title")
+![two](<docs/static/images/issue-2.png>)
+![three](docs/static/images/issue-3(1).png)
+EOF
+    : >"$base/anchors/docs/static/images/issue-1.png"
+    : >"$base/anchors/docs/static/images/issue-2.png"
+    : >"$base/anchors/docs/static/images/issue-3(1).png"
+    printf '\n[extra](extra.md)\n' >>"$base/anchors/README.md"
+    if ! out="$(env DOCS_ROOT="$base/anchors" ./scripts/docs-check 2>&1)"; then
+        printf 'indented/duplicate anchors, skipped-file anchors, double-backtick spans or titled images failed docs-check:\n%s\n' "$out"
+        return 1
+    fi
+    cp -r "$base/anchors" "$base/anchorsbad"
+    printf '\n[bad](TEMP/notes.md#missing-anchor)\n' >>"$base/anchorsbad/extra.md"
+    if out="$(env DOCS_ROOT="$base/anchorsbad" ./scripts/docs-check 2>&1)"; then
+        echo "a missing anchor in a skipped file passed docs-check"
+        return 1
+    fi
+    grep -q 'link to missing anchor: TEMP/notes.md#missing-anchor' <<<"$out" || {
+        printf 'the skipped-file anchor diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    cp -r "$pass" "$base/dropped"
+    sed -i 's/| ⬜ | \[TEST-1\]/| 🚫 | [TEST-1]/' \
+        "$base/dropped/docs/content/docs/roadmap/v0.0.md"
+    printf '\nCommits: abc1234\n' \
+        >>"$base/dropped/docs/content/docs/roadmap/details/test.md"
+    if out="$(env DOCS_ROOT="$base/dropped" ./scripts/docs-check 2>&1)"; then
+        echo "a dropped row carrying a Commits line passed docs-check"
+        return 1
+    fi
+    grep -q 'a dropped row must not carry' <<<"$out" || {
+        printf 'the dropped-row Commits diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    cp -r "$pass" "$base/droppedok"
+    sed -i 's/| ⬜ | \[TEST-1\]/| 🚫 | [TEST-1]/' \
+        "$base/droppedok/docs/content/docs/roadmap/v0.0.md"
+    if ! env DOCS_ROOT="$base/droppedok" ./scripts/docs-check >/dev/null 2>&1; then
+        echo "a valid dropped row failed docs-check"
+        return 1
+    fi
 }
 check "docs-check evidence fixture" check_docs_evidence_fixture
 check "fixture git environment" check_fixture_git_env
