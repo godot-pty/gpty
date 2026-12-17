@@ -36,7 +36,7 @@ for arg in "$@"; do
         --force) FORCE=1 ;;
         --dry-run) DRY=1 ;;
         -h | --help)
-            sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+            awk 'NR > 1 && /^set -euo pipefail$/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
             exit 0
             ;;
         -*)
@@ -89,9 +89,22 @@ for root in "${ROOTS[@]}"; do
         mkdir -p "$TMPWORK/$version"
         tar -xzf "$archive" -C "$TMPWORK/$version"
         dir="$TMPWORK/$version/$(basename "${archive%.tar.gz}")"
-        [[ -d "$dir" ]] || dir="$(dirname "$(find "$TMPWORK/$version" -name '*.pck' -print -quit)")"
-        [[ -d "$dir" ]] && PLAN+="${version}"$'\t'"${dir}"$'\n'
-    done < <(find "$root" -maxdepth 1 -type f -name '*-linux-*.tar.gz' | sort)
+        if [[ ! -d "$dir" ]]; then
+            pck="$(find "$TMPWORK/$version" -name '*.pck' -print -quit)"
+            if [[ -n "$pck" ]]; then
+                dir="$(dirname "$pck")"
+            else
+                echo "backfill-cost-history: $(basename "$archive") has no .pck inside - skipping it" >&2
+                continue
+            fi
+        fi
+        [[ -d "$dir" ]] || {
+            echo "backfill-cost-history: $(basename "$archive") did not unpack a release directory - skipping it" >&2
+            continue
+        }
+        PLAN+="${version}"$'\t'"${dir}"$'\n'
+    done < <(find "$root" -maxdepth 1 -type f \
+        \( -name 'gpty-v*-linux-*.tar.gz' -o -name 'godopty-v*-linux-*.tar.gz' \) | sort)
 done
 
 PLAN="$(printf '%s' "$PLAN" | sort -u -t$'\t' -k1,1V)"
@@ -99,11 +112,24 @@ PLAN="$(printf '%s' "$PLAN" | sort -u -t$'\t' -k1,1V)"
 known_versions() {
     python3 - "$LEDGER" <<'PY'
 import json, sys
-for release in json.load(open(sys.argv[1]))["releases"]:
-    print(release["version"])
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        ledger = json.load(handle)
+    releases = ledger["releases"]
+    if not isinstance(releases, list):
+        raise ValueError("releases is not a list")
+    versions = [str(release["version"]) for release in releases]
+except (OSError, ValueError, KeyError, TypeError) as error:
+    print(
+        f"backfill-cost-history: cannot read ledger {sys.argv[1]}: {error}",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+for version in versions:
+    print(version)
 PY
 }
-KNOWN="$(known_versions)"
+KNOWN="$(known_versions)" || exit 2
 
 measured=0
 skipped=0
@@ -122,14 +148,18 @@ while IFS=$'\t' read -r version dir; do
     fi
     echo "backfill-cost-history: v$version ($(basename "$dir"))" >&2
     entry="$TMPWORK/v$version.json"
-    if "$ROOT/scripts/measure-cost" --release-dir "$dir" --json >"$entry" 2>"$TMPWORK/v$version.log"; then
-        "$ROOT/scripts/render-cost-chart" --record "$entry"
-        measured=$((measured + 1))
-    else
+    if ! "$ROOT/scripts/measure-cost" --release-dir "$dir" --json >"$entry" 2>"$TMPWORK/v$version.log"; then
         echo "backfill-cost-history: v$version did not measure - skipping it (log: $TMPWORK/v$version.log)" >&2
         tail -3 "$TMPWORK/v$version.log" >&2 || true
         failed+=("$version")
+        continue
     fi
+    if ! "$ROOT/scripts/render-cost-chart" --record "$entry"; then
+        echo "backfill-cost-history: v$version measured but could not be recorded - skipping it" >&2
+        failed+=("$version")
+        continue
+    fi
+    measured=$((measured + 1))
 done <<<"$PLAN"
 
 echo

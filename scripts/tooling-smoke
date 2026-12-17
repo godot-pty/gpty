@@ -238,8 +238,9 @@ check "backfill plan" ./scripts/backfill-cost-history --dry-run "$root"
 check_backfill_fixture() {
     local releases="$tmp/backfill/releases"
     local pkg="$tmp/backfill/pkg"
-    local out order
-    mkdir -p "$releases" "$pkg/gpty-v0.9.9-linux-x86_64" "$pkg/unexpected-name"
+    local out order rc=0
+    mkdir -p "$releases" "$pkg/gpty-v0.9.9-linux-x86_64" "$pkg/unexpected-name" \
+        "$pkg/other-v9.9.9-linux-x86_64" "$pkg/nopck-inner"
     : >"$pkg/gpty-v0.9.9-linux-x86_64/gpty-gui"
     : >"$pkg/gpty-v0.9.9-linux-x86_64/gpty-gui.pck"
     chmod +x "$pkg/gpty-v0.9.9-linux-x86_64/gpty-gui"
@@ -248,8 +249,38 @@ check_backfill_fixture() {
     : >"$pkg/unexpected-name/gpty-gui.pck"
     tar -czf "$releases/gpty-v0.10.0-linux-x86_64.tar.gz" \
         -C "$pkg" unexpected-name
+    : >"$pkg/other-v9.9.9-linux-x86_64/other.pck"
+    tar -czf "$releases/other-v9.9.9-linux-x86_64.tar.gz" \
+        -C "$pkg" other-v9.9.9-linux-x86_64
+    echo "no pck here" >"$pkg/nopck-inner/README"
+    tar -czf "$releases/gpty-v0.11.0-linux-x86_64.tar.gz" \
+        -C "$pkg" nopck-inner
     printf '{"releases":[{"version":"0.9.9"}]}\n' >"$tmp/backfill/ledger-0.9.9.json"
     printf '{"releases":[]}\n' >"$tmp/backfill/ledger-empty.json"
+
+    out="$(./scripts/backfill-cost-history --help 2>&1)" || {
+        printf 'backfill --help failed:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q '^set -euo pipefail$' <<<"$out"; then
+        echo "backfill --help printed the script body"
+        return 1
+    fi
+    rc=0
+    out="$(GPTY_COST_LEDGER="$tmp/backfill/missing.json" \
+        ./scripts/backfill-cost-history --dry-run "$releases" 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] || {
+        printf 'a missing ledger exited %s, expected 2:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'cannot read ledger' <<<"$out" || {
+        printf 'the missing ledger was not named:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'Traceback' <<<"$out"; then
+        echo "a missing ledger raised a traceback"
+        return 1
+    fi
 
     out="$(GPTY_COST_LEDGER="$tmp/backfill/ledger-0.9.9.json" \
         ./scripts/backfill-cost-history --dry-run "$releases" 2>&1)" || {
@@ -262,6 +293,12 @@ check_backfill_fixture() {
     grep -q 'extracting gpty-v0.10.0-linux-x86_64.tar.gz' <<<"$out" || {
         echo "missing the fallback archive extraction"; printf '%s\n' "$out"; return 1
     }
+    grep -q 'gpty-v0.11.0-linux-x86_64.tar.gz has no .pck inside - skipping it' <<<"$out" || {
+        echo "missing the no-pck archive refusal"; printf '%s\n' "$out"; return 1
+    }
+    if grep -q 'v9.9.9' <<<"$out"; then
+        echo "a non-release archive prefix was planned"; printf '%s\n' "$out"; return 1
+    fi
     grep -q 'v0.9.9 already in the ledger - skipping (--force re-measures)' <<<"$out" || {
         echo "missing the skip message"; printf '%s\n' "$out"; return 1
     }
@@ -279,6 +316,9 @@ check_backfill_fixture() {
     [ "$order" = "0.9.9,0.10.0" ] || {
         echo "version sort is '$order', expected 0.9.9,0.10.0"; printf '%s\n' "$out"; return 1
     }
+    if grep -q 'would measure v0.11.0' <<<"$out"; then
+        echo "the archive without a .pck was planned"; printf '%s\n' "$out"; return 1
+    fi
 
     out="$(GPTY_COST_LEDGER="$tmp/backfill/ledger-0.9.9.json" \
         ./scripts/backfill-cost-history --dry-run --force "$releases" 2>&1)" || {
@@ -290,6 +330,67 @@ check_backfill_fixture() {
     }
 }
 check "backfill archive fixture" check_backfill_fixture
+
+# BUILD-236: a render-cost-chart --record failure is reported against its own
+# version and does not abort the remaining releases.
+check_backfill_record_failure_fixture() {
+    local base="$tmp/backfill-record" repo="$tmp/backfill-record/repo"
+    local releases="$tmp/backfill-record/releases" out rc=0
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" \
+        "$releases/gpty-v0.1.0-linux-x86_64" "$releases/gpty-v0.2.0-linux-x86_64"
+    cp scripts/backfill-cost-history "$repo/scripts/backfill-cost-history"
+    printf '{"releases":[]}\n' >"$base/ledger.json"
+    cat >"$repo/scripts/measure-cost" <<'SH'
+#!/bin/sh
+case "$*" in
+    *gpty-v0.1.0-linux-x86_64*) printf '{"version":"0.1.0"}\n' ;;
+    *gpty-v0.2.0-linux-x86_64*) printf '{"version":"0.2.0"}\n' ;;
+    *) echo "stub measure-cost: unexpected $*" >&2; exit 1 ;;
+esac
+SH
+    cat >"$repo/scripts/render-cost-chart" <<'SH'
+#!/bin/sh
+case "${1:-}" in
+    --record)
+        if grep -q '"0.1.0"' "$2"; then
+            echo "stub render-cost-chart: cannot record 0.1.0" >&2
+            exit 1
+        fi
+        printf '%s\n' "$2" >>"$RENDER_RECORD_LOG"
+        exit 0
+        ;;
+    --check) exit 0 ;;
+    *) exit 0 ;;
+esac
+SH
+    chmod +x "$repo/scripts/measure-cost" "$repo/scripts/render-cost-chart"
+    out="$(env GPTY_COST_LEDGER="$base/ledger.json" \
+        RENDER_RECORD_LOG="$base/records.log" \
+        bash "$repo/scripts/backfill-cost-history" "$releases" 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] || {
+        printf 'the continuing backfill exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'v0.1.0 measured but could not be recorded' <<<"$out" || {
+        printf 'the record failure was not reported for v0.1.0:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'v0.1.0 did not measure' <<<"$out"; then
+        echo "a record failure was blamed on measure-cost"
+        return 1
+    fi
+    grep -q 'v0.2.0.json' "$base/records.log" 2>/dev/null || {
+        printf 'the next release was not recorded after a record failure:\n%s\n' \
+            "$(cat "$base/records.log" 2>/dev/null)"
+        return 1
+    }
+    if grep -q 'v0.1.0.json' "$base/records.log" 2>/dev/null; then
+        echo "a release whose record failed was logged as recorded"
+        return 1
+    fi
+}
+check "backfill record failure fixture" check_backfill_record_failure_fixture
 
 # The export gate's closed list: the four known import-pass classes pass, any
 # other SCRIPT ERROR (or a failed script load) fails.
