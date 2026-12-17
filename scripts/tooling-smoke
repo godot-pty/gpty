@@ -2300,6 +2300,10 @@ check_ui_capture_check_empty_arrays_fixture() {
     cat >"$base/repo/scripts/ui-capture" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == --list ]]; then
+    echo "v1-only"
+    exit 0
+fi
 if [[ "${1:-}" == --compare ]]; then
     cmp -s "$2" "$3"
     exit $?
@@ -2339,6 +2343,19 @@ STUB
     }
     grep -q 'ui-capture-check: PASS (1 states)' <<<"$out" || {
         printf 'the default subset capture run did not pass:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" 2>&1)" || {
+        printf 'the single release-named state run failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'SKIP only one release-named state' <<<"$out" || {
+        printf 'a single derived release-named state was not skipped:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'ui-capture-check: PASS (1 states)' <<<"$out" || {
+        printf 'the single release-named state run did not pass:\n%s\n' "$out"
         return 1
     }
 }

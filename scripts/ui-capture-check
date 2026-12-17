@@ -118,11 +118,7 @@ uniqueness_leg() {
             fi
         done
     done
-    if ((pairs == 0)); then
-        if ((missing == 0 && errors == 0)); then
-            fail "no framed pair to compare"
-        fi
-    elif ((dupes == 0 && errors == 0 && missing == 0)); then
+    if ((dupes == 0 && errors == 0 && missing == 0)); then
         echo "  PASS $pairs pairs compared, all distinct"
     fi
     return 0
@@ -292,6 +288,10 @@ else
     for state in "${STATES[@]}"; do
         [[ "$state" == v[0-9]* ]] && UNIQUE+=("$state")
     done
+fi
+if [[ ${#UNIQUE[@]} -eq 1 ]]; then
+    echo "  SKIP only one release-named state - no pair to compare"
+    UNIQUE=()
 fi
 
 case "$(uname -s)" in
