@@ -4931,6 +4931,8 @@ loader.exec_module(mod)
 
 
 class FakeImage:
+    size = (8, 8)
+
     def convert(self, mode):
         return self
 
@@ -5106,6 +5108,273 @@ else:
 PY
 }
 check "demo-compose progress alpha fixture" check_demo_compose_progress_alpha_fixture
+
+# BUILD-259: demo-compose validates the timeline schema and frame sizes,
+# reports transcode failures, measures the keycap separator and clamps the
+# footer strip, trims the mask and backdrop work, and keeps all frames inside
+# the effective duration.
+check_demo_compose_validation_fixture() {
+    python3 - "$PWD/scripts/demo-compose" "$tmp/demo-validation" <<'PY'
+import importlib.machinery
+import importlib.util
+import io
+import json
+import sys
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+
+script = Path(sys.argv[1])
+work = Path(sys.argv[2])
+raw = work / "raw"
+(raw / "frames").mkdir(parents=True)
+(raw / "frames" / "f0.png").write_bytes(b"fake")
+
+loader = importlib.machinery.SourceFileLoader("demo_compose", str(script))
+spec = importlib.util.spec_from_loader("demo_compose", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+
+class FakeImage:
+    def __init__(self, size=(8, 8)):
+        self.size = size
+
+    def convert(self, mode):
+        return self
+
+    def crop(self, box):
+        return self
+
+    def tobytes(self):
+        return b"\0" * 64
+
+    def save(self, *args, **kwargs):
+        pass
+
+
+class FakePILImage:
+    current = FakeImage()
+
+    @classmethod
+    def open(cls, path):
+        return cls.current
+
+
+class FakeStdin:
+    def write(self, data):
+        pass
+
+    def close(self):
+        pass
+
+
+class FakeProc:
+    def __init__(self):
+        self.stdin = FakeStdin()
+        self.terminated = False
+        self.waited = False
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return 0
+
+
+popen_calls = []
+
+
+def fake_popen(*args, **kwargs):
+    proc = FakeProc()
+    popen_calls.append(proc)
+    return proc
+
+
+mod.Image = FakePILImage
+mod.load_font = lambda *args, **kwargs: object()
+orig_popen = mod.subprocess.Popen
+orig_run = mod.subprocess.run
+mod.subprocess.Popen = fake_popen
+mod.subprocess.run = lambda *args, **kwargs: SimpleNamespace(returncode=0)
+
+
+def run_valid(payload):
+    (raw / "timeline.json").write_text(json.dumps(payload), encoding="utf-8")
+    err = io.StringIO()
+    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+        rc = mod.compose_video(
+            SimpleNamespace(
+                raw_dir=str(raw),
+                out_base=str(work / "out"),
+                gif_width=100,
+                gif_fps=10,
+                no_frame=True,
+            )
+        )
+    return rc, err.getvalue()
+
+
+base = {
+    "width": 8,
+    "height": 8,
+    "fps": 20,
+    "duration": 0.1,
+    "frames": [{"t": 0.0, "file": "f0.png"}],
+}
+
+cases = [
+    ({"height": 8, "frames": base["frames"]}, "missing 'width'"),
+    ({"width": 0, "height": 8, "frames": base["frames"]}, "must be positive"),
+    (
+        {"width": 8, "height": 8, "duration": 0.1, "frames": [{"t": 0.2, "file": "f0.png"}]},
+        "after duration",
+    ),
+    (
+        {"width": 8, "height": 8, "frames": [{"file": "f0.png"}]},
+        "needs 't' and 'file'",
+    ),
+]
+for payload, expected in cases:
+    rc, text = run_valid(payload)
+    if rc != 2 or expected not in text or "Traceback" in text:
+        raise SystemExit(f"timeline validation missed {expected!r}: rc={rc} {text!r}")
+if popen_calls:
+    raise SystemExit("invalid timelines started the encoder")
+
+(raw / "timeline.json").write_text("not json", encoding="utf-8")
+err = io.StringIO()
+with redirect_stdout(io.StringIO()), redirect_stderr(err):
+    rc = mod.compose_video(
+        SimpleNamespace(
+            raw_dir=str(raw), out_base=str(work / "out"), gif_width=100, gif_fps=10, no_frame=True
+        )
+    )
+if rc != 2 or "cannot read" not in err.getvalue() or "Traceback" in err.getvalue():
+    raise SystemExit(f"malformed timeline json did not report cleanly: rc={rc} {err.getvalue()!r}")
+
+FakePILImage.current = FakeImage((4, 4))
+rc, text = run_valid(base)
+if rc != 1 or "expected 8x8" not in text or "Traceback" in text:
+    raise SystemExit(f"a mismatched frame was not reported cleanly: rc={rc} {text!r}")
+if not popen_calls or not popen_calls[-1].terminated or not popen_calls[-1].waited:
+    raise SystemExit("a mismatched frame leaked the encoder child")
+
+mod.subprocess.run = orig_run
+mod.subprocess.Popen = orig_popen
+err = io.StringIO()
+with redirect_stdout(io.StringIO()), redirect_stderr(err):
+    rc = mod.run_transcode(["sh", "-c", "exit 3"], "webm")
+if rc != 3 or "webm encode failed (exit 3)" not in err.getvalue():
+    raise SystemExit(f"a failed webm transcode was not tidy: rc={rc} {err.getvalue()!r}")
+err = io.StringIO()
+with redirect_stdout(io.StringIO()), redirect_stderr(err):
+    rc = mod.run_transcode(["demo-compose-no-such-tool"], "gif")
+if rc != 1 or "gif encode failed:" not in err.getvalue() or "Traceback" in err.getvalue():
+    raise SystemExit(f"a missing gif encoder was not tidy: rc={rc} {err.getvalue()!r}")
+
+# Keycap layout: the plus gap is measured (10 px glyph -> 16 px advance) and a
+# long chord clamps its first pill to PAD_X.
+class FakeStrip:
+    pass
+
+
+class FakeDraw:
+    def __init__(self):
+        self.rects = []
+        self.texts = []
+
+    def textbbox(self, xy, text, font=None):
+        if text == "+":
+            return (0, 0, 10, 12)
+        return (0, 0, len(text) * 6, 12)
+
+    def rounded_rectangle(self, box, **kwargs):
+        self.rects.append(box)
+
+    def text(self, xy, text, **kwargs):
+        self.texts.append((xy, text))
+
+
+draw = FakeDraw()
+mod.Image = SimpleNamespace(new=lambda *args, **kwargs: FakeStrip())
+mod.ImageDraw = SimpleNamespace(Draw=lambda img: draw)
+mod.render_footer_strip(1000, "", "Ctrl+Shift+A", "", None, None, None)
+if len(draw.rects) != 3:
+    raise SystemExit(f"expected three keycap pills, got {draw.rects}")
+gap = draw.rects[1][0] - draw.rects[0][2]
+if gap != 16:
+    raise SystemExit(f"the keycap plus gap is {gap}, expected the measured 16 px")
+plus_xs = [xy[0] for xy, text in draw.texts if text == "+"]
+if plus_xs != [draw.rects[0][2] + 3, draw.rects[1][2] + 3]:
+    raise SystemExit(f"the plus glyphs are mispositioned: {plus_xs}")
+
+draw = FakeDraw()
+mod.ImageDraw = SimpleNamespace(Draw=lambda img: draw)
+mod.render_footer_strip(100, "", "Ctrl+Shift+Alt+Super", "", None, None, None)
+if not draw.rects or draw.rects[0][0] < mod.PAD_X:
+    raise SystemExit(f"a long chord rendered off the left edge: {draw.rects[:1]}")
+
+# The rounded mask is 2x supersampled, not 4x.
+created = []
+resized = []
+
+
+class FakeMaskImage:
+    def resize(self, size, resample):
+        resized.append(size)
+        return self
+
+
+mod.Image = SimpleNamespace(
+    new=lambda mode, size, fill: created.append(size) or FakeMaskImage(),
+    Resampling=SimpleNamespace(LANCZOS=1),
+)
+mod.ImageDraw = SimpleNamespace(
+    Draw=lambda img: SimpleNamespace(rounded_rectangle=lambda *args, **kwargs: None)
+)
+mod.build_rounded_mask(10, 20, 4)
+if created != [(20, 40)] or resized != [(10, 20)]:
+    raise SystemExit(f"the mask supersample changed: created={created} resized={resized}")
+
+# The backdrop gradient base stays small (capped at 128 px wide) for a 4K canvas.
+sizes = []
+pixels = []
+
+
+class FakePx:
+    def __setitem__(self, key, value):
+        pixels.append(key)
+
+
+class FakeSmall:
+    def load(self):
+        return FakePx()
+
+    def resize(self, size, resample):
+        return self
+
+    def convert(self, mode):
+        return self
+
+
+mod.Image = SimpleNamespace(
+    new=lambda mode, size: sizes.append(size) or FakeSmall(),
+    Resampling=SimpleNamespace(BICUBIC=1),
+)
+mod.build_studio_backdrop(3840, 2160)
+if not sizes or sizes[0][0] > 128 or len(pixels) > 128 * 80:
+    raise SystemExit(f"the backdrop base is still large: size={sizes} pixels={len(pixels)}")
+PY
+}
+check "demo-compose validation fixture" check_demo_compose_validation_fixture
 
 # BUILD-204: --check hard-coded everything=True, so an explicitly passed
 # --since or --limit was silently ignored and the whole history was scanned.
