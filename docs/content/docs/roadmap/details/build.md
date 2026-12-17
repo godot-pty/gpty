@@ -6188,3 +6188,16 @@ from the tooling-smoke fixtures on this machine).
 Fix: assign `TMP_EXTRACT` in the parent (call `resolve_bundle` into a variable, then `install_bundle
 "$bundle_dir"`), or clean the temp root in the same subshell; add a fixture that installs from an
 archive under a private `TMPDIR` and asserts no `gpty-install.*` remains.
+
+## BUILD-318
+
+**`scripts/media-deps` accepts lossy `components.txt` parses** - found in the 2026-12-11 sweep of
+`scripts/` but omitted from BUILD-275's row list. `component()` (`scripts/media-deps:37`) reads `sed
+-n "s/^$1 *= *//p" "$COMPONENTS" | head -1`, so a duplicated key, a continuation line or CRLF line
+endings silently pass a subset or trailing `\r` into FFmpeg's `--enable-*` flags; empty values are
+only checked as a group. Nothing after configure/install verifies the requested
+decoders/demuxers/parsers are actually exposed by the built libraries.
+
+Fix: reject a key that matches more than once, strip CR before matching, and fail on an empty
+per-key value; add a fixture that proves each malformed `components.txt` fails with a clear
+diagnostic.
