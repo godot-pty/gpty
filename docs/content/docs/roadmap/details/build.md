@@ -5188,14 +5188,15 @@ Commits: f07e2de
 ## BUILD-264
 
 **`scripts/fix-forensics`: 5 verified sweep findings (3 medium, 2 low)** - closed 2026-12-17 in
-00ae315: the report decodes git output as UTF-8 with replacement; `declared_class()` requires
-exactly one valid `Cause:` line; `--check-message` lets `githooks/commit-msg` delegate the trailer
-rule and regex; `load_files()` passes `--diff-merges=first-parent` so merge fixes count in
-`--hotspots`; `--check` reports validated/recent fixes instead of a tautology.
+00ae315, with merge attribution corrected in 417bd07: git output decodes as UTF-8 with replacement;
+`declared_class()` requires exactly one valid `Cause:` line; `--check-message` lets
+`githooks/commit-msg` delegate the trailer rule and regex; merge commits stay out of file-based
+reports by documented design (`--no-test` skips merge fixes) so a merge's branch delta is not
+double-counted; `--check` reports validated/recent fixes instead of a tautology.
 
 - `git()` decodes with `encoding="utf-8", errors="replace"`; a non-UTF-8 body is covered by `check_fix_forensics_sweep_fixture` in `scripts/tooling-smoke`.
-- The failure message's promise now holds: bodies with zero, two, or an invalid `Cause:` line fail `--check`, and `commit-msg` prints the error via `fix-forensics --check-message` rather than a second regex copy.
-- `--check --since/--limit` range honouring (BUILD-204) and the single class list (hook calls `--classes`) stay intact; the range fixture still passes.
+- The failure message's promise now holds: bodies with zero, two, or an invalid `Cause:` line fail `--check`, and `commit-msg` runs one `fix-forensics --check-message` invocation (exit 1 blocks, other non-zero warns fail-open) with diagnostics on stderr; exit 2 is documented for an unreadable message or empty path.
+- `--check --since/--limit` range honouring (BUILD-204) and the single class list (hook calls `--classes`) stay intact; `--hotspots`/`--no-test` fixture assertions prove a merge fix contributes no paths and is not listed as a no-test fix.
 
 Commits: 00ae315
 
