@@ -1476,6 +1476,37 @@ check "pr selftest" ./scripts/pr selftest
 # No display, no Godot.
 check "ui-capture-check selftest" ./scripts/ui-capture-check --selftest
 
+# BUILD-229: the default audit path expands the empty renderer flag array
+# (and a capture expands the empty extra flags) under set -u; bash 3.2 - the
+# macOS system shell - aborts an empty array expansion as unbound, so the
+# safe expansion must keep the default launch working.
+check_ui_capture_empty_flags_fixture() {
+    local base="$tmp/ui-capture-flags" args="$tmp/ui-capture-flags/args.log" out
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/bin" "$base/tmp"
+    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cat >"$base/bin/godot" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$AUDIT_ARGS_LOG"
+exit 0
+SH
+    chmod +x "$base/bin/godot"
+    out="$(env GODOT="$base/bin/godot" AUDIT_ARGS_LOG="$args" DISPLAY=":0" \
+        TMPDIR="$base/tmp" "$base/repo/scripts/ui-capture" --audit-focus settings 2>&1)" || {
+        printf 'the default audit path failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q -- '--audit-focus' "$args" || {
+        printf 'the stub Godot was not launched with --audit-focus:\n%s\n' "$(cat "$args" 2>/dev/null)"
+        return 1
+    }
+    if find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        echo "ui-capture leaked its sandbox"
+        return 1
+    fi
+}
+check "ui-capture empty flags fixture" check_ui_capture_empty_flags_fixture
+
 # BUILD-172: the approval must be POSTed as JSON with integer environment ids
 # (`gh run approve` exits 0 without approving) and read back as proof; a
 # refusal changes nothing.

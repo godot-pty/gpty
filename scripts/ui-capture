@@ -223,7 +223,7 @@ cleanup_capture() {
         rm -rf "$TEMP_OUT_DIR"
     fi
     if (( ${#GATE_PROBE_FILES[@]} )); then
-        rm -f "${GATE_PROBE_FILES[@]}"
+        rm -f "${GATE_PROBE_FILES[@]+"${GATE_PROBE_FILES[@]}"}"
     fi
 }
 trap cleanup_capture EXIT
@@ -383,8 +383,10 @@ EOF
         # script error means the image is not a capture of the app.
         CAPTURE_LOG="$(mktemp)"
         set +e
-        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync "${RENDER_FLAGS[@]}" \
-            -s "$HARNESS" -- --state "$STATE" --out "$OUT" "${EXTRA[@]}" 2>&1 \
+        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync \
+            "${RENDER_FLAGS[@]+"${RENDER_FLAGS[@]}"}" \
+            -s "$HARNESS" -- --state "$STATE" --out "$OUT" \
+            "${EXTRA[@]+"${EXTRA[@]}"}" 2>&1 \
             | tee "$CAPTURE_LOG"
         CAPTURE_STATUS=${PIPESTATUS[0]}
         set -e
@@ -402,19 +404,23 @@ EOF
         exit "$CAPTURE_STATUS"
         ;;
     audit)
-        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync "${RENDER_FLAGS[@]}" \
+        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync \
+            "${RENDER_FLAGS[@]+"${RENDER_FLAGS[@]}"}" \
             -s "$HARNESS" -- --state "$STATE" --audit-focus
         ;;
     audit_a11y)
-        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync "${RENDER_FLAGS[@]}" \
+        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync \
+            "${RENDER_FLAGS[@]+"${RENDER_FLAGS[@]}"}" \
             -s "$HARNESS" -- --state "$STATE" --audit-accessibility
         ;;
     audit_layout)
-        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync "${RENDER_FLAGS[@]}" \
+        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync \
+            "${RENDER_FLAGS[@]+"${RENDER_FLAGS[@]}"}" \
             -s "$HARNESS" -- --state "$STATE" --audit-layout
         ;;
     audit_labels)
-        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync "${RENDER_FLAGS[@]}" \
+        run_bounded "$STATE" "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync \
+            "${RENDER_FLAGS[@]+"${RENDER_FLAGS[@]}"}" \
             -s "$HARNESS" -- --state "$STATE" --audit-labels
         ;;
 esac
