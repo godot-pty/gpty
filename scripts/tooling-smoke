@@ -3376,14 +3376,70 @@ check_ci_selection_fixture() {
         echo "a merge-free docs range lost the docs step: $steps"
         return 1
     }
+    # BUILD-253: a branch tracking origin/release that merges its upstream is
+    # classified against origin/release, not origin/main. The merged code
+    # commit was already gated on the release branch; only the local docs
+    # commit is this push's content.
+    local rel="$tmp/ci-select-release" rbase r1
+    rm -rf "$rel"
+    mkdir -p "$rel/scripts"
+    cp scripts/ci-check scripts/ci-classes.env "$rel/scripts/"
+    git -C "$rel" init -q
+    printf 'fixture\n' >"$rel/README.md"
+    fixture_commit "$rel" base
+    rbase="$(git -C "$rel" rev-parse HEAD)"
+    git -C "$rel" checkout -q -b release
+    git -C "$rel" config remote.origin.url "$rel"
+    git -C "$rel" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+    git -C "$rel" update-ref refs/remotes/origin/release "$rbase"
+    git -C "$rel" config branch.release.remote origin
+    git -C "$rel" config branch.release.merge refs/heads/release
+    mkdir -p "$rel/docs/content/docs"
+    printf 'fixture\n' >"$rel/docs/content/docs/release.md"
+    fixture_commit "$rel" release-docs
+    git -C "$rel" checkout -q -b upstream-work "$rbase"
+    mkdir -p "$rel/crates/gpty-core/src"
+    printf 'fn main() {}\n' >"$rel/crates/gpty-core/src/lib.rs"
+    fixture_commit "$rel" release-code
+    r1="$(git -C "$rel" rev-parse HEAD)"
+    git -C "$rel" update-ref refs/remotes/origin/release "$r1"
+    git -C "$rel" update-ref refs/remotes/origin/main "$rbase"
+    git -C "$rel" checkout -q release
+    git -C "$rel" -c user.name='Tooling fixture' -c user.email='fixture@example.invalid' \
+        -c commit.gpgsign=false merge -q --no-ff "$r1" -m 'merge upstream release'
+    out="$(env CI_CHECK_STAMP="$tmp/no-stamp" CI_CHECK_RANGE_FROM="$r1" \
+        bash "$rel/scripts/ci-check" --stamped --classify 2>&1)" || return 1
+    steps="$(sed -n 's/^  steps: //p' <<<"$out")"
+    for id in tests gut smoke; do
+        if grep -qw "$id" <<<"$steps"; then
+            echo "a release-branch upstream sync dragged the upstream code into a docs range: $steps"
+            return 1
+        fi
+    done
+    grep -qw docs <<<"$steps" || {
+        echo "a release-branch upstream sync lost the docs step: $steps"
+        return 1
+    }
 }
 
 check_ci_list_steps() {
     local out
     out="$(./scripts/ci-check --list-steps)" || return 1
-    for id in media fmt tests gut cost; do
+    for id in media fmt tests gut cost versions; do
         grep -qx "$id" <<<"$out" || { echo "missing step $id"; return 1; }
     done
+    out="$(./scripts/ci-check --only versions 2>&1)" || {
+        printf 'ci-check --only versions failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'crate versions uniform' <<<"$out" || {
+        printf '%s\n%s\n' '--only versions did not run the crate-version gate:' "$out"
+        return 1
+    }
+    if grep -q 'cross-check' <<<"$out"; then
+        echo '--only versions ran the cross-check step'
+        return 1
+    fi
 }
 
 check_ci_only_docs() {
@@ -3958,6 +4014,40 @@ check_ci_summary() {
     fi
     [ -s "$logs/docs.log" ] || {
         echo "the step log is missing"
+        return 1
+    }
+    # BUILD-253: a hostile or accidental CI_CHECK_LOG_DIR is refused before
+    # --summary clears it; a symlink and a relative path are refused too.
+    local precious="$tmp/ci-precious" link="$tmp/ci-precious-link"
+    mkdir -p "$precious"
+    printf 'keep\n' >"$precious/keep.txt"
+    if out="$(CI_CHECK_LOG_DIR="$precious" ./scripts/ci-check --only docs --summary 2>&1)"; then
+        echo "a non-summary directory passed CI_CHECK_LOG_DIR validation"
+        return 1
+    fi
+    [ -f "$precious/keep.txt" ] || {
+        echo "the summary cleared a non-summary directory"
+        return 1
+    }
+    grep -q 'refusing to clear non-summary directory' <<<"$out" || {
+        printf 'the refusal did not explain itself:\n%s\n' "$out"
+        return 1
+    }
+    ln -s "$precious" "$link"
+    if out="$(CI_CHECK_LOG_DIR="$link" ./scripts/ci-check --only docs --summary 2>&1)"; then
+        echo "a symlink passed CI_CHECK_LOG_DIR validation"
+        return 1
+    fi
+    grep -q 'symlink' <<<"$out" || {
+        printf 'the symlink refusal did not explain itself:\n%s\n' "$out"
+        return 1
+    }
+    if out="$(CI_CHECK_LOG_DIR=relative/logs ./scripts/ci-check --only docs --summary 2>&1)"; then
+        echo "a relative CI_CHECK_LOG_DIR passed validation"
+        return 1
+    fi
+    grep -q 'absolute path' <<<"$out" || {
+        printf 'the relative-path refusal did not explain itself:\n%s\n' "$out"
         return 1
     }
 }
