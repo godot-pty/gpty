@@ -7104,18 +7104,25 @@ check_clean_fixture() {
         return 1
     fi
     stale="$base/tmp2"
-    mkdir -p "$stale"
+    mkdir -p "$stale/xdg"
     : >"$stale/gpty-ipc-1.sock"
     : >"$stale/gpty-ipc-2.sock"
     : >"$stale/gpty.sock"
+    : >"$stale/xdg/gpty.sock"
     cat >"$bin/ss" <<STUB
 #!/bin/sh
 printf 'u_str LISTEN 0 4096 * 12345 %s\n' "$stale/gpty-ipc-1.sock"
 printf 'u_str LISTEN 0 4096 * 12345 %s\n' "$stale/gpty.sock"
 printf 'u_str LISTEN 0 4096 %s 12345 * 0\n' "$stale/gpty-ipc-2.sock"
+printf 'u_str LISTEN 0 4096 %s 12345 * 0\n' "$stale/xdg/gpty.sock"
+if [ -d "/run/user/$(id -u)" ]; then
+    printf 'u_str LISTEN 0 4096 /run/user/$(id -u)/gpty.sock 12345 * 0\n'
+    printf 'u_str LISTEN 0 4096 /run/user/$(id -u)/gpty-events.sock 12345 * 0\n'
+fi
 STUB
     chmod +x "$bin/ss"
-    out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$stale/" "$bash_bin" "$repo/scripts/clean" 2>&1)" || {
+    out="$(env XDG_RUNTIME_DIR="$stale/xdg/" PATH="$bin" TMPDIR="$stale/" \
+        "$bash_bin" "$repo/scripts/clean" 2>&1)" || {
         printf 'clean failed with a stub ss:\n%s\n' "$out"
         return 1
     }
@@ -7123,15 +7130,19 @@ STUB
         echo 'clean treated a non-path ss column as a listening socket'
         return 1
     }
-    [ -e "$stale/gpty-ipc-2.sock" ] || {
-        echo 'clean removed a live socket'
+    [ -e "$stale/gpty-ipc-2.sock" ] && [ -e "$stale/xdg/gpty.sock" ] || {
+        echo 'clean removed a live socket or missed a trailing-slash XDG_RUNTIME_DIR'
         return 1
     }
     grep -q 'skip (live)' <<<"$out" || {
         printf 'clean did not report the live socket:\n%s\n' "$out"
         return 1
     }
-    out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$base/tmp" "$bash_bin" "$repo/scripts/clean" --dry-run --all 2>&1)" || {
+    mkdir -p "$repo/target" "$repo/dist"
+    printf 'keep\n' >"$repo/target/keep.txt"
+    printf 'keep\n' >"$repo/dist/gpty"
+    out="$(env XDG_RUNTIME_DIR="$stale/xdg/" PATH="$bin" TMPDIR="$base/tmp" \
+        "$bash_bin" "$repo/scripts/clean" --dry-run --all 2>&1)" || {
         printf 'clean --dry-run --all failed:\n%s\n' "$out"
         return 1
     }
@@ -7139,6 +7150,26 @@ STUB
         echo 'clean --dry-run --all claimed libraries were removed'
         return 1
     fi
+    [ -e "$repo/target/keep.txt" ] && [ -e "$repo/dist/gpty" ] \
+        && [ -e "$base/tmp/gpty.sock" ] || {
+        echo 'clean --dry-run --all deleted artifacts'
+        return 1
+    }
+    grep -q 'skipped (live or no detector)' <<<"$out" || {
+        printf 'clean summary used a stale skipped label:\n%s\n' "$out"
+        return 1
+    }
+    printf '#!/bin/sh\nexit 1\n' >"$bin/ss"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$base/tmp" \
+        "$bash_bin" "$repo/scripts/clean" 2>&1)" || {
+        printf 'clean failed with a failing detector:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'ss failed' <<<"$out" && grep -q 'skip (no detector)' <<<"$out" \
+        && [ -e "$base/tmp/gpty.sock" ] || {
+        printf 'a failing ss left sockets deletable:\n%s\n' "$out"
+        return 1
+    }
 }
 check "clean fixture" check_clean_fixture
 

@@ -31,10 +31,7 @@ cd "$REPO_ROOT"
 
 # usage: print the leading comment block, skipping any code before it.
 usage() {
-    awk 'NR == 1 { next }
-         !started && /^#/ { started = 1 }
-         started && /^#/ { sub(/^# ?/, ""); print; next }
-         started { exit }' "$self"
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
 }
 
 # ── Color helpers ───────────────────────────────────────────────────────
@@ -86,17 +83,42 @@ remove() {
 # ── Live-socket detection ───────────────────────────────────────────────
 # Collect paths of listening unix sockets once; files that appear here are
 # left alone (a running GUI or an in-flight test owns them).
+detect_ss() {
+    local out
+    out="$(ss -xlH 2>/dev/null)" || return 1
+    # Reject an unexpected/empty-column layout rather than silently producing
+    # an empty listener list that would delete live sockets.
+    if [ -n "$out" ] && ! awk 'NF < 5 { exit 1 }' <<<"$out"; then
+        return 1
+    fi
+    # -H drops the header; the local address column ($5) is the socket path
+    # for listening unix sockets (unnamed sockets carry `*` there).
+    printf '%s\n' "$out" | awk '$5 ~ /^\// {print $5}'
+}
+
+detect_lsof() {
+    local out
+    out="$(lsof -U -Fn 2>/dev/null)" || return 1
+    # -Fn emits one `n<name>` line per name; keep only path names.
+    printf '%s\n' "$out" | sed -n 's/^n\(\/.*\)$/\1/p'
+}
+
 LIVE_DETECT=false
 LISTENING=""
 if command -v ss >/dev/null 2>&1; then
-    LIVE_DETECT=true
-    # -H drops the header; the local address column ($5) is the socket path
-    # for listening unix sockets (unnamed sockets carry `*` there).
-    LISTENING="$(ss -xlH 2>/dev/null | awk '$5 ~ /^\// {print $5}' || true)"
+    if LISTENING="$(detect_ss)"; then
+        LIVE_DETECT=true
+    else
+        LISTENING=""
+        warn "ss failed — live listeners cannot be detected; skipping socket removal"
+    fi
 elif command -v lsof >/dev/null 2>&1; then
-    LIVE_DETECT=true
-    # -Fn emits one `n<name>` line per name; keep only path names.
-    LISTENING="$(lsof -U -Fn 2>/dev/null | sed -n 's/^n\(\/.*\)$/\1/p' || true)"
+    if LISTENING="$(detect_lsof)"; then
+        LIVE_DETECT=true
+    else
+        LISTENING=""
+        warn "lsof failed — live listeners cannot be detected; skipping socket removal"
+    fi
 else
     warn "neither ss nor lsof found — live listeners cannot be detected; skipping socket removal"
 fi
@@ -130,6 +152,10 @@ TMP_DIR="${TMPDIR:-/tmp}"
 while [[ "$TMP_DIR" == */ ]]; do
     TMP_DIR="${TMP_DIR%/}"
 done
+XDG_DIR="${XDG_RUNTIME_DIR:-}"
+while [[ "$XDG_DIR" == */ ]]; do
+    XDG_DIR="${XDG_DIR%/}"
+done
 # Test-run leftovers from the gpty-ipc test suite (PID-keyed, never reused).
 for sock in "$TMP_DIR"/gpty-ipc-*.sock; do
     clean_socket "$sock"
@@ -137,19 +163,19 @@ done
 # Default-path sockets from current and previous gpty versions.
 clean_socket "$TMP_DIR/gpty.sock"          # pre-hardening default
 clean_socket "$TMP_DIR/gpty-$(id -u).sock" # hardening fallback
-if [[ -n "${XDG_RUNTIME_DIR:-}" && "$XDG_RUNTIME_DIR" == /* ]]; then
-    clean_socket "$XDG_RUNTIME_DIR/gpty.sock"
+if [[ -n "$XDG_DIR" && "$XDG_DIR" == /* ]]; then
+    clean_socket "$XDG_DIR/gpty.sock"
 fi
-if [[ -d "/run/user/$(id -u)" && "${XDG_RUNTIME_DIR:-}" != "/run/user/$(id -u)" ]]; then
+if [[ -d "/run/user/$(id -u)" && "$XDG_DIR" != "/run/user/$(id -u)" ]]; then
     clean_socket "/run/user/$(id -u)/gpty.sock"
 fi
 # Dedicated OMP event socket (gpty-events.sock) — current default paths only;
 # it never existed under the pre-hardening /tmp/gpty.sock default.
 clean_socket "$TMP_DIR/gpty-$(id -u)-events.sock" # hardening fallback
-if [[ -n "${XDG_RUNTIME_DIR:-}" && "$XDG_RUNTIME_DIR" == /* ]]; then
-    clean_socket "$XDG_RUNTIME_DIR/gpty-events.sock"
+if [[ -n "$XDG_DIR" && "$XDG_DIR" == /* ]]; then
+    clean_socket "$XDG_DIR/gpty-events.sock"
 fi
-if [[ -d "/run/user/$(id -u)" && "${XDG_RUNTIME_DIR:-}" != "/run/user/$(id -u)" ]]; then
+if [[ -d "/run/user/$(id -u)" && "$XDG_DIR" != "/run/user/$(id -u)" ]]; then
     clean_socket "/run/user/$(id -u)/gpty-events.sock"
 fi
 
@@ -208,7 +234,7 @@ fi
 
 # ── Summary ─────────────────────────────────────────────────────────────
 printf "\n${GREEN}${BOLD}Clean complete.${NC}\n"
-printf "  removed: ${BOLD}%d${NC}  skipped (live): ${BOLD}%d${NC}\n" "$REMOVED" "$SKIPPED"
+printf "  removed: ${BOLD}%d${NC}  skipped (live or no detector): ${BOLD}%d${NC}\n" "$REMOVED" "$SKIPPED"
 if [[ "$DRY_RUN" == "true" ]]; then
     warn "dry run — rerun without --dry-run to apply"
 fi
