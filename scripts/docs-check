@@ -59,6 +59,8 @@ def rel(path):
 
 
 _READ_CACHE = {}
+_UNREADABLE_FILES = set()
+_UNREADABLE_DIRS = set()
 
 
 def read(path):
@@ -70,6 +72,7 @@ def read(path):
             text = f.read()
     except (OSError, UnicodeDecodeError) as error:
         bad(path, f'cannot read: {error}')
+        _UNREADABLE_FILES.add(path)
         text = ''
     _READ_CACHE[path] = text
     return text
@@ -80,6 +83,7 @@ def list_dir(path):
         return sorted(os.listdir(os.path.join(ROOT, path)))
     except OSError as error:
         bad(path, f'cannot list directory: {error}')
+        _UNREADABLE_DIRS.add(path)
         return []
 
 
@@ -125,10 +129,10 @@ def stripped(path):
 HEADING_RE = re.compile(r'^[ \t]{0,3}(?:>[ \t]*)*#{1,6}[ \t]+(.+)$', re.M)
 
 
-def heading_anchors(text):
+def heading_anchors(stripped_text):
     anchors = set()
     counts = {}
-    for m in HEADING_RE.finditer(strip_code(text)):
+    for m in HEADING_RE.finditer(stripped_text):
         raw = re.sub(r'[ \t]+#+[ \t]*$', '', m.group(1)).strip()
         base = slug(raw)
         n = counts.get(base, 0)
@@ -138,21 +142,26 @@ def heading_anchors(text):
 
 
 FILES = markdown_files()
-ANCHORS = {f: heading_anchors(read(f)) for f in FILES}
+ANCHORS = {f: heading_anchors(stripped(f)) for f in FILES if f not in _UNREADABLE_FILES}
 _EXTRA_ANCHORS = {}
 
 
 def anchors_of(path):
     if path in ANCHORS:
         return ANCHORS[path]
+    if path in _UNREADABLE_FILES:
+        return None
     if path not in _EXTRA_ANCHORS:
         if not os.path.isfile(os.path.join(ROOT, path)):
             return None
-        _EXTRA_ANCHORS[path] = heading_anchors(read(path))
+        _EXTRA_ANCHORS[path] = heading_anchors(stripped(path))
     return _EXTRA_ANCHORS[path]
 
 # ── links and anchors ────────────────────────────────────────────────────
-link_re = re.compile(r'(?<!\!)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
+link_re = re.compile(
+    r'''(?<!\!)\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))'''
+    r'''(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)'''
+)
 img_re = re.compile(
     r'!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))'
     r'(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*\)'
@@ -161,9 +170,11 @@ img_re = re.compile(
 # of a link that resolved, which `bad()` alone cannot see.
 LINKED_BY = {}
 for f in FILES:
+    if f in _UNREADABLE_FILES:
+        continue
     text = stripped(f)
     for m in link_re.finditer(text):
-        url = m.group(1)
+        url = m.group(1) or m.group(2)
         if re.match(r'(https?:|mailto:)', url) or url.startswith('/') or '{{' in url:
             continue
         path, _, frag = url.partition('#')
@@ -179,7 +190,8 @@ for f in FILES:
             anchors = ANCHORS.get(target)
             if anchors is None and target.endswith('.md'):
                 anchors = anchors_of(target)
-            if anchors is not None and slug(frag) not in anchors and frag not in anchors:
+            if anchors is not None and target not in _UNREADABLE_FILES \
+                and slug(frag) not in anchors and frag not in anchors:
                 bad(f, f'link to missing anchor: {url}')
     for m in img_re.finditer(text):
         url = m.group(1) or m.group(2)
@@ -204,6 +216,8 @@ for f in FILES:
 # Only `issue-*` is checked: the release and blog images are not evidence.
 IMAGE_REFS = set()
 for f in FILES:
+    if f in _UNREADABLE_FILES:
+        continue
     for m in img_re.finditer(stripped(f)):
         IMAGE_REFS.add(os.path.basename((m.group(1) or m.group(2)).split('#', 1)[0]))
 for name in list_dir('docs/static/images'):
@@ -217,11 +231,15 @@ for root_md, folder, fields in (
     ('AGENTS.md', 'agents', ('title', 'weight')),
 ):
     d = f'docs/content/docs/{folder}'
+    if d in _UNREADABLE_DIRS or root_md in _UNREADABLE_FILES:
+        continue
     pages = sorted(p for p in list_dir(d) if p.endswith('.md') and p != '_index.md')
     linked = set(re.findall(r'\]\(' + re.escape(d) + r'/([^)#]+\.md)', read(root_md)))
     for p in pages:
         if p not in linked:
             bad(root_md, f'does not link {d}/{p}')
+        if f'{d}/{p}' in _UNREADABLE_FILES:
+            continue
         fm = roadmap_lib.front_matter(read(f'{d}/{p}'))
         missing = [field for field in fields if not fm or field not in fm]
         if missing:
@@ -311,6 +329,8 @@ agent_dir = 'docs/content/docs/agents'
 guides = ['AGENTS.md'] + [
     f'{agent_dir}/{p}' for p in list_dir(agent_dir) if p.endswith('.md')]
 for guide in guides:
+    if guide in _UNREADABLE_FILES:
+        continue
     for m in GUIDE_TOKEN.finditer(read(guide)):
         token = m.group(1).rstrip('/')
         if not token.startswith(GUIDE_PREFIXES):
@@ -332,7 +352,8 @@ index_titles = {}
 index_status = {}
 seen_titles = {}
 rd = 'docs/content/docs/roadmap'
-for p in list_dir(rd):
+rd_readable = rd not in _UNREADABLE_DIRS
+for p in (list_dir(rd) if rd_readable else []):
     if not p.endswith('.md') or p == '_index.md':
         continue
     for n, line in enumerate(read(f'{rd}/{p}').split('\n'), 1):
@@ -365,13 +386,18 @@ title_rows = {title: rid for rid, title in index_titles.items()}
 
 details_dir = f'{rd}/details'
 detail_of = {}
-if not os.path.isdir(os.path.join(ROOT, details_dir)):
+unreadable_detail_areas = set()
+details_ok = os.path.isdir(os.path.join(ROOT, details_dir))
+if not details_ok:
     bad(details_dir, 'missing: every row needs a detail section')
 else:
     for p in list_dir(details_dir):
         if not p.endswith('.md'):
             continue
         where = f'{details_dir}/{p}'
+        if where in _UNREADABLE_FILES:
+            unreadable_detail_areas.add(p[:-3])
+            continue
         text = read(where)
         for n, size in roadmap_lib.long_lines(text):
             bad(f'{where}:{n}', f'line is {size} bytes (cap {roadmap_lib.MAX_LINE})')
@@ -396,7 +422,8 @@ else:
             if rid in detail_of:
                 bad(at, f'section duplicates {detail_of[rid][0]}')
             if rid not in seen:
-                bad(at, f'{rid} has no index row')
+                if rd_readable:
+                    bad(at, f'{rid} has no index row')
                 continue
             t = re.match(r'\*\*(.+?)\*\* - (\S.*)', block)
             if not t:
@@ -425,15 +452,18 @@ else:
                 if commits:
                     bad(at, 'a dropped row must not carry a `Commits:` line')
 
-for rid in sorted(set(seen) - set(detail_of)):
-    bad(seen[rid], f'{rid} has no detail section')
+if details_ok:
+    for rid in sorted(set(seen) - set(detail_of)):
+        if rid.split('-', 1)[0].lower() in unreadable_detail_areas:
+            continue
+        bad(seen[rid], f'{rid} has no detail section')
 
 # ── roadmap screenshot pages ───────────────────────────────────────────
 # A capture is release-level evidence and often covers rows from several
 # areas, so it lives on its own page per chain; a queue page stays a list of
 # one-line index rows.
-for p in list_dir(rd):
-    if p.endswith('.md') and p != '_index.md':
+for p in (list_dir(rd) if rd_readable else []):
+    if p.endswith('.md') and p != '_index.md' and f'{rd}/{p}' not in _UNREADABLE_FILES:
         if re.search(r'(?m)^## Screenshots$', read(f'{rd}/{p}')):
             bad(f'{rd}/{p}',
                 'screenshot sections live in screenshots/<page>.md, not on the queue page')
@@ -443,6 +473,8 @@ if os.path.isdir(os.path.join(ROOT, shots_dir)):
         if not p.endswith('.md'):
             continue
         where = f'{shots_dir}/{p}'
+        if where in _UNREADABLE_FILES:
+            continue
         text = read(where)
         for n, size in roadmap_lib.long_lines(text):
             bad(f'{where}:{n}', f'line is {size} bytes (cap {roadmap_lib.MAX_LINE})')
@@ -500,10 +532,7 @@ for dirpath, dirnames, filenames in os.walk(ROOT):
         path = rel(os.path.join(dirpath, name))
         if path.startswith(SKIP_PREFIXES):
             continue
-        try:
-            text = read(path)
-        except (OSError, UnicodeDecodeError):
-            continue
+        text = read(path)
         for n, line in enumerate(text.split('\n'), 1):
             if STALE_HOST.search(line):
                 bad(f'{path}:{n}', 'names the old godot-pty.github.io host (the site is gpty.dev)')

@@ -2195,7 +2195,7 @@ EOF
     # BUILD-261: a link that escapes the repository is reported instead of
     # probing the host filesystem.
     cp -r "$pass" "$base/escape"
-    printf '\n[x](../../../etc/passwd)\n' >>"$base/escape/README.md"
+    printf "\n[x](../../../etc/passwd 'Title')\n" >>"$base/escape/README.md"
     if out="$(env DOCS_ROOT="$base/escape" ./scripts/docs-check 2>&1)"; then
         echo "a link escaping the repository passed docs-check"
         return 1
@@ -2223,8 +2223,14 @@ EOF
         printf 'a trimmed tree did not report the missing paths:\n%s\n' "$out"
         return 1
     }
-    [ "$(grep -c 'AGENTS.md: cannot read' <<<"$out")" -eq 1 ] || {
-        printf 'a cached missing read was reported more than once:\n%s\n' "$out"
+    local missing_reads
+    missing_reads="$(grep -c 'AGENTS.md: cannot read' <<<"$out" || true)"
+    [ "$missing_reads" -ge 1 ] || {
+        printf 'a missing AGENTS.md was not reported:\n%s\n' "$out"
+        return 1
+    }
+    [ "$missing_reads" -eq 1 ] || {
+        printf 'a cached missing read was reported %s times:\n%s\n' "$missing_reads" "$out"
         return 1
     }
 
@@ -2272,7 +2278,7 @@ EOF
     : >"$base/anchors/docs/static/images/issue-1.png"
     : >"$base/anchors/docs/static/images/issue-2.png"
     : >"$base/anchors/docs/static/images/issue-3(1).png"
-    printf '\n[extra](extra.md)\n' >>"$base/anchors/README.md"
+    printf "\n[extra](extra.md 'Extra Title')\n" >>"$base/anchors/README.md"
     if ! out="$(env DOCS_ROOT="$base/anchors" ./scripts/docs-check 2>&1)"; then
         printf 'indented/duplicate anchors, skipped-file anchors, double-backtick spans or titled images failed docs-check:\n%s\n' "$out"
         return 1
@@ -2288,8 +2294,9 @@ EOF
         return 1
     }
     cp -r "$pass" "$base/dropped"
-    sed -i 's/| ⬜ | \[TEST-1\]/| 🚫 | [TEST-1]/' \
-        "$base/dropped/docs/content/docs/roadmap/v0.0.md"
+    sed 's/| ⬜ | \[TEST-1\]/| 🚫 | [TEST-1]/' \
+        "$pass/docs/content/docs/roadmap/v0.0.md" \
+        >"$base/dropped/docs/content/docs/roadmap/v0.0.md"
     printf '\nCommits: abc1234\n' \
         >>"$base/dropped/docs/content/docs/roadmap/details/test.md"
     if out="$(env DOCS_ROOT="$base/dropped" ./scripts/docs-check 2>&1)"; then
@@ -2301,8 +2308,9 @@ EOF
         return 1
     }
     cp -r "$pass" "$base/droppedok"
-    sed -i 's/| ⬜ | \[TEST-1\]/| 🚫 | [TEST-1]/' \
-        "$base/droppedok/docs/content/docs/roadmap/v0.0.md"
+    sed 's/| ⬜ | \[TEST-1\]/| 🚫 | [TEST-1]/' \
+        "$pass/docs/content/docs/roadmap/v0.0.md" \
+        >"$base/droppedok/docs/content/docs/roadmap/v0.0.md"
     if ! env DOCS_ROOT="$base/droppedok" ./scripts/docs-check >/dev/null 2>&1; then
         echo "a valid dropped row failed docs-check"
         return 1
