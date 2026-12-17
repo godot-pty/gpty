@@ -6531,6 +6531,123 @@ SH
 }
 check "install-cli integrity fixture" check_install_cli_integrity_fixture
 
+# BUILD-268: install-cli validates tar members, rejects ambiguous gpty
+# candidates, refuses to clobber a non-symlink current, compares the whole
+# bundle on reinstall, and guards empty arrays under set -u.
+check_install_cli_sweep_fixture() {
+    local base="$tmp/install-cli-sweep" src out rc sum
+    rm -rf "$base"
+    src="$base/src/gpty-v1.2.3-linux-x86_64"
+    mkdir -p "$src" "$base/bin1" "$base/bin2" "$base/bin4" "$base/tmp" \
+        "$base/multi/a" "$base/multi/b"
+    printf '1.2.3\n' >"$src/VERSION"
+    cat > "$src/gpty" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = version ]; then printf 'gpty 1.2.3\n'; exit 0; fi
+if [ "${1:-}" = mcp ]; then IFS= read -r _ || true; printf '{"result":{}}\n'; exit 0; fi
+exit 1
+SH
+    chmod 0755 "$src/gpty"
+    printf 'gui-v1\n' >"$src/gpty-gui"
+    chmod 0755 "$src/gpty-gui"
+    out="$(env GPTY_INSTALL_ROOT="$base/root1" GPTY_BIN_DIR="$base/bin1" \
+        PATH="$base/bin1:$PATH" ./scripts/install-cli "$src" 2>&1)" || {
+        printf 'install-cli failed a clean bundle install:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_INSTALL_ROOT="$base/root1" GPTY_BIN_DIR="$base/bin1" \
+        PATH="$base/bin1:$PATH" ./scripts/install-cli "$src" 2>&1)" || {
+        printf 'install-cli failed an idempotent reinstall:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'already installed' <<<"$out" || {
+        printf 'install-cli reinstall did not report the no-op:\n%s\n' "$out"
+        return 1
+    }
+    printf 'gui-v2\n' >"$src/gpty-gui"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root1" GPTY_BIN_DIR="$base/bin1" \
+        PATH="$base/bin1:$PATH" ./scripts/install-cli "$src" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'different bundle' <<<"$out"; then
+        printf 'install-cli skipped a changed gpty-gui: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    [ "$(cat "$base/root1/1.2.3/gpty-gui")" = 'gui-v1' ] || {
+        echo 'install-cli overwrote the installed bundle before refusing'
+        return 1
+    }
+    out="$(env GPTY_INSTALL_ROOT="$base/root1" GPTY_BIN_DIR="$base/bin1" \
+        PATH="$base/bin1:$PATH" ./scripts/install-cli --force "$src" 2>&1)" || {
+        printf 'install-cli --force did not replace the changed bundle:\n%s\n' "$out"
+        return 1
+    }
+    [ "$(cat "$base/root1/1.2.3/gpty-gui")" = 'gui-v2' ] || {
+        echo 'install-cli --force left the stale gpty-gui'
+        return 1
+    }
+    mkdir -p "$base/root2/current"
+    printf 'keep\n' >"$base/root2/current/keep"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root2" GPTY_BIN_DIR="$base/bin2" \
+        PATH="$base/bin2:$PATH" ./scripts/install-cli "$src" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'not a symlink' <<<"$out"; then
+        printf 'install-cli clobbered a real current directory: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    [ -d "$base/root2/current" ] && [ ! -L "$base/root2/current" ] || {
+        echo 'install-cli changed the real current directory without --force'
+        return 1
+    }
+    out="$(env GPTY_INSTALL_ROOT="$base/root2" GPTY_BIN_DIR="$base/bin2" \
+        PATH="$base/bin2:$PATH" ./scripts/install-cli --force "$src" 2>&1)" || {
+        printf 'install-cli --force did not replace a real current directory:\n%s\n' "$out"
+        return 1
+    }
+    [ -L "$base/root2/current" ] || {
+        echo 'install-cli --force did not restore the current symlink'
+        return 1
+    }
+    cp "$src/gpty" "$base/multi/a/gpty"
+    cp "$src/gpty" "$base/multi/b/gpty"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root3" GPTY_BIN_DIR="$base/bin3" \
+        PATH="$base/bin3:$PATH" ./scripts/install-cli "$base/multi" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'multiple gpty binaries' <<<"$out" \
+        || ! grep -q 'pass the bundle directory' <<<"$out"; then
+        printf 'install-cli accepted an ambiguous downloads folder: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    mkdir -p "$base/single/gpty-v1.2.3-linux-x86_64"
+    cp "$src/VERSION" "$src/gpty" "$src/gpty-gui" "$base/single/gpty-v1.2.3-linux-x86_64/"
+    out="$(env GPTY_INSTALL_ROOT="$base/root4" GPTY_BIN_DIR="$base/bin4" \
+        PATH="$base/bin4:$PATH" ./scripts/install-cli "$base/single" 2>&1)" || {
+        printf 'install-cli failed a single nested bundle directory:\n%s\n' "$out"
+        return 1
+    }
+    python3 - "$base/evil.tar.gz" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    data = b"escaped\n"
+    info = tarfile.TarInfo("../escape.txt")
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
+PY
+    sum="$(sha256sum "$base/evil.tar.gz" | cut -d' ' -f1)"
+    rc=0
+    out="$(env TMPDIR="$base/tmp" GPTY_INSTALL_ROOT="$base/root5" GPTY_BIN_DIR="$base/bin5" \
+        PATH="$base/bin5:$PATH" ./scripts/install-cli --sha256 "$sum" \
+        "$base/evil.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'unsafe member' <<<"$out"; then
+        printf 'install-cli extracted a traversal archive: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    [ ! -e "$base/tmp/escape.txt" ] || {
+        echo 'install-cli wrote an archive member outside the extract root'
+        return 1
+    }
+}
+check "install-cli sweep fixture" check_install_cli_sweep_fixture
+
 # BUILD-211: die is called by argument validation, so it must be defined
 # before the parse loop executes; a misuse reports status 2, not 127.
 check_measure_cost_die_fixture() {
