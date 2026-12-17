@@ -37,7 +37,12 @@ gpty_sandbox_init() {
         echo "ui-sandbox: a sandbox is already active ($GPTY_SANDBOX)" >&2
         return 1
     fi
-    GPTY_SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/gpty-ui.XXXXXX")"
+    local sandbox
+    if ! sandbox="$(mktemp -d "${TMPDIR:-/tmp}/gpty-ui.XXXXXX")"; then
+        echo "ui-sandbox: could not create a sandbox directory under ${TMPDIR:-/tmp}" >&2
+        return 1
+    fi
+    GPTY_SANDBOX="$sandbox"
     chmod 700 "$GPTY_SANDBOX"
     mkdir -p "$GPTY_SANDBOX"/{home,data,config,state,cache,runtime,user}
     chmod 700 "$GPTY_SANDBOX"/{home,data,config,state,cache,runtime,user}

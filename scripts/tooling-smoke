@@ -4557,4 +4557,54 @@ check_record_demo_failure_fixture() {
 }
 check "record-demo failure fixture" check_record_demo_failure_fixture
 
+# BUILD-233: a failed mktemp must fail the init instead of continuing with an
+# empty GPTY_SANDBOX and running chmod/mkdir against the wrong path.
+check_ui_sandbox_mktemp_failure_fixture() {
+    local base="$tmp/ui-sandbox-mktemp" log="$tmp/ui-sandbox-mktemp/calls.log" out
+    rm -rf "$base"
+    mkdir -p "$base/bin"
+    cp scripts/ui-sandbox "$base/ui-sandbox"
+    cat >"$base/bin/mktemp" <<'SH'
+#!/bin/sh
+echo "stub mktemp: no space left" >&2
+exit 1
+SH
+    cat >"$base/bin/chmod" <<'SH'
+#!/bin/sh
+printf 'chmod' >>"$CALL_LOG"
+for a in "$@"; do printf ' [%s]' "$a" >>"$CALL_LOG"; done
+printf '\n' >>"$CALL_LOG"
+exit 0
+SH
+    cat >"$base/bin/mkdir" <<'SH'
+#!/bin/sh
+printf 'mkdir' >>"$CALL_LOG"
+for a in "$@"; do printf ' [%s]' "$a" >>"$CALL_LOG"; done
+printf '\n' >>"$CALL_LOG"
+exit 0
+SH
+    chmod +x "$base/bin/mktemp" "$base/bin/chmod" "$base/bin/mkdir"
+    out="$(env PATH="$base/bin:$PATH" CALL_LOG="$log" bash -c '
+        set +e
+        . "$1"
+        gpty_sandbox_init
+        rc=$?
+        printf "rc=%s sandbox=%s\n" "$rc" "${GPTY_SANDBOX:-unset}"
+        exit 0
+    ' _ "$base/ui-sandbox" 2>&1)"
+    grep -q 'could not create a sandbox directory' <<<"$out" || {
+        printf 'the failed mktemp did not report a diagnostic:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^rc=1 sandbox=unset$' <<<"$out" || {
+        printf 'the failed mktemp did not leave init failed and GPTY_SANDBOX unset:\n%s\n' "$out"
+        return 1
+    }
+    if [ -e "$log" ]; then
+        printf 'the failed mktemp still ran chmod/mkdir:\n%s\n' "$(cat "$log")"
+        return 1
+    fi
+}
+check "ui-sandbox mktemp failure fixture" check_ui_sandbox_mktemp_failure_fixture
+
 exit "$fail"
