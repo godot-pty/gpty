@@ -6013,6 +6013,90 @@ PY
 }
 check "gdscript-audit functions fixture" check_gdscript_audit_functions_fixture
 
+# BUILD-265: gdscript-audit rejects roots outside the repository, skips an
+# unreadable file instead of aborting the scan, validates --top, and keeps
+# nested/dedented loop scopes from one forward pass.
+check_gdscript_audit_sweep_fixture() {
+    python3 - "$PWD/scripts/gdscript-audit" "$tmp/gdscript-audit-sweep" <<'PY'
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+base = Path(sys.argv[2])
+loader = importlib.machinery.SourceFileLoader("gdscript_audit", str(script))
+spec = importlib.util.spec_from_loader("gdscript_audit", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+base.mkdir(parents=True, exist_ok=True)
+scan = base / "scan"
+scan.mkdir()
+(scan / "good.gd").write_text(
+    "func f():\n"
+    "\tfor i in range(3):\n"
+    "\t\tfor j in range(3):\n"
+    '\t\t\ttext += "a"\n'
+    '\t\ttext += "b"\n'
+    '\ttext += "c"\n'
+    "func g():\n"
+    '\ttext += "d"\n',
+    encoding="utf-8",
+)
+(scan / "bad.gd").write_bytes(b"func broken():\n\t\xff\xfe\n")
+outside = base.parent / "outside-gdscript-audit"
+outside.mkdir(exist_ok=True)
+mod.ROOT = base
+
+def run(args):
+    out, err = io.StringIO(), io.StringIO()
+    old = sys.argv
+    sys.argv = ["gdscript-audit", *args]
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = mod.main()
+            except SystemExit as exc:
+                rc = exc.code if isinstance(exc.code, int) else 1
+    finally:
+        sys.argv = old
+    return rc, out.getvalue(), err.getvalue()
+
+rc, out, err = run(["--root", "scan", "--json"])
+if rc != 0:
+    raise SystemExit(f"an unreadable file aborted the scan: rc={rc} err={err}")
+if "skipping" not in err or "bad.gd" not in err:
+    raise SystemExit(f"the skipped file was not reported: {err}")
+hits = json.loads(out)
+by = {(h["function"], h["line"], h["atom"]): h for h in hits}
+for key, want_loop, want_score in [
+    (("f", 3, "range-in-loop"), True, 2),
+    (("f", 4, "string-append"), True, 6),
+    (("f", 5, "string-append"), True, 6),
+]:
+    hit = by.get(key)
+    if hit is None or hit["in_loop"] != want_loop or hit["score"] != want_score:
+        raise SystemExit(f"loop scope wrong for {key}: {hit}")
+for key in (("f", 6, "string-append"), ("g", 8, "string-append")):
+    if key in by:
+        raise SystemExit(f"a dedented line was scored in-loop: {by[key]}")
+rc, out, err = run(["--root", "../outside-gdscript-audit"])
+if rc == 0 or "inside the repository" not in err:
+    raise SystemExit(f"an escaping root was accepted: rc={rc} err={err}")
+rc, out, err = run(["--root", str(outside)])
+if rc == 0 or "inside the repository" not in err:
+    raise SystemExit(f"an absolute outside root was accepted: rc={rc} err={err}")
+rc, out, err = run(["--top", "-5"])
+if rc == 0 or "non-negative" not in err:
+    raise SystemExit(f"--top -5 was accepted: rc={rc} err={err}")
+PY
+}
+check "gdscript-audit sweep fixture" check_gdscript_audit_sweep_fixture
+
 # BUILD-207/208: the version becomes a path segment and comes from VERSION
 # metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.
 check_install_cli_version_fixture() {
