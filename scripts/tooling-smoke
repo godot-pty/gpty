@@ -2896,6 +2896,156 @@ PY
 }
 check "audit-probes paste fixture" check_audit_probes_paste_fixture
 
+# BUILD-235: audit-probes quotes the pane id in the injected command and fails
+# a malformed-batch send thread that is still alive after its join timeout.
+check_audit_probes_findings_fixture() {
+    python3 - "$PWD/scripts/audit-probes.py" "$tmp/audit-probes-findings" <<'PY'
+import importlib.machinery
+import importlib.util
+import json
+import shlex
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+work = Path(sys.argv[2])
+work.mkdir(parents=True, exist_ok=True)
+
+
+def load_module(name):
+    loader = importlib.machinery.SourceFileLoader(name, str(script))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+# 1. pane_b is shell-quoted into the injected command.
+mod = load_module("audit_probes_quote")
+two_pane = work / "two-pane"
+two_pane.mkdir(exist_ok=True)
+
+
+class TwoPaneSmoke:
+    def __init__(self):
+        self.tmp = two_pane
+        self.env = {"GPTY_SOCKET": "x", "GPTY_SECRET": "y"}
+        self.cli_bin = Path("/bin/true")
+        self.control = ""
+        self.events = ""
+        self.calls = 0
+
+    def launch(self):
+        Path(self.control).touch()
+
+    def cli(self, *args, **kwargs):
+        self.calls += 1
+        return {"result": {"pane_id": "pane-a" if self.calls == 1 else "pane-b; touch PWNED"}}
+
+    def result(self, response, label):
+        return response["result"]
+
+    def fail(self, what, got=None):
+        raise mod.SmokeFailure(what, got)
+
+    def require(self, condition, what, got=None):
+        if not condition:
+            raise mod.SmokeFailure(what, got)
+
+
+captured = {}
+
+
+def fake_inject(smoke, pane, command, pattern):
+    captured["command"] = command
+    (smoke.tmp / "pane-a-list.json").write_text(
+        json.dumps({"result": {"count": 2}}), encoding="utf-8"
+    )
+    return "A_LIST_EXIT=0\nA_INJECT_EXIT=0\nA_DONE=1\n"
+
+
+smoke = TwoPaneSmoke()
+mod.Smoke = lambda: smoke
+mod.ensure_ready = lambda smoke: None
+mod.finish = lambda smoke: None
+mod.inject_until = fake_inject
+mod.wait_marker = lambda smoke, pane, marker, timeout: "PROBE_B_TEXT_RECEIVED"
+mod.probe_two_pane_control()
+command = captured.get("command", "")
+pane_b = "pane-b; touch PWNED"
+if shlex.quote(pane_b) not in command:
+    raise SystemExit(f"pane_b was not shell-quoted into the command: {command}")
+if f"inject {pane_b} " in command:
+    raise SystemExit(f"pane_b was interpolated raw into the command: {command}")
+
+# 2. A send thread still alive after join(timeout=40) fails before the shared
+# answers/failures dicts are read.
+mod = load_module("audit_probes_threads")
+malformed = work / "malformed"
+malformed.mkdir(exist_ok=True)
+
+
+class MalformedSmoke:
+    def __init__(self):
+        self.tmp = malformed
+
+    def launch(self):
+        pass
+
+    def cli(self, *args, **kwargs):
+        return {"result": {}}
+
+    def require(self, condition, what, got=None):
+        if not condition:
+            raise mod.SmokeFailure(what, got)
+
+    def fail(self, what, got=None):
+        raise mod.SmokeFailure(what, got)
+
+
+def fake_batch(smoke, requests, timeout=20.0):
+    lines = []
+    for request in requests:
+        if request["id"] == 2:
+            body = {"jsonrpc": "2.0", "id": 2,
+                    "error": {"code": -32602, "message": "Invalid params"}}
+        else:
+            body = {"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}
+        lines.append(json.dumps(body))
+    return ("\n".join(lines) + "\n").encode()
+
+
+class AliveThread:
+    def __init__(self, target=None, args=()):
+        self.target = target
+        self.args = args
+
+    def start(self):
+        pass
+
+    def join(self, timeout=None):
+        pass
+
+    def is_alive(self):
+        return True
+
+
+mod.Smoke = MalformedSmoke
+mod.ensure_ready = lambda smoke: None
+mod.finish = lambda smoke: None
+mod.batch_control = fake_batch
+mod.threading.Thread = AliveThread
+try:
+    mod.probe_malformed_batch()
+except mod.SmokeFailure as exc:
+    if "must finish within 40s" not in str(exc):
+        raise SystemExit(f"an alive request thread failed for another reason: {exc}")
+else:
+    raise SystemExit("a live request thread did not fail the malformed-batch probe")
+PY
+}
+check "audit-probes findings fixture" check_audit_probes_findings_fixture
+
 # BUILD-195: check_file already rejects invalid JSON and a non-list
 # `capabilities`; main() then re-read the file and crashed with an unhandled
 # exception instead of reporting the problems.
