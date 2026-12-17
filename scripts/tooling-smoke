@@ -942,6 +942,40 @@ SH
         echo "a library staging file was left behind"
         return 1
     }
+    # An interrupt during the library copy must clean the staged file (the
+    # cleanup trap is installed before the library step).
+    mkdir -p "$base/slowbin"
+    cat >"$base/slowbin/cp" <<'SH'
+#!/bin/sh
+case "$2" in
+    */libgpty_gdext.linux.x86_64.so.*)
+        touch "$SLOW_CP_READY"
+        sleep 1
+        ;;
+esac
+exit 0
+SH
+    chmod +x "$base/slowbin/cp"
+    env -i HOME="$home" PATH="$base/slowbin:$bin:/usr/bin:/bin" \
+        LIB_STAGE_LOG="$log" SLOW_CP_READY="$base/slow-ready" REPO_DIR="$repo" \
+        bash -c 'cd "$REPO_DIR" && exec bash scripts/build' >"$base/slow.log" 2>&1 &
+    local build_pid=$! waited=0
+    while [ ! -e "$base/slow-ready" ]; do
+        sleep 0.1
+        waited=$((waited + 1))
+        if [ "$waited" -ge 100 ]; then
+            kill "$build_pid" 2>/dev/null || true
+            wait "$build_pid" 2>/dev/null || true
+            echo "the slow library copy did not start"
+            return 1
+        fi
+    done
+    kill -TERM "$build_pid" 2>/dev/null || true
+    wait "$build_pid" 2>/dev/null || true
+    if find "$repo/godot/bin" -maxdepth 1 -name 'libgpty_gdext.linux.x86_64.so.*' | grep -q .; then
+        echo "an interrupted build left its library staging file behind"
+        return 1
+    fi
 }
 check "build library staging fixture" check_build_library_staging_fixture
 

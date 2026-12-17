@@ -30,6 +30,7 @@ warn()  { printf "  ${YELLOW}NOTE${NC} %s\n" "$1"; }
 die()   { printf "  ${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
 
 STAGE=""
+LIB_STAGE=""
 INSTALL_ACTIVE=0
 INSTALL_PHASE=""
 INSTALL_STAGE=""
@@ -87,8 +88,14 @@ cleanup_build() {
     if [ -n "${STAGE:-}" ]; then
         rm -rf "$STAGE" 2>/dev/null || true
     fi
+    if [ -n "${LIB_STAGE:-}" ]; then
+        rm -f "$LIB_STAGE" 2>/dev/null || true
+    fi
     exit "$status"
 }
+trap cleanup_build EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ── Atomic install ──────────────────────────────────────────────────────
 # Put a finished artifact in place by renaming it, never by writing over the
@@ -277,9 +284,6 @@ step "Export $EXPORT_PRESET"
 # failed export leaves the previous build untouched.
 mkdir -p dist
 STAGE="$(mktemp -d "$REPO_ROOT/dist/.stage.XXXXXX")"
-trap cleanup_build EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 "$GODOT_BIN" --headless --path godot --export-release "$EXPORT_PRESET" "$STAGE/$EXPORT_NAME"
 ok "$STAGE/$EXPORT_NAME"
 
