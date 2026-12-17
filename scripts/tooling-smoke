@@ -5578,6 +5578,19 @@ cases = [
         {"width": 8, "height": 8, "frames": [{"file": "f0.png"}]},
         "needs 't' and 'file'",
     ),
+    (
+        {**base, "frames": [{"t": 0.05, "file": "f0.png"}, {"t": 0.0, "file": "f0.png"}]},
+        "before the previous frame",
+    ),
+    ({**base, "captions": ["bad"]}, "caption 0 needs"),
+    (
+        {**base, "captions": [{"t0": "x", "t1": 0.1, "text": "a"}]},
+        "non-numeric times",
+    ),
+    (
+        {**base, "keycaps": [{"t0": 0.0, "t1": 0.1, "chord": 5}]},
+        "chord must be a string",
+    ),
 ]
 for payload, expected in cases:
     rc, text = run_valid(payload)
@@ -5616,6 +5629,21 @@ with redirect_stdout(io.StringIO()), redirect_stderr(err):
     rc = mod.run_transcode(["demo-compose-no-such-tool"], "gif")
 if rc != 1 or "gif encode failed:" not in err.getvalue() or "Traceback" in err.getvalue():
     raise SystemExit(f"a missing gif encoder was not tidy: rc={rc} {err.getvalue()!r}")
+partial = work / "partial.webm"
+partial.write_bytes(b"x")
+
+
+def fail_signal(*args, **kwargs):
+    raise mod.subprocess.CalledProcessError(-9, ["ffmpeg"])
+
+
+mod.subprocess.run = fail_signal
+err = io.StringIO()
+with redirect_stdout(io.StringIO()), redirect_stderr(err):
+    rc = mod.run_transcode(["ffmpeg"], "webm", partial)
+mod.subprocess.run = orig_run
+if rc != 1 or partial.exists() or "Traceback" in err.getvalue():
+    raise SystemExit(f"a signalled webm encode was not normalized/tidied: rc={rc} {err.getvalue()!r}")
 
 # Keycap layout: the plus gap is measured (10 px glyph -> 16 px advance) and a
 # long chord clamps its first pill to PAD_X.
