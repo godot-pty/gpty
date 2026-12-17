@@ -9,10 +9,9 @@
 #   GPTY_BOT_PRIVATE_KEY  path to the app's PEM, or the PEM itself
 #   GPTY_BOT_REPO         owner/repo (default godot-pty/gpty)
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 usage() {
-    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && /^set -euo pipefail$/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
 }
 
 app_id=${GPTY_BOT_APP_ID:-5789319}
@@ -32,6 +31,14 @@ case "${1:-}" in
         exit 2
         ;;
 esac
+
+for tool in curl jq openssl stat; do
+    command -v "$tool" >/dev/null 2>&1 || {
+        printf 'bot-token: missing required tool: %s\n' "$tool" >&2
+        exit 3
+    }
+done
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 if [ -z "$key" ]; then
     key="$HOME/.config/gpty/gpty-bot.pem"
@@ -80,13 +87,32 @@ app=$(curl -fsS -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.gith
     exit 1
 }
 
-installation=$(curl -fsS -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
-    "$api/repos/$repo/installation" 2>/dev/null) || {
-    slug=$(json '.slug' "$app")
-    printf 'gpty-bot (%s) is not installed on %s. Install it at https://github.com/apps/%s/installations/new and grant contents, pull-request and metadata access.\n' \
-        "$slug" "$repo" "$slug" >&2
+installation_rc=0
+installation_code="$(curl -sS -o "$tmp/installation.json" -w '%{http_code}' \
+    -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
+    "$api/repos/$repo/installation" 2>"$tmp/installation.err")" || installation_rc=$?
+if [ "$installation_rc" -ne 0 ]; then
+    detail=$(<"$tmp/installation.err")
+    printf 'gpty-bot installation lookup failed%s\n' "${detail:+: $detail}" >&2
     exit 1
-}
+fi
+case "$installation_code" in
+    200)
+        installation=$(<"$tmp/installation.json")
+        ;;
+    404)
+        slug=$(json '.slug' "$app")
+        printf 'gpty-bot (%s) is not installed on %s. Install it at https://github.com/apps/%s/installations/new and grant contents, pull-request and metadata access.\n' \
+            "$slug" "$repo" "$slug" >&2
+        exit 1
+        ;;
+    *)
+        detail=$(<"$tmp/installation.json")
+        printf 'gpty-bot installation lookup returned HTTP %s%s\n' \
+            "$installation_code" "${detail:+: $detail}" >&2
+        exit 1
+        ;;
+esac
 
 installation_id=$(json '.id' "$installation")
 if [ "$check" -eq 1 ]; then
