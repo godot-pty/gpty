@@ -9,20 +9,18 @@ case "${1:-}" in
         exit 0
         ;;
 esac
+require_token_file() {
+    local var=$1 file=$2
+    if [ ! -f "$file" ] || [ ! -r "$file" ] || [ ! -s "$file" ]; then
+        echo "git-askpass-token: $var is not a readable non-empty file: $file" >&2
+        exit 1
+    fi
+    cat "$file"
+}
 if [ -n "${GPTY_GIT_TOKEN_FILE:-}" ]; then
-    if [ ! -f "$GPTY_GIT_TOKEN_FILE" ] || [ ! -r "$GPTY_GIT_TOKEN_FILE" ] \
-        || [ ! -s "$GPTY_GIT_TOKEN_FILE" ]; then
-        echo "git-askpass-token: GPTY_GIT_TOKEN_FILE is not a readable non-empty file: $GPTY_GIT_TOKEN_FILE" >&2
-        exit 1
-    fi
-    cat "$GPTY_GIT_TOKEN_FILE"
+    require_token_file GPTY_GIT_TOKEN_FILE "$GPTY_GIT_TOKEN_FILE"
 elif [ -n "${GPTY_BOT_TOKEN_FILE:-}" ]; then
-    if [ ! -f "$GPTY_BOT_TOKEN_FILE" ] || [ ! -r "$GPTY_BOT_TOKEN_FILE" ] \
-        || [ ! -s "$GPTY_BOT_TOKEN_FILE" ]; then
-        echo "git-askpass-token: GPTY_BOT_TOKEN_FILE is not a readable non-empty file: $GPTY_BOT_TOKEN_FILE" >&2
-        exit 1
-    fi
-    cat "$GPTY_BOT_TOKEN_FILE"
+    require_token_file GPTY_BOT_TOKEN_FILE "$GPTY_BOT_TOKEN_FILE"
 elif [ -n "${GPTY_GIT_TOKEN:-}" ]; then
     printf '%s\n' "$GPTY_GIT_TOKEN"
 elif [ -n "${GPTY_BOT_TOKEN:-}" ]; then

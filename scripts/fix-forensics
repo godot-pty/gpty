@@ -27,7 +27,8 @@ Reports never mix evidence with guesses:
 
 An inferred class is a hypothesis produced by the ordered regexes below. It is
 printed in its own block, never added to the declared counts, and it becomes a
-number only after a human audits it. Exit codes: 0 clean, 1 a check failed.
+number only after a human audits it. Exit codes: 0 clean, 1 a check failed,
+2 invalid invocation or an unreadable commit message file.
 
 Reads git history and the guide; never writes.
 """
@@ -253,11 +254,15 @@ def load_commits(range_args_: list[str]) -> list[Commit]:
 
 
 def load_files(range_args_: list[str]) -> dict[str, list[str]]:
-    """Changed paths per commit, one `git log` call instead of 402."""
+    """Changed paths per commit, one `git log` call instead of 402.
+
+    Merge commits carry no path list: their side commits are attributed
+    directly, and merge fixes are skipped by `--no-test` rather than being
+    counted through the merge's whole branch delta.
+    """
     out = git(
         "log",
         "--no-renames",
-        "--diff-merges=first-parent",
         "--name-only",
         "--format=%x1e%H",
         *range_args_,
@@ -287,7 +292,7 @@ def check_message(path: Path) -> int:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
-        print(f"ERROR: cannot read commit message {path}: {exc}")
+        print(f"ERROR: cannot read commit message {path}: {exc}", file=sys.stderr)
         return 2
     subject = next(
         (
@@ -299,17 +304,19 @@ def check_message(path: Path) -> int:
     )
     if not FIX_SUBJECT.match(subject):
         return 0
-    causes = CAUSE_LINE.findall(text)
-    if len(causes) == 1 and causes[0] in CLASSES:
+    if declared_class(text) is not None:
         return 0
-    print("ERROR: a fix commit needs exactly one 'Cause: <class>' trailer.")
-    print("")
-    print("Valid classes:")
+    print(
+        "ERROR: a fix commit needs exactly one 'Cause: <class>' trailer.",
+        file=sys.stderr,
+    )
+    print("", file=sys.stderr)
+    print("Valid classes:", file=sys.stderr)
     for class_id in CLASSES:
-        print(f"  {class_id}")
-    print("")
-    print(f"Guide: {GUIDE}")
-    print("Trailer: Cause: one-fact-two-copies")
+        print(f"  {class_id}", file=sys.stderr)
+    print("", file=sys.stderr)
+    print(f"Guide: {GUIDE}", file=sys.stderr)
+    print("Trailer: Cause: one-fact-two-copies", file=sys.stderr)
     return 1
 
 
@@ -428,7 +435,9 @@ def by_scope(args: argparse.Namespace) -> int:
 def no_test(args: argparse.Namespace) -> int:
     range_ = range_args(args)
     commits = load_commits(range_)
-    fixes = [commit for commit in commits if commit.is_fix]
+    fixes = [
+        commit for commit in commits if commit.is_fix and not commit.is_merge
+    ]
     files = load_files(range_)
     missing = [
         commit
@@ -557,7 +566,13 @@ def main() -> int:
         return 0
     if args.classes_md:
         return classes_md()
-    if args.check_message:
+    if args.check_message is not None:
+        if not args.check_message:
+            print(
+                "ERROR: --check-message needs a commit message file",
+                file=sys.stderr,
+            )
+            return 2
         return check_message(Path(args.check_message))
     if args.check_guide:
         return check_guide()

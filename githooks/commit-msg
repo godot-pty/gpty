@@ -26,10 +26,12 @@ fi
 SUBJECT="$(grep -m1 -vE '^[[:space:]]*(#|$)' "$COMMIT_MSG_FILE" || true)"
 if printf '%s\n' "$SUBJECT" | grep -qE '^fix(\(|!|: )'; then
     ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-    if ! "$ROOT/scripts/fix-forensics" --classes >/dev/null 2>&1; then
-        echo "WARNING: scripts/fix-forensics cannot run; skipping the Cause: check." >&2
-    elif ! "$ROOT/scripts/fix-forensics" --check-message "$COMMIT_MSG_FILE"; then
+    rc=0
+    "$ROOT/scripts/fix-forensics" --check-message "$COMMIT_MSG_FILE" || rc=$?
+    if [ "$rc" -eq 1 ]; then
         exit 1
+    elif [ "$rc" -ne 0 ]; then
+        echo "WARNING: scripts/fix-forensics cannot run; skipping the Cause: check." >&2
     fi
 fi
 

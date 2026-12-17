@@ -22,7 +22,8 @@ advisory and read the flagged lines.
 Usage:
     ./scripts/gdscript-audit [--root godot/scenes] [--top 40] [--hot] [--json]
 
-Exit codes: 0 with findings, 1 when the root is missing or unreadable.
+Exit codes: 0 with findings (unreadable files are reported on stderr and
+skipped), 1 when the root is missing, unreadable or outside the repository.
 Reads only; never writes.
 """
 
@@ -332,7 +333,9 @@ def main() -> int:
 
     repo_root = ROOT.resolve()
     root = (repo_root / args.root).resolve()
-    if not root.is_relative_to(repo_root):
+    try:
+        root.relative_to(repo_root)
+    except ValueError:
         print(
             f"gdscript-audit: root must be inside the repository: {args.root}",
             file=sys.stderr,

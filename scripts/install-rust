@@ -22,6 +22,30 @@ usage() {
     awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
 }
 
+toml_string() {
+    awk -v key="$1" '
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            if (line ~ /^[[:space:]]*\[/) {
+                in_section = (line ~ /^[[:space:]]*\[toolchain\][[:space:]]*$/)
+                next
+            }
+            if (!in_section) next
+            sub(/^[[:space:]]*/, "", line)
+            if (index(line, key) != 1) next
+            rest = substr(line, length(key) + 1)
+            if (rest !~ /^[[:space:]]*=/) next
+            sub(/^[[:space:]]*=[[:space:]]*/, "", rest)
+            sub(/[[:space:]]*$/, "", rest)
+            if (rest ~ /^".*"$/) {
+                print substr(rest, 2, length(rest) - 2)
+                exit
+            }
+        }
+    ' "$2"
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h | --help)
@@ -57,7 +81,7 @@ dir="$(cd "$dir" && pwd)"
 toml="$dir/rust-toolchain.toml"
 [[ -f "$toml" ]] || { echo "install-rust: $toml is missing" >&2; exit 1; }
 
-channel="$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' "$toml" | head -1)"
+channel="$(toml_string channel "$toml")"
 [[ -n "$channel" ]] || { echo "install-rust: $toml has no channel" >&2; exit 1; }
 
 if $print_only; then
@@ -71,32 +95,36 @@ while IFS= read -r component; do
         components+=("$component")
     fi
 done < <(awk '
-    /^[[:space:]]*components[[:space:]]*=/ {
-        line = $0
-        sub(/^[^[]*\[/, "", line)
-        if (index(line, "]") > 0) {
-            sub(/\].*$/, "", line)
-            print line
+    {
+        raw = $0
+        sub(/#.*/, "", raw)
+        if (raw ~ /^[[:space:]]*components[[:space:]]*=/) {
+            line = raw
+            sub(/^[^[]*\[/, "", line)
+            if (index(line, "]") > 0) {
+                sub(/\].*$/, "", line)
+                print line
+                next
+            }
+            body = line "\n"
+            in_array = 1
             next
         }
-        body = line "\n"
-        in_array = 1
-        next
-    }
-    in_array {
-        line = $0
-        if (index(line, "]") > 0) {
-            sub(/\].*$/, "", line)
-            in_array = 0
+        if (in_array) {
+            line = raw
+            if (index(line, "]") > 0) {
+                sub(/\].*$/, "", line)
+                in_array = 0
+                body = body line "\n"
+                print body
+                body = ""
+                next
+            }
             body = body line "\n"
-            print body
-            body = ""
-            next
         }
-        body = body line "\n"
     }
-' "$toml" | tr ',' '\n' | sed -e 's/#.*//' -e 's/"//g' -e 's/[[:space:]]//g' || true)
-profile="$(sed -n 's/^profile *= *"\([^"]*\)"/\1/p' "$toml" | head -1)"
+' "$toml" | tr ',' '\n' | sed -e 's/"//g' -e 's/[[:space:]]//g' || true)
+profile="$(toml_string profile "$toml")"
 [[ -n "$profile" ]] || profile=minimal
 
 args=(--profile "$profile")
@@ -122,7 +150,11 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
     fi
 fi
 
-if ! rustup toolchain list | awk -v c="$channel" '
+if ! toolchains="$(rustup toolchain list 2>/dev/null)"; then
+    echo "install-rust: rustup toolchain list failed (is rustup on PATH?)" >&2
+    exit 1
+fi
+if ! printf '%s\n' "$toolchains" | awk -v c="$channel" '
     {
         if (index($0, c) == 1 && (length($0) == length(c) || substr($0, length(c) + 1, 1) ~ /[-. \t]/)) {
             found = 1

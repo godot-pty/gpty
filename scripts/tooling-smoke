@@ -4498,6 +4498,12 @@ expect(
     "permissions must be a mapping or a level name",
 )
 expect(
+    "unknown permissions level",
+    workflow(top_perms="permissions:\n  contents: admin"),
+    False,
+    "permissions value must be read or none",
+)
+expect(
     "malformed concurrency",
     workflow(concurrency="concurrency:\n  cancel-in-progress: true"),
     False,
@@ -6262,14 +6268,16 @@ check_fix_forensics_sweep_fixture() {
         return 1
     fi
     git -C "$repo" checkout -qb side
-    printf 'hot\n' >"$repo/hotspot.txt"
-    git -C "$repo" add hotspot.txt
+    printf 'side\n' >"$repo/merge-side.txt"
+    git -C "$repo" add merge-side.txt
     git -C "$repo" commit -qm "feat(ci): side change"
     git -C "$repo" checkout -q -
     GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
         git -C "$repo" merge --no-ff -q side -m "fix(ci): merged fix" -m "Cause: race"
+    printf 'direct\n' >"$repo/direct.txt"
+    git -C "$repo" add direct.txt
     GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
-        git -C "$repo" commit --allow-empty -q -m "fix(ci): valid cause" -m "Cause: race"
+        git -C "$repo" commit -q -m "fix(ci): valid cause" -m "Cause: race"
     out="$("$repo/scripts/fix-forensics" --check --since "$base" 2>&1)" || {
         printf 'fix-forensics --check rejected valid single-Cause fixes:\n%s\n' "$out"
         return 1
@@ -6283,8 +6291,13 @@ check_fix_forensics_sweep_fixture() {
         return 1
     }
     out="$("$repo/scripts/fix-forensics" --hotspots 5 --since "$base" 2>&1)" || return 1
-    grep -q 'hotspot.txt' <<<"$out" || {
-        printf 'fix-forensics --hotspots missed a merge fix path:\n%s\n' "$out"
+    grep -q 'direct.txt' <<<"$out" && ! grep -q 'merge-side.txt' <<<"$out" || {
+        printf 'fix-forensics --hotspots mis-attributed a merge fix:\n%s\n' "$out"
+        return 1
+    }
+    out="$("$repo/scripts/fix-forensics" --no-test --since "$base" 2>&1)" || return 1
+    grep -q 'fix(ci): valid cause' <<<"$out" && ! grep -q 'fix(ci): merged fix' <<<"$out" || {
+        printf 'fix-forensics --no-test mis-attributed a merge fix:\n%s\n' "$out"
         return 1
     }
     GIT_AUTHOR_DATE="2026-12-03T12:00:00Z" GIT_COMMITTER_DATE="2026-12-03T12:00:00Z" \
@@ -6303,6 +6316,18 @@ check_fix_forensics_sweep_fixture() {
     printf 'fix(ci): none\n\nSigned-off-by: Test <t@example.invalid>\n' >"$repo/msg"
     if "$repo/scripts/fix-forensics" --check-message "$repo/msg" >/dev/null 2>&1; then
         echo 'fix-forensics --check-message accepted a fix without Cause'
+        return 1
+    fi
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check-message "" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'needs a commit message file' <<<"$out"; then
+        printf 'fix-forensics accepted an empty --check-message path: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$("$repo/scripts/fix-forensics" --check-message "$repo/missing-msg" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'cannot read commit message' <<<"$out"; then
+        printf 'fix-forensics did not report an unreadable message file: rc=%s %s\n' "$rc" "$out"
         return 1
     fi
     printf 'fix(ci): two\n\nCause: race\nCause: silent-failure\n\nSigned-off-by: Test <t@example.invalid>\n' >"$repo/msg"
@@ -7297,6 +7322,7 @@ check_install_hooks_fixture() {
     chmod +x "$repo/scripts/install-hooks"
     for hook in pre-commit pre-push commit-msg; do
         printf '#!/bin/sh\nexit 0\n' >"$repo/githooks/$hook"
+        chmod +x "$repo/githooks/$hook"
     done
     printf 'old-hook\n' >"$repo/.git/hooks/pre-commit"
     printf 'earlier-backup\n' >"$repo/.git/hooks/pre-commit.bak"
@@ -7332,6 +7358,7 @@ check_install_hooks_fixture() {
     cp scripts/install-hooks "$bad/scripts/install-hooks"
     chmod +x "$bad/scripts/install-hooks"
     printf '#!/bin/sh\nexit 0\n' >"$bad/githooks/pre-commit"
+    chmod +x "$bad/githooks/pre-commit"
     out="$(bash "$bad/scripts/install-hooks" 2>&1)" && {
         printf 'install-hooks linked with a missing source hook:\n%s\n' "$out"
         return 1
@@ -7363,6 +7390,7 @@ case "${1:-} ${2:-}" in
         printf '%s\n' "${3:-}" >"$RUSTUP_INSTALLED"
         ;;
     "toolchain list")
+        if [ "${RUSTUP_LIST:-}" = "FAIL" ]; then exit 1; fi
         cat "$RUSTUP_LIST"
         ;;
     "target add")
@@ -7376,13 +7404,13 @@ SH
     chmod +x "$base/bin/rustup" "$base/bin/rustc"
     cat >"$base/manifest/rust-toolchain.toml" <<'TOML'
 [toolchain]
-channel = "1.77.0"
+channel = "1.77.0" # pinned
 components = [
-    "rustfmt",
+    "rustfmt", # picks rustfmt, clippy and nothing else
     "clippy",
-    "rust-src",
+    "rust-src", # extra
 ]
-profile = "minimal"
+profile = "minimal" # default
 TOML
     printf '1.77.0-x86_64-unknown-linux-gnu\n' >"$base/list-ok"
     printf 'stable-x86_64-unknown-linux-gnu\n' >"$base/list-missing"
@@ -7417,6 +7445,13 @@ TOML
         RUSTUP_LIST="$base/list-missing" ./scripts/install-rust --manifest-path "$base/manifest" 2>&1)" || rc=$?
     if [ "$rc" -eq 0 ] || ! grep -q "toolchain '1.77.0' is not installed" <<<"$out"; then
         printf 'install-rust reported success without the toolchain in rustup list: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_INSTALLED="$base/installed4" \
+        RUSTUP_LIST=FAIL ./scripts/install-rust --manifest-path "$base/manifest" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'rustup toolchain list failed' <<<"$out"; then
+        printf 'install-rust did not report a failing rustup toolchain list: rc=%s %s\n' "$rc" "$out"
         return 1
     fi
     out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_INSTALLED="$base/installed3" \
@@ -7456,8 +7491,11 @@ TOML
         printf 'install-rust --print-channel failed:\n%s\n' "$out"
         return 1
     }
-    [ "$out" = '1.96.0' ] && [ ! -s "$base/log" ] || {
-        printf 'install-rust --print-channel was not network-free: %s\n' "$out"
+    local want_channel
+    want_channel="$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml | head -1)"
+    [ -n "$want_channel" ] && [ "$out" = "$want_channel" ] && [ ! -s "$base/log" ] || {
+        printf 'install-rust --print-channel was not network-free or drifted: %s (want %s)\n' \
+            "$out" "$want_channel"
         return 1
     }
 }

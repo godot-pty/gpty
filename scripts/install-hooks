@@ -14,8 +14,8 @@ HOOKS=(
 )
 
 for hook in "${HOOKS[@]}"; do
-    if [[ ! -f "$HOOKS_DIR/$hook" ]]; then
-        echo "install-hooks: missing source hook: $HOOKS_DIR/$hook" >&2
+    if [[ ! -f "$HOOKS_DIR/$hook" || ! -x "$HOOKS_DIR/$hook" ]]; then
+        echo "install-hooks: missing source hook or not executable: $HOOKS_DIR/$hook" >&2
         exit 1
     fi
 done

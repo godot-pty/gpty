@@ -104,7 +104,7 @@ def check_header(server):
     name = server.get("name")
     if not isinstance(name, str) or not NAME.match(name):
         bad(f"name {name!r} is not an io.github.<owner>/<server> identifier")
-    if name != "io.github.godot-pty/gpty":
+    elif name != "io.github.godot-pty/gpty":
         bad(f"name must be io.github.godot-pty/gpty (got {name!r})")
     description = server.get("description")
     if not isinstance(description, str) or not description:
@@ -145,7 +145,7 @@ def check_packages(server, name, version):
         identifier = package.get("identifier")
         if not isinstance(identifier, str) or not identifier:
             bad(f"{where}.identifier is required")
-        if package.get("version") != version:
+        if isinstance(version, str) and package.get("version") != version:
             bad(f"{where}.version must equal the server version {version}")
         transport = package.get("transport")
         if not isinstance(transport, dict) or transport.get("type") != "stdio":
@@ -178,7 +178,7 @@ def check_cargo(package, where, name):
     except (OSError, UnicodeDecodeError) as error:
         bad(f"{os.path.relpath(cli_readme(), ROOT)} cannot be read: {error}")
         return
-    if f"mcp-name: {name}" not in readme:
+    if isinstance(name, str) and f"mcp-name: {name}" not in readme:
         bad(f"crates/gpty-cli/README.md lacks the visible `mcp-name: {name}` token")
 
 

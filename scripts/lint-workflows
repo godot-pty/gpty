@@ -110,10 +110,12 @@ for path in WORKFLOWS:
         for scope, level in perms.items():
             if not isinstance(level, str):
                 bad("", f"permissions value must be a string: {scope}: {level!r}")
-            elif level.lower() == "write":
+                continue
+            norm = level.strip().lower()
+            if norm == "write":
                 bad("", f"top-level permissions must be read-only: {scope}: {level}")
-            elif level not in ("read", "none"):
-                bad("", f"permissions value must be read, write or none: {scope}: {level!r}")
+            elif norm not in ("read", "none"):
+                bad("", f"permissions value must be read or none: {scope}: {level!r}")
     else:
         bad("", "permissions must be a mapping or a level name")
 
