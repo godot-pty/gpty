@@ -16,15 +16,26 @@ set -euo pipefail
 #
 # Safety:
 #   - Socket files with a live listener are skipped, so a running GUI or
-#     an in-flight test run is never disturbed.
+#     an in-flight test run is never disturbed. If neither ss nor lsof can
+#     detect listeners, socket removal is skipped rather than risking a live
+#     socket.
 #   - User data (user:// settings, profiles, layouts, history.db) is
 #     never touched.
 #   - Close the Godot editor before running; it recreates .godot on open.
 #
 # Env overrides: none.
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$(dirname "$self")/.." && pwd)"
 cd "$REPO_ROOT"
+
+# usage: print the leading comment block, skipping any code before it.
+usage() {
+    awk 'NR == 1 { next }
+         !started && /^#/ { started = 1 }
+         started && /^#/ { sub(/^# ?/, ""); print; next }
+         started { exit }' "$self"
+}
 
 # ── Color helpers ───────────────────────────────────────────────────────
 RED='\033[0;31m'
@@ -45,7 +56,7 @@ for arg in "$@"; do
     case "$arg" in
         --dry-run|-n) DRY_RUN=true ;;
         --all|--deep) DEEP=true ;;
-        -h|--help)    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)    usage; exit 0 ;;
         *)            die "unknown argument: $arg (see --help)" ;;
     esac
 done
@@ -75,18 +86,29 @@ remove() {
 # ── Live-socket detection ───────────────────────────────────────────────
 # Collect paths of listening unix sockets once; files that appear here are
 # left alone (a running GUI or an in-flight test owns them).
+LIVE_DETECT=false
 LISTENING=""
 if command -v ss >/dev/null 2>&1; then
-    LISTENING="$(ss -xl 2>/dev/null | grep -oE '/[^ ]+' || true)"
+    LIVE_DETECT=true
+    # -H drops the header; the local address column ($5) is the socket path
+    # for listening unix sockets (unnamed sockets carry `*` there).
+    LISTENING="$(ss -xlH 2>/dev/null | awk '$5 ~ /^\// {print $5}' || true)"
 elif command -v lsof >/dev/null 2>&1; then
-    LISTENING="$(lsof -U 2>/dev/null | awk '{print $NF}' | grep '^/' || true)"
+    LIVE_DETECT=true
+    # -Fn emits one `n<name>` line per name; keep only path names.
+    LISTENING="$(lsof -U -Fn 2>/dev/null | sed -n 's/^n\(\/.*\)$/\1/p' || true)"
 else
-    warn "neither ss nor lsof found — default-path sockets will only be removed if ss-like detection is unavailable"
+    warn "neither ss nor lsof found — live listeners cannot be detected; skipping socket removal"
 fi
 
 clean_socket() {
     local path="$1"
     if [[ ! -e "$path" && ! -L "$path" ]]; then
+        return
+    fi
+    if [[ "$LIVE_DETECT" != "true" ]]; then
+        printf "  ${YELLOW}skip (no detector)${NC} %s\n" "$path"
+        SKIPPED=$((SKIPPED + 1))
         return
     fi
     if [[ -n "$LISTENING" ]] && grep -Fqx "$path" <<<"$LISTENING"; then
@@ -103,6 +125,11 @@ step "Stale IPC sockets"
 shopt -s nullglob
 
 TMP_DIR="${TMPDIR:-/tmp}"
+# Normalize trailing slashes so paths match the listener tool's canonical
+# spellings; "/" becomes empty so `"$TMP_DIR/gpty.sock"` is still `/gpty.sock`.
+while [[ "$TMP_DIR" == */ ]]; do
+    TMP_DIR="${TMP_DIR%/}"
+done
 # Test-run leftovers from the gpty-ipc test suite (PID-keyed, never reused).
 for sock in "$TMP_DIR"/gpty-ipc-*.sock; do
     clean_socket "$sock"
@@ -174,7 +201,9 @@ if [[ "$DEEP" == "true" ]]; then
     done
     shopt -u nullglob
     ok "build artifacts checked"
-    warn "gpty-gdext libraries removed — run ./scripts/build (or cargo build -p gpty-gdext + copy) before launching again"
+    if [[ "$DRY_RUN" != "true" ]]; then
+        warn "gpty-gdext libraries removed — run ./scripts/build (or cargo build -p gpty-gdext + copy) before launching again"
+    fi
 fi
 
 # ── Summary ─────────────────────────────────────────────────────────────

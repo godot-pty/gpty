@@ -6428,4 +6428,87 @@ SH
 }
 check "ui-sandbox mktemp failure fixture" check_ui_sandbox_mktemp_failure_fixture
 
+# BUILD-257: clean's socket removal must be safe without a listener tool,
+# normalize a trailing-slash TMPDIR, parse only the ss local-address column,
+# derive --help from the header, and stay quiet about removals in --dry-run.
+check_clean_fixture() {
+    local base="$tmp/clean-fixture" repo="$tmp/clean-fixture/repo" bin="$tmp/clean-fixture/bin"
+    local out bash_bin stale
+    bash_bin="$(type -P bash)"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$bin" "$base/tmp"
+    cp scripts/clean "$repo/scripts/"
+    ln -s "$(type -P dirname)" "$bin/dirname"
+    ln -s "$(type -P basename)" "$bin/basename"
+    ln -s "$(type -P id)" "$bin/id"
+    ln -s "$(type -P awk)" "$bin/awk"
+    ln -s "$(type -P sed)" "$bin/sed"
+    ln -s "$(type -P rm)" "$bin/rm"
+    ln -s "$(type -P grep)" "$bin/grep"
+    : >"$base/tmp/gpty.sock"
+    : >"$base/tmp/gpty-ipc-7.sock"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$base/tmp" "$bash_bin" "$repo/scripts/clean" 2>&1)" || {
+        printf 'clean failed without a listener tool:\n%s\n' "$out"
+        return 1
+    }
+    [ -e "$base/tmp/gpty.sock" ] && [ -e "$base/tmp/gpty-ipc-7.sock" ] || {
+        echo 'clean removed sockets without a listener detector'
+        return 1
+    }
+    grep -q 'skip (no detector)' <<<"$out" || {
+        printf 'clean did not report skipping sockets without a detector:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'neither ss nor lsof' <<<"$out" || {
+        printf 'clean did not name the missing listener tools:\n%s\n' "$out"
+        return 1
+    }
+    out="$(cd "$repo/scripts" && "$bash_bin" ./clean --help)" || return 1
+    grep -q '^── clean: remove build/test artifacts for a clean slate' <<<"$out" || {
+        printf 'clean --help from scripts/ lost its header:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q '^set -euo pipefail$' <<<"$out"; then
+        echo 'clean --help leaked the script code line'
+        return 1
+    fi
+    stale="$base/tmp2"
+    mkdir -p "$stale"
+    : >"$stale/gpty-ipc-1.sock"
+    : >"$stale/gpty-ipc-2.sock"
+    : >"$stale/gpty.sock"
+    cat >"$bin/ss" <<STUB
+#!/bin/sh
+printf 'u_str LISTEN 0 4096 * 12345 %s\n' "$stale/gpty-ipc-1.sock"
+printf 'u_str LISTEN 0 4096 * 12345 %s\n' "$stale/gpty.sock"
+printf 'u_str LISTEN 0 4096 %s 12345 * 0\n' "$stale/gpty-ipc-2.sock"
+STUB
+    chmod +x "$bin/ss"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$stale/" "$bash_bin" "$repo/scripts/clean" 2>&1)" || {
+        printf 'clean failed with a stub ss:\n%s\n' "$out"
+        return 1
+    }
+    [ ! -e "$stale/gpty-ipc-1.sock" ] && [ ! -e "$stale/gpty.sock" ] || {
+        echo 'clean treated a non-path ss column as a listening socket'
+        return 1
+    }
+    [ -e "$stale/gpty-ipc-2.sock" ] || {
+        echo 'clean removed a live socket'
+        return 1
+    }
+    grep -q 'skip (live)' <<<"$out" || {
+        printf 'clean did not report the live socket:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$base/tmp" "$bash_bin" "$repo/scripts/clean" --dry-run --all 2>&1)" || {
+        printf 'clean --dry-run --all failed:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'gpty-gdext libraries removed' <<<"$out"; then
+        echo 'clean --dry-run --all claimed libraries were removed'
+        return 1
+    fi
+}
+check "clean fixture" check_clean_fixture
+
 exit "$fail"
