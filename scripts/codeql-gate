@@ -79,6 +79,11 @@ LANGUAGES=(
     "rust:RUST:RUST_RESULT"
 )
 for row in "${LANGUAGES[@]}"; do
+    if [[ ! "$row" =~ ^[a-z-]+:[A-Z_]+:[A-Z_]+$ ]]; then
+        printf 'codeql-gate: malformed language row: %s\n' "$row" >&2
+        fail=1
+        continue
+    fi
     IFS=: read -r lang bit_var result_var <<<"$row"
     gate_language "$lang" "${!bit_var:-missing}" "${!result_var:-missing}"
 done

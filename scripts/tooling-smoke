@@ -4108,13 +4108,17 @@ check_codeql_gate() {
         return 1
     }
     # Every language in the table is gated and named in its failure.
-    local lang bit result
+    local lang bit result name
     for lang in actions JS PYTHON RUST; do
         case "$lang" in
             actions) bit=ACTIONS; result=ACTIONS_RESULT; name=actions ;;
             JS) bit=JS; result=JS_RESULT; name=javascript ;;
             PYTHON) bit=PYTHON; result=PYTHON_RESULT; name=python ;;
             RUST) bit=RUST; result=RUST_RESULT; name=rust ;;
+            *)
+                printf 'unknown fixture language %s\n' "$lang"
+                return 1
+                ;;
         esac
         out=$(env "${need[@]}" "$bit=true" "$result=skipped" ./scripts/codeql-gate 2>&1 || true)
         printf '%s\n' "$out" | grep -q "the $name analysis was needed but the job is skipped" || {
