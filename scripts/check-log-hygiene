@@ -92,7 +92,9 @@ def _raw_string_end(source: str, start: int) -> int | None:
     if j >= len(source) or source[j] != '"':
         return None
     end = source.find('"' + "#" * hashes, j + 1)
-    return len(source) if end == -1 else end + 1 + hashes
+    if end == -1:
+        raise ValueError("unterminated raw string literal")
+    return end + 1 + hashes
 
 
 def _string_end(source: str, start: int) -> int:
@@ -105,7 +107,7 @@ def _string_end(source: str, start: int) -> int:
         if source[j] == '"':
             return j + 1
         j += 1
-    return len(source)
+    raise ValueError("unterminated string literal")
 
 
 def _char_literal_end(source: str, start: int) -> int | None:
@@ -120,7 +122,11 @@ def _char_literal_end(source: str, start: int) -> int | None:
             and source[start + 3] == "{"
         ):
             close = source.find("}", start + 4)
-            if close != -1 and source[close + 1 : close + 2] == "'":
+            if (
+                close != -1
+                and source[close + 1 : close + 2] == "'"
+                and "\n" not in source[start:close]
+            ):
                 return close + 2
             return None
         if start + 2 < n and source[start + 2] == "x":
@@ -135,14 +141,21 @@ def _char_literal_end(source: str, start: int) -> int | None:
     return None
 
 
-def strip_comments(source: str) -> str:
-    """Blank out `//` and nested `/* */` comments, keeping line structure.
+def _blank(text: str) -> str:
+    return "".join("\n" if ch == "\n" else " " for ch in text)
 
-    Without this, a doc comment that quotes a bad call would be reported as the
-    call itself. Strings, raw strings and char literals are preserved so a
-    comment marker inside a literal is not treated as a comment.
+
+def lex_views(source: str) -> tuple[str, str]:
+    """(code view with comments blanked, comment view with strings/code blanked).
+
+    Both views keep newlines at identical offsets so call lines and marker
+    lines cannot drift apart. Strings, raw strings and char literals are
+    preserved in the code view and blanked in the comment view; comments are
+    the reverse. An unterminated comment or string raises ValueError so a
+    malformed file is reported instead of silently muting the scan.
     """
-    out: list[str] = []
+    code: list[str] = []
+    comments: list[str] = []
     i = 0
     n = len(source)
     while i < n:
@@ -151,7 +164,9 @@ def strip_comments(source: str) -> str:
             j = source.find("\n", i)
             if j == -1:
                 j = n
-            out.append(" " * (j - i))
+            chunk = source[i:j]
+            code.append(_blank(chunk))
+            comments.append(chunk)
             i = j
             continue
         if source.startswith("/*", i):
@@ -166,80 +181,49 @@ def strip_comments(source: str) -> str:
                     j += 2
                 else:
                     j += 1
-            out.append("".join("\n" if ch == "\n" else " " for ch in source[i:j]))
+            if depth:
+                raise ValueError("unterminated block comment")
+            chunk = source[i:j]
+            code.append(_blank(chunk))
+            comments.append(chunk)
             i = j
             continue
         raw_end = _raw_string_end(source, i)
         if raw_end is not None:
-            out.append(source[i:raw_end])
+            chunk = source[i:raw_end]
+            code.append(chunk)
+            comments.append(_blank(chunk))
             i = raw_end
             continue
         if c == '"':
             end = _string_end(source, i)
-            out.append(source[i:end])
+            chunk = source[i:end]
+            code.append(chunk)
+            comments.append(_blank(chunk))
             i = end
             continue
         if c == "'":
             end = _char_literal_end(source, i)
             if end is not None:
-                out.append(source[i:end])
+                chunk = source[i:end]
+                code.append(chunk)
+                comments.append(_blank(chunk))
                 i = end
                 continue
-        out.append(c)
+        code.append(c)
+        comments.append("\n" if c == "\n" else " ")
         i += 1
-    return "".join(out)
+    return "".join(code), "".join(comments)
+
+
+def strip_comments(source: str) -> str:
+    """Blank out `//` and nested `/* */` comments, keeping line structure."""
+    return lex_views(source)[0]
 
 
 def comments_only(source: str) -> str:
     """A same-line-count copy keeping comment text and blanking code/strings."""
-    out: list[str] = []
-    i = 0
-    n = len(source)
-    while i < n:
-        if source.startswith("//", i):
-            j = source.find("\n", i)
-            if j == -1:
-                j = n
-            out.append(source[i:j])
-            i = j
-            continue
-        if source.startswith("/*", i):
-            depth = 1
-            j = i + 2
-            while j < n and depth:
-                if source.startswith("/*", j):
-                    depth += 1
-                    j += 2
-                elif source.startswith("*/", j):
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            out.append(source[i:j])
-            i = j
-            continue
-        raw_end = _raw_string_end(source, i)
-        if raw_end is not None:
-            out.append(
-                "".join("\n" if ch == "\n" else " " for ch in source[i:raw_end])
-            )
-            i = raw_end
-            continue
-        c = source[i]
-        if c == '"':
-            end = _string_end(source, i)
-            out.append("".join("\n" if ch == "\n" else " " for ch in source[i:end]))
-            i = end
-            continue
-        if c == "'":
-            end = _char_literal_end(source, i)
-            if end is not None:
-                out.append(" " * (end - i))
-                i = end
-                continue
-        out.append("\n" if c == "\n" else " ")
-        i += 1
-    return "".join(out)
+    return lex_views(source)[1]
 
 
 def balanced_call(source: str, open_paren: int) -> tuple[str, int]:
@@ -288,6 +272,8 @@ def formatted_names(args: str) -> set[str]:
 
 def has_allow_marker(comment_lines: list[str], line_no: int) -> bool:
     """The marker on the call's line or in the contiguous comment block above."""
+    if line_no - 1 >= len(comment_lines):
+        return False
     if ALLOW in comment_lines[line_no - 1]:
         return True
     index = line_no - 2
@@ -299,11 +285,12 @@ def has_allow_marker(comment_lines: list[str], line_no: int) -> bool:
 
 
 def violations_text(raw: str) -> list[tuple[int, str, list[str]]]:
-    source = strip_comments(raw)
+    source, comment_text = lex_views(raw)
     # The allow marker is a comment; read comment-only lines so a string
     # literal containing the marker text does not waive a real leak, and only
-    # on the call's own line or the contiguous comment block above it.
-    comment_lines = comments_only(raw).splitlines()
+    # on the call's own line or the contiguous comment block above it. Split
+    # on "\n" exactly like the newline offsets used for line_no.
+    comment_lines = comment_text.split("\n")
     newlines = [m.start() for m in re.finditer("\n", source)]
     found: list[tuple[int, str, list[str]]] = []
     for match in LOG_CALL.finditer(source):
@@ -336,6 +323,19 @@ def selftest() -> int:
 
     def flagged(raw: str) -> list[list[str]]:
         return [hits for _line, _call, hits in violations_text(raw)]
+
+    def raises(name: str, raw: str, needle: str) -> None:
+        nonlocal failures, checks
+        checks += 1
+        try:
+            violations_text(raw)
+        except ValueError as error:
+            if needle in str(error):
+                return
+            print(f"  {name}: {error!r} does not name {needle!r}")
+        else:
+            print(f"  {name}: no ValueError raised")
+        failures += 1
 
     expect("warn text flagged", flagged('log::warn!("{}", text);'), [["text"]])
     expect("named capture flagged", flagged('log::info!("{payload}");'), [["payload"]])
@@ -397,6 +397,21 @@ def selftest() -> int:
         'let x = 1;\nlog::warn!("{}", text);\n/*\n*/\nlog::error!("{}", output);'
     )
     expect("line numbers", [line for line, _call, _hits in found], [2, 5])
+    raises(
+        "unterminated string",
+        'let s = "oops; log::warn!("{}", text);',
+        "unterminated string",
+    )
+    raises(
+        "unterminated raw string",
+        'let s = r#"oops; log::warn!("{}", text);',
+        "unterminated raw string",
+    )
+    raises(
+        "unterminated comment",
+        '/* oops log::warn!("{}", text);',
+        "unterminated block comment",
+    )
     source = 'let a = 1; // c\n/* x\ny */ r#"// not a comment"#\n'
     expect("strip preserves length", len(strip_comments(source)), len(source))
     expect(
@@ -414,6 +429,12 @@ def selftest() -> int:
 def main() -> int:
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
+    if sys.argv[1:]:
+        print(
+            f"check-log-hygiene: unknown argument(s): {' '.join(sys.argv[1:])}",
+            file=sys.stderr,
+        )
+        return 2
     if not CRATES.is_dir():
         print(
             f"check-log-hygiene: {CRATES} is not a directory (wrong checkout layout?)",
@@ -421,6 +442,7 @@ def main() -> int:
         )
         return 2
     problems: list[str] = []
+    unchecked: list[str] = []
     count = 0
     files = 0
     for path in sorted(CRATES.rglob("*.rs")):
@@ -428,22 +450,29 @@ def main() -> int:
         try:
             found = violations(path)
         except (OSError, UnicodeDecodeError) as error:
-            problems.append(f"{path.relative_to(ROOT)}: cannot read ({error})")
+            unchecked.append(f"{path.relative_to(ROOT)}: cannot read ({error})")
+            continue
+        except ValueError as error:
+            unchecked.append(f"{path.relative_to(ROOT)}: cannot scan ({error})")
             continue
         for line_no, call, hits in found:
             count += 1
             where = f"{path.relative_to(ROOT)}:{line_no}"
             problems.append(f"{where}: log call formats program content ({', '.join(hits)})")
             problems.append(f"    log!(...{call}...)")
-    if problems:
-        print("check-log-hygiene: program input/output must not be logged above debug")
-        for problem in problems:
-            print(f"  {problem}")
-        if count:
+    if problems or unchecked:
+        if problems:
+            print("check-log-hygiene: program input/output must not be logged above debug")
+            for problem in problems:
+                print(f"  {problem}")
             print(
                 f"  {count} call(s): log ids, counts or paths instead, drop the level "
                 f"to debug, or mark the call `// {ALLOW} <why it is safe>`"
             )
+        if unchecked:
+            print("check-log-hygiene: files could not be checked")
+            for problem in unchecked:
+                print(f"  {problem}")
         return 1
     print(f"check-log-hygiene: no program content in {files} Rust files' log calls")
     return 0
