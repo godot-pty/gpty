@@ -5794,14 +5794,16 @@ Commits: 98bd5b4, 3ad3eaa
 ## BUILD-307
 
 **The four-skill session lifecycle runs as a factory loop, with an opt-in maintainer-approve mode** - filed
-2026-12-15: a roadmap session is still five hand-driven steps across a human-started OMP session:
-`skill://gpty-session-plan` (branch off current main, pick the head row and adjacent rows, write
-`TEMP/<slug>_PLAN.md`), `skill://gpty-roadmap-task` (implement, scoped gates, branch OCR review,
-push as bot), `skill://gpty-feature-wrap-up` (walk the docs mirrors), `skill://gpty-session-retro`
-(file findings as rows), and `skill://gpty-session-close` (open the bot PR, watch the required
-checks, stop for maintainer approval, reset main after merge). Nothing chains one round into the
-next: the queue drains only when a human opens a fresh OMP session and types the canonical opening
-prompt again.
+2026-12-15 and updated 2026-12-17 for the split lifecycle: a roadmap session is still a chain of
+hand-driven steps across a human-started OMP session: `skill://gpty-session-plan` (branch off
+current main, pick the head row and adjacent rows, write `TEMP/<slug>_PLAN.md`),
+`skill://gpty-roadmap-task` (implement, scoped gates, branch OCR review, push as bot),
+`skill://gpty-feature-wrap-up` (walk the docs mirrors; expected before closing),
+`skill://gpty-session-close` (push `dev` as the bot and stop), the optional
+`skill://gpty-session-retro` (file findings as rows), and `skill://gpty-merge` (open the `dev→main`
+PR, watch the required checks, stop for maintainer approval, reset after the merge). Nothing chains
+one round into the next: the queue drains only when a human opens a fresh OMP session and types the
+canonical opening prompt again.
 
 What exists today (measured against OMP 19.7.0 and the scripts at HEAD): OMP print mode (`omp -p`,
 non-interactive) runs one session and exits, so a new process is a fresh context window;
@@ -5830,12 +5832,13 @@ selftest`). Register it in `scripts/ci-classes.env` `TOOLING_PATTERNS` and exerc
 `scripts/**` in `REUSE.toml` already covers the new files. One round is one fresh `omp -p
 @scripts/factory-round.md` run. The round prompt is the canonical session-plan opening prompt (the
 skill stays canonical; the prompt points at it) plus the strict order: plan the next row set, run
-roadmap-task per row, run the session-diff OCR review, run feature-wrap-up, run session-retro, run
-session-close's push and PR open, then stop at the approval handoff and yield `{status, rows,
-branch, pr, blockers}` against a committed schema file (`status` in
-`done|blocked|queue_empty|failed`; `pr` null unless a PR opened). The worker session must not call
-`scripts/pr land` or approve its own PR: landing belongs to the driver so the gate sits outside the
-model.
+roadmap-task per row, run the session-diff OCR review, run feature-wrap-up (expected), run
+session-retro when warranted (optional), run session-close to push `dev` and stop, then yield
+`{status, rows, branch, commits, pr, blockers}` against a committed schema file (`status` in
+`done|blocked|queue_empty|failed`; `pr` null unless a PR opened - a round ends at pushed `dev` and
+never opens the `dev→main` PR). `skill://gpty-merge` is the separate maintainer-called step that
+opens and watches the `dev→main` PR. The worker session must not call `scripts/pr land` or approve
+its own PR: landing belongs to the driver so the gate sits outside the model.
 
 Driver loop per iteration: refuse a dirty worktree or a checkout with a live round (one writer per
 checkout; a lock under gitignored `TEMP/factory/`); read `./scripts/roadmap next --json` and exit 0
@@ -5843,18 +5846,21 @@ when no row is open; run the fresh OMP round with `--auto-approve --wait-async -
 capturing the transcript tail and yielded JSON under `TEMP/factory/<timestamp>/` (never the repo
 root, where untracked markdown fails `reuse lint`); on a yielded PR, re-check the local gates and
 run `./scripts/pr checks <PR> --wait`, where a red required check stops the loop with the failing
-job named and never reruns to fish for green; in default (handoff) mode print the PR and the
-required-set verdict and stop for the maintainer, as today.
+job named and never reruns to fish for green; in default (handoff) mode print the round result
+(commits on `dev`, and the paired `skill://gpty-merge` step for the merge to `main`) and stop for
+the maintainer, as today.
 
-`--autonomous`: after the required checks pass, the driver runs `./scripts/pr land <PR> --approve`
-(approves as the maintainer from the local `gh auth token`, enqueues auto-merge, waits for the merge
-queue), then fast-forwards local main (`git switch main && git fetch origin && git merge --ff-only
-origin/main`), verifies the remote branch is gone and starts the next fresh round. Advancement is
-gated on the merge commit, not the model's report: a red gate, a schema violation (exit 4), the cost
-cap (exit 3), a non-bot PR, a missing maintainer token or an unmergeable PR stops the loop with the
-reason and a non-zero exit. `--rounds N` defaults to 1 and `--rounds 0` loops until the queue is
-empty or a stop condition fires; `--model`, `--max-cost` and `--max-time` pass through per round;
-`--dry-run` prints the exact `omp -p` command for the head row without running it.
+`--autonomous`: after the round's required checks pass, the driver runs the merge step -
+`skill://gpty-merge` opens the `dev→main` PR for the accumulated `dev` commits (row table from the
+range's `Roadmap:` trailers), then the driver runs `./scripts/pr land <PR> --approve` (approves as
+the maintainer from the local `gh auth token`, enqueues auto-merge, waits for the merge queue),
+syncs `origin/main` back into `dev` per `skill://gpty-merge` §5, verifies the remote branch is gone
+and `origin/dev` still exists, and starts the next fresh round. Advancement is gated on the merge
+commit, not the model's report: a red gate, a schema violation (exit 4), the cost cap (exit 3), a
+non-bot PR, a missing maintainer token or an unmergeable PR stops the loop with the reason and a
+non-zero exit. `--rounds N` defaults to 1 and `--rounds 0` loops until the queue is empty or a stop
+condition fires; `--model`, `--max-cost` and `--max-time` pass through per round; `--dry-run` prints
+the exact `omp -p` command for the head row without running it.
 
 Docs: add the factory section to `docs/content/docs/agents/roadmap-workflow.md` (flags, the
 `--autonomous` contract, the single-writer rule, and that local plus remote gates are the
