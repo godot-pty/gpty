@@ -62,9 +62,10 @@ def collect():
 
     def walk(directory, prefix, depth):
         if depth > MAX_DEPTH:
-            return
+            fail(f"vault nesting exceeds {MAX_DEPTH} levels at {prefix or '.'}")
         try:
-            entries = sorted(os.scandir(directory), key=lambda e: e.name)
+            with os.scandir(directory) as scan:
+                entries = sorted(scan, key=lambda e: e.name)
         except OSError as error:
             fail(f"cannot read {directory}: {error}")
         for entry in entries:
@@ -72,8 +73,10 @@ def collect():
                 continue
             rel = f"{prefix}/{entry.name}" if prefix else entry.name
             try:
-                is_dir = entry.is_dir(follow_symlinks=True)
-                is_file = entry.is_file(follow_symlinks=True)
+                if entry.is_symlink():
+                    fail(f"{rel}: symlinks are not allowed in the vault")
+                is_dir = entry.is_dir(follow_symlinks=False)
+                is_file = entry.is_file(follow_symlinks=False)
             except OSError as error:
                 fail(f"cannot inspect {entry.path}: {error}")
             if is_dir:
@@ -102,9 +105,6 @@ def collect():
         fail("two notes share a vault-relative path")
     if len({note["path"].lower() for note in found}) != len(found):
         fail("two notes' paths differ only by case")
-    total = sum(len(note["text"].encode("utf-8")) for note in found)
-    if total > MAX_BUNDLE_BYTES:
-        fail(f"notes total {total} bytes, over the {MAX_BUNDLE_BYTES} byte bundle cap")
     return found
 
 
@@ -124,6 +124,11 @@ def payload():
     encoded = json.dumps(
         data, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8") + b"\n"
+    if len(encoded) > MAX_BUNDLE_BYTES:
+        fail(
+            f"encoded bundle is {len(encoded)} bytes, "
+            f"over the {MAX_BUNDLE_BYTES} byte bundle cap"
+        )
     return notes, data["version"], encoded
 
 

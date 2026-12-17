@@ -1994,6 +1994,70 @@ check_docs_stamp_fixture() {
 }
 check "docs-stamp fixture" check_docs_stamp_fixture
 
+# BUILD-240: build-wiki refuses symlinks, enforces MAX_DEPTH loudly, and caps
+# the encoded bundle it actually writes rather than the raw note text.
+check_build_wiki_fixture() {
+    local base="$tmp/build-wiki" repo out deep i
+    rm -rf "$base"
+    repo="$base/repo"
+    mkdir -p "$repo/scripts" "$repo/docs/content/wiki"
+    cp scripts/build-wiki "$repo/scripts/build-wiki"
+    printf 'ok\n' >"$repo/docs/content/wiki/note.md"
+    python3 "$repo/scripts/build-wiki" >/dev/null || {
+        echo "build-wiki failed on a plain note"
+        return 1
+    }
+    [ -f "$repo/godot/knowledge.json" ] || {
+        echo "build-wiki wrote no bundle"
+        return 1
+    }
+    python3 "$repo/scripts/build-wiki" --check >/dev/null || {
+        echo "build-wiki --check rejected its own bundle"
+        return 1
+    }
+    ln -s /etc/hostname "$repo/docs/content/wiki/leak.md"
+    if out="$(python3 "$repo/scripts/build-wiki" 2>&1)"; then
+        echo "build-wiki followed a vault symlink"
+        return 1
+    fi
+    grep -q 'symlinks are not allowed' <<<"$out" || {
+        printf 'build-wiki did not name the symlink refusal:\n%s\n' "$out"
+        return 1
+    }
+    rm -f "$repo/docs/content/wiki/leak.md"
+    deep="$repo/docs/content/wiki"
+    for i in $(seq 1 17); do deep="$deep/d"; done
+    mkdir -p "$deep"
+    printf 'deep\n' >"$deep/deep.md"
+    if out="$(python3 "$repo/scripts/build-wiki" 2>&1)"; then
+        echo "build-wiki silently skipped notes below MAX_DEPTH"
+        return 1
+    fi
+    grep -q 'nesting exceeds' <<<"$out" || {
+        printf 'build-wiki did not name the depth refusal:\n%s\n' "$out"
+        return 1
+    }
+    rm -rf "$repo/docs/content/wiki/d"
+    python3 - "$repo/docs/content/wiki" <<'PY' || return 1
+import sys
+from pathlib import Path
+wiki = Path(sys.argv[1])
+# 20 MiB of raw text that JSON-escapes to over 32 MiB: the raw sum is under
+# the cap while the shipped bundle is over it.
+for index in range(40):
+    (wiki / f"q{index}.md").write_text('"' * (512 * 1024), encoding="utf-8")
+PY
+    if out="$(python3 "$repo/scripts/build-wiki" 2>&1)"; then
+        echo "build-wiki checked the raw note size instead of the encoded bundle"
+        return 1
+    fi
+    grep -q 'encoded bundle' <<<"$out" || {
+        printf 'build-wiki did not name the encoded bundle cap:\n%s\n' "$out"
+        return 1
+    }
+}
+check "build-wiki fixture" check_build_wiki_fixture
+
 # BUILD-239: build-docs handles nested badge blocks, CommonMark code spans,
 # duplicate/percent-encoded anchors, main-only blob links, bounded reads,
 # containment, empty transforms, unreadable bundles, and verifies its write.
