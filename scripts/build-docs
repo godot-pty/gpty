@@ -114,11 +114,11 @@ def code_spans(line):
     """CommonMark code-span ranges on one line.
 
     A span opens with a run of N backticks and closes at the next run of
-    exactly N backticks; an unmatched run is literal text. This keeps the
-    interior backticks of ``a`b`` inside the span instead of pairing them as
-    single-backtick spans.
+    exactly N backticks; an unmatched run is literal text. The runs are
+    collected once and matched through a per-length next-run table, keeping
+    the scan linear even on a long line of unmatched runs.
     """
-    spans = []
+    runs = []
     index = 0
     length = len(line)
     while index < length:
@@ -128,25 +128,23 @@ def code_spans(line):
         run_end = index
         while run_end < length and line[run_end] == "`":
             run_end += 1
-        run = run_end - index
-        search = run_end
-        close = -1
-        while search < length:
-            if line[search] != "`":
-                search += 1
-                continue
-            candidate_end = search
-            while candidate_end < length and line[candidate_end] == "`":
-                candidate_end += 1
-            if candidate_end - search == run:
-                close = candidate_end
-                break
-            search = candidate_end
-        if close < 0:
-            index = run_end
+        runs.append((index, run_end))
+        index = run_end
+    next_by_length = {}
+    next_same = [None] * len(runs)
+    for run_index in range(len(runs) - 1, -1, -1):
+        run_len = runs[run_index][1] - runs[run_index][0]
+        next_same[run_index] = next_by_length.get(run_len)
+        next_by_length[run_len] = run_index
+    spans = []
+    run_index = 0
+    while run_index < len(runs):
+        close_index = next_same[run_index]
+        if close_index is None:
+            run_index += 1
             continue
-        spans.append((index, close))
-        index = close
+        spans.append((runs[run_index][0], runs[close_index][1]))
+        run_index = close_index + 1
     return spans
 
 
@@ -411,13 +409,17 @@ def payload():
 
 
 def read_bundle():
+    rel_out = os.path.relpath(OUT, ROOT)
     try:
         with open(OUT, "rb") as handle:
-            return handle.read()
+            data = handle.read(MAX_BUNDLE_BYTES + 1)
     except FileNotFoundError:
-        fail(f"{os.path.relpath(OUT, ROOT)} is missing; run ./scripts/build-docs")
+        fail(f"{rel_out} is missing; run ./scripts/build-docs")
     except OSError as error:
-        fail(f"{os.path.relpath(OUT, ROOT)}: cannot read: {error}")
+        fail(f"{rel_out}: cannot read: {error}")
+    if len(data) > MAX_BUNDLE_BYTES:
+        fail(f"{rel_out}: larger than the {MAX_BUNDLE_BYTES} byte bundle cap")
+    return data
 
 
 def write_bundle(encoded):
@@ -433,8 +435,14 @@ def write_bundle(encoded):
         os.fchmod(handle, 0o644)
         with os.fdopen(handle, "wb") as out:
             out.write(encoded)
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(temporary, OUT)
     except BaseException as error:
+        try:
+            os.close(handle)
+        except OSError:
+            pass
         try:
             os.unlink(temporary)
         except OSError:

@@ -1992,7 +1992,7 @@ check_build_docs_fixture() {
 
 Badge block ends here.
 
-Inline ``[bad](docs/missing.md)`` stays code.
+Inline ``[bad](docs/guide.md)`` stays code.
 
 [second](docs/guide.md#thing-1)
 [encoded](docs/guide.md#hello%2Dworld)
@@ -2040,8 +2040,8 @@ PY
         echo "a dev blob link was rewritten"
         return 1
     }
-    grep -Fq '[bad](docs/missing.md)' "$base/readme.out" || {
-        echo "the double-backtick code span lost its text"
+    grep -Fq '[bad](docs/guide.md)' "$base/readme.out" || {
+        echo "a link inside a double-backtick code span was rewritten"
         return 1
     }
     if grep -q 'BADGE-LEFTOVER' "$base/readme.out" || grep -q 'BADGE-AFTER-INNER' "$base/readme.out"; then
@@ -2102,8 +2102,8 @@ PY
         printf 'the symlink escape diagnostic is missing:\n%s\n' "$out"
         return 1
     }
-    if grep -q 'SECRET_OUTSIDE' "$repo/godot/docs.json" 2>/dev/null; then
-        echo "an outside file was bundled"
+    if [ -e "$repo/godot/docs.json" ]; then
+        echo "a refused run still wrote a bundle"
         return 1
     fi
 
