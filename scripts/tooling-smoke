@@ -2457,6 +2457,61 @@ check_log_hygiene_layout_fixture() {
 }
 check "check-log-hygiene layout fixture" check_log_hygiene_layout_fixture
 
+# BUILD-249: check-test-guards skips any bench component, ignores strings and
+# trailing comments, honors guard-ok only in comments, and fails loudly on a
+# missing tests tree.
+check_test_guards_fixture() {
+    local repo="$tmp/test-guards" out rc=0
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/godot/tests/unit/bench" "$repo/godot/tests/bench"
+    cp scripts/check-test-guards "$repo/scripts/check-test-guards"
+    cat > "$repo/godot/tests/unit/test_clean.gd" <<'GD'
+func test_clean():
+	var i := 0  # was foo(args)[0]
+	print("see _rows(ws)[0]")
+GD
+    printf 'func test_bench():\n\tvar x := _rows(ws)[0]\n' \
+        > "$repo/godot/tests/bench/test_bench.gd"
+    printf 'func test_nested():\n\tvar x := _rows(ws)[0]\n' \
+        > "$repo/godot/tests/unit/bench/test_nested.gd"
+    "$repo/scripts/check-test-guards" >/dev/null || {
+        echo "check-test-guards flagged a string, comment or bench directory"
+        return 1
+    }
+    printf 'func test_bad():\n\tassert_eq(_rows(ws)[0], 1)\n' \
+        > "$repo/godot/tests/unit/test_bad.gd"
+    rc=0
+    out="$("$repo/scripts/check-test-guards" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'test_bad.gd:2: test_bad' <<<"$out"; then
+        echo "check-test-guards missed a real unguarded index (exit $rc)"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    printf 'func test_ok():\n\tvar x := _rows(ws)[0]  # guard-ok: fixture builds it\n' \
+        > "$repo/godot/tests/unit/test_bad.gd"
+    "$repo/scripts/check-test-guards" >/dev/null || {
+        echo "a guard-ok comment did not excuse the line"
+        return 1
+    }
+    printf 'func test_marker():\n\tvar x := _rows(ws)[0] + "guard-ok:"\n' \
+        > "$repo/godot/tests/unit/test_bad.gd"
+    rc=0
+    out="$("$repo/scripts/check-test-guards" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "a guard-ok string literal excused the line"
+        return 1
+    fi
+    rm -rf "$repo/godot/tests"
+    rc=0
+    out="$("$repo/scripts/check-test-guards" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'not a directory' <<<"$out"; then
+        echo "check-test-guards without godot/tests exited $rc, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "check-test-guards fixture" check_test_guards_fixture
+
 # The input-refusal causes have two owners: the handler's sentence and the
 # `send_text` README row. GPTY_GEXT_README points the checker at a copy, so a
 # copy missing a token must fail naming the copy and the token (DOCS-29).
