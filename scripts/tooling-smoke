@@ -2498,7 +2498,7 @@ check "check-ffi-surface refusal fixture" check_ffi_refusal_fixture
 # The gate must refuse a planted key, and --root is what lets it judge a
 # fixture's index without touching this repository's.
 check_secret_fixture() {
-    local d="$tmp/secrets" out
+    local d="$tmp/secrets" out rc=0
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
     rm -rf "$d"
     mkdir -p "$d"
@@ -2515,6 +2515,33 @@ check_secret_fixture() {
     }
     git -C "$d" rm -q --cached leak.txt
     ./scripts/check-secrets --root "$d" || return 1
+    # BUILD-248: empty --root values and trailing arguments are refused.
+    out="$(./scripts/check-secrets --root= 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "check-secrets accepted --root= (exit $rc, expected 2)"
+        return 1
+    fi
+    rc=0
+    out="$(./scripts/check-secrets --root "$d" trailing 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "check-secrets accepted a trailing argument (exit $rc, expected 2)"
+        return 1
+    fi
+    # A path containing a colon is parsed from the NUL-delimited field.
+    printf 'TOKEN = "sk_live_%s"\n' "$(printf 'a%.0s' {1..24})" >"$d/with:colon.txt"
+    git -C "$d" add with:colon.txt
+    rc=0
+    out="$(./scripts/check-secrets --root "$d" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "check-secrets missed a key in a colon-named file (exit $rc)"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -Fq 'with:colon.txt:1: possible Stripe live secret key' <<<"$out" || {
+        printf 'the colon-named path was not reported intact:\n%s\n' "$out"
+        return 1
+    }
+    git -C "$d" rm -q --cached with:colon.txt
 }
 check "check-secrets fixture" check_secret_fixture
 
