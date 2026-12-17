@@ -1284,7 +1284,7 @@ check "accessibility-probe polling fixture" check_accessibility_probe_polling_fi
 # names after the first refusal, refuses a non-executable GPTY_CLI instead of
 # falling back, and reports the marker's Text and Value answers separately.
 check_accessibility_probe_findings_fixture() {
-    local base="$tmp/a11y-findings" log out rc p1 p2 status waited
+    local base="$tmp/a11y-findings" log out rc p1 p2 status waited lockdir held holder
     a11y_fixture_setup "$base"
     mkdir -p "$base/run"
     out=""
@@ -1405,8 +1405,7 @@ check_accessibility_probe_findings_fixture() {
         return 1
     }
     if ! awk '
-        /^get$/ { if (active) bad = 1; next }
-        /IsEnabled b true/ { active = 1; next }
+        /^get$/ { if (active) bad = 1; active = 1; next }
         /IsEnabled b false/ { active = 0; next }
         END { exit bad }
     ' "$base/busctl.log"; then
@@ -1414,6 +1413,43 @@ check_accessibility_probe_findings_fixture() {
         cat "$base/busctl.log"
         return 1
     fi
+    # 5. A held lock bounds the wait with PROBE_TIMEOUT and exits 3.
+    lockdir="$base/run/gpty-accessibility-probe-$(id -u)"
+    mkdir -m 700 -p "$lockdir"
+    held="$base/lock-held"
+    flock "$lockdir/lock" sh -c 'touch "$1"; sleep 2' _ "$held" &
+    holder=$!
+    waited=0
+    while [ ! -e "$held" ]; do
+        sleep 0.05
+        waited=$((waited + 1))
+        if [ "$waited" -ge 100 ]; then
+            kill "$holder" 2>/dev/null || true
+            echo "the lock holder did not start"
+            return 1
+        fi
+    done
+    rc=0
+    out="$(env XDG_RUNTIME_DIR="$base/run" \
+        A11Y_TEST_BUSCTL_LOG="$base/busctl.log" \
+        A11Y_TEST_CLI_LOG="$base/cli.log" \
+        GPTY_A11Y_BIN="$base/bin/fake-app" \
+        GPTY_CLI="$base/bin/fake-cli" \
+        DISPLAY=":0" \
+        PATH="$base/bin:$PATH" \
+        PYTHONPATH="$base/fakemod${PYTHONPATH:+:$PYTHONPATH}" \
+        A11Y_PROBE_TIMEOUT=1 \
+        bash "$base/repo/scripts/accessibility-probe" 2>&1)" || rc=$?
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    [ "$rc" -eq 3 ] || {
+        printf 'a held lock exited %s, expected 3:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'another accessibility probe holds' <<<"$out" || {
+        printf 'the lock timeout diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
 }
 check "accessibility-probe findings fixture" check_accessibility_probe_findings_fixture
 

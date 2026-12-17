@@ -103,11 +103,20 @@ else
 fi
 
 # org.a11y.Status.IsEnabled is session-wide, so two probes must not interleave
-# their read/set/restore windows. The lock lives in the caller's runtime dir
-# because gpty_sandbox_init replaces XDG_RUNTIME_DIR with the sandbox's.
-LOCK_FILE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/gpty-accessibility-probe.lock"
+# their read/set/restore windows. The lock lives in a private per-user
+# directory under the caller's runtime dir because gpty_sandbox_init replaces
+# XDG_RUNTIME_DIR with the sandbox's; the wait is bounded by PROBE_TIMEOUT.
+LOCK_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
+LOCK_DIR="$LOCK_BASE/gpty-accessibility-probe-${UID:-$(id -u)}"
+if [[ ! -d "$LOCK_DIR" ]]; then
+    mkdir -m 700 "$LOCK_DIR" 2>/dev/null || true
+fi
+[[ -d "$LOCK_DIR" && ! -L "$LOCK_DIR" && -O "$LOCK_DIR" ]] \
+    || missing "cannot use a private accessibility-probe lock directory at $LOCK_DIR"
+LOCK_FILE="$LOCK_DIR/lock"
 exec 9>"$LOCK_FILE" || missing "could not open the accessibility-probe lock $LOCK_FILE"
-flock 9 || missing "could not acquire the accessibility-probe lock $LOCK_FILE"
+flock -w "$PROBE_TIMEOUT" 9 \
+    || missing "another accessibility probe holds $LOCK_FILE for more than ${PROBE_TIMEOUT}s"
 
 SANDBOX_LIB="$ROOT/scripts/ui-sandbox"
 [[ -f "$SANDBOX_LIB" && -r "$SANDBOX_LIB" ]] \
@@ -224,7 +233,7 @@ REG_DEST = "org.a11y.atspi.Registry"
 REG_PATH = "/org/a11y/atspi/accessible/root"
 ## Names this repo commits to. Substrings, because the engine appends a
 ## button's text to its explicit name ("Minimize pane: <glyph>").
-APP_NAME = os.environ.get("A11Y_APP_NAME", "gpty")
+APP_NAME = os.environ.get("A11Y_APP_NAME") or "gpty"
 REQUIRED = (
     # The v0.8.0 pane chrome is settings, More, Close: minimize moved into the
     # More menu, whose items are only published while the popup is open, so the
@@ -498,8 +507,16 @@ def walk_tree():
     return names, text_nodes, value_nodes, roles, marker_in_text, marker_in_value, text_samples
 
 
+def missing_names(names):
+    return [
+        required
+        for required in REQUIRED
+        if not any(required in name for name in names if name)
+    ]
+
+
 def has_required(names):
-    return all(any(required in name for name in names if name) for required in REQUIRED)
+    return not missing_names(names)
 
 
 def has_marker(names):
@@ -552,7 +569,7 @@ print(
     )
 )
 
-missing = [required for required in REQUIRED if not any(required in name for name in names if name)]
+missing = missing_names(names)
 if missing:
     print("a11y-fail: names missing from the tree: %s" % ", ".join(missing))
     sys.exit(1)
