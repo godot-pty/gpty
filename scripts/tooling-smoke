@@ -3698,6 +3698,9 @@ mod.ensure_ready = lambda smoke: None
 mod.finish = lambda smoke: None
 mod.inject_until = fake_inject
 mod.wait_marker = lambda smoke, pane, marker, timeout: "PROBE_B_TEXT_RECEIVED"
+# The quoting contract is platform-independent; the probe's Linux-only Skip is
+# about the real inherited-XDG_RUNTIME_DIR premise, not this fake harness.
+mod.LINUX = True
 mod.probe_two_pane_control()
 command = captured.get("command", "")
 pane_b = "pane-b; touch PWNED"
