@@ -154,7 +154,10 @@ verify_archive() {
 }
 
 verify_tar_members() {
-    local archive=$1 member
+    local archive=$1 listing verbose member
+    if ! listing="$(tar -tzf "$archive")"; then
+        die "cannot list archive members: $archive"
+    fi
     while IFS= read -r member; do
         [[ -n $member ]] || continue
         case $member in
@@ -162,7 +165,18 @@ verify_tar_members() {
                 die "refusing archive with an unsafe member path: $member"
                 ;;
         esac
-    done < <(tar -tzf "$archive")
+    done <<<"$listing"
+    if ! verbose="$(tar -tvzf "$archive")"; then
+        die "cannot inspect archive members: $archive"
+    fi
+    while IFS= read -r member; do
+        [[ -n $member ]] || continue
+        case $member in
+            l*|h*)
+                die "refusing archive with a link member: $member"
+                ;;
+        esac
+    done <<<"$verbose"
 }
 
 # A directory holding the bundle, extracting an archive into a temporary root
@@ -210,13 +224,17 @@ bundles_match() {
     local a=$1 b=$2 rel
     while IFS= read -r rel; do
         rel=${rel#./}
-        [[ -f $b/$rel ]] || return 1
-        cmp -s -- "$a/$rel" "$b/$rel" || return 1
-    done < <(cd "$a" && find . -type f | sort)
+        if [[ -L $a/$rel ]]; then
+            [[ -L $b/$rel && $(readlink -- "$a/$rel") == "$(readlink -- "$b/$rel")" ]] || return 1
+        else
+            [[ -f $b/$rel && ! -L $b/$rel ]] || return 1
+            cmp -s -- "$a/$rel" "$b/$rel" || return 1
+        fi
+    done < <(cd "$a" && find . \( -type f -o -type l \) | sort)
     while IFS= read -r rel; do
         rel=${rel#./}
-        [[ -f $a/$rel ]] || return 1
-    done < <(cd "$b" && find . -type f | sort)
+        [[ -e $a/$rel || -L $a/$rel ]] || return 1
+    done < <(cd "$b" && find . \( -type f -o -type l \) | sort)
     return 0
 }
 

@@ -35,6 +35,7 @@ from typing import NoReturn
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "scripts" / "godot-version.json"
 USER_AGENT = "gpty-godot-install (github.com/godot-pty/gpty)"
+TEMPLATE_FILES = ("version.txt", "macos.zip")
 
 
 def fail(message: str, code: int = 1) -> NoReturn:
@@ -125,6 +126,10 @@ def download(url: str, expected: str, destination: Path) -> None:
         try:
             _download_once(url, expected, destination)
             return
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (408, 429) and exc.code < 500:
+                fail(f"{url}: HTTP {exc.code}")
+            last_error = exc
         except urllib.error.URLError as exc:
             last_error = exc
         except (TimeoutError, OSError) as exc:
@@ -139,10 +144,9 @@ def ensure_alias(executable: Path) -> None:
     alias = executable.parent / ("godot.exe" if os.name == "nt" else "godot")
     if alias.is_dir() and not alias.is_symlink():
         fail(f"{alias} is a directory; remove it to install the godot alias")
-    tmp = alias.with_name(f"{alias.name}.tmp-{os.getpid()}")
+    tmpdir = Path(tempfile.mkdtemp(prefix=f".{alias.name}.", dir=alias.parent))
+    tmp = tmpdir / alias.name
     try:
-        if tmp.exists() or tmp.is_symlink():
-            tmp.unlink()
         if os.name == "nt":
             try:
                 os.link(executable, tmp)
@@ -152,8 +156,7 @@ def ensure_alias(executable: Path) -> None:
             tmp.symlink_to(os.path.relpath(executable, alias.parent))
         os.replace(tmp, alias)
     finally:
-        if tmp.exists() or tmp.is_symlink():
-            tmp.unlink(missing_ok=True)
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def install_editor(dest_arg: str) -> Path:
@@ -168,6 +171,8 @@ def install_editor(dest_arg: str) -> Path:
     except OSError:
         cached = False
     if executable.is_file() and cached:
+        if os.name != "nt":
+            executable.chmod(0o755)
         ensure_alias(executable)
         print(executable)
         append_path(str(executable.parent))
@@ -220,7 +225,7 @@ def install_templates() -> Path:
         try:
             ready = (
                 marker.read_text(encoding="utf-8").strip() == entry["sha512"]
-                and any(p.name != marker.name for p in destination.iterdir())
+                and all((destination / name).is_file() for name in TEMPLATE_FILES)
             )
         except OSError:
             ready = False

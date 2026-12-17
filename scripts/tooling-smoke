@@ -7004,6 +7004,17 @@ SH
         echo 'install-cli --force left the stale gpty-gui'
         return 1
     }
+    ln -sf VERSION "$src/gpty-gui"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root1" GPTY_BIN_DIR="$base/bin1" \
+        PATH="$base/bin1:$PATH" ./scripts/install-cli "$src" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'different bundle' <<<"$out"; then
+        printf 'install-cli ignored a symlink change in the bundle: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rm -f "$src/gpty-gui"
+    printf 'gui-v2\n' >"$src/gpty-gui"
+    chmod 0755 "$src/gpty-gui"
     mkdir -p "$base/root2/current"
     printf 'keep\n' >"$base/root2/current/keep"
     rc=0
@@ -7064,6 +7075,33 @@ PY
         echo 'install-cli wrote an archive member outside the extract root'
         return 1
     }
+    python3 - "$base/link.tar.gz" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    info = tarfile.TarInfo("gpty-v1.2.3-linux-x86_64/gpty/evil")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/passwd"
+    tf.addfile(info)
+PY
+    sum="$(sha256sum "$base/link.tar.gz" | cut -d' ' -f1)"
+    rc=0
+    out="$(env TMPDIR="$base/tmp" GPTY_INSTALL_ROOT="$base/root6" GPTY_BIN_DIR="$base/bin6" \
+        PATH="$base/bin6:$PATH" ./scripts/install-cli --sha256 "$sum" \
+        "$base/link.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'link member' <<<"$out"; then
+        printf 'install-cli accepted an archive with a link member: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    printf 'not a tar archive\n' >"$base/corrupt.tar.gz"
+    sum="$(sha256sum "$base/corrupt.tar.gz" | cut -d' ' -f1)"
+    rc=0
+    out="$(env TMPDIR="$base/tmp" GPTY_INSTALL_ROOT="$base/root7" GPTY_BIN_DIR="$base/bin7" \
+        PATH="$base/bin7:$PATH" ./scripts/install-cli --sha256 "$sum" \
+        "$base/corrupt.tar.gz" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'cannot list archive members' <<<"$out"; then
+        printf 'install-cli failed open on an unlistable archive: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
 }
 check "install-cli sweep fixture" check_install_cli_sweep_fixture
 
@@ -7124,10 +7162,12 @@ mod.CONFIG = config_path
 mod.platform_key = lambda: "linux-x86_64"
 
 downloads = []
+download_digests = []
 
 
 def fake_download(url, expected, archive):
     downloads.append(url)
+    download_digests.append(expected)
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr(exe_name, b"#!/bin/sh\necho fake-godot\n")
 
@@ -7145,11 +7185,18 @@ if os.name != "nt" and (not alias.is_symlink() or os.readlink(alias) != exe_name
 marker = dest / ".gpty-godot-sha512"
 if marker.read_text(encoding="utf-8").strip() != sha:
     raise SystemExit("editor install did not record the archive sha512")
-if len(downloads) != 1:
-    raise SystemExit(f"unexpected downloads after first install: {downloads}")
+if len(downloads) != 1 or download_digests != [sha]:
+    raise SystemExit(
+        f"unexpected downloads after first install: {downloads} {download_digests}"
+    )
 mod.install_editor(str(dest))
 if len(downloads) != 1:
     raise SystemExit("cached editor install downloaded again")
+if os.name != "nt":
+    exe.chmod(0o644)
+    mod.install_editor(str(dest))
+    if not (exe.stat().st_mode & 0o111):
+        raise SystemExit("cached editor install did not restore the execute bit")
 if alias.is_symlink():
     alias.unlink()
 alias.write_bytes(b"stale\n")
@@ -7161,18 +7208,22 @@ elif alias.read_bytes() != exe.read_bytes():
     raise SystemExit("stale plain alias was not re-pointed on Windows")
 marker.write_text("old-sha\n", encoding="utf-8")
 mod.install_editor(str(dest))
-if len(downloads) != 2:
-    raise SystemExit(f"stale marker did not trigger a re-download: {downloads}")
+if len(downloads) != 2 or download_digests != [sha, sha]:
+    raise SystemExit(
+        f"stale marker did not trigger a re-download: {downloads} {download_digests}"
+    )
 
 home = base / "home"
 home.mkdir()
 os.environ["HOME"] = str(home)
 os.environ["USERPROFILE"] = str(home)
 tpl_downloads = []
+tpl_digests = []
 
 
 def fake_templates(url, expected, archive):
     tpl_downloads.append(url)
+    tpl_digests.append(expected)
     macos = io.BytesIO()
     with zipfile.ZipFile(macos, "w") as zf:
         zf.writestr("macos_template.app/Contents/MacOS/godot_macos", b"mac")
@@ -7186,8 +7237,10 @@ tpl_dest = home / ".local/share/godot/export_templates/4.7.2.stable"
 tpl_dest.mkdir(parents=True)
 (tpl_dest / "version.txt").write_text("partial\n", encoding="utf-8")
 mod.install_templates()
-if len(tpl_downloads) != 1:
-    raise SystemExit("a partial templates directory was trusted as complete")
+if len(tpl_downloads) != 1 or tpl_digests != [tpl_sha]:
+    raise SystemExit(
+        f"a partial templates directory was trusted as complete: {tpl_downloads} {tpl_digests}"
+    )
 if not (tpl_dest / "macos_template.app/Contents/MacOS/godot_macos").is_file():
     raise SystemExit("templates install did not unpack macos_template.app")
 if not (tpl_dest / ".gpty-templates-sha512").is_file():
@@ -7198,10 +7251,18 @@ if len(tpl_downloads) != 1:
     raise SystemExit("cached templates install downloaded again")
 if not (tpl_dest / "macos_template.app/Contents/MacOS/godot_macos").is_file():
     raise SystemExit("cached templates install skipped the macos.zip unpack")
-(tpl_dest / ".gpty-templates-sha512").write_text("old\n", encoding="utf-8")
+(tpl_dest / "macos.zip").unlink()
 mod.install_templates()
 if len(tpl_downloads) != 2:
-    raise SystemExit("a stale templates marker was trusted")
+    raise SystemExit("a templates tree missing macos.zip was trusted")
+if not (tpl_dest / "macos.zip").is_file():
+    raise SystemExit("rebuilding templates did not restore macos.zip")
+(tpl_dest / ".gpty-templates-sha512").write_text("old\n", encoding="utf-8")
+mod.install_templates()
+if len(tpl_downloads) != 3 or tpl_digests != [tpl_sha, tpl_sha, tpl_sha]:
+    raise SystemExit(
+        f"a stale templates marker was trusted: {tpl_downloads} {tpl_digests}"
+    )
 
 partial = base / "download.zip"
 rc = 0
@@ -7272,6 +7333,31 @@ finally:
     mod.time.sleep = origin_sleep
 if state["calls"] != 2 or partial.read_bytes() != payload:
     raise SystemExit(f"transient download failure was not retried cleanly: {state}")
+
+state404 = {"calls": 0}
+
+
+def fail_404(request, timeout=0):
+    state404["calls"] += 1
+    raise mod.urllib.error.HTTPError(
+        "https://example.invalid/x.zip", 404, "Not Found", {}, None
+    )
+
+
+mod.urllib.request.urlopen = fail_404
+err = io.StringIO()
+rc = 0
+try:
+    with contextlib.redirect_stderr(err):
+        real_download("https://example.invalid/x.zip", payload_sha, base / "nope.zip")
+except SystemExit as exc:
+    rc = exc.code if isinstance(exc.code, int) else 1
+finally:
+    mod.urllib.request.urlopen = origin_urlopen
+if rc == 0 or "HTTP 404" not in err.getvalue() or state404["calls"] != 1:
+    raise SystemExit(
+        f"a permanent HTTP error was retried: rc={rc} calls={state404['calls']} err={err.getvalue()}"
+    )
 
 bad_config = base / "bad.json"
 bad_config.write_text(json.dumps({"version": "4.7.2"}), encoding="utf-8")
