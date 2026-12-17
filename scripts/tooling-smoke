@@ -439,6 +439,10 @@ case "$url" in
                 printf '{"id":42,"permissions":{"contents":"write","pull_requests":"write","metadata":"read"},"repository_selection":"selected"}\n' >"$out"
                 printf '200'
                 ;;
+            bad-200)
+                printf '{"message":"Not Found"}\n' >"$out"
+                printf '200'
+                ;;
             *)
                 echo "stub curl: unknown mode $STUB_CURL_MODE" >&2
                 exit 99
@@ -537,6 +541,17 @@ SH
     }
     grep -q 'installation: 42 on godot-pty/gpty' <<<"$out" || {
         printf 'the successful lookup did not report the installation:\n%s\n' "$out"
+        return 1
+    }
+
+    rc=0
+    out="$(bot_check bad-200)" || rc=$?
+    [ "$rc" -eq 1 ] || {
+        printf 'a 200 without an installation id exited %s, expected 1:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q 'without a valid installation id' <<<"$out" || {
+        printf 'the malformed 200 was not reported:\n%s\n' "$out"
         return 1
     }
 }

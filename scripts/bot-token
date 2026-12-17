@@ -8,10 +8,13 @@
 #   GPTY_BOT_APP_ID       app id (default 5789319)
 #   GPTY_BOT_PRIVATE_KEY  path to the app's PEM, or the PEM itself
 #   GPTY_BOT_REPO         owner/repo (default godot-pty/gpty)
+#
+# Exit codes: 0 ok, 1 API/permission failure, 2 usage or missing key,
+# 3 prerequisite missing.
 set -euo pipefail
 
 usage() {
-    awk 'NR > 1 && /^set -euo pipefail$/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
 app_id=${GPTY_BOT_APP_ID:-5789319}
@@ -32,7 +35,7 @@ case "${1:-}" in
         ;;
 esac
 
-for tool in curl jq openssl stat; do
+for tool in curl jq openssl date mktemp tr awk rm dirname; do
     command -v "$tool" >/dev/null 2>&1 || {
         printf 'bot-token: missing required tool: %s\n' "$tool" >&2
         exit 3
@@ -108,13 +111,18 @@ case "$installation_code" in
         ;;
     *)
         detail=$(<"$tmp/installation.json")
+        detail="${detail:0:400}"
         printf 'gpty-bot installation lookup returned HTTP %s%s\n' \
             "$installation_code" "${detail:+: $detail}" >&2
         exit 1
         ;;
 esac
 
-installation_id=$(json '.id' "$installation")
+installation_id="$(json '.id' "$installation" 2>/dev/null)" || installation_id=""
+if [[ ! "$installation_id" =~ ^[0-9]+$ ]]; then
+    printf 'gpty-bot installation lookup returned HTTP 200 without a valid installation id.\n' >&2
+    exit 1
+fi
 if [ "$check" -eq 1 ]; then
     printf 'app: %s (%s), installation: %s on %s\n' \
         "$(json '.name' "$app")" "$(json '.slug' "$app")" "$installation_id" "$repo"
