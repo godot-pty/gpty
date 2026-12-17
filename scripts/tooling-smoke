@@ -5495,6 +5495,46 @@ SH
         printf 'the failed mktemp still ran chmod/mkdir:\n%s\n' "$(cat "$log")"
         return 1
     fi
+    # Cleanup after a failed init must stay safe under set -u with an empty
+    # saved-variable list.
+    env bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_cleanup
+        echo cleanup-ok
+    ' _ "$base/ui-sandbox" | grep -q '^cleanup-ok$' || {
+        echo "cleanup failed after a failed sandbox init"
+        return 1
+    }
+    # A failing chmod cleans the half-created sandbox and leaves no exports.
+    mkdir -p "$base/chmodbin" "$base/tmp"
+    cat >"$base/chmodbin/chmod" <<'SH'
+#!/bin/sh
+echo "stub chmod: permission denied" >&2
+exit 1
+SH
+    chmod +x "$base/chmodbin/chmod"
+    out="$(env PATH="$base/chmodbin:$PATH" TMPDIR="$base/tmp" bash -c '
+        set +e
+        . "$1"
+        gpty_sandbox_init
+        rc=$?
+        printf "rc=%s sandbox=%s\n" "$rc" "${GPTY_SANDBOX:-unset}"
+        gpty_sandbox_cleanup
+        exit 0
+    ' _ "$base/ui-sandbox" 2>&1)"
+    grep -q 'could not restrict' <<<"$out" || {
+        printf 'a failed chmod did not report a diagnostic:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^rc=1 sandbox=unset$' <<<"$out" || {
+        printf 'a failed chmod did not leave init failed and GPTY_SANDBOX unset:\n%s\n' "$out"
+        return 1
+    }
+    if find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        echo "a failed chmod leaked its sandbox directory"
+        return 1
+    fi
 }
 check "ui-sandbox mktemp failure fixture" check_ui_sandbox_mktemp_failure_fixture
 
