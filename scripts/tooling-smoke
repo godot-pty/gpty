@@ -6891,6 +6891,68 @@ PY
 }
 check "install-godot sweep fixture" check_install_godot_sweep_fixture
 
+# BUILD-270: install-hooks refuses a missing source hook before linking,
+# keeps an existing backup instead of overwriting it, and derives the verify
+# hint from the HOOKS array.
+check_install_hooks_fixture() {
+    local base="$tmp/install-hooks" out
+    local repo="$base/repo" bad="$base/bad"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/githooks" "$repo/.git/hooks"
+    cp scripts/install-hooks "$repo/scripts/install-hooks"
+    chmod +x "$repo/scripts/install-hooks"
+    for hook in pre-commit pre-push commit-msg; do
+        printf '#!/bin/sh\nexit 0\n' >"$repo/githooks/$hook"
+    done
+    printf 'old-hook\n' >"$repo/.git/hooks/pre-commit"
+    printf 'earlier-backup\n' >"$repo/.git/hooks/pre-commit.bak"
+    out="$(cd "$base" && bash "$repo/scripts/install-hooks" 2>&1)" || {
+        printf 'install-hooks failed a normal install:\n%s\n' "$out"
+        return 1
+    }
+    [ -L "$repo/.git/hooks/pre-commit" ] || {
+        echo 'install-hooks did not link pre-commit over a plain file'
+        return 1
+    }
+    [ "$(cat "$repo/.git/hooks/pre-commit.bak")" = 'earlier-backup' ] || {
+        echo 'install-hooks overwrote the existing backup'
+        return 1
+    }
+    [ "$(cat "$repo/.git/hooks/pre-commit.bak.1")" = 'old-hook' ] || {
+        echo 'install-hooks did not keep the replaced hook in a numbered backup'
+        return 1
+    }
+    grep -qF 'Verify: ls -la .git/hooks/{pre-commit,pre-push,commit-msg}' <<<"$out" || {
+        printf 'install-hooks verify hint drifted from HOOKS:\n%s\n' "$out"
+        return 1
+    }
+    out="$(cd "$base" && bash "$repo/scripts/install-hooks" 2>&1)" || {
+        printf 'install-hooks failed an idempotent rerun:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'Done: 0 installed, 3 already present.' <<<"$out" || {
+        printf 'install-hooks did not skip installed hooks:\n%s\n' "$out"
+        return 1
+    }
+    mkdir -p "$bad/scripts" "$bad/githooks" "$bad/.git/hooks"
+    cp scripts/install-hooks "$bad/scripts/install-hooks"
+    chmod +x "$bad/scripts/install-hooks"
+    printf '#!/bin/sh\nexit 0\n' >"$bad/githooks/pre-commit"
+    out="$(bash "$bad/scripts/install-hooks" 2>&1)" && {
+        printf 'install-hooks linked with a missing source hook:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'missing source hook' <<<"$out" || {
+        printf 'install-hooks did not name the missing source hook:\n%s\n' "$out"
+        return 1
+    }
+    [ ! -e "$bad/.git/hooks/pre-commit" ] && [ ! -L "$bad/.git/hooks/pre-commit" ] || {
+        echo 'install-hooks linked a hook before the source check'
+        return 1
+    }
+}
+check "install-hooks fixture" check_install_hooks_fixture
+
 # BUILD-211: die is called by argument validation, so it must be defined
 # before the parse loop executes; a misuse reports status 2, not 127.
 check_measure_cost_die_fixture() {
