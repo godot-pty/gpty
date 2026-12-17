@@ -66,19 +66,32 @@ bundle_linux() {
     [ -d "$prefix/lib" ] || die "no FFmpeg build at $prefix (run ./scripts/media-deps)"
     mkdir -p "$dest"
     # Symlinks matter: the loader resolves the SONAME `libavcodec.so.63`.
-    cp -a "$prefix"/lib/libav*.so* "$dest"/
-    cp -a "$prefix"/lib/libsw*.so* "$dest"/
+    local av sw matched_av=0 matched_sw=0
+    for av in "$prefix"/lib/libav*.so*; do
+        [ -e "$av" ] || [ -L "$av" ] || continue
+        matched_av=1
+        cp -a "$av" "$dest"/
+    done
+    for sw in "$prefix"/lib/libsw*.so*; do
+        [ -e "$sw" ] || [ -L "$sw" ] || continue
+        matched_sw=1
+        cp -a "$sw" "$dest"/
+    done
+    [ "$matched_av" -eq 1 ] || die "no libav*.so* libraries under $prefix/lib (run ./scripts/media-deps)"
+    [ "$matched_sw" -eq 1 ] || die "no libsw*.so* libraries under $prefix/lib (run ./scripts/media-deps)"
     copy_licenses "$prefix" "$dest/licenses"
-    if command -v ldd >/dev/null 2>&1; then
-        local ext
-        for ext in "$dest"/libgpty_gdext.*.so; do
-            [ -f "$ext" ] || continue
+    local ext found=0
+    for ext in "$dest"/libgpty_gdext.*.so; do
+        [ -f "$ext" ] || continue
+        found=$((found + 1))
+        if command -v ldd >/dev/null 2>&1; then
             if LD_LIBRARY_PATH= ldd "$ext" 2>/dev/null | grep -q 'not found'; then
                 LD_LIBRARY_PATH= ldd "$ext" | grep 'not found' >&2
                 die "the bundled extension has unresolved libraries"
             fi
-        done
-    fi
+        fi
+    done
+    [ "$found" -gt 0 ] || die "no GDExtension library found in $dest (looked for libgpty_gdext.*.so)"
     step "FFmpeg runtime placed in $dest"
 }
 
@@ -149,7 +162,13 @@ macos_libs() {
         [ -f "$x86/lib/$base" ] || die "x86_64 build lacks $base"
         lipo -create "$arm_lib" "$x86/lib/$base" -output "$out/lib/$base"
         install_name_tool -id "@rpath/$base" "$out/lib/$base"
-        install_name_tool -add_rpath "@loader_path" "$out/lib/$base" 2>/dev/null || true
+        # Add @loader_path only when the library lacks it; a real failure
+        # (read-only or wrongly signed) must abort rather than be swallowed.
+        if ! otool -l "$out/lib/$base" | awk '
+            $1 == "path" && $2 == "@loader_path" { found = 1 }
+            END { exit !found }'; then
+            install_name_tool -add_rpath "@loader_path" "$out/lib/$base"
+        fi
         # Rewrite any absolute build-prefix dependency to the @rpath form.
         # Keep the loop in this shell (a pipeline runs it in a subshell, where
         # set -e cannot fail the script) and preserve the full path rather

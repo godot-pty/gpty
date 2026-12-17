@@ -1699,15 +1699,25 @@ SH
 if [ -n "${FAKE_INSTALL_LOG:-}" ]; then
     printf '%s\n' "$*" >> "$FAKE_INSTALL_LOG"
 fi
-if [ -n "${FAKE_INSTALL_FAIL:-}" ]; then
-    case " $* " in
-        *" -change "*) exit 1 ;;
-    esac
-fi
+case " $* " in
+    *" -add_rpath "*)
+        [ -n "${FAKE_INSTALL_FAIL_RPATH:-}" ] && exit 1
+        ;;
+    *" -change "*)
+        [ -n "${FAKE_INSTALL_FAIL:-}" ] && exit 1
+        ;;
+esac
 exit 0
 SH
     cat > "$bin/otool" <<'SH'
 #!/bin/sh
+if [ "$1" = "-l" ]; then
+    printf '%s:\n' "${2:-}"
+    if [ -n "${FAKE_HAS_RPATH:-}" ]; then
+        printf '\tLC_RPATH\n\t\t cmd LC_RPATH\n\t  path @loader_path (offset 12)\n'
+    fi
+    exit 0
+fi
 file="${2:-}"
 printf '%s:\n' "$file"
 case "$file" in
@@ -1786,6 +1796,26 @@ check_bundle_media_deps_fixture() {
         echo "a non-FFmpeg dependency was rewritten"
         return 1
     fi
+    # BUILD-241: an existing @loader_path rpath is not re-added, and a failing
+    # -add_rpath aborts instead of being swallowed by `|| true`.
+    install_log="$base/install-rpath.log"
+    : >"$install_log"
+    if ! FAKE_HAS_RPATH=1 FAKE_INSTALL_LOG="$install_log" PATH="$base/bin:$PATH" \
+        "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
+        echo "macos-libs failed on a library that already has @loader_path"
+        tail -4 "$log"
+        return 1
+    fi
+    if grep -Fq -- '-add_rpath' "$install_log"; then
+        echo "macos-libs re-added an existing @loader_path rpath"
+        cat "$install_log"
+        return 1
+    fi
+    if FAKE_INSTALL_FAIL_RPATH=1 PATH="$base/bin:$PATH" \
+        "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
+        echo "macos-libs swallowed an install_name_tool -add_rpath failure"
+        return 1
+    fi
     if FAKE_INSTALL_FAIL=1 PATH="$base/bin:$PATH" \
         "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
         echo "macos-libs swallowed an install_name_tool -change failure"
@@ -1793,6 +1823,56 @@ check_bundle_media_deps_fixture() {
     fi
 }
 check "bundle-media deps fixture" check_bundle_media_deps_fixture
+
+# BUILD-241: the Linux path verifies the FFmpeg globs matched, and the ldd
+# validation loop fails when no stubbed GDExtension library is present.
+check_bundle_media_linux_fixture() {
+    local base="$tmp/bundle-linux" repo prefix dest log
+    rm -rf "$base"
+    repo="$base/repo"
+    prefix="$base/ffmpeg"
+    dest="$base/stage"
+    mkdir -p "$repo/scripts" "$prefix/lib" "$dest"
+    cp scripts/bundle-media "$repo/scripts/bundle-media"
+    echo lib > "$prefix/lib/libavcodec.so.63.63.100"
+    ln -s libavcodec.so.63.63.100 "$prefix/lib/libavcodec.so.63"
+    echo lib > "$prefix/lib/libswscale.so.9.9.100"
+    echo ext > "$dest/libgpty_gdext.linux.x86_64.so"
+    log="$base/run.log"
+    if ! "$repo/scripts/bundle-media" linux "$dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media linux failed a valid FFmpeg prefix"
+        tail -4 "$log"
+        return 1
+    fi
+    [ -f "$dest/libavcodec.so.63.63.100" ] && [ -L "$dest/libavcodec.so.63" ] \
+        && [ -f "$dest/libswscale.so.9.9.100" ] || {
+        echo "bundle-media linux did not copy the FFmpeg libraries and symlink"
+        return 1
+    }
+    # No FFmpeg libraries under lib/: a meaningful refusal, not a raw cp error.
+    rm -rf "$prefix/lib"/*
+    if "$repo/scripts/bundle-media" linux "$dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media linux accepted an empty lib directory"
+        return 1
+    fi
+    grep -q 'no libav\*\.so\* libraries' "$log" || {
+        printf 'the empty-lib refusal did not name the missing libraries:\n%s\n' "$(cat "$log")"
+        return 1
+    }
+    echo lib > "$prefix/lib/libavcodec.so.63.63.100"
+    echo lib > "$prefix/lib/libswscale.so.9.9.100"
+    local empty_dest="$base/noext"
+    mkdir -p "$empty_dest"
+    if "$repo/scripts/bundle-media" linux "$empty_dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media linux succeeded with no GDExtension library to validate"
+        return 1
+    fi
+    grep -qi 'no GDExtension' "$log" || {
+        printf 'the missing-extension refusal did not name it:\n%s\n' "$(cat "$log")"
+        return 1
+    }
+}
+check "bundle-media linux fixture" check_bundle_media_linux_fixture
 
 # The evidence shape docs-check relies on: a fixture tree that passes, then two
 # trips - a detail line over the 768-byte cap and a screenshot page nothing
