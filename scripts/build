@@ -193,10 +193,18 @@ ok "gdext release build"
 step "Install library into godot/bin/"
 mkdir -p godot/bin
 # A running `godot --path godot` has this library mapped, so it is staged
-# beside the destination and renamed (see install_atomic).
-cp "$LIB_SRC" "$LIB_DST.new"
-chmod 0755 "$LIB_DST.new"
-install_atomic "$LIB_DST.new" "$LIB_DST"
+# beside the destination under a unique name (a fixed staging path lets two
+# concurrent builds race on the same file) and renamed (see install_atomic).
+LIB_STAGE="$(mktemp "$LIB_DST.XXXXXX")" || die "could not create a staging file beside $LIB_DST"
+if ! cp "$LIB_SRC" "$LIB_STAGE" || ! chmod 0755 "$LIB_STAGE"; then
+    rm -f "$LIB_STAGE" 2>/dev/null || true
+    die "could not stage $LIB_DST"
+fi
+if ! install_atomic "$LIB_STAGE" "$LIB_DST"; then
+    rm -f "$LIB_STAGE" 2>/dev/null || true
+    die "could not install $LIB_DST"
+fi
+LIB_STAGE=""
 ok "$LIB_DST"
 
 # ── Step 2: Godot export ───────────────────────────────────────────────

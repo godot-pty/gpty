@@ -863,6 +863,69 @@ SH
 }
 check "build artifacts fixture" check_build_artifacts_fixture
 
+# BUILD-238: the library staged beside godot/bin/ must use a unique path so
+# two builds cannot race on one fixed `.new` file; the staged name is renamed
+# into place and leaves no temporary behind.
+check_build_library_staging_fixture() {
+    local base="$tmp/build-staging" repo="$tmp/build-staging/repo"
+    local home="$tmp/build-staging/home" bin="$tmp/build-staging/bin"
+    local log="$tmp/build-staging/staged.log" out dst1 dst2
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$home" "$bin"
+    cp scripts/build "$repo/scripts/build"
+    cat >"$bin/uname" <<'SH'
+#!/bin/sh
+case "$1" in
+    -s) echo Linux ;;
+    -m) echo x86_64 ;;
+    *) exec /usr/bin/uname "$@" ;;
+esac
+SH
+    cat >"$bin/cargo" <<'SH'
+#!/bin/sh
+mkdir -p target/release
+: > target/release/libgpty_gdext.so
+SH
+    cat >"$bin/cp" <<'SH'
+#!/bin/sh
+printf '%s\n' "$2" >>"$LIB_STAGE_LOG"
+exec /bin/cp "$@"
+SH
+    cat >"$bin/godot" <<'SH'
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "4.7.2.stable"; exit 0; fi
+exit 0
+SH
+    chmod +x "$bin/uname" "$bin/cargo" "$bin/cp" "$bin/godot"
+    local run
+    for run in 1 2; do
+        if out="$(cd "$repo" && env -i HOME="$home" PATH="$bin:/usr/bin:/bin" \
+            LIB_STAGE_LOG="$log" bash scripts/build 2>&1)"; then
+            echo "the build succeeded without export templates"
+            return 1
+        fi
+    done
+    [ -f "$repo/godot/bin/libgpty_gdext.linux.x86_64.so" ] || {
+        echo "the library was not installed into godot/bin"
+        return 1
+    }
+    [ "$(grep -c . "$log" 2>/dev/null || true)" -eq 2 ] || {
+        printf 'expected two library staging paths:\n%s\n' "$(cat "$log" 2>/dev/null)"
+        return 1
+    }
+    dst1="$(sed -n 1p "$log")"
+    dst2="$(sed -n 2p "$log")"
+    [ "$dst1" != "$dst2" ] || {
+        printf 'two builds staged the library at the same fixed path: %s\n' "$dst1"
+        return 1
+    }
+    [ ! -e "$repo/$dst1" ] && [ ! -e "$repo/$dst2" ] || {
+        echo "a library staging file was left behind"
+        return 1
+    }
+}
+check "build library staging fixture" check_build_library_staging_fixture
+
 # Shared setup for the accessibility-probe fixtures: a throwaway repo with the
 # probe and sandbox helper, stubbed busctl/app/CLI binaries, and a minimal dbus
 # module supplied through PYTHONPATH (no display or real at-spi bus needed).
