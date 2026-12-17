@@ -162,11 +162,22 @@ macos_libs() {
         [ -f "$x86/lib/$base" ] || die "x86_64 build lacks $base"
         lipo -create "$arm_lib" "$x86/lib/$base" -output "$out/lib/$base"
         install_name_tool -id "@rpath/$base" "$out/lib/$base"
-        # Add @loader_path only when the library lacks it; a real failure
-        # (read-only or wrongly signed) must abort rather than be swallowed.
+        # Every architecture slice must carry @loader_path: a fat binary can
+        # have it in one slice and not the other. A header line (no leading
+        # whitespace, ending ':') starts a slice; any slice without the path
+        # triggers add_rpath instead of a cross-slice false skip.
         if ! otool -l "$out/lib/$base" | awk '
-            $1 == "path" && $2 == "@loader_path" { found = 1 }
-            END { exit !found }'; then
+            /^[^ \t].*:$/ {
+                if (slices > 0 && !has) missing = 1
+                slices++
+                has = 0
+                next
+            }
+            $1 == "path" && $2 == "@loader_path" { has = 1 }
+            END {
+                if (slices == 0 || !has) missing = 1
+                exit (missing ? 1 : 0)
+            }'; then
             install_name_tool -add_rpath "@loader_path" "$out/lib/$base"
         fi
         # Rewrite any absolute build-prefix dependency to the @rpath form.

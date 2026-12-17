@@ -1712,9 +1712,15 @@ SH
     cat > "$bin/otool" <<'SH'
 #!/bin/sh
 if [ "$1" = "-l" ]; then
-    printf '%s:\n' "${2:-}"
-    if [ -n "${FAKE_HAS_RPATH:-}" ]; then
+    if [ -n "${FAKE_PARTIAL_RPATH:-}" ]; then
+        printf '%s (architecture arm64):\n' "${2:-}"
         printf '\tLC_RPATH\n\t\t cmd LC_RPATH\n\t  path @loader_path (offset 12)\n'
+        printf '%s (architecture x86_64):\n' "${2:-}"
+    else
+        printf '%s:\n' "${2:-}"
+        if [ -n "${FAKE_HAS_RPATH:-}" ]; then
+            printf '\tLC_RPATH\n\t\t cmd LC_RPATH\n\t  path @loader_path (offset 12)\n'
+        fi
     fi
     exit 0
 fi
@@ -1809,6 +1815,19 @@ check_bundle_media_deps_fixture() {
     if grep -Fq -- '-add_rpath' "$install_log"; then
         echo "macos-libs re-added an existing @loader_path rpath"
         cat "$install_log"
+        return 1
+    fi
+    # A fat binary with @loader_path in only one slice still needs add_rpath.
+    install_log="$base/install-partial.log"
+    : >"$install_log"
+    if ! FAKE_PARTIAL_RPATH=1 FAKE_INSTALL_LOG="$install_log" PATH="$base/bin:$PATH" \
+        "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
+        echo "macos-libs failed when only one slice had @loader_path"
+        tail -4 "$log"
+        return 1
+    fi
+    if ! grep -Fq -- '-add_rpath' "$install_log"; then
+        echo "macos-libs skipped add_rpath because one slice already had it"
         return 1
     fi
     if FAKE_INSTALL_FAIL_RPATH=1 PATH="$base/bin:$PATH" \
