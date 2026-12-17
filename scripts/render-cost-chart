@@ -308,7 +308,8 @@ def main(argv):
             print(__doc__.strip())
             return 0
         else:
-            die(f"unknown argument '{arg}' (see --help)")
+            print(f"render-cost-chart: unknown argument '{arg}' (see --help)", file=sys.stderr)
+            sys.exit(2)
 
     ledger = load()
 

@@ -353,7 +353,10 @@ while (($#)); do
         --check) MODE=check; shift ;;
         --current) MODE=current; shift ;;
         -h|--help) usage; exit 0 ;;
-        -*) die "unknown option: $1 (try --help)" ;;
+        -*)
+            printf 'install-cli: unknown option: %s (try --help)\n' "$1" >&2
+            exit 2
+            ;;
         *)
             [[ -z $BUNDLE ]] || die "one bundle at a time"
             BUNDLE=$1

@@ -45,16 +45,60 @@ check() {
 }
 
 check_fails() {
-    local name=$1
-    shift
-    local out
-    if out="$("$@" 2>&1)"; then
+    local name=$1 want=$2
+    shift 2
+    local out rc=0
+    out="$("$@" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
         printf 'FAIL %s (exited 0)\n%s\n' "$name" "$out" >&2
+        fail=1
+    elif [ "$rc" -ne "$want" ]; then
+        printf 'FAIL %s (exited %s, expected %s)\n%s\n' "$name" "$rc" "$want" "$out" >&2
         fail=1
     else
         printf 'ok %s\n' "$name"
     fi
 }
+
+# BUILD-228: a nonzero exit alone is not the refusal contract. An unknown
+# option must exit 2, so a script that died 127 (missing command) or 1 (a
+# syntax error) must fail the check_fails contract rather than pass it.
+check_check_fails_contract() {
+    local base="$tmp/check-fails" out
+    mkdir -p "$base"
+    sed -n '/^check_fails() {/,/^}/p' scripts/tooling-smoke >"$base/check_fails.sh"
+    [ -s "$base/check_fails.sh" ] || {
+        echo "could not extract check_fails from scripts/tooling-smoke"
+        return 1
+    }
+    out="$(bash -c '
+        set -euo pipefail
+        fail=0
+        . "$1/check_fails.sh"
+        check_fails "wrong exit" 2 /bin/sh -c "exit 127" 2>&1
+        printf "fail=%s\n" "$fail"
+    ' _ "$base")"
+    grep -q 'exited 127, expected 2' <<<"$out" || {
+        printf 'check_fails accepted the wrong exit code:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^fail=1$' <<<"$out" || {
+        printf 'check_fails did not fail the run on a wrong exit code:\n%s\n' "$out"
+        return 1
+    }
+    out="$(bash -c '
+        set -euo pipefail
+        fail=0
+        . "$1/check_fails.sh"
+        check_fails "right exit" 2 /bin/sh -c "exit 2"
+        printf "fail=%s\n" "$fail"
+    ' _ "$base")"
+    grep -q '^ok right exit$' <<<"$out" && grep -q '^fail=0$' <<<"$out" || {
+        printf 'check_fails refused the expected exit code:\n%s\n' "$out"
+        return 1
+    }
+}
+check "tooling check_fails contract" check_check_fails_contract
 
 # A pre-commit hook exports GIT_DIR/GIT_INDEX_FILE for the commit it validates.
 # A fixture that inherits them targets the caller's repository (writing into
@@ -137,7 +181,7 @@ printf '#!/bin/sh\nexit 0\n' >"$tmp/linker/bin/mold"
 chmod +x "$tmp/linker/bin/mold"
 check "dev-linker finds a fixture linker" \
     env DEV_LINKER_BIN_DIR="$tmp/linker/bin" ./scripts/dev-linker --check
-check_fails "dev-linker reports no linker" \
+check_fails "dev-linker reports no linker" 1 \
     env DEV_LINKER_BIN_DIR="$tmp/linker/empty" ./scripts/dev-linker --check
 
 # A compile for the Python tools (no imports executed).
@@ -1793,7 +1837,7 @@ for f in "${help_scripts[@]}"; do
 done
 for f in "${help_scripts[@]}"; do
     [[ "$f" == scripts/git-askpass-token ]] && continue
-    check_fails "unknown option $f" "$f" --definitely-not-an-option
+    check_fails "unknown option $f" 2 "$f" --definitely-not-an-option
 done
 
 # ── The local gate's step selection and stamp ──────────────────────────
