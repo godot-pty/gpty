@@ -158,6 +158,8 @@ def spdx_expression(raw: str) -> str:
         return "NOASSERTION"
     text = re.sub(r"\s*/\s*", " OR ", text)
     tokens = re.findall(r"\(|\)|[^\s()]+", text)
+    # Bound the expression size (and with it the parser's recursion depth) so
+    # a pathological licence string cannot blow the stack.
     if not tokens or len(tokens) > 64:
         return "NOASSERTION"
     pos = 0
@@ -238,18 +240,21 @@ def workspace_crate_names() -> set[str]:
     return names
 
 
-def crate_packages(path: Path) -> list[dict]:
+def crate_packages(path: Path, workspace: set[str] | None = None) -> list[dict]:
     """One package per compiled crate, from the release job's `cargo tree` dump.
 
     The manifest's licence expression is what `cargo tree --format '{l}'` prints;
     it is the crate's own declaration, so it is `licenseDeclared` and the
-    conclusion is `NOASSERTION` - this script did not scan the crate.
+    conclusion is `NOASSERTION` - this script did not scan the crate. The
+    workspace names default to this checkout's crates/*/Cargo.toml; passing
+    them keeps a caller's fixture independent of the live repository.
     """
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as error:
         fail(f"cannot read the crate inventory {path}: {error}")
-    workspace = workspace_crate_names()
+    if workspace is None:
+        workspace = workspace_crate_names()
     seen: dict[tuple[str, str], str] = {}
     for raw in lines:
         line = raw.strip().removesuffix(" (*)")
@@ -311,27 +316,40 @@ def digests(path: Path) -> tuple[str, str]:
     return sha1.hexdigest(), sha256.hexdigest()
 
 
-def build(stage: Path, version: str, crates: Path | None = None) -> dict:
+def build(
+    stage: Path,
+    version: str,
+    crates: Path | None = None,
+    workspace: set[str] | None = None,
+) -> dict:
     if not stage.is_dir():
         fail(f"no such stage directory: {stage}")
     payload = stage / "payload"
     if not payload.is_dir():
         fail(f"{payload} is missing: the archives were not extracted")
-    symlink_dirs = [
-        path
-        for path in payload.rglob("*")
-        if path.is_symlink() and path.is_dir()
-    ]
+    # os.walk with followlinks=False neither recurses into symlinked
+    # directories nor depends on pathlib's version-specific rglob semantics.
+    symlink_dirs: list[Path] = []
+    payload_files: list[Path] = []
+    for root, dirs, names in os.walk(payload, followlinks=False):
+        for dirname in list(dirs):
+            path = Path(root) / dirname
+            if path.is_symlink():
+                symlink_dirs.append(path)
+                dirs.remove(dirname)
+        for name in names:
+            path = Path(root) / name
+            if path.is_symlink():
+                continue
+            if path.is_file():
+                payload_files.append(path)
     if symlink_dirs:
         fail(
             "symlinked directory in payload: "
-            + ", ".join(path.relative_to(stage).as_posix() for path in symlink_dirs)
+            + ", ".join(
+                sorted(path.relative_to(stage).as_posix() for path in symlink_dirs)
+            )
         )
-    payload_files = [
-        path
-        for path in payload.rglob("*")
-        if path.is_file() and not path.is_symlink()
-    ]
     if not payload_files:
         fail(f"{payload} has no files: the archives were not extracted")
 
@@ -405,7 +423,7 @@ def build(stage: Path, version: str, crates: Path | None = None) -> dict:
         name, license_id = EMBEDDED[repo_path]
         packages.append(package(name, "NOASSERTION", license_id, f"pkg:generic/{slug(name)}"))
     if crates is not None:
-        packages.extend(crate_packages(crates))
+        packages.extend(crate_packages(crates, workspace))
     packages[0]["hasFiles"] = [entry["SPDXID"] for entry in files]
     packages[0]["downloadLocation"] = f"https://github.com/godot-pty/gpty/releases/tag/{version}"
 
@@ -533,7 +551,7 @@ def self_test() -> None:
             "with-exc v0.8.0|GPL-2.0+ WITH Classpath-exception-2.0\n",
             encoding="utf-8",
         )
-        with_crates = build(work, "v0.0.0", inventory)
+        with_crates = build(work, "v0.0.0", inventory, workspace={"gpty-core"})
         by_name = {spec["name"]: spec for spec in with_crates["packages"]}
         if "serde" not in by_name:
             fail("self-test: the crate inventory did not reach the document")
@@ -568,7 +586,7 @@ def self_test() -> None:
             "dup v1.0.0|MIT\ndup v1.0.0|Apache-2.0\n", encoding="utf-8"
         )
         try:
-            build(work, "v0.0.0", conflict)
+            build(work, "v0.0.0", conflict, workspace={"gpty-core"})
         except SystemExit:
             pass
         else:
