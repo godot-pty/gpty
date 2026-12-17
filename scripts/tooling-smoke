@@ -4239,6 +4239,57 @@ SH
 check "check-github-settings repo validation fixture" \
     check_github_settings_repo_validation_fixture
 
+# BUILD-245: malformed ruleset entries report a FAIL instead of being skipped
+# or crashing, a blank GPTY_RELEASE_REVIEWER falls back to the default, and an
+# empty --reviewer is a bad invocation.
+check_github_settings_payload_fixture() {
+    local root="$tmp/github-settings-payload" bin out rc=0
+    rm -rf "$root"
+    mkdir -p "$root/bin"
+    cat >"$root/bin/gh" <<'SH'
+#!/bin/sh
+case "$2" in
+    repos/owner/repo/rulesets)
+        printf '[{"name":"main protection","id":1},{"name":7,"id":2},{"id":3},"oops"]\n' ;;
+    repos/owner/repo/environments/release)
+        printf '{"protection_rules":[{"type":"required_reviewers","prevent_self_review":false,"reviewers":[{"type":"User","reviewer":{"login":"1nv1n"}}]}],"deployment_branch_policy":null}\n' ;;
+    *)
+        echo 'gh: Not Found (HTTP 404)' >&2
+        exit 1
+        ;;
+esac
+SH
+    chmod +x "$root/bin/gh"
+    out="$(GPTY_RELEASE_REVIEWER="" PATH="$root/bin:$PATH" \
+        ./scripts/check-github-settings --repo owner/repo 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo "check-github-settings exited $rc on malformed ruleset entries, expected 1"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'FAIL rulesets: entries carry a string name and integer id' <<<"$out" || {
+        printf 'malformed ruleset entries were not reported:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'ok   release: required reviewer' <<<"$out" || {
+        printf 'blank GPTY_RELEASE_REVIEWER did not fall back to 1nv1n:\n%s\n' "$out"
+        return 1
+    }
+    rc=0
+    out="$(PATH="$root/bin:$PATH" ./scripts/check-github-settings \
+        --repo owner/repo --reviewer "" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "check-github-settings accepted an empty --reviewer (exit $rc, expected 2)"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    grep -q 'must not be empty' <<<"$out" || {
+        printf 'the empty reviewer refusal was not named:\n%s\n' "$out"
+        return 1
+    }
+}
+check "check-github-settings payload fixture" check_github_settings_payload_fixture
+
 # BUILD-200: missing Windows/BSD cross-check toolchains are a local SKIP but a
 # CI failure (skip_gate); warn let a CI run go green without cross-checking.
 check_ci_cross_missing_toolchain_fixture() {

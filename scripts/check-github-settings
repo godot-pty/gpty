@@ -168,12 +168,19 @@ def main() -> int:
         default=None,
         help="owner/repo (default: gh repo view's nameWithOwner, or GH_REPO)",
     )
+    reviewer_default = (
+        (os.environ.get("GPTY_RELEASE_REVIEWER") or "").strip() or "1nv1n"
+    )
     parser.add_argument(
         "--reviewer",
-        default=os.environ.get("GPTY_RELEASE_REVIEWER", "1nv1n"),
+        default=reviewer_default,
         help="expected required reviewer for the release environment (default: 1nv1n)",
     )
     args = parser.parse_args()
+    reviewer = args.reviewer.strip()
+    if not reviewer:
+        print("check-github-settings: --reviewer must not be empty", file=sys.stderr)
+        return 2
 
     try:
         repo = args.repo or default_repo()
@@ -208,6 +215,35 @@ def main() -> int:
         )
         return mapping(value)
 
+    def check_pull_request_policy(prefix: str, pr: dict) -> None:
+        """The expectations both gated branches share (main and release)."""
+        equal(
+            f"{prefix}: merge commits only",
+            pr.get("allowed_merge_methods"),
+            ["merge"],
+        )
+        equal(
+            f"{prefix}: one approving review",
+            pr.get("required_approving_review_count"),
+            1,
+        )
+        check(
+            f"{prefix}: code-owner review",
+            pr.get("require_code_owner_review") is True,
+        )
+        check(
+            f"{prefix}: last-push approval",
+            pr.get("require_last_push_approval") is True,
+        )
+        check(
+            f"{prefix}: stale reviews dismissed",
+            pr.get("dismiss_stale_reviews_on_push") is True,
+        )
+        check(
+            f"{prefix}: review threads resolved",
+            pr.get("required_review_thread_resolution") is True,
+        )
+
     def rules(rs: dict) -> dict[str, dict]:
         return {
             rule["type"]: rule
@@ -236,11 +272,21 @@ def main() -> int:
             if not isinstance(rulesets, list):
                 check("rulesets: response is a list", False, repr(type(rulesets).__name__))
             else:
-                by_name = {
-                    item["name"]: item["id"]
-                    for item in rulesets
-                    if isinstance(item, dict) and "name" in item and "id" in item
-                }
+                valid_entries = True
+                for item in rulesets:
+                    name = item.get("name") if isinstance(item, dict) else None
+                    ident = item.get("id") if isinstance(item, dict) else None
+                    if not isinstance(name, str) or not (
+                        isinstance(ident, int) and not isinstance(ident, bool)
+                    ):
+                        valid_entries = False
+                        continue
+                    by_name[name] = ident
+                check(
+                    "rulesets: entries carry a string name and integer id",
+                    valid_entries,
+                    "" if valid_entries else "malformed ruleset entries present",
+                )
             missing = {"main protection", "release branch protection", "dev protection", "tag"} - set(by_name)
             check(
                 "rulesets: expected names present",
@@ -279,16 +325,7 @@ def main() -> int:
         main_rules = rules(main)
         equal("main: rule types", set(main_rules), MAIN_RULES)
         check("main: signed commits", "required_signatures" in main_rules)
-        pr = params(main_rules.get("pull_request"))
-        equal("main: merge commits only", pr.get("allowed_merge_methods"), ["merge"])
-        equal("main: one approving review", pr.get("required_approving_review_count"), 1)
-        check("main: code-owner review", pr.get("require_code_owner_review") is True)
-        check("main: last-push approval", pr.get("require_last_push_approval") is True)
-        check("main: stale reviews dismissed", pr.get("dismiss_stale_reviews_on_push") is True)
-        check(
-            "main: review threads resolved",
-            pr.get("required_review_thread_resolution") is True,
-        )
+        check_pull_request_policy("main", params(main_rules.get("pull_request")))
         checks = params(main_rules.get("required_status_checks"))
         contexts = sorted(
             item["context"]
@@ -331,18 +368,7 @@ def main() -> int:
         equal("release: rule types", set(release_rules), RELEASE_RULES)
         check("release: signed commits", "required_signatures" in release_rules)
         release_pr = params(release_rules.get("pull_request"))
-        equal("release: merge commits only", release_pr.get("allowed_merge_methods"), ["merge"])
-        equal("release: one approving review", release_pr.get("required_approving_review_count"), 1)
-        check("release: code-owner review", release_pr.get("require_code_owner_review") is True)
-        check("release: last-push approval", release_pr.get("require_last_push_approval") is True)
-        check(
-            "release: stale reviews dismissed",
-            release_pr.get("dismiss_stale_reviews_on_push") is True,
-        )
-        check(
-            "release: review threads resolved",
-            release_pr.get("required_review_thread_resolution") is True,
-        )
+        check_pull_request_policy("release", release_pr)
         check(
             "release: extra approval for unattributed commits",
             release_pr.get("require_extra_approval_for_unattributed_changes") is True,
@@ -429,14 +455,14 @@ def main() -> int:
         ]
         reviewers = set()
         for rule in review_rules:
-            for reviewer in listing(rule.get("reviewers")):
-                login = field(reviewer, "reviewer", "login")
+            for entry in listing(rule.get("reviewers")):
+                login = field(entry, "reviewer", "login")
                 if isinstance(login, str):
                     reviewers.add(login)
         check(
             "release: required reviewer",
-            args.reviewer in reviewers,
-            f"expected {args.reviewer!r}, got {sorted(reviewers)}",
+            reviewer in reviewers,
+            f"expected {reviewer!r}, got {sorted(reviewers)}",
         )
         check(
             "release: self-review allowed (the reviewer is the maintainer)",
