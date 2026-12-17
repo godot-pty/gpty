@@ -2224,6 +2224,67 @@ STUB
 }
 check "ui-capture-check empty array fixture" check_ui_capture_check_empty_arrays_fixture
 
+# BUILD-230: when the determinism leg leaves no baseline frame, the perturbed
+# leg must report the missing baseline/perturbed pair instead of blaming a
+# pixel difference (fixed in 4b9d176; pinned here).
+check_ui_capture_check_baseline_fixture() {
+    local base="$tmp/ui-capture-check-baseline" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/tmp"
+    cp scripts/ui-capture-check "$base/repo/scripts/ui-capture-check"
+    cat >"$base/repo/scripts/ui-capture" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == --compare ]]; then
+    if [[ ! -f "$2" || ! -f "$3" ]]; then
+        echo "stub: cannot load image" >&2
+        exit 2
+    fi
+    cmp -s "$2" "$3"
+    exit $?
+fi
+for arg in "$@"; do
+    if [[ "$arg" == --unpinned-arrival ]]; then
+        echo "stub: arrival is still running" >&2
+        exit 1
+    fi
+done
+state="$1"
+out="$2"
+shift 2
+perturbed=0
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --perturb ]]; then
+        perturbed=1
+    fi
+    shift
+done
+if [[ "$(basename "$out")" == first ]]; then
+    echo "stub: first capture failed" >&2
+    exit 1
+fi
+mkdir -p "$out"
+if [[ $perturbed -eq 1 ]]; then
+    printf 'perturbed-%s\n' "$state" >"$out/$state.png"
+else
+    printf 'frame-%s\n' "$state" >"$out/$state.png"
+fi
+STUB
+    chmod +x "$base/repo/scripts/ui-capture"
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" settings 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "a missing baseline capture passed"; return 1; }
+    grep -q 'has no captured baseline/perturbed frame to compare' <<<"$out" || {
+        printf 'the missing baseline was not reported:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q "expected only 'settings' to change" <<<"$out"; then
+        echo "a missing baseline was blamed on a pixel difference"
+        return 1
+    fi
+}
+check "ui-capture-check baseline fixture" check_ui_capture_check_baseline_fixture
+
 # BUILD-229: the default audit path expands the empty renderer flag array
 # (and a capture expands the empty extra flags) under set -u; bash 3.2 - the
 # macOS system shell - aborts an empty array expansion as unbound, so the
