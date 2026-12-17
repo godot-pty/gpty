@@ -4138,6 +4138,25 @@ check_ci_gate() {
         echo 'ci-gate passed unreadable RESULTS'
         return 1
     }
+    # BUILD-255: empty, non-object and scalar RESULTS fail cleanly instead of
+    # passing with no jobs inspected or dying in jq; --help survives a relative
+    # invocation.
+    local bad
+    for bad in '[]' '{}' '"x"' '1' 'null' ''; do
+        if out="$(env "${green[@]}" RESULTS="$bad" ./scripts/ci-gate 2>&1)"; then
+            printf 'ci-gate passed invalid RESULTS %s:\n%s\n' "${bad:-<empty>}" "$out"
+            return 1
+        fi
+        grep -q 'non-empty JSON object' <<<"$out" || {
+            printf 'ci-gate gave no clean diagnostic for RESULTS %s:\n%s\n' "${bad:-<empty>}" "$out"
+            return 1
+        }
+    done
+    out="$(cd scripts && ./ci-gate --help)" || return 1
+    grep -q '^Fail unless every job the diff needed passed or was skipped' <<<"$out" || {
+        printf 'ci-gate --help from scripts/ lost its header:\n%s\n' "$out"
+        return 1
+    }
     return 0
 }
 

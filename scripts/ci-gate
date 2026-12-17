@@ -12,10 +12,11 @@
 # timeout) still fails. The fixture in scripts/tooling-smoke pins every case;
 # the body lived inline in ci.yml until BUILD-164.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+cd "$(dirname "$self")/.."
 
 usage() {
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
 case "${1:-}" in
@@ -32,8 +33,9 @@ case "${1:-}" in
         ;;
 esac
 
-if [ -z "${RESULTS:-}" ] || ! printf '%s' "$RESULTS" | jq empty 2>/dev/null; then
-    printf 'ci-gate: RESULTS is not readable JSON\n' >&2
+if [ -z "${RESULTS:-}" ] \
+    || ! printf '%s' "$RESULTS" | jq -e 'type == "object" and length > 0' >/dev/null 2>&1; then
+    printf 'ci-gate: RESULTS must be a non-empty JSON object\n' >&2
     exit 1
 fi
 
