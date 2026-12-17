@@ -82,7 +82,10 @@ compare_pair() { # <a> <b>
 uniqueness_leg() {
     local work="$1"
     shift
-    local states=("$@") state i j a b pairs=0 dupes=0 errors=0 missing=0
+    local states=() state i j a b pairs=0 dupes=0 errors=0 missing=0
+    if [[ $# -gt 0 ]]; then
+        states=("$@")
+    fi
     echo "== every pair of named states must be a distinct frame"
     if [[ ${#states[@]} -eq 0 ]]; then
         echo "  SKIP no named states - no pair to compare"
@@ -313,7 +316,8 @@ fi
 capture() {
     local state="$1" out="$2"
     shift 2
-    if ! "$CAPTURE" "${RENDER_ARGS[@]}" "$state" "$out" "$@" >"$WORK/$state-$(basename "$out").log" 2>&1; then
+    if ! "$CAPTURE" "${RENDER_ARGS[@]+"${RENDER_ARGS[@]}"}" "$state" "$out" "$@" \
+        >"$WORK/$state-$(basename "$out").log" 2>&1; then
         echo "  log: $WORK/$state-$(basename "$out").log"
         tail -20 "$WORK/$state-$(basename "$out").log" | sed 's/^/    /'
         return 1
@@ -379,12 +383,12 @@ else
     fail "expected only '$PERTURB' to change, but [${differing[*]}] did"
 fi
 
-uniqueness_leg "$WORK" "${UNIQUE[@]}"
+uniqueness_leg "$WORK" "${UNIQUE[@]+"${UNIQUE[@]}"}"
 
 echo "== an unpinned arrival must fail the capture"
 UNPINNED_LOG="$WORK/unpinned.log"
-if "$CAPTURE" "${RENDER_ARGS[@]}" "$PERTURB" "$WORK/unpinned" --unpinned-arrival \
-        >"$UNPINNED_LOG" 2>&1; then
+if "$CAPTURE" "${RENDER_ARGS[@]+"${RENDER_ARGS[@]}"}" "$PERTURB" "$WORK/unpinned" \
+        --unpinned-arrival >"$UNPINNED_LOG" 2>&1; then
     fail "--unpinned-arrival captured a running arrival (the pin gate did not run)"
 elif grep -q "arrival is still running" "$UNPINNED_LOG"; then
     echo "  PASS the live arrival was refused"

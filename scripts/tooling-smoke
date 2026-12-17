@@ -1489,6 +1489,61 @@ check_ui_capture_check_unique_fixture() {
 }
 check "ui-capture-check unique fixture" check_ui_capture_check_unique_fixture
 
+# BUILD-232: a default subset run expands RENDER_ARGS and UNIQUE while both
+# are empty; bash 3.2 (macOS) aborts an empty array expansion under set -u.
+# The stub capture drives the real script through both expansions.
+check_ui_capture_check_empty_arrays_fixture() {
+    local base="$tmp/ui-capture-check-arrays" out
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/tmp"
+    cp scripts/ui-capture-check "$base/repo/scripts/ui-capture-check"
+    cat >"$base/repo/scripts/ui-capture" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == --compare ]]; then
+    cmp -s "$2" "$3"
+    exit $?
+fi
+for arg in "$@"; do
+    if [[ "$arg" == --unpinned-arrival ]]; then
+        echo "stub: arrival is still running" >&2
+        exit 1
+    fi
+done
+state="$1"
+out="$2"
+shift 2
+perturbed=0
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --perturb ]]; then
+        perturbed=1
+    fi
+    shift
+done
+mkdir -p "$out"
+if [[ $perturbed -eq 1 ]]; then
+    printf 'perturbed-%s\n' "$state" >"$out/$state.png"
+else
+    printf 'frame-%s\n' "$state" >"$out/$state.png"
+fi
+STUB
+    chmod +x "$base/repo/scripts/ui-capture"
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" settings 2>&1)" || {
+        printf 'the default subset capture run failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'SKIP no named states' <<<"$out" || {
+        printf 'the empty uniqueness set did not report SKIP:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'ui-capture-check: PASS (1 states)' <<<"$out" || {
+        printf 'the default subset capture run did not pass:\n%s\n' "$out"
+        return 1
+    }
+}
+check "ui-capture-check empty array fixture" check_ui_capture_check_empty_arrays_fixture
+
 # BUILD-229: the default audit path expands the empty renderer flag array
 # (and a capture expands the empty extra flags) under set -u; bash 3.2 - the
 # macOS system shell - aborts an empty array expansion as unbound, so the
