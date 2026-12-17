@@ -174,7 +174,10 @@ def main() -> int:
     parser.add_argument(
         "--reviewer",
         default=reviewer_default,
-        help="expected required reviewer for the release environment (default: 1nv1n)",
+        help=(
+            "expected required reviewer for the release environment "
+            "(default: 1nv1n, or GPTY_RELEASE_REVIEWER)"
+        ),
     )
     args = parser.parse_args()
     reviewer = args.reviewer.strip()
@@ -272,20 +275,20 @@ def main() -> int:
             if not isinstance(rulesets, list):
                 check("rulesets: response is a list", False, repr(type(rulesets).__name__))
             else:
-                valid_entries = True
-                for item in rulesets:
+                malformed: list[str] = []
+                for index, item in enumerate(rulesets):
                     name = item.get("name") if isinstance(item, dict) else None
                     ident = item.get("id") if isinstance(item, dict) else None
                     if not isinstance(name, str) or not (
                         isinstance(ident, int) and not isinstance(ident, bool)
                     ):
-                        valid_entries = False
+                        malformed.append(f"#{index} ({type(item).__name__})")
                         continue
                     by_name[name] = ident
                 check(
                     "rulesets: entries carry a string name and integer id",
-                    valid_entries,
-                    "" if valid_entries else "malformed ruleset entries present",
+                    not malformed,
+                    ", ".join(malformed),
                 )
             missing = {"main protection", "release branch protection", "dev protection", "tag"} - set(by_name)
             check(
