@@ -4622,6 +4622,154 @@ PY
 }
 check "lint-workflows sweep fixture" check_lint_workflows_sweep_fixture
 
+# BUILD-273: mcp-registry rejects malformed server.json and manifest shapes
+# with diagnostics (no tracebacks), requires the mcp argument first, parses the
+# [package] version tolerantly, and reports unreadable files.
+check_mcp_registry_fixture() {
+    python3 - "$PWD/scripts/mcp-registry" "$tmp/mcp-registry" <<'PY'
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+base = Path(sys.argv[2])
+root = base / "repo"
+manifest = root / "crates" / "gpty-cli" / "Cargo.toml"
+readme = root / "crates" / "gpty-cli" / "README.md"
+descriptor = root / "server.json"
+manifest.parent.mkdir(parents=True, exist_ok=True)
+
+BASE_SERVER = {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.godot-pty/gpty",
+    "description": "Spawn panes",
+    "version": "0.8.9",
+    "repository": {"url": "https://github.com/godot-pty/gpty", "source": "github"},
+    "packages": [
+        {
+            "registryType": "cargo",
+            "identifier": "gpty",
+            "version": "0.8.9",
+            "transport": {"type": "stdio"},
+            "packageArguments": [{"type": "positional", "value": "mcp"}],
+        }
+    ],
+}
+GOOD_MANIFEST = (
+    "[dependencies.x]\n"
+    'version = "9.9.9"\n'
+    "\n"
+    "[package]\n"
+    'name = "gpty"\n'
+    'version="0.8.9" # bump\n'
+)
+GOOD_README = "mcp-name: io.github.godot-pty/gpty\n"
+
+
+def expect(name, server, want_ok, needle=None, manifest_text=GOOD_MANIFEST):
+    descriptor.write_text(json.dumps(server), encoding="utf-8")
+    manifest.write_text(manifest_text, encoding="utf-8")
+    readme.write_text(GOOD_README, encoding="utf-8")
+    r = subprocess.run(
+        [sys.executable, str(script), "check", str(root)],
+        capture_output=True,
+        text=True,
+    )
+    out = r.stdout + r.stderr
+    if "Traceback" in out:
+        raise SystemExit(f"{name}: raised a traceback: {out}")
+    if want_ok:
+        if r.returncode != 0:
+            raise SystemExit(f"{name}: expected pass, got rc={r.returncode}: {out}")
+    else:
+        if r.returncode == 0:
+            raise SystemExit(f"{name}: expected failure: {out}")
+        if needle and needle not in out:
+            raise SystemExit(f"{name}: output missing {needle!r}: {out}")
+
+
+expect("base valid", copy.deepcopy(BASE_SERVER), True)
+s = copy.deepcopy(BASE_SERVER)
+s["packages"] = ["gpty"]
+expect("packages entry not object", s, False, "packages[0] must be an object")
+s = copy.deepcopy(BASE_SERVER)
+s["packages"][0]["transport"] = "stdio"
+expect("transport not object", s, False, "transport.type must be stdio")
+s = copy.deepcopy(BASE_SERVER)
+s["repository"] = "https://github.com/godot-pty/gpty"
+expect("repository not object", s, False, "repository must be")
+s = copy.deepcopy(BASE_SERVER)
+s["name"] = 123
+expect("name not string", s, False, "name 123")
+s = copy.deepcopy(BASE_SERVER)
+s["version"] = 9
+expect("version not string", s, False, "version 9 is not semver")
+s = copy.deepcopy(BASE_SERVER)
+s["packages"][0]["packageArguments"] = [
+    {"type": "flag", "value": "--config"},
+    {"type": "positional", "value": "mcp"},
+]
+expect("mcp not first argument", s, False, "must start the `mcp` subcommand")
+s = copy.deepcopy(BASE_SERVER)
+s["packages"][0]["packageArguments"] = "mcp"
+expect("packageArguments not list", s, False, "must start the `mcp` subcommand")
+s = copy.deepcopy(BASE_SERVER)
+s["packages"][0]["registryType"] = ["cargo"]
+expect("registryType not string", s, False, "is not one of")
+s = copy.deepcopy(BASE_SERVER)
+s["version"] = "0.8.8"
+s["packages"][0]["version"] = "0.8.8"
+expect(
+    "package version from [package]",
+    s,
+    False,
+    "does not match crates/gpty-cli (0.8.9)",
+)
+missing_version_manifest = (
+    "[dependencies.x]\n"
+    'version = "0.8.9"\n'
+    "\n"
+    "[package]\n"
+    'name = "gpty"\n'
+)
+expect(
+    "missing package version",
+    copy.deepcopy(BASE_SERVER),
+    False,
+    "has no [package] version",
+    manifest_text=missing_version_manifest,
+)
+manifest.write_text(GOOD_MANIFEST, encoding="utf-8")
+readme.write_text(GOOD_README, encoding="utf-8")
+descriptor.write_bytes(b"\xff\xfe not utf-8")
+r = subprocess.run(
+    [sys.executable, str(script), "check", str(root)], capture_output=True, text=True
+)
+out = r.stdout + r.stderr
+if r.returncode == 0 or "cannot be read" not in out or "Traceback" in out:
+    raise SystemExit(f"non-UTF-8 server.json not diagnosed: rc={r.returncode} {out}")
+descriptor.write_text(json.dumps(BASE_SERVER), encoding="utf-8")
+manifest.write_bytes(b"\xff\xfe not utf-8")
+r = subprocess.run(
+    [sys.executable, str(script), "check", str(root)], capture_output=True, text=True
+)
+out = r.stdout + r.stderr
+if r.returncode == 0 or "Cargo.toml cannot be read" not in out or "Traceback" in out:
+    raise SystemExit(f"non-UTF-8 manifest not diagnosed: rc={r.returncode} {out}")
+manifest.write_text(GOOD_MANIFEST, encoding="utf-8")
+readme.write_bytes(b"\xff\xfe not utf-8")
+r = subprocess.run(
+    [sys.executable, str(script), "check", str(root)], capture_output=True, text=True
+)
+out = r.stdout + r.stderr
+if r.returncode == 0 or "README.md cannot be read" not in out or "Traceback" in out:
+    raise SystemExit(f"non-UTF-8 README not diagnosed: rc={r.returncode} {out}")
+PY
+}
+check "mcp-registry fixture" check_mcp_registry_fixture
+
 check_ci_summary() {
     local out logs="$tmp/ci-logs"
     out="$(CI_CHECK_LOG_DIR="$logs" ./scripts/ci-check --only docs --summary 2>&1)" || {

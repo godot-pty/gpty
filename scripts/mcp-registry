@@ -63,44 +63,68 @@ def read_json(path):
         bad(f"{os.path.relpath(path, ROOT)} is missing")
     except json.JSONDecodeError as error:
         bad(f"{os.path.relpath(path, ROOT)} is not JSON: {error}")
+    except (OSError, UnicodeDecodeError) as error:
+        bad(f"{os.path.relpath(path, ROOT)} cannot be read: {error}")
     return None
 
 
 def crate_version():
     try:
         with open(cli_manifest(), encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("version ="):
-                    return line.split("=", 1)[1].strip().strip('"')
+            lines = handle.readlines()
     except FileNotFoundError:
         bad("crates/gpty-cli/Cargo.toml is missing")
-    return ""
+        return None
+    except (OSError, UnicodeDecodeError) as error:
+        bad(f"crates/gpty-cli/Cargo.toml cannot be read: {error}")
+        return None
+    section = None
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line.strip("[]").strip()
+            continue
+        if section != "package":
+            continue
+        match = re.match(r"""^version\s*=\s*["']([^"']*)["']\s*$""", line)
+        if match:
+            return match.group(1)
+    bad("crates/gpty-cli/Cargo.toml has no [package] version")
+    return None
 
 
 def check_header(server):
-    schema = server.get("$schema", "")
-    if not schema.startswith("https://static.modelcontextprotocol.io/schemas/"):
+    schema = server.get("$schema")
+    if not isinstance(schema, str) or not schema.startswith(
+        "https://static.modelcontextprotocol.io/schemas/"
+    ):
         bad("$schema is not a modelcontextprotocol.io schema URL")
-    name = server.get("name", "")
-    if not NAME.match(name):
+    name = server.get("name")
+    if not isinstance(name, str) or not NAME.match(name):
         bad(f"name {name!r} is not an io.github.<owner>/<server> identifier")
     if name != "io.github.godot-pty/gpty":
         bad(f"name must be io.github.godot-pty/gpty (got {name!r})")
-    description = server.get("description", "")
-    if not description:
+    description = server.get("description")
+    if not isinstance(description, str) or not description:
         bad("description is required")
     elif len(description) > MAX_DESCRIPTION:
         bad(f"description is {len(description)} characters (limit {MAX_DESCRIPTION})")
     elif "\n" in description:
         bad("description must be one line")
-    version = server.get("version", "")
+    version = server.get("version")
     expected = crate_version()
-    if not SEMVER.match(version):
+    if not isinstance(version, str) or not SEMVER.match(version):
         bad(f"version {version!r} is not semver")
-    elif expected and version != expected:
+    elif expected is not None and version != expected:
         bad(f"version {version} does not match crates/gpty-cli ({expected})")
-    repository = server.get("repository") or {}
-    if repository.get("url") != REPO_URL or repository.get("source") != "github":
+    repository = server.get("repository")
+    if (
+        not isinstance(repository, dict)
+        or repository.get("url") != REPO_URL
+        or repository.get("source") != "github"
+    ):
         bad(f"repository must be {REPO_URL} with source github")
     return name, version
 
@@ -112,14 +136,19 @@ def check_packages(server, name, version):
         return
     for index, package in enumerate(packages):
         where = f"packages[{index}]"
+        if not isinstance(package, dict):
+            bad(f"{where} must be an object")
+            continue
         kind = package.get("registryType")
-        if kind not in REGISTRY_TYPES:
+        if not isinstance(kind, str) or kind not in REGISTRY_TYPES:
             bad(f"{where}.registryType {kind!r} is not one of {sorted(REGISTRY_TYPES)}")
-        if not package.get("identifier"):
+        identifier = package.get("identifier")
+        if not isinstance(identifier, str) or not identifier:
             bad(f"{where}.identifier is required")
         if package.get("version") != version:
             bad(f"{where}.version must equal the server version {version}")
-        if (package.get("transport") or {}).get("type") != "stdio":
+        transport = package.get("transport")
+        if not isinstance(transport, dict) or transport.get("type") != "stdio":
             bad(f"{where}.transport.type must be stdio")
         if kind == "cargo":
             check_cargo(package, where, name)
@@ -131,8 +160,12 @@ def check_cargo(package, where, name):
     # `cargo install gpty` puts one binary on PATH, and the server is the `mcp`
     # subcommand of it. Without this the client would start `gpty` and get a
     # usage error instead of an MCP handshake.
-    arguments = package.get("packageArguments") or []
-    if {"type": "positional", "value": "mcp"} not in arguments:
+    arguments = package.get("packageArguments")
+    if (
+        not isinstance(arguments, list)
+        or not arguments
+        or arguments[0] != {"type": "positional", "value": "mcp"}
+    ):
         bad(f"{where}.packageArguments must start the `mcp` subcommand")
     # crates.io strips HTML comments, so the ownership token has to be visible
     # text in the crate README for the registry's verification to find it.
@@ -141,6 +174,9 @@ def check_cargo(package, where, name):
             readme = handle.read()
     except FileNotFoundError:
         bad(f"{os.path.relpath(cli_readme(), ROOT)} is missing")
+        return
+    except (OSError, UnicodeDecodeError) as error:
+        bad(f"{os.path.relpath(cli_readme(), ROOT)} cannot be read: {error}")
         return
     if f"mcp-name: {name}" not in readme:
         bad(f"crates/gpty-cli/README.md lacks the visible `mcp-name: {name}` token")
