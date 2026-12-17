@@ -104,6 +104,7 @@ def main() -> int:
         print(f"check-test-guards: no GDScript tests under {TESTS}", file=sys.stderr)
         return 2
     reports: list[str] = []
+    unchecked: list[str] = []
     checked = 0
     violations = 0
     for path in files:
@@ -116,7 +117,7 @@ def main() -> int:
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
-            reports.append(
+            unchecked.append(
                 f"check-test-guards: {path.relative_to(ROOT)}: cannot read ({error})"
             )
             continue
@@ -135,22 +136,26 @@ def main() -> int:
             violations += 1
             reports.append(f"check-test-guards: {path.relative_to(ROOT)}:{line_no}: {function}")
             reports.append(f"    {raw.strip()}")
-    if checked == 0 and not reports:
+    if checked == 0 and not reports and not unchecked:
         print(
             f"check-test-guards: no scannable GDScript tests under {TESTS}",
             file=sys.stderr,
         )
         return 2
-    if reports:
-        print("check-test-guards: index a call's list only after hoisting it and guarding the index")
-        for report in reports:
-            print(report)
-        if violations:
+    if reports or unchecked:
+        if reports:
+            print("check-test-guards: index a call's list only after hoisting it and guarding the index")
+            for report in reports:
+                print(report)
             print(
                 f"  {violations} violation(s): hoist the call's list into a local, "
                 f"assert its size, return when it is short, then index the local - or mark "
                 f"the line `# {ALLOW} <why it is safe>`"
             )
+        if unchecked:
+            print("check-test-guards: files could not be checked")
+            for problem in unchecked:
+                print(f"  {problem}")
         return 1
     print(f"check-test-guards: no unguarded indexes in {checked} test files")
     return 0
