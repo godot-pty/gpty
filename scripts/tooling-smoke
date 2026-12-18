@@ -9465,6 +9465,156 @@ PY
 }
 check "render-cost-chart panel fixture" check_render_cost_chart_panel_fixture
 
+# BUILD-287: CLI timeout, failure-proof diagnostics, named-pipe read deadline
+# and validated split-direction rects.
+check_smoke_pane_api_sweep_fixture() {
+    python3 - "$PWD/scripts/smoke_pane_api.py" <<'PY' || return 1
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+loader = importlib.machinery.SourceFileLoader("smoke_pane_api", sys.argv[1])
+spec = importlib.util.spec_from_loader("smoke_pane_api", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+
+with tempfile.TemporaryDirectory() as tmp:
+    slow = Path(tmp) / "slow-cli"
+    slow.write_text("#!/bin/sh\nsleep 2\n")
+    slow.chmod(0o755)
+    smoke = object.__new__(module.Smoke)
+    smoke.cli_bin = slow
+    smoke.env = dict(os.environ)
+    smoke.step = "timeout test"
+    old_timeout = module.CLI_TIMEOUT_S
+    module.CLI_TIMEOUT_S = 0.1
+    try:
+        try:
+            smoke.cli_run("daemon", "status")
+        except module.SmokeFailure as exc:
+            assert "did not finish" in str(exc), exc
+        else:
+            raise AssertionError("cli_run did not time out")
+    finally:
+        module.CLI_TIMEOUT_S = old_timeout
+
+smoke = object.__new__(module.Smoke)
+smoke.step = "diag test"
+
+
+def boom(*_args, **_kwargs):
+    raise module.SmokeFailure("dead pane")
+
+
+smoke.cli_run = boom
+diag = smoke.diag("p1", "SMOKE")
+assert diag["idle_ms"] == 0, diag
+assert diag["pane_tail"] == [], diag
+assert "dead pane" in diag.get("status_error", ""), diag
+assert "dead pane" in diag.get("read_error", ""), diag
+assert "dead pane" in diag["fresh_wait"]["error"], diag
+
+smoke = object.__new__(module.Smoke)
+smoke.step = "pipe test"
+
+
+class SlowPipe:
+    def readline(self):
+        time.sleep(0.5)
+        return b"late\n"
+
+
+class QuickPipe:
+    def readline(self):
+        return b"ok\n"
+
+
+old_pipe = module.PIPE_TIMEOUT_S
+module.PIPE_TIMEOUT_S = 0.1
+try:
+    try:
+        smoke._pipe_readline(SlowPipe(), time.monotonic() + 0.1, "event test")
+    except module.SmokeFailure as exc:
+        assert "did not answer" in str(exc), exc
+    else:
+        raise AssertionError("a blocked pipe read did not hit the deadline")
+finally:
+    module.PIPE_TIMEOUT_S = old_pipe
+assert smoke._pipe_readline(QuickPipe(), time.monotonic() + 0.5, "event test") == b"ok\n"
+
+
+def make_smoke(respond):
+    instance = object.__new__(module.Smoke)
+    instance.step = "split"
+    instance.enter = lambda step: None
+    calls = []
+
+    def cli(*args, check=True):
+        calls.append(args)
+        return respond(args)
+
+    instance.cli = cli
+    return instance, calls
+
+
+smoke, calls = make_smoke(
+    lambda args: {"result": {"panes": [{"id": "a", "row": 0, "col": 0, "rspan": 2}]}}
+)
+try:
+    smoke.split_direction()
+except module.SmokeFailure as exc:
+    assert "no integer cspan" in str(exc), exc
+else:
+    raise AssertionError("split_direction accepted a pane without cspan")
+assert len(calls) == 1, calls
+
+smoke, calls = make_smoke(
+    lambda args: {
+        "result": {"panes": [{"id": "a", "row": 0, "col": 0, "rspan": 1, "cspan": 1}]}
+    }
+)
+try:
+    smoke.split_direction()
+except module.SmokeFailure as exc:
+    assert "at least two rows tall" in str(exc), exc
+else:
+    raise AssertionError("split_direction accepted a one-row target")
+assert all(call[0] != "new-pane" for call in calls), calls
+
+state = {"listed": 0}
+
+
+def valid_respond(args):
+    if args[0] == "list-panes":
+        state["listed"] += 1
+        if state["listed"] == 1:
+            return {"result": {"panes": [{"id": "a", "row": 0, "col": 0, "rspan": 2, "cspan": 2}]}}
+        return {
+            "result": {
+                "panes": [
+                    {"id": "a", "row": 0, "col": 0, "rspan": 2, "cspan": 2},
+                    {"id": "b", "row": 0, "col": 0, "rspan": 1, "cspan": 2},
+                ]
+            }
+        }
+    if args[0] == "new-pane":
+        return {"result": {"pane_id": "b"}}
+    if args[0] == "kill-pane":
+        return {"result": {}}
+    raise AssertionError(args)
+
+
+smoke, calls = make_smoke(valid_respond)
+smoke.split_direction()
+assert any(call[0] == "kill-pane" for call in calls), calls
+PY
+}
+check "smoke_pane_api sweep fixture" check_smoke_pane_api_sweep_fixture
+
 # BUILD-227: screenshot-gpty checks python3-xlib up front with exit 3, and a
 # failed window lookup is non-fatal instead of killing the script under set -e.
 check_screenshot_gpty_xlib_fixture() {
