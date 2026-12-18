@@ -107,8 +107,16 @@ def validate_ledger(ledger):
                 die(f"{where} names unknown series {series_id!r}")
             if value is None:
                 continue
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                die(f"{where} value for {series_id!r} must be numeric")
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                die(
+                    f"{where} value for {series_id!r} must be a finite "
+                    "non-negative number"
+                )
     return ledger
 
 
@@ -118,10 +126,17 @@ def write_atomic(path, text, what=None):
     tmp = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        existing_mode = path.stat().st_mode & 0o7777 if path.exists() else None
         fd, tmp = tempfile.mkstemp(
             prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
         )
+        mode = existing_mode
+        if mode is None:
+            mask = os.umask(0)
+            os.umask(mask)
+            mode = 0o666 & ~mask
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            os.fchmod(handle.fileno(), mode)
             handle.write(text)
         os.replace(tmp, path)
         tmp = None

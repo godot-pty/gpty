@@ -435,7 +435,8 @@ else:
             check_citation(at, block)
             if '![' in strip_code(block):
                 bad(at, 'screenshot in a row detail (list it under the chain page\'s Screenshots)')
-            commits = [ln for ln in block.split('\n') if ln.startswith('Commits:')]
+            commit_line = roadmap_lib.commit_line(block)
+            commits = [commit_line] if commit_line is not None else []
             status = index_status[rid]
             if status == '✅':
                 if len(commits) != 1:

@@ -2106,6 +2106,10 @@ Every TEST row.
 ## TEST-1
 
 **First fixture row** - first body.
+
+Commits: prose-only mention.
+
+Trailing prose keeps that line out of the metadata position.
 EOF
     cat >"$pass/docs/content/docs/roadmap/screenshots/v0.0.md" <<'EOF'
 ---
@@ -3055,6 +3059,14 @@ check_render_cost_chart_sweep_fixture() {
         printf 'an unknown value series was not diagnosed:\n%s\n' "$out"
         return 1
     }
+    printf '{"series":{"cold":{"label":"Cold","panel":"cold"}},"releases":[{"version":"1.0.0","values":{"cold":NaN}}]}\n' \
+        >"$root/docs/data/cost-history.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-cost-chart" --check 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'finite non-negative number' <<<"$out" || {
+        printf 'a NaN ledger value was not diagnosed:\n%s\n' "$out"
+        return 1
+    }
 
     cat >"$root/docs/data/cost-history.json" <<'JSON'
 {
@@ -3067,11 +3079,21 @@ check_render_cost_chart_sweep_fixture() {
   ]
 }
 JSON
-    out="$(python3 "$root/scripts/render-cost-chart" 2>&1)" || {
+    chmod 644 "$root/docs/data/cost-history.json"
+    out="$( (umask 022; python3 "$root/scripts/render-cost-chart") 2>&1)" || {
         printf 'render-cost-chart failed on a valid ledger:\n%s\n' "$out"
         return 1
     }
     svg="$root/docs/static/images/cost-history.svg"
+    python3 - "$root/docs/data/cost-history.json" "$svg" <<'PY' || return 1
+import os
+import stat
+import sys
+
+for path in sys.argv[1:]:
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    assert mode == 0o644, (path, oct(mode))
+PY
     grep -Fq 'Cold &amp; &lt;slow&gt;' "$svg" || {
         printf 'legend text was not escaped once:\n%s\n' "$(cat "$svg")"
         return 1
@@ -3147,8 +3169,17 @@ ledger = {
 svg = module.render(ledger)
 height = int(re.search(r'<svg[^>]*height="(\d+)"', svg).group(1))
 assert height > module.HEIGHT, height
-for x in re.findall(r'<text class="txt" x="([\d.]+)" y="2[89]\d"', svg):
-    assert float(x) <= module.WIDTH, x
+legend = [
+    (float(x), int(y), text)
+    for x, y, text in re.findall(
+        r'<text class="txt" x="([\d.]+)" y="(\d+)"[^>]*>([^<]*)</text>', svg
+    )
+    if int(y) >= module.HEIGHT - 26
+]
+assert len(legend) == 3, legend
+assert any(y > module.HEIGHT - 26 for _x, y, _text in legend), legend
+for x, _y, text in legend:
+    assert x + 5.6 * len(text) <= module.WIDTH, (x, text)
 
 # Dense short axes drop colliding value labels instead of overlapping them.
 releases = []
@@ -3166,7 +3197,7 @@ ledger = {
 }
 svg = module.render(ledger)
 val_count = len(re.findall(r'<text class="val"', svg))
-assert val_count < 16, val_count
+assert val_count == 6, val_count
 PY
     return 0
 }

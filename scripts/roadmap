@@ -50,14 +50,22 @@ def write_files(files):
     try:
         for path, text in files.items():
             original = None
+            mode = None
             if os.path.exists(path):
+                st = os.stat(path)
+                mode = st.st_mode & 0o7777
                 with open(path, 'rb') as fh:
                     original = fh.read()
+            if mode is None:
+                mask = os.umask(0)
+                os.umask(mask)
+                mode = 0o666 & ~mask
             directory = os.path.dirname(path) or '.'
             fd, tmp = tempfile.mkstemp(
                 prefix=f'.{os.path.basename(path)}.', suffix='.tmp', dir=directory)
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+                    os.fchmod(f.fileno(), mode)
                     f.write(text)
             except BaseException:
                 try:
@@ -129,10 +137,7 @@ class Section:
         return int(self.id.split('-', 1)[1])
 
     def commit_line(self):
-        lines = self.body.split('\n')
-        if lines and roadmap_lib.COMMIT_LINE.match(lines[-1]):
-            return lines[-1]
-        return None
+        return roadmap_lib.commit_line(self.body)
 
     def clean(self):
         lines = self.body.split('\n')
@@ -332,7 +337,8 @@ def trailer_commits_for(row):
     row's creation as work).
     """
     return _oldest_first(
-        git('log', '--reverse', '--format=%h %ct', '--grep', f'^Roadmap: {row.id}$').splitlines())
+        git('log', '--reverse', '--abbrev=7', '--format=%h %ct',
+            '--grep', f'^Roadmap: {row.id}$').splitlines())
 
 
 def title_history_for(row):
@@ -343,8 +349,8 @@ def title_history_for(row):
     (BUILD-152), so `close` prints it and refuses unless the caller accepts it.
     """
     return _oldest_first(
-        git('log', '--reverse', '--format=%h %ct', '-S', f'**{row.title}**', '--',
-            'docs/content/docs/roadmap').splitlines())
+        git('log', '--reverse', '--abbrev=7', '--format=%h %ct', '-S',
+            f'**{row.title}**', '--', 'docs/content/docs/roadmap').splitlines())
 
 
 def subject(sha):
@@ -658,7 +664,7 @@ def cmd_rearea(args):
         path = os.path.join(cap_dir, name)
         try:
             data = json.loads(read(path))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             die(f'{rel(path)}: cannot read capabilities: {exc}')
         if not isinstance(data, dict):
             die(f'{rel(path)}: capabilities file must be a JSON object')
@@ -1126,8 +1132,14 @@ def cmd_selftest(args):
         # A malformed capability file refuses rearea before the ledger changes.
         cap_path = os.path.join(root, 'docs/data/capabilities/TEST.json')
         saved_caps = read(cap_path)
-        write(cap_path, '{bad json\n')
         queue_before = read(queue_path)
+        with open(cap_path, 'wb') as fh:
+            fh.write(b'\xff\xfe')
+        expect(child(root, 'rearea', 'TEST-2', 'OTHER'), 1,
+               'cannot read capabilities', 'rearea refuses undecodable capabilities')
+        if read(queue_path) != queue_before or read(detail_path) != before:
+            die('selftest: undecodable capabilities left the ledger modified')
+        write(cap_path, '{bad json\n')
         expect(child(root, 'rearea', 'TEST-2', 'OTHER'), 1,
                'cannot read capabilities', 'rearea refuses malformed capabilities')
         if read(queue_path) != queue_before or read(detail_path) != before:
@@ -1371,6 +1383,10 @@ def cmd_selftest(args):
             die('selftest: write_files did not roll back already-replaced files')
         if any(name.endswith('.tmp') for name in os.listdir(rollback_dir)):
             die('selftest: write_files left a staging temp file behind')
+        os.chmod(file_a, 0o640)
+        write(file_a, 'new mode\n')
+        if (os.stat(file_a).st_mode & 0o7777) != 0o640:
+            die('selftest: write_files did not preserve the target file mode')
 
         stale = os.path.join(root, 'stale')
         fixture(stale)

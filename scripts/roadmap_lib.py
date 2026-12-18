@@ -80,6 +80,14 @@ def rows(root):
     return found
 
 
+def commit_line(body):
+    """The trailing `Commits: ...` metadata line, or None."""
+    lines = body.split('\n')
+    if lines and COMMIT_LINE.match(lines[-1]):
+        return lines[-1]
+    return None
+
+
 def front_matter(text):
     """A page's front matter as a dict of stripped values, or None."""
     m = FRONT_RE.match(text)
