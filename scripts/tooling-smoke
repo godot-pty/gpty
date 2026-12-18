@@ -9593,6 +9593,36 @@ finally:
     module.PIPE_TIMEOUT_S = old_pipe
 assert smoke._pipe_readline(QuickPipe(), time.monotonic() + 0.5, "event test") == b"ok\n"
 
+class TrackedPipe:
+    def __init__(self):
+        self.closed = False
+
+    def readline(self):
+        time.sleep(0.5)
+        return b"late\n"
+
+    def close(self):
+        self.closed = True
+
+module.PIPE_TIMEOUT_S = 0.1
+try:
+    raw = TrackedPipe()
+    try:
+        smoke._pipe_readline(raw, time.monotonic() + 0.1, "event test")
+    except module.SmokeFailure:
+        pass
+    else:
+        raise AssertionError("a blocked tracked pipe did not hit the deadline")
+    smoke._close_pipe(raw)
+    assert not raw.closed, "an abandoned reader's pipe was closed under it"
+    assert getattr(smoke, "_abandoned_pipes", []), "the abandoned reader was not recorded"
+    fresh = TrackedPipe()
+    fresh.readline = lambda: b"ok\n"
+    smoke._close_pipe(fresh)
+    assert fresh.closed, "a normal pipe was not closed"
+finally:
+    module.PIPE_TIMEOUT_S = old_pipe
+
 
 def make_smoke(respond):
     instance = object.__new__(module.Smoke)

@@ -266,13 +266,13 @@ cmd_guard_push() {
 
 queue_state() {
     local pr=$1 base=$2 owner=$3 name=$4
-    [[ "$pr" =~ ^[0-9]+$ ]] || {
-        printf 'pr: PR number must be an integer, got %q\n' "$pr" >&2
+    [[ "$pr" =~ ^[1-9][0-9]*$ ]] || {
+        printf 'pr: PR number must be a positive integer without leading zeros, got %q\n' "$pr" >&2
         return 2
     }
     gh api graphql \
         -f query='query($owner: String!, $name: String!, $base: String!, $pr: Int!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $base) { entries(first: 50) { nodes { position state pullRequest { number } } } } } }' \
-        -F owner="$owner" -F name="$name" -F base="$base" -F pr="$pr" \
+        -f owner="$owner" -f name="$name" -f base="$base" -F pr="$pr" \
         2>/dev/null |
         jq -r --argjson pr "$pr" '.data.repository.mergeQueue.entries.nodes[]? | select(.pullRequest.number == $pr) | .state' \
             2>/dev/null || true
@@ -302,7 +302,7 @@ wait_pr() {
     local deadline=$((SECONDS + timeout)) last="" pr_json state queue line failed
     while :; do
         if ! pr_json=$(read_pr "$pr"); then
-            queue=$(queue_state "$pr" "$base" "$owner" "$name")
+            queue=$(queue_state "$pr" "$base" "$owner" "$name" || true)
             printf 'pr: cannot read PR #%s after retries (queue=%s)\n' "$pr" "${queue:-none}" >&2
             return 2
         fi
@@ -338,7 +338,7 @@ wait_pr() {
             return 2
         fi
 
-        queue=$(queue_state "$pr" "$base" "$owner" "$name")
+        queue=$(queue_state "$pr" "$base" "$owner" "$name" || true)
         line="state=$state queue=${queue:-none}"
         if [ "$line" != "$last" ]; then
             printf 'pr: %s\n' "$line"
@@ -619,7 +619,7 @@ cmd_status() {
         owner=${repo_fields%% *}
         name=${repo_fields#* }
         if [ -n "$repo_fields" ] && [ "$name" != "$owner" ]; then
-            queue=$(queue_state "$(jq -r '.pr' <<<"$doc")" "$base" "$owner" "$name")
+            queue=$(queue_state "$(jq -r '.pr' <<<"$doc")" "$base" "$owner" "$name" || true)
         fi
     fi
     if $json; then
@@ -1263,7 +1263,11 @@ while [ $# -gt 0 ]; do
         -f)
             case "$2" in
                 query=*'$owner'*'$name'*'$base'*'$pr'*) ;;
-                *) printf 'query not parameterized: %s\n' "$2" >&2; exit 1 ;;
+                query=*) printf 'query not parameterized: %s\n' "$2" >&2; exit 1 ;;
+                owner=*) owner=${2#*=} ;;
+                name=*) ;;
+                base=*) base=${2#*=} ;;
+                *) printf 'unexpected -f arg: %s\n' "$2" >&2; exit 1 ;;
             esac
             shift 2
             ;;
@@ -1279,7 +1283,7 @@ while [ $# -gt 0 ]; do
         *) printf 'unexpected arg: %s\n' "$1" >&2; exit 1 ;;
     esac
 done
-[ "$owner" = 'own"er' ] && [ "$base" = 'main"x' ] && [ "$pr" = 91 ] || {
+[ "$owner" = '1234' ] && [ "$base" = 'main"x' ] && [ "$pr" = 91 ] || {
     printf 'variables lost: owner=%s base=%s pr=%s\n' "$owner" "$base" "$pr" >&2
     exit 1
 }
@@ -1288,16 +1292,18 @@ STUB
         chmod +x "$queue_stub/gh"
         local queue_out
         queue_out=$( ( export PATH="$queue_stub:$PATH" STUB_QUEUE_LOG="$queue_log"; \
-            queue_state 91 'main"x' 'own"er' 'name"x' ) ) \
+            queue_state 91 'main"x' '1234' 'name"x' ) ) \
             || die 'selftest: queue_state failed on a parameterized query'
         [ "$queue_out" = QUEUED ] \
             || die "selftest: queue_state returned '$queue_out' for PR 91"
-        if ( export PATH="$queue_stub:$PATH" STUB_QUEUE_LOG="$queue_log"; \
-            queue_state '91)' main owner name ) >"$tmp/queue-bad.log" 2>&1; then
-            die 'selftest: queue_state accepted a non-numeric PR number'
-        fi
-        grep -q 'PR number must be an integer' "$tmp/queue-bad.log" \
-            || die 'selftest: the non-numeric PR refusal lost its message'
+        for bad_pr in '91)' 007; do
+            if ( export PATH="$queue_stub:$PATH" STUB_QUEUE_LOG="$queue_log"; \
+                queue_state "$bad_pr" main owner name ) >"$tmp/queue-bad.log" 2>&1; then
+                die "selftest: queue_state accepted a bad PR number $bad_pr"
+            fi
+            grep -q 'PR number must be a positive integer' "$tmp/queue-bad.log" \
+                || die 'selftest: the bad PR refusal lost its message'
+        done
 
         # BUILD-277: an empty jobs/required read and a malformed wedge window
         # yield a clean document or exit 2, never a raw jq --argjson error.
@@ -1342,16 +1348,20 @@ printf 'hint: suppress me\n  indented detail\nreal-error\n' >&2
 exit 7
 STUB
         chmod +x "$filter_stub/gh"
-        local filter_rc=0 filter_out
-        filter_out=$(PATH="$filter_stub:$PATH" gh 2>&1) || filter_rc=$?
-        [ "$filter_rc" -eq 7 ] \
-            || die "selftest: the gh wrapper lost its exit status ($filter_rc)"
-        if grep -q 'suppress me\|indented detail' <<<"$filter_out"; then
+        local filter_rc=0 filter_rc2=0 filter_out filter_err
+        filter_out=$(PATH="$filter_stub:$PATH" gh 2>/dev/null) || filter_rc=$?
+        filter_err=$(PATH="$filter_stub:$PATH" gh 2>&1 >/dev/null) || filter_rc2=$?
+        [ "$filter_rc" -eq 7 ] && [ "$filter_rc2" -eq 7 ] \
+            || die "selftest: the gh wrapper lost its exit status ($filter_rc/$filter_rc2)"
+        if grep -q 'suppress me\|indented detail' <<<"$filter_err"; then
             die 'selftest: the synchronous gh wrapper leaked a hint'
         fi
-        grep -qx 'real-error' <<<"$filter_out" \
-            && grep -qx 'stdout-line' <<<"$filter_out" \
-            || die "selftest: the synchronous gh wrapper lost output: $filter_out"
+        grep -qx 'stdout-line' <<<"$filter_out" \
+            && ! grep -q 'real-error' <<<"$filter_out" \
+            || die "selftest: the gh wrapper did not preserve stdout: $filter_out"
+        grep -qx 'real-error' <<<"$filter_err" \
+            && ! grep -qx 'stdout-line' <<<"$filter_err" \
+            || die "selftest: the gh wrapper did not route filtered stderr: $filter_err"
 
         # BUILD-182: a CONFLICTING PR is terminal until a human integrates the
         # branch - the queue cannot take it and the loop cannot resolve it -

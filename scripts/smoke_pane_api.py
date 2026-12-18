@@ -449,10 +449,21 @@ class Smoke:
         thread.start()
         thread.join(remaining)
         if thread.is_alive():
+            abandoned = getattr(self, "_abandoned_pipes", None)
+            if abandoned is None:
+                abandoned = []
+                self._abandoned_pipes = abandoned
+            abandoned.append((raw, what))
             self.fail(f"{what} did not answer within {PIPE_TIMEOUT_S:.0f}s")
         if error:
             raise error[0]
         return result[0] if result else b""
+
+    def _close_pipe(self, raw) -> None:
+        """Close a pipe unless a timed-out reader thread still owns it."""
+        if any(raw is entry[0] for entry in getattr(self, "_abandoned_pipes", ())):
+            return
+        raw.close()
 
     # ── Event listener ────────────────────────────────────────────────
 
@@ -478,10 +489,10 @@ class Smoke:
                         break
                     data += chunk
             finally:
-                raw.close()
+                self._close_pipe(raw)
         else:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-                conn.settimeout(10.0)
+                conn.settimeout(PIPE_TIMEOUT_S)
                 conn.connect(self.events)
                 conn.sendall(request)
                 data = b""
@@ -526,10 +537,10 @@ class Smoke:
                         break
                     data += chunk
             finally:
-                raw.close()
+                self._close_pipe(raw)
         else:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-                conn.settimeout(10.0)
+                conn.settimeout(PIPE_TIMEOUT_S)
                 conn.connect(self.control)
                 conn.sendall(request)
                 data = b""
