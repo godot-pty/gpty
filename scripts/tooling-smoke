@@ -607,6 +607,10 @@ case "$url" in
                 printf '{"token":"ghs_test_token"}\n' >"$out"
                 printf '200'
                 ;;
+            created)
+                printf '{"token":"ghs_created_token"}\n' >"$out"
+                printf '201'
+                ;;
             http-error)
                 printf '{"message":"Internal Server Error"}\n' >"$out"
                 printf '500'
@@ -617,6 +621,10 @@ case "$url" in
                 ;;
             missing)
                 printf '{"token":null}\n' >"$out"
+                printf '200'
+                ;;
+            bad-json)
+                printf 'not json\n' >"$out"
                 printf '200'
                 ;;
             *)
@@ -784,6 +792,26 @@ SH
         bash scripts/bot-token 2>&1)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token' <<<"$out"; then
         printf 'a 200 without a token was not reported (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=created env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ "$out" != "ghs_created_token" ]; then
+        printf 'a 201 token mint was not accepted (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=bad-json env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token: ' <<<"$out"; then
+        printf 'a malformed token response did not report jq detail (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if grep -q 'not json' <<<"$out"; then
+        echo 'a malformed token response dumped the response body'
         return 1
     fi
 

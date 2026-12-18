@@ -188,15 +188,23 @@ fi
 
 request "token mint" "POST" "$api/app/installations/$installation_id/access_tokens" \
     "$tmp/token.json" "$tmp/token.err"
-if [ "$REQUEST_CODE" != "200" ]; then
-    detail=$(<"$tmp/token.json")
-    detail="${detail:0:400}"
-    printf 'gpty-bot token mint returned HTTP %s%s\n' "$REQUEST_CODE" "${detail:+: $detail}" >&2
-    exit 1
-fi
-token=$(json '.token' "$(<"$tmp/token.json")" 2>/dev/null) || token=""
+case "$REQUEST_CODE" in
+    2??)
+        # GitHub documents creating an installation token as returning 201
+        # (and curl -f accepted any 2xx); do not dump a success body, which
+        # carries the freshly minted token.
+        ;;
+    *)
+        detail=$(<"$tmp/token.json")
+        detail="${detail:0:400}"
+        printf 'gpty-bot token mint returned HTTP %s%s\n' "$REQUEST_CODE" "${detail:+: $detail}" >&2
+        exit 1
+        ;;
+esac
+token=$(json '.token' "$(<"$tmp/token.json")" 2>"$tmp/token.err") || token=""
 if [ -z "$token" ] || [ "$token" = "null" ]; then
-    printf 'gpty-bot could not mint an installation token.\n' >&2
+    detail=$(<"$tmp/token.err")
+    printf 'gpty-bot could not mint an installation token%s.\n' "${detail:+: $detail}" >&2
     exit 1
 fi
 printf '%s\n' "$token"
