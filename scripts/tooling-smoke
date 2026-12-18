@@ -30,19 +30,23 @@ esac
 fail=0
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/gpty-tooling.XXXXXX")"
 stamp_dirty_saved=""
-if [ -e .gate-stamp-dirty ]; then
-    stamp_dirty_saved="$tmp/gate-stamp-dirty.saved"
-    cp -p .gate-stamp-dirty "$stamp_dirty_saved"
-fi
+stamp_dirty_left=0
 cleanup() {
     if [ -n "$stamp_dirty_saved" ] && [ -e "$stamp_dirty_saved" ]; then
         cp -p "$stamp_dirty_saved" .gate-stamp-dirty
-    else
+    elif [ "$stamp_dirty_left" -eq 0 ]; then
         rm -f .gate-stamp-dirty
     fi
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+if [ -e .gate-stamp-dirty ]; then
+    stamp_dirty_saved="$tmp/gate-stamp-dirty.saved"
+    if ! cp -p .gate-stamp-dirty "$stamp_dirty_saved" 2>/dev/null; then
+        stamp_dirty_saved=""
+        stamp_dirty_left=1
+    fi
+fi
 
 check() {
     local name=$1
@@ -118,11 +122,12 @@ check "tooling check_fails contract" check_check_fails_contract
 # shim first on PATH strips them for every call the smoke makes, so a new
 # fixture cannot forget the rule (testing.md, BUILD-148).
 git_shim() {
-    local real_git="$1" dest="$2"
+    local real_git="$1" dest="$2" quoted
+    quoted="'$(printf '%s' "$real_git" | sed "s/'/'\\\\''/g")'"
     {
         echo '#!/bin/sh'
         printf 'exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \\\n'
-        printf '    -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY %q "$@"\n' "$real_git"
+        printf '    -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY %s "$@"\n' "$quoted"
     } >"$dest"
     chmod +x "$dest"
 }
@@ -139,6 +144,7 @@ export PATH
 # caller's index. Without the shim this status fails on the empty index.
 check_fixture_git_env() {
     local repo="$tmp/shim-repo" out qdir="$tmp/git's" qshim="$tmp/git-quote-shim"
+    local qtab="$tmp/git"$'\t'"dir" qtabshim="$tmp/git-tab-shim"
     mkdir -p "$repo"
     git -C "$repo" init -q
     : >"$tmp/shim-empty-index"
@@ -152,6 +158,13 @@ check_fixture_git_env() {
     git_shim "$qdir/git" "$qshim"
     if ! out="$("$qshim" --version 2>&1)"; then
         printf 'the git shim broke on a path with a single quote:\n%s\n' "$out"
+        return 1
+    fi
+    mkdir -p "$qtab"
+    ln -s "$real_git" "$qtab/git"
+    git_shim "$qtab/git" "$qtabshim"
+    if ! out="$("$qtabshim" --version 2>&1)"; then
+        printf 'the git shim broke on a path with a tab:\n%s\n' "$out"
         return 1
     fi
 }
@@ -4479,10 +4492,11 @@ help_exempt=(
     scripts/screenshot-gpty scripts/smoke_pane_api.py scripts/ui-sandbox
 )
 help_scripts=()
+help_exempt_list=" ${help_exempt[*]+"${help_exempt[*]}"} "
 for f in scripts/*; do
     [ -f "$f" ] || continue
     head -n1 "$f" | grep -qE '^#!.*(sh|python)' || continue
-    case " ${help_exempt[*]} " in
+    case "$help_exempt_list" in
         *" $f "*) continue ;;
     esac
     help_scripts+=("$f")
@@ -4505,7 +4519,7 @@ check_help() {
 for f in ${help_scripts[@]+"${help_scripts[@]}"}; do
     check_help "$f"
 done
-for f in "${help_scripts[@]}"; do
+for f in ${help_scripts[@]+"${help_scripts[@]}"}; do
     [[ "$f" == scripts/git-askpass-token ]] && continue
     check_fails "unknown option $f" 2 "$f" --definitely-not-an-option
 done
