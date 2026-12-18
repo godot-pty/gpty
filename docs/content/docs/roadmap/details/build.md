@@ -5493,55 +5493,72 @@ Commits: e488fef
 
 ## BUILD-288
 
-**`scripts/tooling-smoke`: 5 verified sweep findings (3 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :123-123 [medium/maintainability] This `bash -n` inventory (and the similar hard-coded lists for
-py_compile and `help_scripts`) means any newly added script in `scripts/` is silently ...
-- :32-32 [medium/bug] The EXIT trap unconditionally deletes `.gate-stamp-dirty` from the real
-working tree.
-- :683-684 [medium/test] The audit fixture requires host tools that may not exist: `zip` (not
-standard on minimal Linux/CI images), `sha256sum`, and `paste`.
-- :110-111 [low/test] Two coverage gaps in the duplicate-function detector: (1) it only matches top-
-level `name()` definitions — `function name { ... }` style or indented ...
-- :69-69 [low/bug] `real_git` is interpolated inside single quotes in the generated shim.
-Each member: mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member
-per commit where independent; reproduce the failure mode before changing code.
+**`scripts/tooling-smoke`: 5 verified sweep findings (3 medium, 2 low)** - closed 2026-12-18:
+derived tooling inventories, safe git shim quoting, marker preservation, duplicate detection
+coverage and fixture tool guards.
+
+Closed 2026-12-18. All five findings plus the session OCR follow-ups fixed and exercised by the
+tooling-smoke fixtures.
+
+- `bash -n`, Python compile and help-contract inventories now derive from `scripts/` shebangs (with an explicit `help_exempt` list for sourced libraries/harnesses and non-contract tools), so a new script is checked or must be classified instead of escaping a hard-coded list. Both help loops use the safe `${arr[@]+...}` expansion.
+- The EXIT cleanup trap is installed before snapshotting `.gate-stamp-dirty`; a pre-existing readable marker is restored with its content, a failed/non-regular backup is left untouched instead of aborting and leaking `$tmp`, and a marker created only during the run is still removed.
+- The `git` shim quotes the real git path POSIX-style for its `#!/bin/sh`; `check_fixture_git_env` proves a path containing a single quote and a tab runs.
+- `dup_function_names` matches `function name` definitions and indented definitions with same-line braces; the fixture builds mixed-style copies with `printf`, and `scripts/ocr-review` collapses its conditional `diff_files` definitions into one case dispatch.
+- The backfill fixture uses `tr`/`sed` instead of `paste`; the release-watch audit fixture checks for `zip`, `unzip` and `sha256sum` up front (failing in CI, loudly skipping locally).
+
+Tests: `scripts/tooling-smoke` (253 ok lines on the session's last full run; baseline was 207).
+
+Commits: 36efd56, 47dc718
 
 ## BUILD-289
 
-**`scripts/ui-capture`: 2 verified sweep findings (2 medium, 0 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :299-299 [medium/maintainability] The negative-probe payload hardcodes the project class name
-`UiMotion`.
-- :384-384 [medium/bug] `STATE` is never validated against the state-name grammar the rest of the
-script uses elsewhere (`^[a-z][a-z0-9-]*$`), yet here it is interpolated ... Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/ui-capture`: 2 verified sweep findings (2 medium, 0 low)** - closed 2026-12-18: validates
+state names before any launch and derives the negative-probe class from source.
+
+Closed 2026-12-18. Both findings fixed.
+
+- `STATE` is validated against `^[a-z][a-z0-9-]*$` after argument parsing for capture and audit modes, before the Godot lookup, output path or sandbox; a path-like or uppercase state exits 2 with a diagnostic instead of reaching `$OUT/$STATE.png` or the launch command.
+- The negative compile probe derives its typed project class from the `class_name` in `godot/scenes/ui/ui_motion.gd` and fails loudly if it cannot be derived, so a rename cannot turn the probe into an unrelated unknown-identifier refusal.
+
+Tests: `ui-capture state and probe fixture` (`scripts/tooling-smoke`) covers invalid capture/audit
+states, a stub `class_name RenamedMotion` proving the probe payload is derived rather than
+hard-coded, and the missing-class-source refusal; `ui-capture empty flags fixture` still passes.
+
+Commits: 9a1c580, 6447385
 
 ## BUILD-290
 
-**`scripts/ui-capture-check`: 2 verified sweep findings (1 medium, 1 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :241-242 [medium/bug] `--keep` points the run at a caller-supplied directory but suppresses both
-`mktemp -d` and the `rm -rf` cleanup trap, so nothing is ever cleared.
-- :97-99 [low/maintainability] `usage()` slices a fixed physical line range of the script and reads
-`$0` rather than `$BASH_SOURCE[0]`. Each member: mechanism confirmed in the cited file; consequence
-inferred. Fix top-down, one member per commit where independent; reproduce the failure mode before
-changing code.
+**`scripts/ui-capture-check`: 2 verified sweep findings (1 medium, 1 low)** - closed 2026-12-18:
+`--keep` clears stale per-run outputs safely and `--help` derives from the leading comment block.
+
+Closed 2026-12-18. Both findings fixed.
+
+- `--keep` refuses `/` and the repository root with exit 2, and removes this script's own previous outputs (`first/`, `second/`, `perturbed/`, `unpinned/`, and its `*-first.log`/`*-second.log`/`*-perturbed.log`/`unpinned.log` files) only when at least one previous-run directory is present. Stale frames cannot satisfy a comparison for a failed capture, while a mistyped `--keep` at an unrelated directory leaves its files alone.
+- `usage()` prints the leading `#` comment block from `${BASH_SOURCE[0]}` via awk instead of slicing physical lines 2-6 of `$0`, so the header stays current and relative invocations work.
+
+Tests: `ui-capture-check keep/help fixture` (`scripts/tooling-smoke`) seeds stale files in every
+per-run directory, proves they are cleared during a successful `--keep` run, proves an unrelated
+directory keeps its files, refuses the repo root, and checks relative `--help` output has the
+header/usage without `set -euo pipefail`.
+
+Commits: b35a2b8, f9dea24
 
 ## BUILD-291
 
-**`scripts/ui-sandbox`: 2 verified sweep findings (2 medium, 0 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :73-75 [medium/security] `rm -rf "$GPTY_SANDBOX"` trusts the variable unconditionally.
-- :77-77 [medium/bug] Under `set -u` (nounset), iterating an empty array with
-`"${GPTY_SANDBOX_SAVED[@]}"` raises `GPTY_SANDBOX_SAVED: unbound variable` on bash 4.3 and ... Each
-member: mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per
-commit where independent; reproduce the failure mode before changing code.
+**`scripts/ui-sandbox`: 2 verified sweep findings (2 medium, 0 low)** - closed 2026-12-18: cleanup
+validates the sandbox path before deleting; the empty-array iteration was already fixed in 6d5ee06.
+
+Closed 2026-12-18. Both findings are closed.
+
+- `gpty_sandbox_cleanup` accepts only a single `gpty-ui.<suffix>` component under the root remembered from `gpty_sandbox_init` (or `${TMPDIR:-/tmp}` for a caller-exported value), requires a real directory with init's seven subdirectories and no symlink, and otherwise warns and refuses to remove it. A path containing `/..` cannot match even with init's subdirectories, and a TMPDIR change between init and cleanup does not strand the sandbox. It deletes with `rm -rf --`.
+- The `set -u` empty `GPTY_SANDBOX_SAVED` iteration was already fixed in 6d5ee06 (BUILD-233 fixup, safe `${arr[@]+...}` expansion); the failure fixture's cleanup-after-failed-init case remains as regression coverage.
+
+Tests: `ui-sandbox mktemp failure fixture` (`scripts/tooling-smoke`) adds an arbitrary
+`GPTY_SANDBOX`, a `gpty-ui.*` directory missing init's subdirectories, a traversal path
+`$TMPDIR/gpty-ui.abc/../outside` carrying all seven subdirs, a changed TMPDIR between init and
+cleanup, and a valid trailing-slash TMPDIR lifecycle.
+
+Commits: 7befd70, 24a3a15
 
 ## BUILD-292
 
@@ -6009,73 +6026,83 @@ Acceptance: the external PR's Build workflow passes; the skill note matches.
 
 ## BUILD-314
 
-**`scripts/install-cli` `--help` prints `set -euo pipefail`** - found 2026-12-17 while tightening
-the tooling help contract (BUILD-228). `scripts/install-cli:62-63` `usage()` runs `sed -n '2,/^$/p'
-"$0"`; the header comment block ends at line 33, `set -euo pipefail` is line 34 and the first blank
-line is line 35, so `--help` prints the script body line. The same defect in
-`scripts/git-askpass-token` is already tracked by BUILD-266.
+**`scripts/install-cli` `--help` prints `set -euo pipefail`** - closed 2026-12-18: usage reads the
+leading comment block and the help contract rejects body leaks.
 
-Fix: derive the usage text from the leading comment block (stop at `^set -euo pipefail$`, as
-`measure-cost`, `backfill-cost-history`, `bot-token` now do), or end the range at line 33. Test: run
-`scripts/install-cli --help` and assert no `set -euo pipefail` line; consider extending the tooling
-help contract to reject it for every tooling script.
+Closed 2026-12-18.
+
+- `scripts/install-cli` `usage()` now extracts the contiguous leading `#` comment block from `${BASH_SOURCE[0]}` with awk, stopping at the first non-comment line; `--help` prints through the coreutils line and no longer includes `set -euo pipefail`.
+- The tooling help contract captures every derived help script's `--help` output and fails if any script prints `set -euo pipefail`, so the body-leak class is checked across all covered scripts.
+
+Tests: `tooling usage error fixture` asserts install-cli's usage header and no `set -euo pipefail`;
+the derived help loop in `scripts/tooling-smoke` runs the new `check_help` assertion for every help
+script.
+
+Commits: 10ee0ec
 
 ## BUILD-315
 
-**`scripts/bot-token` reports every app/token API failure as auth or mint failure** - found
-2026-12-17 by the batch-4 OCR scan (`TEMP/ocr-review-dev-20261217-112330.json`, finding 30,
-medium/maintainability) after BUILD-237 fixed only the installation lookup.
-`scripts/bot-token:88-91` still uses bare `curl -fsS` for `GET /app`, so a DNS/network/403/503
-failure prints "the app id or private key is wrong"; `scripts/bot-token:154-157` pipes a bare `curl
--fsS` token-mint POST into `json '.token'`, so a transport/HTTP failure is reported only as "could
-not mint an installation token". The installation lookup now distinguishes transport, 404 and other
-HTTP codes; the other two calls should share the same status/transport reporting.
+**`scripts/bot-token` reports every app/token API failure as auth or mint failure** - closed
+2026-12-18: one request helper reports transport and HTTP status for all three API calls.
 
-Fix: extract a small API request helper that captures the HTTP status and body (or use `curl -sS -o
-file -w '%{http_code}'`) and report the failing endpoint/status for all three calls. Test: extend
-`bot-token fixture` with app-lookup and token-mint HTTP/transport failure cases.
+Closed 2026-12-18.
+
+- Added `request()` around `curl -sS -o body -w '%{http_code}'`, returning the HTTP status in `REQUEST_CODE` with the body in a file and exiting with the endpoint label plus curl's diagnostic on transport failure.
+- App lookup now reports `app lookup returned HTTP N` (status and bounded body) or `app lookup failed: ...` instead of blaming the app id/private key; token mint reports `token mint returned HTTP N` or `token mint failed: ...` instead of a generic message. Installation lookup keeps its 404 installation guidance.
+- Token mint accepts any 2xx response (GitHub documents 201 Created), never dumps a success body (the freshly minted token), captures jq's stderr for a malformed 200 in the missing-token refusal, and prints a successful token.
+
+Tests: `bot-token fixture` (`scripts/tooling-smoke`) adds stub app 500/transport, token
+500/transport/201/success/missing/malformed-JSON cases and keeps the original installation modes.
+
+Commits: 692dfd2, c76332b
 
 ## BUILD-316
 
-**`scripts/docs-check` rejects duplicate-heading and percent-encoded fragments that build-docs accepts** - narrowed
-2026-12-17: BUILD-261 added duplicate anchors (`slug`, `slug-1`, ...), indented/blockquoted headings
-and the skipped-file anchor fallback to docs-check; what remains is percent-decoded fragment lookup
-and exact parity with build-docs's duplicate-suffix collision rule.
+**`scripts/docs-check` rejects duplicate-heading and percent-encoded fragments that build-docs accepts** - closed
+2026-12-18: fragment lookup decodes percent escapes and duplicate suffixes follow build-docs's
+collision map.
 
-`scripts/docs-check`'s link check compares `slug(frag)` without percent-decoding, so a link to
-`#hello%2Dworld` fails docs-check even though `scripts/build-docs` resolves it
-(`unquote(fragment)`). The duplicate-suffix rule also differs in the collision case: build-docs
-keeps a heading that already owns a suffixed slug and moves the duplicate.
+Closed 2026-12-18 (narrowed row).
 
-Fix: mirror build-docs's duplicate-suffix map and `unquote()` fragment lookup in docs-check's link
-check. Test: extend `docs-check evidence fixture` with a percent-encoded fragment and a
-duplicate-slug collision case, passing docs-check.
+- `docs-check` imports `urllib.parse.unquote` and checks link fragments with `unquote(frag)` against the anchor set, so `#hello%2Dworld` resolves like build-docs instead of failing on `slug(frag)`.
+- `heading_anchors` uses build-docs's duplicate collision algorithm (`used` set plus per-base `seen` suffix): `Dup`, `Dup-1`, `Dup` yields `dup`, `dup-1`, `dup-2`.
+
+Tests: the docs-check evidence fixture in `scripts/tooling-smoke` gains a fixture with
+`#hello%2Dworld` and the `Dup`/`Dup-1`/`Dup` collision links.
+
+Commits: aa8d0b7
 
 ## BUILD-317
 
-**`scripts/install-cli` leaks its archive extraction temp directory** - found 2026-12-17 during
-BUILD-268. `install_bundle "$(resolve_bundle "$BUNDLE")"` runs `resolve_bundle` in a
-command-substitution subshell, so its `TMP_EXTRACT=$(mktemp -d
-"${TMPDIR:-/tmp}/gpty-install.XXXXXX")` assignment never reaches the parent's `EXIT` cleanup trap.
-Every archive install leaves a `gpty-install.XXXXXX` directory behind (275 accumulated in `/tmp`
-from the tooling-smoke fixtures on this machine).
+**`scripts/install-cli` leaks its archive extraction temp directory** - closed 2026-12-18:
+`resolve_bundle` runs in the parent shell so the cleanup trap sees `TMP_EXTRACT`.
 
-Fix: assign `TMP_EXTRACT` in the parent (call `resolve_bundle` into a variable, then `install_bundle
-"$bundle_dir"`), or clean the temp root in the same subshell; add a fixture that installs from an
-archive under a private `TMPDIR` and asserts no `gpty-install.*` remains.
+Closed 2026-12-18.
+
+- `resolve_bundle` now assigns its result to the global `RESOLVED_BUNDLE` instead of printing the path from a command-substitution subshell; `install_bundle` consumes it directly. `TMP_EXTRACT` (and `ARCHIVE_HINT`) are therefore visible to the parent's EXIT trap, which removes `gpty-install.*` after success or failure.
+
+Tests: the install-cli integrity fixture runs a verified archive install under a private `TMPDIR`
+and asserts no `gpty-install.*` remains; the archive extraction/verify cases in `install-cli sweep
+fixture` continue to pass.
+
+Commits: 8501a4b
 
 ## BUILD-318
 
-**`scripts/media-deps` accepts lossy `components.txt` parses** - found in the 2026-12-11 sweep of
-`scripts/` but omitted from BUILD-275's row list. `component()` (`scripts/media-deps:37`) reads `sed
--n "s/^$1 *= *//p" "$COMPONENTS" | head -1`, so a duplicated key, a continuation line or CRLF line
-endings silently pass a subset or trailing `\r` into FFmpeg's `--enable-*` flags; empty values are
-only checked as a group. Nothing after configure/install verifies the requested
-decoders/demuxers/parsers are actually exposed by the built libraries.
+**`scripts/media-deps` accepts lossy `components.txt` parses** - closed 2026-12-18: CR-stripping
+parser rejects duplicates, empty values and continuation lines.
 
-Fix: reject a key that matches more than once, strip CR before matching, and fail on an empty
-per-key value; add a fixture that proves each malformed `components.txt` fails with a clear
-diagnostic.
+Closed 2026-12-18.
+
+- Replaced `component()`'s `sed | head -1` with a CR-stripping Bash parser that reads every line, counts matches for the key, and fails with a clear diagnostic on a missing key, a duplicated key or an empty per-key value.
+- Added `validate_components()` rejecting any non-comment line that is not one of the `decoders`/`demuxers`/`parsers` `key = value` lines, so continuation lines and stray text no longer pass silently; valid CRLF files parse without a trailing carriage return in configure arguments.
+
+Tests: `media-deps sweep fixture` (`scripts/tooling-smoke`) adds duplicate-key, continuation-line,
+empty-value and CRLF-empty-value rejection cases plus a CRLF components file that reaches configure
+with all three `--enable-*` lists and no `\r`. The full fixture suite passes (253 ok on the
+session's last run).
+
+Commits: 746ef6b
 
 ## BUILD-319
 
@@ -6141,20 +6168,20 @@ top-down, one member per commit where independent; reproduce the failure mode be
 
 ## BUILD-324
 
-**`scripts/docs-check`: 6 verified sweep findings (3 medium, 3 low)** - confirmed medium/low
-findings from the 2026-12-17 merge-scope OCR scan (basalt Qwen4-35B-A3B, ocr v1.14.15; each claim
-verified against the current file), listed for batch fixing:
+**`scripts/docs-check`: 6 verified sweep findings (3 medium, 3 low)** - closed 2026-12-18: parsing
+matches build-docs, Commits lines are scanned across the block, and unreadable inputs report once.
 
-- :438-454 [medium/bug] `roadmap_lib.commit_line(block)` inspects only the last block line; an open/dropped/won't-fix row with a mid-block `Commits:` line yields no commits and passes, and a closed row with two `Commits:` lines whose last matches yields one commit and passes exactly-one.
-- :111-115 [medium/bug] `strip_code`'s regex lets a run of N backticks close at the first N backticks of a longer run, unlike CommonMark and `scripts/build-docs.code_spans()`; docs-check can treat content as code that build-docs renders as live text (or vice versa).
-- :129-141 [medium/bug] `HEADING_RE` accepts up to three leading spaces, blockquote prefixes and a closing hash run and strips the hashes, while `scripts/build-docs` matches only `^#{1,6} (.+)$` and keeps closing hashes in its slug; docs-check accepts anchors build-docs rejects (for example `## Title ##` gives `title` vs `title-`).
-- :466-467 [low/maintainability] `list_dir(rd)` is called twice (roadmap loop and screenshot-page loop) and `rd_readable` is computed before the first call, so an unreadable roadmap directory records the failure twice and the stale guard cannot suppress the second call.
-- :234-236 [low/bug] the `_UNREADABLE_DIRS` guard for `docs/content/docs/{folder}` runs before any `list_dir(d)` in that loop for roadmap/changelog/agents, so it cannot fire for the first failure and an unreadable directory yields an empty page list plus spurious link errors.
-- :145 [low/bug] `ANCHORS` filters `f not in _UNREADABLE_FILES` before `stripped(f)` calls `read()` and populates that set, so the filter is dead and unreadable markdown files still enter with empty anchor sets instead of being skipped.
-- Verified mechanisms; consequences inferred. The duplicate-heading collision and percent-decoded fragment parity findings from the same scan are already covered by BUILD-316 and are not repeated here.
+Closed 2026-12-18. All six findings fixed.
 
-Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
-top-down, one member per commit where independent; reproduce the failure mode before changing code.
+- `strip_code` and `heading_anchors` follow build-docs's CommonMark fence/code-span rules and its exact `^#{1,6} (.+)$` ATX rule on raw lines outside fenced code; closing hashes stay in the slug. An unclosed fence is reported as a problem instead of silently treating the rest of a file as code.
+- Every detail block line is scanned for `Commits:` metadata: an open/dropped/won't-fix row with a mid-block line fails, and a closed row needs exactly one trailing line.
+- `list_dir` caches a copy of each directory listing so one unreadable directory is reported once and callers cannot mutate the cache; the split-page loop calls `list_dir(d)` before checking `_UNREADABLE_DIRS`, so its guard suppresses spurious links-missing-page errors; `ANCHORS` is built after reading and excludes unreadable markdown files.
+
+Tests: the docs-check evidence fixture (`scripts/tooling-smoke`) adds closing-hash/indented/quoted
+headings, unmatched-backtick link leakage, an unclosed fence, mid-block and duplicate `Commits:`
+lines, an unreadable roadmap directory, a missing agents directory and a non-UTF-8 markdown file.
+
+Commits: 8baa3f7, e2cd5ce
 
 ## BUILD-325
 
@@ -6297,16 +6324,20 @@ top-down, one member per commit where independent; reproduce the failure mode be
 
 ## BUILD-336
 
-**`scripts/bot-token`: 2 verified sweep findings (0 medium, 2 low)** - confirmed medium/low findings
-from the 2026-12-17 merge-scope OCR scan (basalt Qwen4-35B-A3B, ocr v1.14.15; each claim verified
-against the current file), listed for batch fixing:
+**`scripts/bot-token`: 2 verified sweep findings (0 medium, 2 low)** - closed 2026-12-18: the JWT
+goes through a 0600 curl config and `stat` is a required prerequisite.
 
-- :94-96 [low/security] the installation token lookup passes `$jwt` in curl's `-H "Authorization: Bearer $jwt"` argument list, exposing it in `/proc/<pid>/cmdline` and `ps` to other local users; the private temp file protects the response body, not curl's argv.
-- :38-43,66-69 [low/security] `stat` is missing from the prerequisite list; when neither `stat -c` nor `stat -f` exists, `mode` is empty and the permission check accepts the empty string in `400|600|""` without warning about a possibly world-readable key.
-- Verified mechanisms; consequences inferred.
+Closed 2026-12-18. Both findings fixed.
 
-Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
-top-down, one member per commit where independent; reproduce the failure mode before changing code.
+- `Authorization` and `Accept` headers now live in a 0600 curl config (`$tmp/curl-auth.conf`) passed with `--config` from the shared request helper, so the installation JWT never appears in curl's argv (`/proc/<pid>/cmdline`, `ps`).
+- Added `stat` to the required-tool loop (exit 3 when missing). A mode read failure (empty output from both `stat -c` and `stat -f`) now warns that the key mode could not be read and must be 0600 instead of accepting the empty string in the permission check.
+
+Tests: `bot-token fixture` (`scripts/tooling-smoke`) logs curl argv and config content and asserts
+Authorization/Bearer never reaches argv while the config carries both headers; the no-stat PATH
+exits 3 naming `stat` (and the fixture fails loudly if any prerequisite symlink cannot be built),
+and a failing `stat` stub emits the mode warning.
+
+Commits: 8feaa5c, 7ab183a
 
 ## BUILD-337
 
@@ -6321,26 +6352,34 @@ top-down, one member per commit where independent; reproduce the failure mode be
 
 ## BUILD-338
 
-**`scripts/install-cli`: 1 verified sweep finding (0 medium, 1 low)** - confirmed medium/low
-findings from the 2026-12-17 merge-scope OCR scan (basalt Qwen4-35B-A3B, ocr v1.14.15; each claim
-verified against the current file), listed for batch fixing:
+**`scripts/install-cli`: 1 verified sweep finding (0 medium, 1 low)** - closed 2026-12-18: a
+non-symlink `current` is refused before the bundle is copied.
 
-- :261-282 [low/bug] the non-symlink `$ROOT/current` refusal runs after the new version bundle has been copied to `$ROOT/<ver>` and its binary executed; without `--force` the install dies leaving the new version directory behind while `current` and `$BIN` are untouched.
+Closed 2026-12-18.
 
-Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
-top-down, one member per commit where independent; reproduce the failure mode before changing code.
+- `install_bundle` validates a non-symlink `$ROOT/current` immediately after computing the target version, before `mkdir`/`cp` and before executing the bundle binary; without `--force` the refusal leaves no new `$ROOT/<version>` directory behind while `current` and BIN are untouched. The post-copy replacement branch remains for `--force`, and the shared refusal message lives in `refuse_non_symlink_current`.
+- The sibling `$BIN/<binary>` regular-file refusal for binaries the bundle will link is preflighted at the same point instead of after the copy, and the later loop only links.
+
+Tests: `install-cli sweep fixture` (`scripts/tooling-smoke`) asserts the refused non-symlink-current
+install left no `1.2.3` version directory behind and a regular `BIN/gpty` is refused before any
+install-root mutation; its existing `--force` replacement and idempotency cases still pass.
+
+Commits: af71a1a, 4ee4376
 
 ## BUILD-339
 
-**`scripts/media-deps`: 1 verified sweep finding (0 medium, 1 low)** - confirmed medium/low findings
-from the 2026-12-17 merge-scope OCR scan (basalt Qwen4-35B-A3B, ocr v1.14.15; each claim verified
-against the current file), listed for batch fixing:
+**`scripts/media-deps`: 1 verified sweep finding (0 medium, 1 low)** - closed 2026-12-18: an
+interrupted download removes its partial tarball and releases the lock.
 
-- :342-351 [low/performance] the per-PID `.part.$$` download path is cleaned only when `curl` returns non-zero; SIGINT, SIGTERM or runner cancellation leaves the multi-MB partial tarball in `$REPO_ROOT/dist/ffmpeg/src` because the only EXIT trap releases the lock.
-- Mechanism verified; consequence inferred.
+Closed 2026-12-18.
 
-Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
-top-down, one member per commit where independent; reproduce the failure mode before changing code.
+- Track the per-PID download path in `PART_FILE` and the curl child in `CURL_PID`; curl runs as a waited child and INT/TERM traps exit 130/143 so the EXIT cleanup kills a still-running download, removes any `*.part.*` file and releases the FFmpeg lock. `PART_FILE` is cleared only after a successful `mv` to the final tarball path.
+
+Tests: `media-deps interrupt fixture` (`scripts/tooling-smoke`) runs a stubbed download that writes
+a partial and blocks, sends SIGTERM, requires exit 143, and asserts no `.part.*` file and no
+`dist/ffmpeg/.lock` directory remain.
+
+Commits: f05c194
 
 ## BUILD-340
 
@@ -6392,11 +6431,71 @@ top-down, one member per commit where independent; reproduce the failure mode be
 
 ## BUILD-344
 
-**`scripts/roadmap_lib.py`: 1 verified sweep finding (0 medium, 1 low)** - confirmed medium/low
-findings from the 2026-12-17 merge-scope OCR scan (basalt Qwen4-35B-A3B, ocr v1.14.15; each claim
-verified against the current file), listed for batch fixing:
+**`scripts/roadmap_lib.py`: 1 verified sweep finding (0 medium, 1 low)** - closed 2026-12-18:
+`commit_line()` ignores trailing blank/whitespace-only lines.
 
-- :83-88 [low/bug] `commit_line()` inspects only `lines[-1]`, so a body ending in `Commits: ...` followed by a whitespace-only line returns None; `Section.clean()` and `docs-check` then treat the metadata as body text or reject the row.
+Closed 2026-12-18.
 
-Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
-top-down, one member per commit where independent; reproduce the failure mode before changing code.
+- `roadmap_lib.commit_line()` pops trailing whitespace-only lines before testing the last line against `COMMIT_LINE`, so a body ending in `Commits: ...` followed by a blank or spaces-only line still returns its metadata line; a `Commits:` line followed by prose still returns None.
+
+Tests: `roadmap_lib commit_line fixture` (`scripts/tooling-smoke`) covers trailing spaces/tabs/blank
+lines, prose after Commits and an empty body.
+
+Commits: 1c9b5f7
+
+## BUILD-345
+
+**`scripts/ui-capture`: 2 confirmed low review findings (0 medium, 2 low)** - confirmed low findings
+from the 2026-12-18 session OCR scan of `origin/dev..HEAD` (open-code-review v1.14.15 on basalt
+Qwen4-35B-A3B; mechanisms verified against the current code), clustered for a follow-up fix:
+
+- :316-320 [low/maintainability] The negative compile probe derives its class from one hard-coded source file `godot/scenes/ui/ui_motion.gd`; moving or renaming that file makes `ui-capture --check` (and `scripts/ci-check`) fail on the probe even while the load gate is healthy. Consider deriving the class name from any project `class_name` source, keeping the hard failure only when none exists.
+- :318-320 [low/maintainability] Deriving any project class does not guarantee the class whose compile fails on missing autoloads (currently `UiMotion` references `SettingsManager`); a refactor can silently point the probe at a leaf class. Keep that coupling explicit or check the source references an autoload.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced. The
+pinning fixture now uses a stub `RenamedMotion` class.
+
+## BUILD-346
+
+**`scripts/media-deps`: 1 confirmed low review finding (0 medium, 1 low)** - confirmed low finding
+from the 2026-12-18 session OCR scan of `origin/dev..HEAD` (open-code-review v1.14.15 on basalt
+Qwen4-35B-A3B; mechanism verified against the current code), filed for a follow-up fix:
+
+- :52 [low/maintainability] `validate_components` hardcodes the key alternation `(decoders|demuxers|parsers)` while `component()` and the configure step read `DECODERS`, `DEMUXERS` and `PARSERS` separately. Adding or renaming a component key needs edits in several places, and a stale alternation reports an "unexpected line" instead of the intended key error. Derive the accepted keys and the three component calls from one list.
+
+Mechanism verified against the cited code; consequence inferred.
+
+## BUILD-347
+
+**`scripts/docs-check`: 1 confirmed low review finding (0 medium, 1 low)** - confirmed low finding
+from the 2026-12-18 session OCR scan of `origin/dev..HEAD` (open-code-review v1.14.15 on basalt
+Qwen4-35B-A3B; mechanism verified against the current code), filed for a follow-up fix:
+
+- :118 [low/maintainability] `code_spans`, `fence_open`, `lines_of`, `FENCE` and the duplicate-suffix rule in `heading_anchors` duplicate `scripts/build-docs`'s CommonMark/anchor implementation verbatim. The anchor gate and the bundle builder must stay byte-for-byte in step, so a fix applied to one copy silently makes `docs-check` accept or reject a fragment the other resolves differently. Extract the shared rules into one helper module or one exported implementation.
+
+Mechanism verified: the helpers are copied in `scripts/docs-check` and `scripts/build-docs`;
+consequence inferred.
+
+## BUILD-348
+
+**`scripts/ocr-review` `--help` prints the script body and an unknown option starts a review** - found
+2026-12-18 while extending the tooling help contract from BUILD-314. `scripts/ocr-review --help`
+prints the script body including `set -euo pipefail` (`usage` slices a fixed physical line range of
+`$0`), and `scripts/ocr-review --definitely-not-an-option` is not rejected with exit 2: it resolves
+a review range and reaches the ocr CLI's unknown-flag error with exit 1. `scripts/ocr-review` is
+currently in the `help_exempt` list in `scripts/tooling-smoke` because it fails that contract.
+
+Fix: derive help from the leading comment block, reject unknown options with exit 2 before any range
+or ocr setup, and remove `scripts/ocr-review` from `help_exempt` so the derived help contract covers
+it. Test: the generic help and unknown-option loops in `scripts/tooling-smoke`.
+
+## BUILD-349
+
+**`scripts/clean` exits 1 instead of 2 for an unknown option** - found 2026-12-18 while auditing the
+tooling help contract from BUILD-314. `scripts/clean --definitely-not-an-option` prints `unknown
+argument` through `die` and exits 1; the tooling help contract requires unknown options to exit 2 so
+a parse error is distinguishable from a gate finding. `scripts/clean` is currently in the
+`help_exempt` list in `scripts/tooling-smoke`.
+
+Fix: use the parse-error path (exit 2) for the unknown-argument branch and remove `scripts/clean`
+from `help_exempt`; test via the generic unknown-option loop in `scripts/tooling-smoke`.
