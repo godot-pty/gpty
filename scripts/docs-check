@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+from urllib.parse import unquote
 
 import roadmap_lib
 
@@ -131,13 +132,22 @@ HEADING_RE = re.compile(r'^[ \t]{0,3}(?:>[ \t]*)*#{1,6}[ \t]+(.+)$', re.M)
 
 def heading_anchors(stripped_text):
     anchors = set()
-    counts = {}
+    used = set()
+    seen = {}
     for m in HEADING_RE.finditer(stripped_text):
         raw = re.sub(r'[ \t]+#+[ \t]*$', '', m.group(1)).strip()
         base = slug(raw)
-        n = counts.get(base, 0)
-        counts[base] = n + 1
-        anchors.add(base if n == 0 else f'{base}-{n}')
+        # Keep the duplicate-suffix rule in step with build-docs: a heading
+        # that already owns a suffixed slug keeps it and the duplicate takes
+        # the next free suffix (Dup, Dup-1, Dup -> dup, dup-1, dup-2).
+        candidate = base
+        suffix = seen.get(base, 0)
+        while candidate in used:
+            suffix += 1
+            candidate = f'{base}-{suffix}'
+        seen[base] = suffix
+        used.add(candidate)
+        anchors.add(candidate)
     return anchors
 
 
@@ -191,7 +201,7 @@ for f in FILES:
             if anchors is None and target.endswith('.md'):
                 anchors = anchors_of(target)
             if anchors is not None and target not in _UNREADABLE_FILES \
-                and slug(frag) not in anchors and frag not in anchors:
+                and unquote(frag) not in anchors:
                 bad(f, f'link to missing anchor: {url}')
     for m in img_re.finditer(text):
         url = m.group(1) or m.group(2)

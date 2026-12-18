@@ -2503,6 +2503,26 @@ EOF
         echo "a valid dropped row failed docs-check"
         return 1
     fi
+    # BUILD-316: links decode percent-encoded fragments, and the duplicate
+    # suffix rule mirrors build-docs's collision map (a heading that already
+    # owns a suffixed slug keeps it; the duplicate moves to the next free).
+    cp -r "$pass" "$base/fragments"
+    cat >"$base/fragments/extra.md" <<'EOF'
+# Extra
+
+## Hello World
+
+## Dup
+## Dup-1
+## Dup
+
+Links: [encoded](#hello%2Dworld), [dup](#dup), [dup-1](#dup-1), [dup-2](#dup-2).
+EOF
+    printf '\n[extra](extra.md)\n' >>"$base/fragments/README.md"
+    if ! out="$(env DOCS_ROOT="$base/fragments" ./scripts/docs-check 2>&1)"; then
+        printf 'percent-decoded or collision anchors failed docs-check:\n%s\n' "$out"
+        return 1
+    fi
 }
 check "docs-check evidence fixture" check_docs_evidence_fixture
 check "fixture git environment" check_fixture_git_env
