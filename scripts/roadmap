@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 import roadmap_lib
 
@@ -26,6 +27,7 @@ GIT_ROOT = ROOT if os.path.exists(os.path.join(ROOT, '.git')) else REPO
 RM = os.path.join(ROOT, 'docs/content/docs/roadmap')
 DETAILS = os.path.join(RM, 'details')
 ROADMAP_MD = os.path.join(ROOT, 'ROADMAP.md')
+HASH_RE = re.compile(r'^[0-9a-f]{7,40}$')
 
 
 class UserError(Exception):
@@ -41,17 +43,69 @@ def read(path):
         return f.read()
 
 
-def write(path, text):
-    """Write via a sibling temp file, so an interrupted tool never leaves a
-    truncated index row or detail section."""
-    tmp = f'{path}.tmp'
+def write_files(files):
+    """Write several files as one unit: stage every temp file, replace all,
+    and restore any already-replaced target if a later replace fails."""
+    staged = []
     try:
-        with open(tmp, 'w', encoding='utf-8', newline='') as f:
-            f.write(text)
-        os.replace(tmp, path)
+        for path, text in files.items():
+            original = None
+            if os.path.exists(path):
+                with open(path, 'rb') as fh:
+                    original = fh.read()
+            directory = os.path.dirname(path) or '.'
+            fd, tmp = tempfile.mkstemp(
+                prefix=f'.{os.path.basename(path)}.', suffix='.tmp', dir=directory)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+                    f.write(text)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            staged.append((path, tmp, original))
+        replaced = []
+        try:
+            for path, tmp, original in staged:
+                os.replace(tmp, path)
+                replaced.append((path, original))
+        except BaseException:
+            for path, original in reversed(replaced):
+                try:
+                    if original is None:
+                        os.unlink(path)
+                    else:
+                        with open(path, 'wb') as fh:
+                            fh.write(original)
+                except OSError:
+                    pass
+            raise
     finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        for _path, tmp, _original in staged:
+            if os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+
+def write(path, text):
+    """Write one file atomically via a per-process sibling temp file."""
+    write_files({path: text})
+
+
+def renumber_rows(page):
+    """Refresh every row's 1-based line after a page splice."""
+    positions = {}
+    for n, line in enumerate(page.lines, 1):
+        parsed = roadmap_lib.parse_row(line)
+        if parsed:
+            positions[parsed[1]] = n
+    for row in page.rows:
+        if row.id in positions:
+            row.line = positions[row.id]
 
 
 def rel(path):
@@ -74,18 +128,34 @@ class Section:
     def number(self):
         return int(self.id.split('-', 1)[1])
 
+    def commit_line(self):
+        lines = self.body.split('\n')
+        if lines and roadmap_lib.COMMIT_LINE.match(lines[-1]):
+            return lines[-1]
+        return None
+
     def clean(self):
-        lines = [x for x in self.body.split('\n') if not roadmap_lib.COMMIT_LINE.match(x)]
+        lines = self.body.split('\n')
+        if lines and roadmap_lib.COMMIT_LINE.match(lines[-1]):
+            lines = lines[:-1]
         while lines and not lines[-1].strip():
             lines.pop()
         return '\n'.join(lines)
 
     def commits(self):
-        for line in self.body.split('\n'):
-            m = roadmap_lib.COMMIT_LINE.match(line)
-            if m:
-                return [h.strip() for h in m.group(1).split(',') if h.strip()]
-        return []
+        line = self.commit_line()
+        if not line:
+            return []
+        m = roadmap_lib.COMMIT_LINE.match(line)
+        out = []
+        for h in m.group(1).split(','):
+            h = h.strip()
+            if not h:
+                continue
+            if h != 'unrecorded' and not HASH_RE.fullmatch(h):
+                die(f'invalid commit hash {h!r} in Commits: line')
+            out.append(h)
+        return out
 
 
 class DetailPage:
@@ -237,8 +307,21 @@ def title_body(sec, where):
 
 
 def _oldest_first(lines):
-    found = [line.split(' ', 1) for line in lines if line.strip()]
-    return [sha for sha, _ in sorted(found, key=lambda kv: int(kv[1] or 0))]
+    found = []
+    for line in lines:
+        if not line.strip():
+            continue
+        parts = line.split(' ', 1)
+        if (
+            len(parts) != 2
+            or not HASH_RE.fullmatch(parts[0])
+            or not parts[1].strip().isdigit()
+        ):
+            die(f'malformed git log line: {line!r}')
+        found.append((parts[0], int(parts[1])))
+    # Callers use `git log --reverse`, so equal committer timestamps keep
+    # oldest-first git order under Python's stable sort.
+    return [sha for sha, _ in sorted(found, key=lambda kv: kv[1])]
 
 
 def trailer_commits_for(row):
@@ -249,7 +332,7 @@ def trailer_commits_for(row):
     row's creation as work).
     """
     return _oldest_first(
-        git('log', '--format=%h %ct', '--grep', f'^Roadmap: {row.id}$').splitlines())
+        git('log', '--reverse', '--format=%h %ct', '--grep', f'^Roadmap: {row.id}$').splitlines())
 
 
 def title_history_for(row):
@@ -260,11 +343,13 @@ def title_history_for(row):
     (BUILD-152), so `close` prints it and refuses unless the caller accepts it.
     """
     return _oldest_first(
-        git('log', '--format=%h %ct', '-S', f'**{row.title}**', '--',
+        git('log', '--reverse', '--format=%h %ct', '-S', f'**{row.title}**', '--',
             'docs/content/docs/roadmap').splitlines())
 
 
 def subject(sha):
+    if not HASH_RE.fullmatch(sha):
+        return None
     try:
         proc = subprocess.run(['git', '-C', GIT_ROOT, 'show', '-s', '--format=%h %s', sha],
                               text=True, capture_output=True)
@@ -373,12 +458,10 @@ def line_release(page, index):
     return page.name[:-3]
 
 
-def write_counts(ledger):
-    """Rewrite ROADMAP.md's chain list with each page's open count; return the
-    number of lines changed. Every mutation calls it, so the queue view cannot
-    drift from the ledger between hand edits."""
+def counts_change(ledger):
+    """The updated ROADMAP.md text, or None when its counts are current."""
     if not os.path.exists(ROADMAP_MD):
-        return 0
+        return 0, None
     counts = {p.name: sum(1 for r in p.rows if r.status == '⬜') for p in ledger.pages}
     lines = read(ROADMAP_MD).split('\n')
     changed = 0
@@ -393,8 +476,15 @@ def write_counts(ledger):
         if new != line:
             lines[i] = new
             changed += 1
-    if changed:
-        write(ROADMAP_MD, '\n'.join(lines))
+    return changed, ('\n'.join(lines) if changed else None)
+
+
+def write_counts(ledger):
+    """Rewrite ROADMAP.md's chain list with each page's open count; return the
+    number of lines changed."""
+    changed, text = counts_change(ledger)
+    if text is not None:
+        write(ROADMAP_MD, text)
     return changed
 
 
@@ -447,7 +537,8 @@ def cmd_show(args):
     print(f'\n## {sec.id}\n\n{sec.clean()}')
     for h in sec.commits():
         print()
-        print(f'{h} {subject(h)}' if subject(h) else h)
+        subj = subject(h)
+        print(f'{h} {subj}' if subj else h)
 
 
 def cmd_next_id(args):
@@ -515,11 +606,12 @@ def cmd_close(args):
         row.status = '✅'
         pages[row.page.path] = row.page
         details[detail_page.path] = detail_page
-    for page in pages.values():
-        write(page.path, '\n'.join(page.lines))
-    for detail in details.values():
-        write(detail.path, detail.text())
-    write_counts(ledger)
+    writes = {page.path: '\n'.join(page.lines) for page in pages.values()}
+    writes.update({detail.path: detail.text() for detail in details.values()})
+    _changed, counts_text = counts_change(ledger)
+    if counts_text is not None:
+        writes[ROADMAP_MD] = counts_text
+    write_files(writes)
     for row, _detail_page, _sec, _title, _body, commit_text, _evidence in plan:
         print(f'closed {row.id}: ✅ {commit_text}')
     if len(plan) > 1:
@@ -553,23 +645,36 @@ def cmd_rearea(args):
         die(f'{rel(row.page.path)}:{row.line}: row link is not {old}')
     row.page.lines[row.line - 1] = line.replace(
         old, f'[{new_id}](details/{area.lower()}.md#{new_id.lower()})', 1)
-    write(row.page.path, '\n'.join(row.page.lines))
-    write(src.path, src.text())
-    write(dst.path, dst.text())
+    writes = {
+        row.page.path: '\n'.join(row.page.lines),
+        src.path: src.text(),
+        dst.path: dst.text(),
+    }
     changed = []
     cap_dir = os.path.join(ROOT, 'docs/data/capabilities')
     for name in sorted(os.listdir(cap_dir)) if os.path.isdir(cap_dir) else []:
         if not name.endswith('.json'):
             continue
         path = os.path.join(cap_dir, name)
-        data = json.loads(read(path))
+        try:
+            data = json.loads(read(path))
+        except (OSError, json.JSONDecodeError) as exc:
+            die(f'{rel(path)}: cannot read capabilities: {exc}')
+        if not isinstance(data, dict):
+            die(f'{rel(path)}: capabilities file must be a JSON object')
+        capabilities = data.get('capabilities', [])
+        if not isinstance(capabilities, list):
+            die(f'{rel(path)}: capabilities must be a list')
         hit = False
-        for cap in data.get('capabilities', []):
+        for cap in capabilities:
+            if not isinstance(cap, dict):
+                die(f'{rel(path)}: every capability must be an object')
             if cap.get('row') == row.id:
                 cap['row'], hit = new_id, True
         if hit:
-            write(path, json.dumps(data, indent=2, ensure_ascii=True) + '\n')
+            writes[path] = json.dumps(data, indent=2, ensure_ascii=True) + '\n'
             changed.append(rel(path))
+    write_files(writes)
     print(f'moved {row.id} -> {new_id} ({rel(src.path)} -> {rel(dst.path)})')
     if changed:
         print(f'  capabilities: {", ".join(changed)}')
@@ -606,14 +711,17 @@ def cmd_add(args):
         print(f'would add {rid} to {page.name} ({release}) and {rel(detail.path)}')
         return
     page.lines.insert(at, line)
-    write(page.path, '\n'.join(page.lines))
     detail.insert(Section(rid, roadmap_lib.wrap(raw.strip('\n'))))
-    write(detail.path, detail.text())
     new_row = Row(rid, title, area, '⬜', page, at + 1,
                   None if page.name == 'future.md' else release)
     page.rows.append(new_row)
+    renumber_rows(page)
     page.rows.sort(key=lambda r: r.line)
-    write_counts(ledger)
+    writes = {page.path: '\n'.join(page.lines), detail.path: detail.text()}
+    _changed, counts_text = counts_change(ledger)
+    if counts_text is not None:
+        writes[ROADMAP_MD] = counts_text
+    write_files(writes)
     print(f'  {line}')
     print(f'added {rid} to {page.name} ({release}) and {rel(detail.path)}')
 
@@ -631,8 +739,11 @@ def cmd_move(args):
     if heading is None and not (args.after or args.before):
         heading = default_section(target)
     holder = heading or target.name[:-3]
-    if heading and target is row.page and row.release == heading:
-        die(f'{row.id} is already in {heading}')
+    if target is row.page and not (args.after or args.before):
+        current = row.release if row.release is not None else target.name[:-3]
+        wanted = heading if heading is not None else target.name[:-3]
+        if current == wanted:
+            die(f'{row.id} is already in {wanted}')
     at = target_index(target, heading, args.after, args.before)
     if args.dry_run:
         print(f'would move {row.id}: {row.page.name} -> {target.name} ({holder})')
@@ -643,16 +754,24 @@ def cmd_move(args):
     if src_page is target and at > src_line:
         at -= 1
     target.lines.insert(at, line)
-    write(src_page.path, '\n'.join(src_page.lines))
     if target is not src_page:
-        write(target.path, '\n'.join(target.lines))
-    src_page.rows.remove(row)
-    row.page, row.line = target, at + 1
+        src_page.rows.remove(row)
+        target.rows.append(row)
+        row.page = target
+    renumber_rows(src_page)
+    if target is not src_page:
+        renumber_rows(target)
     row.release = None if target.name == 'future.md' else line_release(
-        target, min(at, len(target.lines) - 1))
-    target.rows.append(row)
+        target, min(row.line - 1, len(target.lines) - 1))
+    src_page.rows.sort(key=lambda r: r.line)
     target.rows.sort(key=lambda r: r.line)
-    write_counts(ledger)
+    writes = {src_page.path: '\n'.join(src_page.lines)}
+    if target is not src_page:
+        writes[target.path] = '\n'.join(target.lines)
+    _changed, counts_text = counts_change(ledger)
+    if counts_text is not None:
+        writes[ROADMAP_MD] = counts_text
+    write_files(writes)
     print(f'moved {row.id}: {src_page.name} -> {target.name} ({holder})')
 
 
@@ -740,8 +859,8 @@ def cmd_release_check(args):
             else:
                 problems.append(f'{where}: {row.id} is open')
         elif row.status == '✅':
-            lines = [x for x in ledger.section(row)[1].body.split('\n')
-                     if roadmap_lib.COMMIT_LINE.match(x)]
+            commit_line = ledger.section(row)[1].commit_line()
+            lines = [commit_line] if commit_line is not None else []
             if len(lines) != 1:
                 problems.append(f'{where}: {row.id} has {len(lines)} Commits: lines')
             elif args.strict and lines[0].strip() == 'Commits: unrecorded':
@@ -780,14 +899,37 @@ def cmd_audit(args):
         if not args.hashes and git('rev-parse', '--is-shallow-repository').strip() == 'true':
             print('roadmap audit: shallow clone — commit hashes not checked')
         else:
-            commits = git('rev-list', '--all').split()
-            if not commits:
+            # Stream rev-list and keep only the recorded prefixes, instead of
+            # materialising every commit in the repository.
+            needed = {}
+            for _where, h in recorded:
+                needed.setdefault(len(h), set()).add(h)
+            found = set()
+            seen = 0
+            try:
+                proc = subprocess.Popen(
+                    ['git', '-C', GIT_ROOT, 'rev-list', '--all'],
+                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except OSError as exc:
+                die(f'cannot run git: {exc}')
+            assert proc.stdout is not None and proc.stderr is not None
+            for line in proc.stdout:
+                commit = line.strip()
+                if not commit:
+                    continue
+                seen += 1
+                for n, prefixes in needed.items():
+                    if commit[:n] in prefixes:
+                        found.add(commit[:n])
+            stderr = proc.stderr.read()
+            rc = proc.wait()
+            if rc != 0:
+                die(f'git rev-list --all failed: {stderr.strip()}')
+            if seen == 0:
                 print('roadmap audit: no git history — commit hashes not checked')
             else:
-                prefixes = {n: {c[:n] for c in commits if len(c) >= n}
-                            for n in {len(h) for _, h in recorded}}
                 for where, h in recorded:
-                    if h not in prefixes[len(h)]:
+                    if h not in found:
                         problems.append(f'{where}: commit {h} is not reachable from any ref')
 
     # 2. Line cap on the evidence pages.
@@ -981,6 +1123,16 @@ def cmd_selftest(args):
         expect(child(root, 'show', 'TEST-1'), 0, '| ✅ | [TEST-1]',
                'close flips the index row')
         before = read(os.path.join(root, 'docs/content/docs/roadmap/details/test.md'))
+        # A malformed capability file refuses rearea before the ledger changes.
+        cap_path = os.path.join(root, 'docs/data/capabilities/TEST.json')
+        saved_caps = read(cap_path)
+        write(cap_path, '{bad json\n')
+        queue_before = read(queue_path)
+        expect(child(root, 'rearea', 'TEST-2', 'OTHER'), 1,
+               'cannot read capabilities', 'rearea refuses malformed capabilities')
+        if read(queue_path) != queue_before or read(detail_path) != before:
+            die('selftest: malformed capabilities left the ledger modified')
+        write(cap_path, saved_caps)
         expect(child(root, 'rearea', 'TEST-2', 'OTHER'), 0, 'OTHER-1',
                'rearea allocates the target ID')
         after = read(os.path.join(root, 'docs/content/docs/roadmap/details/test.md'))
@@ -1034,6 +1186,8 @@ def cmd_selftest(args):
                0, 'roadmap audit: ok', 'audit accepts a clean ledger')
         expect(audit(audit_tree('hash', status='✅', commits='Commits: deadbeef')),
                1, 'is not reachable from any ref', 'audit refuses an unknown commit')
+        expect(audit(audit_tree('badhash', status='✅', commits='Commits: -h')),
+               1, 'invalid commit hash', 'audit refuses an option-shaped recorded hash')
         long_tree = audit_tree('long')
         long_detail = os.path.join(long_tree, 'docs/content/docs/roadmap/details/test.md')
         write(long_detail, read(long_detail) + 'x' * 800 + '\n')
@@ -1116,6 +1270,20 @@ def cmd_selftest(args):
         write(closed_body, '**First fixture row** - x.\n\nCommits: deadbeef\n')
         expect(child(edits, 'record', 'TEST-1', '--body-file', closed_body), 1,
                'cannot carry the Commits: line', 'record refuses a Commits line')
+        # A prose line that happens to start with Commits: is body content, not
+        # the trailing metadata line.
+        prose = os.path.join(root, 'prose')
+        fixture(prose, body1='**First fixture row** - first body.\n\n'
+                             'Commits: this is prose, not metadata.\n\nTail.')
+        expect(child(prose, 'show', 'TEST-1'), 0, 'Commits: this is prose',
+               'show keeps a prose Commits line')
+        write(body, 'Appended paragraph.\n')
+        expect(child(prose, 'record', 'TEST-1', '--body-file', body, '--append'), 0,
+               'recorded TEST-1', 'record --append succeeds with prose Commits')
+        prose_detail = read(os.path.join(
+            prose, 'docs/content/docs/roadmap/details/test.md'))
+        if 'Commits: this is prose, not metadata.' not in prose_detail:
+            die('selftest: record --append dropped a prose Commits: line')
 
         moves = os.path.join(root, 'moves')
         fixture(moves)
@@ -1137,6 +1305,72 @@ def cmd_selftest(args):
                "move refuses a won't-fix row")
         expect(child(moves, 'move', 'TEST-1', 'nope'), 1, 'no chain page nope',
                'move refuses an unknown release')
+        # move --before / --after within one page, and the anchor failures.
+        move_body = os.path.join(root, 'move-body.md')
+        write(move_body, '**Fourth fixture row** - fourth body.\n')
+        expect(child(moves, 'add', 'TEST', '--body-file', move_body, '--after', 'TEST-2'),
+               0, 'added TEST-4', 'add places the row for the move tests')
+        expect(child(moves, 'move', 'TEST-4', 'v0.0.0', '--before', 'TEST-2'), 0,
+               'moved TEST-4', 'move --before places the row above its anchor')
+        moved = read(moves_queue)
+        if not moved.index('[TEST-4]') < moved.index('[TEST-2]'):
+            die('selftest: move --before did not place TEST-4 above TEST-2')
+        expect(child(moves, 'move', 'TEST-4', 'v0.0.1', '--after', 'TEST-1'), 0,
+               'moved TEST-4', 'move --after places the row below its anchor')
+        moved = read(moves_queue)
+        if not moved.index('[TEST-1]') < moved.index('[TEST-4]'):
+            die('selftest: move --after did not place TEST-4 below TEST-1')
+        expect(child(moves, 'move', 'TEST-4', 'v0.0.0', '--before', 'TEST-9'), 1,
+               'TEST-9 is not a row on v0.0.md',
+               'move refuses an anchor that is not on the target page')
+        expect(child(moves, 'move', 'TEST-4', 'v0.0.0', '--after', 'TEST-2'), 0,
+               'moved TEST-4', 'move --after works from another section')
+        if read(moves_queue).index('[TEST-4]') < read(moves_queue).index('[TEST-2]'):
+            die('selftest: move --after from another section kept the old order')
+
+        future = os.path.join(root, 'future-moves')
+        fixture(future)
+        future_page = os.path.join(future, 'docs/content/docs/roadmap/future.md')
+        write(future_page, '---\ntitle: "Future"\nweight: 999\n---\n\n'
+                            'Rows without a release.\n')
+        expect(child(future, 'move', 'TEST-2', 'future'), 0, 'moved TEST-2',
+               'move places a row on future.md')
+        expect(child(future, 'show', 'TEST-2'), 0, 'future.md',
+               'show finds a row moved to future.md')
+        expect(child(future, 'move', 'TEST-2', 'future'), 1, 'already in future',
+               'a no-op move on a heading-less page is refused')
+
+        # A multi-file write restores files already replaced when a later
+        # replace fails, and leaves no staging temp files behind.
+        rollback_dir = os.path.join(root, 'write-files')
+        os.makedirs(rollback_dir)
+        file_a = os.path.join(rollback_dir, 'a.txt')
+        file_b = os.path.join(rollback_dir, 'b.txt')
+        write(file_a, 'original a\n')
+        write(file_b, 'original b\n')
+        real_replace = os.replace
+        calls = []
+
+        def flaky_replace(src, dst):
+            calls.append(dst)
+            if len(calls) == 2:
+                raise OSError('injected replace failure')
+            return real_replace(src, dst)
+
+        os.replace = flaky_replace
+        try:
+            try:
+                write_files({file_a: 'changed a\n', file_b: 'changed b\n'})
+            except OSError:
+                pass
+            else:
+                die('selftest: write_files did not raise the injected failure')
+        finally:
+            os.replace = real_replace
+        if read(file_a) != 'original a\n' or read(file_b) != 'original b\n':
+            die('selftest: write_files did not roll back already-replaced files')
+        if any(name.endswith('.tmp') for name in os.listdir(rollback_dir)):
+            die('selftest: write_files left a staging temp file behind')
 
         stale = os.path.join(root, 'stale')
         fixture(stale)
