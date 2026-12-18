@@ -35,7 +35,7 @@ case "${1:-}" in
         ;;
 esac
 
-for tool in curl jq openssl date mktemp tr awk rm dirname; do
+for tool in curl jq openssl date mktemp tr awk rm dirname stat; do
     command -v "$tool" >/dev/null 2>&1 || {
         printf 'bot-token: missing required tool: %s\n' "$tool" >&2
         exit 3
@@ -65,8 +65,13 @@ if [ ! -f "$key" ]; then
 fi
 mode=$(stat -c %a "$key" 2>/dev/null || stat -f %Lp "$key" 2>/dev/null || true)
 case "$mode" in
-    400|600|"") ;;
-    *) printf 'warning: %s is mode %s; chmod 600 it\n' "$key" "$mode" >&2 ;;
+    400|600) ;;
+    "")
+        printf 'warning: could not read the mode of %s; ensure it is mode 0600\n' "$key" >&2
+        ;;
+    *)
+        printf 'warning: %s is mode %s; chmod 600 it\n' "$key" "$mode" >&2
+        ;;
 esac
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
@@ -75,6 +80,14 @@ now=$(date +%s)
 payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now - 60))" "$((now + 540))" "$app_id" | b64url)
 sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" | b64url)
 jwt="$header.$payload.$sig"
+
+# Headers go through a 0600 curl config so the installation JWT never appears
+# in curl's argv (/proc/<pid>/cmdline, ps). The JWT is base64url text with no
+# quote or backslash, so it is safe inside the config's quoted value.
+AUTH_CONFIG="$tmp/curl-auth.conf"
+printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' \
+    "$jwt" > "$AUTH_CONFIG"
+chmod 600 "$AUTH_CONFIG"
 
 api=https://api.github.com
 json() {
@@ -98,7 +111,7 @@ request() {
     if [ -n "$method" ]; then
         args+=(-X "$method")
     fi
-    args+=(-H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json")
+    args+=(--config "$AUTH_CONFIG")
     code="$(curl "${args[@]}" "$url" 2>"$err")" || rc=$?
     if [ "$rc" -ne 0 ]; then
         local detail

@@ -538,15 +538,20 @@ check_bot_token_fixture() {
 set -euo pipefail
 out=""
 url=""
+cfg=""
+argv="$*"
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) out=$2; shift 2 ;;
         -w) shift 2 ;;
         -H|-X) shift 2 ;;
+        --config) cfg=$2; shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;
     esac
 done
+if [ -n "${CURL_ARGV_LOG:-}" ]; then printf '%s\n' "$argv" >>"$CURL_ARGV_LOG"; fi
+if [ -n "${CURL_CONFIG_LOG:-}" ] && [ -n "$cfg" ]; then cat "$cfg" >>"$CURL_CONFIG_LOG"; fi
 case "$url" in
     */app)
         case "${STUB_APP_MODE:-ok}" in
@@ -779,6 +784,59 @@ SH
         bash scripts/bot-token 2>&1)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token' <<<"$out"; then
         printf 'a 200 without a token was not reported (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+
+    # BUILD-336: the Authorization header travels through a 0600 curl config,
+    # never curl's argv; stat is a required prerequisite and an unreadable
+    # mode warns instead of silently passing the permission check.
+    local argv_log="$base/curl-argv.log" cfg_log="$base/curl-config.log"
+    : >"$argv_log"
+    : >"$cfg_log"
+    rc=0
+    out="$(STUB_CURL_MODE=ok CURL_ARGV_LOG="$argv_log" CURL_CONFIG_LOG="$cfg_log" \
+        env PATH="$bin:$PATH" HOME="$base/home" \
+        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'the config-header bot-token run failed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    grep -q '^header = "Authorization: Bearer ' "$cfg_log" \
+        && grep -q '^header = "Accept: application/vnd.github+json"' "$cfg_log" || {
+        printf 'the curl config did not carry the Authorization/Accept headers:\n%s\n' \
+            "$(cat "$cfg_log")"
+        return 1
+    }
+    if grep -qE 'Authorization|Bearer' "$argv_log"; then
+        printf 'the bot JWT reached curl argv:\n%s\n' "$(cat "$argv_log")"
+        return 1
+    fi
+    mkdir -p "$base/nostatbin"
+    local tool target_bin
+    for tool in curl jq openssl date mktemp tr awk rm dirname; do
+        target_bin="$(type -P "$tool")" || continue
+        ln -sf "$target_bin" "$base/nostatbin/$tool"
+    done
+    rc=0
+    out="$(env -i PATH="$base/nostatbin" HOME="$base/home" \
+        "$(command -v bash)" "$PWD/scripts/bot-token" --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 3 ] || ! grep -q 'missing required tool: stat' <<<"$out"; then
+        printf 'a missing stat prerequisite did not exit 3 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    mkdir -p "$base/statbin"
+    cat >"$base/statbin/stat" <<'SH'
+#!/bin/sh
+exit 1
+SH
+    chmod +x "$base/statbin/stat"
+    rc=0
+    out="$(STUB_CURL_MODE=ok env PATH="$base/statbin:$bin:$PATH" HOME="$base/home" \
+        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q 'could not read the mode' <<<"$out"; then
+        printf 'an unreadable key mode did not warn (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
 }
