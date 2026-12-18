@@ -8980,6 +8980,67 @@ check_record_demo_failure_fixture() {
 }
 check "record-demo failure fixture" check_record_demo_failure_fixture
 
+# BUILD-278: GIF overrides honour the same precedence in every scenario branch.
+check_record_demo_gif_fixture() {
+    local root="$tmp/record-demo-gif" sandboxes="$tmp/record-demo-gif/sandboxes"
+    local log="$tmp/record-demo-gif/compose.log" out rc=0
+    rm -rf "$root"
+    mkdir -p "$root/scripts/demo/project/src" "$root/scripts/demo/vault" \
+        "$root/target/debug" "$root/bin" "$sandboxes"
+    cp "$PWD/scripts/record-demo" "$root/scripts/record-demo"
+    cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
+    printf 'base\n' >"$root/scripts/demo/project/src/main.rs"
+    : >"$root/scripts/demo/project/counts.py"
+    : >"$root/scripts/demo/project/test_counts.py"
+    : >"$root/scripts/demo/project/.gitignore"
+    : >"$root/scripts/demo/vault/note.md"
+    printf '#!/bin/sh\nexit 0\n' >"$root/target/debug/gpty"
+    printf '#!/bin/sh\nexit 0\n' >"$root/bin/ffmpeg"
+    printf '#!/bin/sh\nexit 0\n' >"$root/bin/git"
+    printf '#!/bin/sh\nexit 0\n' >"$root/bin/python3"
+    printf '#!/bin/sh\nexit 0\n' >"$root/bin/godot"
+    cat >"$root/scripts/demo-compose" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$STUB_COMPOSE_LOG"
+base=$2
+: > "$base.gif"
+: > "$base.mp4"
+: > "$base.webm"
+: > "$base-poster.webp"
+SH
+    chmod +x "$root/target/debug/gpty" "$root/bin/ffmpeg" "$root/bin/git" \
+        "$root/bin/python3" "$root/bin/godot" "$root/scripts/demo-compose"
+    run_case() {
+        local scenario=$1 width=$2 fps=$3 width_override=$4 fps_override=$5
+        local want_w=$6 want_f=$7
+        : > "$log"
+        rc=0
+        out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+            GODOT="$root/bin/godot" STUB_COMPOSE_LOG="$log" \
+            GIF_WIDTH="$width" GIF_FPS="$fps" \
+            GIF_WIDTH_OVERRIDE="$width_override" GIF_FPS_OVERRIDE="$fps_override" \
+            "$root/scripts/record-demo" "$scenario" "$root/out" 2>&1)" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            printf 'record-demo %s failed (rc=%s):\n%s\n' "$scenario" "$rc" "$out"
+            return 1
+        fi
+        grep -q -- "--gif-width $want_w --gif-fps $want_f" "$log" || {
+            printf 'record-demo %s resolved GIF settings to %s (want %s/%s):\n' \
+                "$scenario" "$(cat "$log")" "$want_w" "$want_f"
+            return 1
+        }
+        rm -rf "$root/out"
+    }
+    run_case showcase 555 6 777 9 777 9 || return 1
+    run_case profiles 555 6 777 9 777 9 || return 1
+    run_case media 555 6 777 9 777 9 || return 1
+    # Without an override the documented GIF_* fallback still applies.
+    run_case showcase 555 6 "" "" 555 6 || return 1
+    run_case media 555 6 "" "" 555 6 || return 1
+    return 0
+}
+check "record-demo gif fixture" check_record_demo_gif_fixture
+
 # BUILD-233: a failed mktemp must fail the init instead of continuing with an
 # empty GPTY_SANDBOX and running chmod/mkdir against the wrong path.
 check_ui_sandbox_mktemp_failure_fixture() {

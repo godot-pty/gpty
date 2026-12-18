@@ -31,6 +31,11 @@ export LC_ALL=C
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GODOT_BIN="${GODOT:-$(command -v godot || true)}"
 DIRECTOR="res://tests/bench/demo_director.gd"
+case ":$PATH:" in
+    *":$ROOT/target/debug:"*) ;;
+    *) PATH="$ROOT/target/debug:$PATH" ;;
+esac
+export PATH
 
 usage() {
     cat <<'EOF'
@@ -176,12 +181,12 @@ record_one() {
     local gif_w gif_fps
     case "$sc" in
         showcase | profiles | appearance)
-            gif_w="${GIF_WIDTH:-1000}"
-            gif_fps="${GIF_FPS:-12}"
+            gif_w="${GIF_WIDTH_OVERRIDE:-${GIF_WIDTH:-1000}}"
+            gif_fps="${GIF_FPS_OVERRIDE:-${GIF_FPS:-12}}"
             ;;
         media)
             gif_w="${GIF_WIDTH_OVERRIDE:-${GIF_WIDTH:-880}}"
-            gif_fps="${GIF_FPS_OVERRIDE:-8}"
+            gif_fps="${GIF_FPS_OVERRIDE:-${GIF_FPS:-8}}"
             ;;
         *)
             gif_w="${GIF_WIDTH_OVERRIDE:-${GIF_WIDTH:-920}}"
@@ -241,7 +246,6 @@ RC
 
     local dir_log="$sandbox/director.log"
     export GPTY_CLI="$ROOT/target/debug/gpty"
-    export PATH="$ROOT/target/debug:$PATH"
 
     set +e
     (cd "$HOME" && "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync \
