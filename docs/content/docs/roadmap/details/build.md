@@ -6499,3 +6499,95 @@ a parse error is distinguishable from a gate finding. `scripts/clean` is current
 
 Fix: use the parse-error path (exit 2) for the unknown-argument branch and remove `scripts/clean`
 from `help_exempt`; test via the generic unknown-option loop in `scripts/tooling-smoke`.
+
+## BUILD-350
+
+**`scripts/ui-sandbox`: 3 confirmed review findings (1 medium, 2 low)** - confirmed findings from
+the 2026-12-18 final session OCR scan (`TEMP/ocr-review-dev-20261218-141602.json`, open-code-review
+v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code), clustered for a
+follow-up fix:
+
+- :113-122 [medium/bug] The seven-subdirectory check conflates a wrong path shape (refuse) with a sandbox of ours whose subdirectory was pruned or already removed; the latter leaks the sandbox and prints a misleading "unexpected sandbox path" warning, and a nonexistent sandbox path also warns. Keep the strict shape gate, but treat a missing/incomplete sandbox as safe to remove or distinguish the messages.
+- :60 [low/maintainability] `GPTY_SANDBOX_ROOT` is set by init but not recorded in `GPTY_SANDBOX_SAVED`, so cleanup unsets it unconditionally, deviating from the file's contract to put back exactly what init found if a caller had it set.
+- :104-106 [low/bug] When the recorded root is `/` (`TMPDIR=/` at init), the pattern expands to `//gpty-ui.*` and the trailing-slash branch strips `/` to an empty prefix, so a valid sandbox under `/` is refused and leaked. Normalize while preserving `/` and match both spellings.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-351
+
+**`scripts/ui-capture-check`: 2 confirmed low review findings (0 medium, 2 low)** - confirmed low
+findings from the 2026-12-18 final session OCR scan (`TEMP/ocr-review-dev-20261218-141602.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code),
+clustered for a follow-up fix:
+
+- :320-322 [low/bug] The "previous run" heuristic keys on the mere presence of directories named `first`/`second`/`perturbed`/`unpinned`; an unrelated directory that happens to contain one (for example `docs/first/`) has entries deleted. A marker file written by the script would make the ownership decision authoritative.
+- :309 [low/bug] The `--keep` root comparison uses bash's logical `$ROOT` path while `KEEP` is canonicalized with `realpath -m`, so invoking through a symlinked repository path bypasses the repo-root refusal. Canonicalize both sides before comparing.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-352
+
+**`scripts/install-cli`: 2 confirmed low review findings (0 medium, 2 low)** - confirmed low
+findings from the 2026-12-18 final session OCR scan (`TEMP/ocr-review-dev-20261218-141602.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code),
+clustered for a follow-up fix:
+
+- :261 [low/style] `local b` inside `install_bundle` repeats `b` already declared by the function-local `local src=$1 ver dst b`; drop the redundant declaration.
+- :296 [low/maintainability] After the early non-symlink `current` refusal, the later branch's `!FORCE` path is unreachable for a stable path (only `--force` replaces); reduce the block to the `FORCE` replacement or document the race guard.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-353
+
+**`scripts/bot-token`: 3 confirmed low review findings (0 medium, 3 low)** - confirmed low findings
+from the 2026-12-18 final session OCR scan (`TEMP/ocr-review-dev-20261218-141602.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code),
+clustered for a follow-up fix:
+
+- :204 [low/maintainability] A 2xx token response without a usable `.token` falls into the refusal without the HTTP status; `2>"$tmp/token.err"` also truncates the same file `request()` used for curl's stderr, discarding a transport diagnostic before jq's message lands there. Include `$REQUEST_CODE` and use a distinct jq stderr file.
+- :106 [low/maintainability] `request()` mixes two error contracts: transport failures `exit 1` inside the helper while HTTP failures return via global `REQUEST_CODE`; document the top-level-only contract or return a transport status code instead of exiting.
+- :125 [low/maintainability] HTTP-failure reporting (`detail=$(<file); detail=${detail:0:400}; printf ...; exit 1`) is copy-pasted for app, installation and token mint; a companion `report_http <label> <body-file>` would keep the formatter in one place (and also bound the transport detail).
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-354
+
+**`scripts/media-deps`: trailing component whitespace reaches FFmpeg flags** - confirmed low finding
+from the 2026-12-18 final session OCR scan (`TEMP/ocr-review-dev-20261218-141602.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against the cited code), filed
+for a follow-up fix:
+
+- :63 [low/bug] The strict components parser strips a trailing CR but never trims surrounding whitespace from the value, so trailing spaces or tabs after a component list still reach FFmpeg verbatim in `--enable-*` arguments. Trim the value or reject stray trailing whitespace with a clear diagnostic.
+
+Mechanism verified against the cited code; consequence inferred.
+
+## BUILD-355
+
+**`scripts/tooling-smoke`: 7 confirmed review findings (1 medium, 6 low)** - confirmed findings from
+the 2026-12-18 final session OCR scan (`TEMP/ocr-review-dev-20261218-141602.json`, open-code-review
+v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code), clustered for a
+follow-up fix:
+
+- :178 [medium/maintainability] The broader awk duplicate-function detector also sees function definitions inside heredocs (embedded fixture-generated scripts), while the comment still says "top-level definition"; a script that defines a helper both at top level and inside a heredoc would trip a bogus duplicate.
+- :4243 [low/maintainability] The release-watch audit fixture's skip note goes to stderr, but `check` captures both streams and only prints them on failure, so a local skip looks like `ok` with the notice swallowed.
+- :9442 [low/test] The media-deps interrupt fixture's fixed 50 x 0.1 s wait can miss a slow lock/stamp/curl start and hard-fail the gate; use a wall-clock deadline (for example ~30 s) and skip/fail with a clear timing diagnostic.
+- :9450 [low/test] On the interrupt fixture's detection-failure path only the media-deps shell is killed; its backgrounded stub curl keeps looping and writing into the source tree the EXIT trap is about to remove. Record/reap the grandchild.
+- :185 [low/test] The new awk duplicate detector requires `{` on the same line whereas the old grep matched a header wherever the brace was; a `foo()` with the brace on the next line is no longer reported and the fixture only exercises same-line forms.
+- :771 [low/maintainability] The new bot-token error cases re-inline the `env PATH=... HOME=... bash scripts/bot-token` invocation and assertions eight times instead of extending the existing helper, so fixture environment changes need edits in many places.
+- :11018 [low/style] `sandbox_path` in the ui-sandbox fixture is assigned without `local`, leaking a global into the gate shell; declare it local like the fixture's other variables.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-356
+
+**`scripts/docs-check`: 4 confirmed low review findings (0 medium, 4 low)** - confirmed low findings
+from the 2026-12-18 final session OCR scan (`TEMP/ocr-review-dev-20261218-141602.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code),
+clustered for a follow-up fix:
+
+- :93-94 [low/maintainability] `list_dir` returns a fresh `list(cached)` on a cache hit but the shared cached object on a cache miss; return a copy on both paths so the no-mutation contract is uniform.
+- :238 [low/performance] `lines_of` computes `code_spans` for every non-fenced line, but `heading_anchors` only checks `coded is True` and discards the span list; a fence-only iterator would avoid the per-line allocation on large detail pages.
+- :570-571 [low/maintainability] A closed row with one non-trailing `Commits:` line reports "needs exactly one `Commits:` line" even though the count is right and the line is misplaced; distinguish the missing/duplicate count from the non-trailing placement.
+- :565-566 [low/bug] `commits` is collected from the raw detail block, so an example `Commits: ...` line inside a fenced code block counts as metadata for open/closed rows; scan the code-stripped block like the screenshot check does.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
