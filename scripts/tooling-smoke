@@ -3864,7 +3864,8 @@ check_ui_capture_state_probe_fixture() {
     mkdir -p "$base/repo/scripts" "$base/repo/godot/scenes/ui" \
         "$base/repo/godot/tests/bench" "$base/bin" "$base/tmp"
     cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
-    cp godot/scenes/ui/ui_motion.gd "$base/repo/godot/scenes/ui/"
+    printf 'class_name RenamedMotion\n' \
+        >"$base/repo/godot/scenes/ui/ui_motion.gd"
     cat >"$base/bin/godot" <<'SH'
 #!/bin/sh
 for arg in "$@"; do
@@ -3902,7 +3903,7 @@ SH
         printf 'ui-capture --check failed against the stub probe (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
-    grep -q 'var _probe: UiMotion$' "$base/probe.log" || {
+    grep -q 'var _probe: RenamedMotion$' "$base/probe.log" || {
         printf 'the probe did not derive its class from ui_motion.gd:\n%s\n' "$(cat "$base/probe.log")"
         return 1
     }
