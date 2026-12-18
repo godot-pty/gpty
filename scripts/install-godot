@@ -144,6 +144,10 @@ def ensure_alias(executable: Path) -> None:
     alias = executable.parent / ("godot.exe" if os.name == "nt" else "godot")
     if alias.is_dir() and not alias.is_symlink():
         fail(f"{alias} is a directory; remove it to install the godot alias")
+    # On a case-insensitive filesystem (macOS) `godot` names the executable
+    # itself (`Godot`); replacing it would turn the binary into a symlink loop.
+    if alias.exists() and not alias.is_symlink() and alias.samefile(executable):
+        return
     tmpdir = Path(tempfile.mkdtemp(prefix=f".{alias.name}.", dir=alias.parent))
     tmp = tmpdir / alias.name
     try:

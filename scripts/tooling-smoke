@@ -7595,6 +7595,26 @@ if os.name != "nt":
         raise SystemExit("stale plain alias was not re-pointed")
 elif alias.read_bytes() != exe.read_bytes():
     raise SystemExit("stale plain alias was not re-pointed on Windows")
+if os.name != "nt":
+    # Case-insensitive filesystems (macOS) resolve the `godot` alias path to a
+    # differently-cased executable. A hardlink reproduces the same inode on
+    # Linux so the guard is exercised on every Unix runner.
+    same_dir = base / "same-file-alias"
+    same_dir.mkdir()
+    case_exe = same_dir / "Godot"
+    case_payload = b"#!/bin/sh\necho case\n"
+    case_exe.write_bytes(case_payload)
+    case_alias = same_dir / "godot"
+    if not case_alias.exists():
+        os.link(case_exe, case_alias)
+    mod.ensure_alias(case_exe)
+    if (
+        case_alias.is_symlink()
+        or not case_exe.is_file()
+        or case_exe.read_bytes() != case_payload
+        or not case_exe.samefile(case_alias)
+    ):
+        raise SystemExit("ensure_alias clobbered an executable reachable as the alias")
 marker.write_text("old-sha\n", encoding="utf-8")
 mod.install_editor(str(dest))
 if len(downloads) != 2 or download_digests != [sha, sha]:
