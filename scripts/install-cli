@@ -196,7 +196,7 @@ resolve_bundle() {
         verify_tar_members "$p"
         ARCHIVE_HINT=$(basename -- "$p")
         TMP_EXTRACT=$(mktemp -d "${TMPDIR:-/tmp}/gpty-install.XXXXXX")
-        # stderr: this function's stdout is captured as the bundle path.
+        # Diagnostics on stderr; RESOLVED_BUNDLE carries the path, not stdout.
         printf '  extract %s\n' "$p" >&2
         tar -xzf "$p" -C "$TMP_EXTRACT"
         p=$TMP_EXTRACT
@@ -218,6 +218,11 @@ resolve_bundle() {
         p=$(dirname -- "${found_list[0]}")
     fi
     RESOLVED_BUNDLE="$(real "$p")"
+}
+
+# A non-symlink `current` is refused unless --force replaces it.
+refuse_non_symlink_current() {
+    die "$ROOT/current is not a symlink; remove it or pass --force to replace it"
 }
 
 # True when two bundle directories hold the same file set and contents.
@@ -251,8 +256,15 @@ install_bundle() {
     # non-symlink `current` after the new version is installed leaves a
     # half-installed version directory behind while current and BIN stay put.
     if [[ -e $ROOT/current && ! -L $ROOT/current ]] && ((!FORCE)); then
-        die "$ROOT/current is not a symlink; remove it or pass --force to replace it"
+        refuse_non_symlink_current
     fi
+    local b
+    for b in gpty gpty-gui; do
+        [[ -f $src/$b ]] || continue
+        if [[ -e $BIN/$b && ! -L $BIN/$b ]] && ((!FORCE)); then
+            die "$BIN/$b is a regular file (a cargo-installed CLI?); pass --force to replace it"
+        fi
+    done
 
     if [[ -d $dst && $(real "$src") != "$(real "$dst")" ]]; then
         if bundles_match "$src" "$dst"; then
@@ -281,12 +293,9 @@ install_bundle() {
     fi
 
     if [[ -e $ROOT/current && ! -L $ROOT/current ]]; then
-        if ((FORCE)); then
-            note "  replace $ROOT/current (not a symlink)"
-            rm -rf -- "$ROOT/current"
-        else
-            die "$ROOT/current is not a symlink; remove it or pass --force to replace it"
-        fi
+        ((FORCE)) || refuse_non_symlink_current
+        note "  replace $ROOT/current (not a symlink)"
+        rm -rf -- "$ROOT/current"
     fi
     ln -sfn -- "$ver" "$ROOT/current"
     note "  current $ver"
@@ -294,9 +303,6 @@ install_bundle() {
     mkdir -p -- "$BIN"
     for b in gpty gpty-gui; do
         [[ -f $dst/$b ]] || continue
-        if [[ -e $BIN/$b && ! -L $BIN/$b ]] && ((!FORCE)); then
-            die "$BIN/$b is a regular file (a cargo-installed CLI?); pass --force to replace it"
-        fi
         ln -sfn -- "$ROOT/current/$b" "$BIN/$b"
         note "  link    $BIN/$b"
     done

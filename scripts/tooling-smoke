@@ -8072,6 +8072,19 @@ SH
         echo 'install-cli --force did not restore the current symlink'
         return 1
     }
+    mkdir -p "$base/root8" "$base/bin8"
+    printf 'keep\n' >"$base/bin8/gpty"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root8" GPTY_BIN_DIR="$base/bin8" \
+        PATH="$base/bin8:$PATH" ./scripts/install-cli "$src" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'regular file' <<<"$out"; then
+        printf 'install-cli accepted a regular BIN/gpty (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if [ "$(cat "$base/bin8/gpty")" != "keep" ] || [ -e "$base/root8/1.2.3" ]; then
+        echo 'install-cli mutated BIN or the install root before refusing a regular BIN file'
+        return 1
+    fi
     cp "$src/gpty" "$base/multi/a/gpty"
     cp "$src/gpty" "$base/multi/b/gpty"
     rc=0
