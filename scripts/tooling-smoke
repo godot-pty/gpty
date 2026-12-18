@@ -10913,6 +10913,43 @@ SH
         echo 'a trailing-slash TMPDIR cleanup left its sandbox behind'
         return 1
     fi
+    # A path that stays inside the TMPDIR prefix through `..` is still not a
+    # mktemp sandbox; refuse it even if the target has init's subdirectories.
+    mkdir -p "$base/trap/gpty-ui.abc" \
+        "$base/trap/outside"/{home,data,config,state,cache,runtime,user}
+    printf 'sentinel\n' >"$base/trap/outside/keep"
+    out="$(env TMPDIR="$base/trap" \
+        GPTY_SANDBOX="$base/trap/gpty-ui.abc/../outside" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_cleanup
+        echo cleanup-refused
+    ' _ "$base/ui-sandbox" 2>&1)"
+    grep -q 'refusing to remove unexpected sandbox path' <<<"$out" \
+        && [ -f "$base/trap/outside/keep" ] || {
+        printf 'cleanup removed a sandbox path with a traversal component:\n%s\n' "$out"
+        return 1
+    }
+    # Changing TMPDIR between init and cleanup does not strand the sandbox:
+    # cleanup validates against the root recorded by init.
+    mkdir -p "$base/root-before" "$base/root-after"
+    out="$(env TMPDIR="$base/root-before" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_init
+        sandbox="$GPTY_SANDBOX"
+        export TMPDIR="$2"
+        gpty_sandbox_cleanup
+        printf "sandbox=%s\n" "$sandbox"
+    ' _ "$base/ui-sandbox" "$base/root-after" 2>&1)" || {
+        printf 'cleanup failed after TMPDIR changed between init and cleanup:\n%s\n' "$out"
+        return 1
+    }
+    sandbox_path="$(sed -n 's/^sandbox=//p' <<<"$out")"
+    if [ -z "$sandbox_path" ] || [ -e "$sandbox_path" ]; then
+        printf 'cleanup did not remove the sandbox after TMPDIR changed:\n%s\n' "$out"
+        return 1
+    fi
 }
 check "ui-sandbox mktemp failure fixture" check_ui_sandbox_mktemp_failure_fixture
 
