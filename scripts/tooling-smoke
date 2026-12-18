@@ -2616,6 +2616,24 @@ EOF
         printf 'the unmatched-backtick link diagnostic is missing:\n%s\n' "$out"
         return 1
     }
+    # BUILD-324: an unclosed fence must be reported instead of silently
+    # treating the rest of the file as code.
+    cp -r "$pass" "$base/unclosed"
+    cat >"$base/unclosed/extra.md" <<'EOF'
+# Extra
+
+```
+[missing](absent.md)
+EOF
+    printf '\n[extra](extra.md)\n' >>"$base/unclosed/README.md"
+    if out="$(env DOCS_ROOT="$base/unclosed" ./scripts/docs-check 2>&1)"; then
+        echo "an unclosed code fence passed docs-check"
+        return 1
+    fi
+    grep -q 'unclosed code fence' <<<"$out" || {
+        printf 'the unclosed-fence diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
     cp -r "$pass" "$base/dropped"
     sed 's/| ⬜ | \[TEST-1\]/| 🚫 | [TEST-1]/' \
         "$pass/docs/content/docs/roadmap/v0.0.md" \
