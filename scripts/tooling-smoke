@@ -3851,6 +3851,31 @@ PY
 }
 check "release-watch audit fixture" check_release_watch_audit_fixture
 
+# BUILD-285: front_matter skips colonless lines and strips only one quote pair.
+check_roadmap_lib_front_matter_fixture() {
+    python3 - "$PWD/scripts/roadmap_lib.py" <<'PY' || return 1
+import importlib.machinery
+import importlib.util
+import sys
+
+loader = importlib.machinery.SourceFileLoader("roadmap_lib", sys.argv[1])
+spec = importlib.util.spec_from_loader("roadmap_lib", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+fm = module.front_matter(
+    '---\ntitle: "v0.0 - Fixture"\nweight: 10\n- bare item\n'
+    'continuation line\nnote: ""quoted""\n---\nbody\n'
+)
+assert fm == {
+    "title": "v0.0 - Fixture",
+    "weight": "10",
+    "note": '"quoted"',
+}, fm
+assert module.front_matter("no front matter") is None
+PY
+}
+check "roadmap_lib front_matter fixture" check_roadmap_lib_front_matter_fixture
+
 # ── The tooling help contract ───────────────────────────────────────────
 # Every tooling/docs script answers --help with usage and rejects an unknown
 # option with exit 2. git-askpass-token is the exception: its argument is git's
