@@ -29,7 +29,19 @@ esac
 
 fail=0
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/gpty-tooling.XXXXXX")"
-cleanup() { rm -rf "$tmp"; rm -f .gate-stamp-dirty; }
+stamp_dirty_saved=""
+if [ -e .gate-stamp-dirty ]; then
+    stamp_dirty_saved="$tmp/gate-stamp-dirty.saved"
+    cp -p .gate-stamp-dirty "$stamp_dirty_saved"
+fi
+cleanup() {
+    if [ -n "$stamp_dirty_saved" ] && [ -e "$stamp_dirty_saved" ]; then
+        cp -p "$stamp_dirty_saved" .gate-stamp-dirty
+    else
+        rm -f .gate-stamp-dirty
+    fi
+    rm -rf "$tmp"
+}
 trap cleanup EXIT
 
 check() {
@@ -105,27 +117,41 @@ check "tooling check_fails contract" check_check_fails_contract
 # its .git/config and index) and a copied gate reads the wrong index. A `git`
 # shim first on PATH strips them for every call the smoke makes, so a new
 # fixture cannot forget the rule (testing.md, BUILD-148).
-real_git="$(command -v git)"
+git_shim() {
+    local real_git="$1" dest="$2"
+    {
+        echo '#!/bin/sh'
+        printf 'exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \\\n'
+        printf '    -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY %q "$@"\n' "$real_git"
+    } >"$dest"
+    chmod +x "$dest"
+}
+if ! real_git="$(command -v git)"; then
+    echo "tooling-smoke: git not found on PATH (the fixtures run git)" >&2
+    exit 1
+fi
 mkdir -p "$tmp/bin"
-{
-    echo '#!/bin/sh'
-    printf 'exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \\\n'
-    printf '    -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY %s "$@"\n' "'$real_git'"
-} >"$tmp/bin/git"
-chmod +x "$tmp/bin/git"
+git_shim "$real_git" "$tmp/bin/git"
 PATH="$tmp/bin:$PATH"
 export PATH
 
 # The shim is the rule, not a convention: a fixture command must ignore a
 # caller's index. Without the shim this status fails on the empty index.
 check_fixture_git_env() {
-    local repo="$tmp/shim-repo" out
+    local repo="$tmp/shim-repo" out qdir="$tmp/git's" qshim="$tmp/git-quote-shim"
     mkdir -p "$repo"
     git -C "$repo" init -q
     : >"$tmp/shim-empty-index"
     if ! out="$(env GIT_INDEX_FILE="$tmp/shim-empty-index" \
         git -C "$repo" status --porcelain 2>&1)"; then
         printf 'a caller git index reached a fixture command:\n%s\n' "$out"
+        return 1
+    fi
+    mkdir -p "$qdir"
+    ln -s "$real_git" "$qdir/git"
+    git_shim "$qdir/git" "$qshim"
+    if ! out="$("$qshim" --version 2>&1)"; then
+        printf 'the git shim broke on a path with a single quote:\n%s\n' "$out"
         return 1
     fi
 }
@@ -135,7 +161,21 @@ check_fixture_git_env() {
 # other gate looks for one. The pattern is a top-level definition, the house
 # style for every function in scripts/.
 dup_function_names() {
-    grep -oE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$1" | sed 's/()$//' | sort | uniq -d
+    awk '
+        /^[[:space:]]*function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]*\(\))?[[:space:]]*\{/ {
+            sub(/^[[:space:]]*function[[:space:]]+/, "")
+            name = $0
+            sub(/[^A-Za-z0-9_].*$/, "", name)
+            print name
+            next
+        }
+        /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/ {
+            sub(/^[[:space:]]+/, "")
+            name = $0
+            sub(/[^A-Za-z0-9_].*$/, "", name)
+            print name
+        }
+    ' "$1" | sort | uniq -d
 }
 
 check_shell_function_dups() {
@@ -151,10 +191,22 @@ check_shell_function_dups() {
         done <<<"$dups"
         rc=1
     done
-    cp scripts/export-check "$tmp/dup-copy.sh"
-    cat scripts/export-check >>"$tmp/dup-copy.sh"
-    if [ -z "$(dup_function_names "$tmp/dup-copy.sh" || true)" ]; then
-        echo 'the duplicate-function check missed a two-copy script'
+    {
+        printf '%s\n' '#!/bin/sh'
+        printf '%s\n' 'foo() { :; }' 'function foo { :; }'
+        printf '%s\n' '  indented() { :; }' '  indented() { :; }'
+        printf '%s\n' 'unique() { :; }'
+    } >"$tmp/dup-copy.sh"
+    dups="$(dup_function_names "$tmp/dup-copy.sh" || true)"
+    for expected in foo indented; do
+        if ! grep -qx "$expected" <<<"$dups"; then
+            printf 'the duplicate-function check missed %s (found: %s)\n' \
+                "$expected" "$dups"
+            return 1
+        fi
+    done
+    if grep -qx unique <<<"$dups"; then
+        echo 'the duplicate-function check reported a single definition'
         return 1
     fi
     return "$rc"
@@ -162,15 +214,16 @@ check_shell_function_dups() {
 
 check "shell duplicate functions" check_shell_function_dups
 
-# bash -n for the shells; ci-check and this file are included so a syntax
-# error in the gate itself fails the gate.
-for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/codeql-gate \
-    scripts/ci-gate \
-    scripts/measure-cost scripts/backfill-cost-history \
-    scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
-    scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
-    scripts/dev-linker scripts/export-check scripts/build scripts/bundle-media scripts/screenshot-gpty \
-    scripts/docs-stamp scripts/record-demo scripts/ocr-review; do
+# bash -n for every shell script; ci-check and this file are included so a
+# syntax error in the gate itself fails the gate, and a new script is covered
+# without editing an inventory.
+shell_scripts=()
+for f in scripts/*; do
+    [ -f "$f" ] || continue
+    head -n1 "$f" | grep -q '^#!.*sh' || continue
+    shell_scripts+=("$f")
+done
+for f in ${shell_scripts[@]+"${shell_scripts[@]}"}; do
     check "bash -n $f" bash -n "$f"
 done
 
@@ -256,11 +309,16 @@ check_dev_linker_fixture() {
 }
 check "dev-linker fixture" check_dev_linker_fixture
 
-# A compile for the Python tools (no imports executed).
-for f in scripts/render-cost-chart scripts/fix-forensics scripts/check-github-settings \
-    scripts/install-godot scripts/release-prepare scripts/release-preflight \
-    scripts/release-watch scripts/roadmap_lib.py scripts/bundle-sbom \
-    scripts/demo-compose scripts/ocr-triage; do
+# A compile for every Python tool (no imports executed).
+python_scripts=()
+for f in scripts/*; do
+    [ -f "$f" ] || continue
+    case "$f" in
+        *.py) python_scripts+=("$f") ;;
+        *) head -n1 "$f" | grep -q '^#!.*python' && python_scripts+=("$f") ;;
+    esac
+done
+for f in ${python_scripts[@]+"${python_scripts[@]}"}; do
     check "compile $f" python3 -c \
         'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
         "$f" "$tmp/$(basename "$f").pyc"
@@ -388,7 +446,7 @@ check_backfill_fixture() {
         return 1
     }
     order="$(grep 'would measure v' <<<"$out" \
-        | sed 's/would measure v\([0-9.]*\).*/\1/' | paste -sd, -)"
+        | sed 's/would measure v\([0-9.]*\).*/\1/' | tr '\n' ',' | sed 's/,$//')"
     [ "$order" = "0.9.9,0.10.0" ] || {
         echo "version sort is '$order', expected 0.9.9,0.10.0"; printf '%s\n' "$out"; return 1
     }
@@ -3654,6 +3712,17 @@ check_release_watch_audit_fixture() {
     local root="$tmp/release-watch-audit"
     local assets="$root/assets"
     local bin="$root/bin" out
+    local tool
+    for tool in zip unzip sha256sum; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+                echo "fixture tool missing: $tool (release-watch audit fixture)" >&2
+                return 1
+            fi
+            echo "release-watch audit fixture skipped: fixture tool missing: $tool" >&2
+            return 0
+        fi
+    done
     rm -rf "$root"
     mkdir -p "$assets/linux/gpty-v9.9.9-linux-x86_64" \
         "$assets/win/gpty-v9.9.9-windows-x86_64" \
@@ -3911,18 +3980,28 @@ check "roadmap_lib front_matter fixture" check_roadmap_lib_front_matter_fixture
 # Every tooling/docs script answers --help with usage and rejects an unknown
 # option with exit 2. git-askpass-token is the exception: its argument is git's
 # prompt, so only --help is special.
-help_scripts=(
-    scripts/measure-cost scripts/render-cost-chart scripts/backfill-cost-history
-    scripts/fix-forensics scripts/install-cli scripts/check-secrets scripts/bot-token
-    scripts/pr scripts/git-askpass-token scripts/check-github-settings scripts/install-rust
-    scripts/install-godot scripts/release-prepare scripts/dev-linker scripts/export-check
-    scripts/build-wiki scripts/build-docs scripts/docs-check scripts/ui-capture
-    scripts/ui-capture-check scripts/ci-check scripts/ci-changes scripts/tooling-smoke
-    scripts/classify-changes scripts/codeql-gate scripts/ci-gate \
-    scripts/docs-stamp scripts/record-demo scripts/demo-compose \
-    scripts/release-watch
+# Every shebang script answers the contract unless it is listed here as a
+# sourced library/harness or a tool that has not adopted --help yet. A new
+# script is therefore checked (or must be classified here) instead of slipping
+# past a hard-coded inventory.
+help_exempt=(
+    scripts/accessibility-probe scripts/build scripts/bundle-media scripts/bundle-sbom
+    scripts/check-capabilities scripts/check-conflict-markers scripts/check-ffi-surface
+    scripts/check-log-hygiene scripts/check-macos-minos scripts/check-test-guards
+    scripts/check-theme-tokens scripts/clean scripts/install-hooks
+    scripts/lint-workflows scripts/mcp-registry scripts/media-deps scripts/ocr-review
+    scripts/screenshot-gpty scripts/smoke_pane_api.py scripts/ui-sandbox
 )
-for f in "${help_scripts[@]}"; do
+help_scripts=()
+for f in scripts/*; do
+    [ -f "$f" ] || continue
+    head -n1 "$f" | grep -qE '^#!.*(sh|python)' || continue
+    case " ${help_exempt[*]} " in
+        *" $f "*) continue ;;
+    esac
+    help_scripts+=("$f")
+done
+for f in ${help_scripts[@]+"${help_scripts[@]}"}; do
     check "help $f" "$f" --help
 done
 for f in "${help_scripts[@]}"; do
