@@ -20,13 +20,16 @@ newest commit touching the UI surfaces (`UI_PATHS` below, BUILD-171).
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,7 +39,25 @@ ROOT = Path(__file__).resolve().parent.parent
 IMAGE_RE = re.compile(r"(?<![A-Za-z0-9._:/-])/images/[A-Za-z0-9._-]+")
 VERSION_RE = re.compile(r"^v?(\d+\.\d+\.\d+)$")
 # A gate that never returns must fail the preflight, not hold the release shell.
+# PREFLIGHT_TIMEOUT_S lets a slow release host raise this without editing.
 RUN_TIMEOUT_S = 300.0
+
+
+def gate_timeout() -> float:
+    raw = os.environ.get("PREFLIGHT_TIMEOUT_S")
+    if raw is None or raw == "":
+        return RUN_TIMEOUT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not math.isfinite(value) or value <= 0:
+        print(
+            f"release-preflight: PREFLIGHT_TIMEOUT_S must be a positive number, got {raw!r}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    return value
 
 # BUILD-171: the surfaces a release image can go stale under. A commit here
 # newer than the image's own last commit means the capture predates the tree
@@ -171,22 +192,44 @@ def stale_assets(version: str, root: Path) -> list[str]:
     return offenders
 
 
-def run(cmd: list[str], timeout: float = RUN_TIMEOUT_S) -> tuple[bool, str]:
+def run(cmd: list[str], timeout: float | None = None) -> tuple[bool, str]:
+    if timeout is None:
+        timeout = gate_timeout()
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             cwd=ROOT,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             env=clean_git_env(),
-            timeout=timeout,
+            start_new_session=(os.name == "posix"),
         )
     except OSError as exc:
         return False, f"cannot run {cmd[0]}: {exc}"
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        else:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         return False, f"{cmd[0]} timed out after {timeout:g}s"
-    output = (result.stdout + result.stderr).strip()
-    return result.returncode == 0, output
+    output = ((stdout or "") + (stderr or "")).strip()
+    return proc.returncode == 0, output
 
 
 def tree_version() -> str | None:
@@ -397,6 +440,53 @@ def selftest() -> int:
     )
     if ok or "timed out" not in output:
         problems.append(f"a hung gate was not a clean failure: {ok} {output!r}")
+    old_timeout_env = os.environ.get("PREFLIGHT_TIMEOUT_S")
+    os.environ["PREFLIGHT_TIMEOUT_S"] = "0.2"
+    try:
+        ok, output = run([sys.executable, "-c", "import time; time.sleep(2)"])
+    finally:
+        if old_timeout_env is None:
+            os.environ.pop("PREFLIGHT_TIMEOUT_S", None)
+        else:
+            os.environ["PREFLIGHT_TIMEOUT_S"] = old_timeout_env
+    if ok or "timed out" not in output:
+        problems.append(
+            f"PREFLIGHT_TIMEOUT_S did not override the gate timeout: {ok} {output!r}"
+        )
+    if os.name == "posix":
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "child.pid"
+            script = (
+                "import pathlib, subprocess, time\n"
+                "p = subprocess.Popen(['sleep', '30'])\n"
+                f"pathlib.Path({str(pidfile)!r}).write_text(str(p.pid))\n"
+                "time.sleep(30)\n"
+            )
+            ok, output = run([sys.executable, "-c", script], timeout=2.0)
+            if ok or "timed out" not in output:
+                problems.append(
+                    f"a timed-out gate spawning a child was not killed: {ok} {output!r}"
+                )
+            elif not pidfile.exists():
+                problems.append("the timeout orphan fixture never spawned its child")
+            else:
+                pid = int(pidfile.read_text())
+                alive = True
+                for _ in range(40):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    time.sleep(0.05)
+                if alive:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    problems.append(
+                        f"a timed-out gate left its child {pid} alive"
+                    )
     old_git_dir = os.environ.get("GIT_DIR")
     os.environ["GIT_DIR"] = "/nonexistent-git-dir"
     try:

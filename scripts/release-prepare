@@ -32,9 +32,7 @@ from pathlib import Path
 from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
-# The fuzz workspace does not depend on the CLI crate; every other crate is
-# discovered from crates/*/Cargo.toml (no hand-maintained copy).
-FUZZ_LOCK_EXCLUDED = {"gpty"}
+DEPENDENCY_KEYS = {"dependencies", "dev-dependencies", "build-dependencies"}
 TARGETS = [
     "crates/*/Cargo.toml",
     "server.json",
@@ -229,6 +227,55 @@ def lock_signature(data: dict) -> dict[str, tuple[str | None, str | None]]:
     return signature
 
 
+def _path_dependency_names(data: dict, workspace: set[str]) -> set[str]:
+    names: set[str] = set()
+
+    def walk(value) -> None:
+        if not isinstance(value, dict):
+            return
+        for key, child in value.items():
+            if key in DEPENDENCY_KEYS and isinstance(child, dict):
+                for name, spec in child.items():
+                    if name in workspace and isinstance(spec, dict) and "path" in spec:
+                        names.add(name)
+            elif isinstance(child, dict):
+                walk(child)
+
+    walk(data)
+    return names
+
+
+def fuzz_lock_crates(workspace: set[str]) -> set[str]:
+    """Workspace crates reachable from fuzz/Cargo.toml through path deps."""
+    manifests_by_name = {}
+    for path in manifests():
+        try:
+            data = load_toml(path)
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            fail(f"cannot read {path.relative_to(ROOT)}: {exc}")
+        package = data.get("package")
+        if isinstance(package, dict) and isinstance(package.get("name"), str):
+            manifests_by_name[package["name"]] = data
+    fuzz_manifest = ROOT / "fuzz" / "Cargo.toml"
+    try:
+        fuzz_data = load_toml(fuzz_manifest)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        fail(f"cannot read fuzz/Cargo.toml: {exc}")
+    reachable: set[str] = set()
+    queue = list(_path_dependency_names(fuzz_data, workspace))
+    while queue:
+        name = queue.pop()
+        if name in reachable:
+            continue
+        if name not in manifests_by_name:
+            fail(f"fuzz/Cargo.toml depends on unknown workspace crate {name!r}")
+        reachable.add(name)
+        queue.extend(_path_dependency_names(manifests_by_name[name], workspace) - reachable)
+    if "gpty" in reachable:
+        fail("fuzz/Cargo.toml must not depend on the CLI crate gpty")
+    return reachable
+
+
 def check() -> int:
     offenders: list[str] = []
     versions = package_versions()
@@ -255,6 +302,7 @@ def check() -> int:
                 )
 
         workspace = set(versions)
+        fuzz_required = fuzz_lock_crates(workspace)
         for relative in ("Cargo.lock", "fuzz/Cargo.lock"):
             path = ROOT / relative
             try:
@@ -262,7 +310,7 @@ def check() -> int:
             except (OSError, tomllib.TOMLDecodeError) as exc:
                 offenders.append(f"{relative}: cannot read: {exc}")
                 continue
-            required = workspace if relative == "Cargo.lock" else workspace - FUZZ_LOCK_EXCLUDED
+            required = workspace if relative == "Cargo.lock" else fuzz_required
             missing = sorted(required - set(found))
             if missing:
                 offenders.append(f"{relative}: missing workspace package(s) {missing}")
@@ -423,11 +471,12 @@ def bump_json(version: str) -> None:
 
 def refresh_lockfiles(version: str) -> None:
     workspace = set(package_versions())
-    for args, relative, excluded in (
+    fuzz_required = fuzz_lock_crates(workspace)
+    for args, relative, required in (
         (
             ["cargo", "metadata", "--format-version", "1"],
             "Cargo.lock",
-            set(),
+            workspace,
         ),
         (
             [
@@ -439,12 +488,19 @@ def refresh_lockfiles(version: str) -> None:
                 "fuzz/Cargo.toml",
             ],
             "fuzz/Cargo.lock",
-            FUZZ_LOCK_EXCLUDED,
+            fuzz_required,
         ),
     ):
-        result = subprocess.run(
-            args, cwd=ROOT, capture_output=True, text=True, check=False
-        )
+        try:
+            result = subprocess.run(
+                args, cwd=ROOT, capture_output=True, text=True, check=False
+            )
+        except OSError as exc:
+            fail(
+                f"{' '.join(args)} failed: {exc}\n"
+                "hint: cargo metadata may need registry/network access; retry after "
+                "`cargo fetch` or with CARGO_NET_OFFLINE=true"
+            )
         if result.returncode != 0:
             detail = (
                 result.stderr.strip()
@@ -465,7 +521,6 @@ def refresh_lockfiles(version: str) -> None:
             fail(f"cannot parse {relative} after cargo metadata: {exc}")
         # An unchanged lockfile is allowed only when it already carries the
         # bumped workspace versions; otherwise cargo metadata did not refresh it.
-        required = workspace - excluded
         missing = sorted(required - set(found))
         wrong = {
             name: found[name]
@@ -493,7 +548,7 @@ def guard_lockfile_diff(version: str) -> None:
         try:
             before = tomllib.loads(original.stdout)
             after = load_toml(path)
-        except tomllib.TOMLDecodeError as exc:
+        except (OSError, tomllib.TOMLDecodeError) as exc:
             fail(f"{relative}: cannot parse lockfile: {exc}")
         before_sig = lock_signature(before)
         after_sig = lock_signature(after)

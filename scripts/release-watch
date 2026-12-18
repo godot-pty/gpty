@@ -144,7 +144,7 @@ def permanent_gh_error(message: str) -> bool:
     lowered = message.lower()
     return any(
         marker in lowered
-        for marker in ("http 404", "http 401", "http 403", "not found")
+        for marker in ("http 404", "http 401", "not found")
     )
 
 
@@ -190,7 +190,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
                     f"gh run view failed {streak} times in a row on run "
                     f"{run_id}: {message}"
                 )
-            elif streak == 4:
+            else:
                 print(
                     f"release-watch: gh still failing on run {run_id}: {message}",
                     file=sys.stderr,
