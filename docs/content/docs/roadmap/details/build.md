@@ -5339,235 +5339,156 @@ Commits: 45ab609
 
 ## BUILD-276
 
-**`scripts/ocr-review`: 3 verified sweep findings (1 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :121-124 [medium/bug] This head-content loop and the following `git commit` run unprotected under
-`set -e`, contradicting the script's stated design ("Exit non-zero only ...
-- :38-42 [low/maintainability] Options that consume a value (`--from`, `--to`, `--commit`,
-`--provider`, `--model`) read `$2` without checking that an argument follows.
-- :96-96 [low/bug] The rename rewrite `sed 's/\.py:/.gd:/g'` is applied to the entire formatted
-line, not just the path field. Each member: mechanism confirmed in the cited file; consequence
-inferred. Fix top-down, one member per commit where independent; reproduce the failure mode before
-changing code.
+**`scripts/ocr-review`: 3 verified sweep findings (1 medium, 2 low)** - closed 2026-12-17 in
+bc247d7: `--from`/`--to`/`--commit`/`--provider`/`--model` reject a missing or empty value with exit
+2; the GDScript mirror's head-content loop and commit are wrapped so a failure skips the pass with
+an advisory message instead of aborting; the `.py` to `.gd` mirror rename is applied inside jq to
+the path field only, leaving finding content untouched.
+
+- `check_ocr_review_sweep_fixture` in `scripts/tooling-smoke` covers the option-value refusal, path-only rename and advisory mirror failure, with the existing merge-base fixture still passing.
+
+Commits: bc247d7
 
 ## BUILD-277
 
-**`scripts/pr`: 8 verified sweep findings (3 medium, 5 low)** - confirmed medium/low findings from
-the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt model; each
-claim verified against the cited code), listed for batch fixing:
-- :266-267 [medium/security] The PR number, base branch and owner/name are interpolated raw into the
-jq program and the GraphQL query source.
-- :428-429 [medium/bug] Three `--argjson` inputs can arrive empty or non-numeric and turn a benign
-hiccup into an opaque jq error (no `pr:` prefix, exit 5) instead of the ...
-- :68-70 [medium/bug] Routing gh's stderr through a process substitution detaches it into an
-asynchronous subshell.
-- :172-172 [low/bug] With `set -u` on bash < 4.4 (macOS ships bash 3.2), expanding an empty array as
-`"${sign[@]}"` raises "unbound variable" and aborts `reclaim_commit` ...
-- :221-221 [low/bug] `grep -qx` still treats the stamp line as a regular expression, so a branch
-name containing regex metacharacters (`feature/1.0`, `docs/x+y` ...
-- :401-401 [low/maintainability] `merge` is assigned without being listed in the `local` declaration
-above, so it leaks as a shell global.
-- :658-658 [low/bug] `gh pr list` defaults to a 30-result page, so with more than 30 open PRs the
-head-ref list is truncated and the "open PR" safety net in ...
-- :700-701 [low/bug] `cmd_push` accepts an optional `BRANCH` argument but always pushes `HEAD`
-(`head=$(git rev-parse HEAD)`) to `refs/heads/$branch`. Each member: mechanism confirmed in the
-cited file; consequence inferred. Fix top-down, one member per commit where independent; reproduce
-the failure mode before changing code.
+**`scripts/pr`: 8 verified sweep findings (3 medium, 5 low)** - closed 2026-12-17 in 7c931fe:
+`queue_state` sends owner/name/base/pr as GraphQL variables and validates the PR number;
+`build_checks_doc` guards empty jobs/required reads and validates `PR_WEDGE_MINUTES`; the gh stderr
+hint filter runs as a synchronous pipeline; `reclaim_commit` guards an empty sign array; bot-push
+stamps match with `grep -Fxq`; `merge` is a local; `prune` lists open PRs with `--limit 1000`;
+`cmd_push` refuses a named branch that is not checked out.
+
+- `./scripts/pr selftest` pins the parameterized queue query, invalid PR, empty jobs/required, malformed wedge window, synchronous gh wrapper, fixed-string stamp matching and branch-mismatch refusal.
+
+Commits: 7c931fe
 
 ## BUILD-278
 
-**`scripts/record-demo`: 2 verified sweep findings (1 medium, 1 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :157-159 [medium/bug] Inconsistent env-var precedence: this branch ignores
-`GIF_WIDTH_OVERRIDE`/`GIF_FPS_OVERRIDE` while the `media` and default branches honor them.
-- :221-222 [low/performance] `export PATH="$ROOT/target/debug:$PATH"` runs once per scenario, so on
-an `all` run the PATH accumulates a duplicate `$ROOT/target/debug` entry for ... Each member:
-mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per commit
-where independent; reproduce the failure mode before changing code.
+**`scripts/record-demo`: 2 verified sweep findings (1 medium, 1 low)** - closed 2026-12-17 in
+7051195: showcase/profiles/appearance honour `GIF_WIDTH_OVERRIDE`/`GIF_FPS_OVERRIDE` in the same
+`OVERRIDE -> GIF_* -> scenario default` order as the other branches, and the debug target PATH entry
+is prepended once at script start instead of per scenario.
+
+- `check_record_demo_gif_fixture` in `scripts/tooling-smoke` covers showcase, profiles, media and the unoverridden fallback; the existing failure fixture still passes.
+
+Commits: 7051195
 
 ## BUILD-279
 
-**`scripts/release-preflight`: 5 verified sweep findings (3 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :109-110 [medium/bug] Two issues here. (1) When the release is untagged (boundary is None), a tree
-with zero commits touching UI_PATHS is indistinguishable from an ...
-- :126-127 [medium/bug] `run()` has no protection against `OSError` (e.g., `./scripts/measure-cost`
-missing or non-executable raises FileNotFoundError) and no timeout.
-- :127-128 [medium/security] Environment inheritance is inconsistent: the git helpers carefully
-scrub GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/etc. via `clean_git_env()`, but `run()` ...
-- :119-119 [low/maintainability] The freshness verdict compares committer timestamps (`%ct`), which
-are rewritten by rebase/amend and can therefore drift after review, and the strict ...
-- :159-159 [low/bug] `IMAGE_RE` matches the `/images/...` substring inside absolute URLs too, so a
-blog reference like `https://cdn.example.com/images/logo.png` yields ... Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/release-preflight`: 5 verified sweep findings (3 medium, 2 low)** - closed 2026-12-17 in
+919307a: `run()` scrubs the caller's git environment and bounds every gate with `RUN_TIMEOUT_S`,
+converting OSError and timeouts into per-gate FAIL lines; `IMAGE_RE` ignores absolute URLs'
+`/images/` suffix; the stale-image committer-timestamp heuristic and strict `<` same-second
+semantics are documented.
+
+- The fail-closed UI history read and the single untagged UI-history query were already fixed by BUILD-218/BUILD-171; the selftest still covers both.
+- The selftest also exercises a missing gate binary, a hung gate, `GIT_DIR` scrubbing and a remote image URL.
+
+Commits: 919307a
 
 ## BUILD-280
 
-**`scripts/release-prepare`: 10 verified sweep findings (6 medium, 4 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :0-0 [medium/bug] The inline-dependency rewrite hardcodes the crate names `gpty-core/gpty-
-ipc/gpty-plugin` and requires `path` to appear before `version` on a single ...
-- :132-136 [medium/bug] `str(data.get("version"))` turns a missing `version` key (or `null`) into
-the literal string `"None"`, so the operator sees ...
-- :150-150 [medium/maintainability] `lock_signature()` is dead code — nothing in the file calls it,
-and `guard_lockfile_diff()` re-implements exactly the same `(version, checksum)` ...
-- :195-195 [medium/bug] `WORKSPACE_CRATES` is a hand-maintained duplicate of the crate set
-discovered by `manifests()`.
-- :311-315 [medium/bug] This assumes `cargo metadata`'s side effect actually rewrote the lockfiles
-and never verifies it (no check that `Cargo.lock` / `fuzz/Cargo.lock` ...
-- :84-86 [medium/bug] A malformed or newly added crate manifest (no `[package]` table,
-`version.workspace = true`, missing name) raises `KeyError`/`TypeError` and dumps a ...
-- :242-244 [low/bug] The first `^version = "..."$` match is assumed to be the `[package]` version.
-- :404-407 [low/maintainability] Flag combinations are silently ignored: `release-prepare --check
-1.2.3`, `--print-version 1.2.3` and `--dry-run 1.0.0 2.0.0` all accept and discard ...
-- :415-416 [low/test] The file has no tests for any of its non-trivial logic (version-uniformity
-detection, `dependency_offenders`, the `bump_manifests`/`bump_json` regex ...
-- :52-52 [low/maintainability] `NoReturn` is used as the return annotation but is never imported, so
-it is only a bare forward reference (harmless at runtime thanks to ... Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/release-prepare`: 10 verified sweep findings (6 medium, 4 low)** - closed 2026-12-17 in
+5fdf682: workspace crate names are discovered from `manifests()` (with only the explicit fuzz-lock
+exclusion); malformed manifests, workspace-inherited versions and server.json fields fail with named
+diagnostics; `bump_manifests` edits only the `[package]` version and rewrites inline pins for every
+workspace crate in either path/version order plus table-form pins; `refresh_lockfiles` verifies both
+lockfiles carry the bumped workspace versions and hints at `cargo fetch`/`CARGO_NET_OFFLINE`;
+`lock_signature` is shared by the guard; `NoReturn` is imported; mixed flag/version combinations
+exit 2.
+
+- The rollback fixture now uses a table-form workspace dependency for the post-bump check failure; `check_release_prepare_sweep_fixture` covers the new behavior.
+
+Commits: 5fdf682
 
 ## BUILD-281
 
-**`scripts/release-watch`: 8 verified sweep findings (7 medium, 1 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :151-151 [medium/bug] `streak` is incremented on every non-zero `gh` exit but nothing ever aborts
-on it, and `rc` is never used.
-- :206-208 [medium/performance] `--interval 0` (or a negative value) is accepted without validation:
-`delay` becomes 0 and the loop `continue`s immediately, producing a hot loop ...
-- :260-260 [medium/bug] `sys.stdin.readline()` returns `""` on EOF (non-interactive run,
-`</dev/null`, CI pipe).
-- :295-297 [medium/bug] The readback loop aborts with `fail()` on a transient `gh api` error *after*
-the approval POST already succeeded.
-- :547-547 [medium/bug] `startswith(expected_ref)` matches any ref with the expected string as a
-prefix, so `refs/tags/v0.8.9-rc1` (or any longer tag/branch name) is ...
-- :586-589 [medium/bug] The crates.io check only proves that a version *string* exists for the crate
-name (an HTTP 2xx).
-- :657-659 [medium/security] The default download directory is a fixed, predictable path under a
-world-writable location and it is never cleaned or ownership-verified.
-- :124-124 [low/bug] `int(run["databaseId"])` raises `KeyError` if the JSON object lacks
-`databaseId` (the module otherwise parses gh output defensively everywhere ... Each member:
-mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per commit
-where independent; reproduce the failure mode before changing code.
+**`scripts/release-watch`: 8 verified sweep findings (7 medium, 1 low)** - closed 2026-12-17 in
+c845996: missing `databaseId` is diagnosed; permanent gh failures and a 10-failure streak abort
+`watch`; `--interval`/`--timeout` require positive integers; stdin EOF is named before POST;
+transient post-POST readback errors retry and a persistent one reports the approval as inconclusive
+with the re-run command; the workflow ref compares exactly; crates.io checks parse and match the
+published version; the default download directory is private per-run and cleaned, while explicit
+`--dir` refuses symlinks/foreign owners and I/O errors record a FAIL.
+
+- The approve, watch and audit fixtures in `scripts/tooling-smoke` cover each member, including the crates.io payload helper.
+
+Commits: c845996
 
 ## BUILD-282
 
-**`scripts/render-capabilities`: 4 verified sweep findings (3 medium, 1 low)** - confirmed
-medium/low findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the
-local basalt model; each claim verified against the cited code), listed for batch fixing:
-- :108-110 [medium/bug] `row_file()` lowercases the ID, so two roadmap IDs differing only in case
-(`GUI-12` vs `gui-12`) map to the same filename and the second note ...
-- :173-173 [medium/bug] `area_of` is a flat dict keyed by capability ID across *all* areas.
-- :55-58 [medium/bug] `json.loads` plus the `data["area"]` / `data["capabilities"]` lookups are
-unguarded, so one malformed or partial JSON file raises a bare ...
-- :150-150 [low/maintainability] In note/row rendering, `record['statement']` is injected raw into
-the heading and into `[[.../label]]` wikilink labels, while the table path ... Each member:
-mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member per commit
-where independent; reproduce the failure mode before changing code.
+**`scripts/render-capabilities`: 4 verified sweep findings (3 medium, 1 low)** - closed 2026-12-17
+in 4a1316f: row note filenames keep the raw ID and `put()` refuses case-insensitive path collisions;
+`vault_files` rejects duplicate capability IDs across areas; malformed JSON and empty/unknown-area
+states have distinct exit-1 diagnostics; statements are escaped in headings and wikilink labels;
+symlink or non-directory vault targets are refused before writes.
 
-render-capabilities:156-163 rmtree gate - the claimed typo-deletes-data is refuted (non-empty+no-
-marker refuses); residual: symlink-to-dir target raises a bare OSError - folded here from the
-critical tier
+- `check_render_capabilities_sweep_fixture` in `scripts/tooling-smoke` covers each case; the existing fixture still passes.
+
+Commits: 4a1316f
 
 ## BUILD-283
 
-**`scripts/render-cost-chart`: 6 verified sweep findings (4 medium, 2 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :203-203 [medium/bug] The ledger schema is assumed everywhere without validation.
-- :248-251 [medium/bug] `reasons` is built with already-escaped fragments (`esc(label)`,
-`esc(version)`, `esc(reason)`), and then the whole joined string is escaped again ...
-- :301-302 [medium/bug] `crate.read_text()` is not wrapped, so a missing `crates/gpty-
-cli/Cargo.toml` produces a `FileNotFoundError` traceback rather than the script's ...
-- :327-327 [medium/bug] Both the SVG and the ledger are rewritten in place with a plain
-`write_text`: `OUT.write_text(rendered)` and `LEDGER.write_text(json.dumps(...))`.
-- :164-165 [low/bug] `previous` is only updated for points that are drawn, and a release missing a
-series is skipped via `continue`.
-- :232-232 [low/bug] Two layout heuristics can produce overlapping/overflowing text with no guard:
-value labels are emitted for *every* point plus first/last whenever ... Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/render-cost-chart`: 6 verified sweep findings (4 medium, 2 low)** - closed 2026-12-17 in
+072eb7b: `validate_ledger` checks series/release/value schema at load; omission reasons are escaped
+once; the crate version is read with `tomllib` under a clean diagnostic; SVG and ledger writes are
+atomic with `die()` errors; a missing series resets the delta chain; value labels collide-guard and
+the legend wraps/truncates within `WIDTH` with canvas height growth;
+`docs/static/images/cost-history.svg` was regenerated for the new label order/clamping.
+
+- `check_render_cost_chart_sweep_fixture` covers schema errors, escaping, `--require-current`, write failure/temp cleanup, delta reset, legend wrapping and label collisions; the panel fixture and `--check --require-current` pass.
+
+Commits: 072eb7b
 
 ## BUILD-284
 
-**`scripts/roadmap`: 11 verified sweep findings (5 medium, 6 low)** - confirmed medium/low findings
-from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt model;
-each claim verified against the cited code), listed for batch fixing:
-- :47-47 [medium/bug] The sibling temp file uses a fixed `{path}.tmp` name, so this write is only
-atomic per file *per process*.
-- :518-522 [medium/bug] Multi-file mutations are not atomic across files and have no rollback:
-`close` (and `rearea`, `move`, `add`) writes the index page, then each detail ...
-- :565-565 [medium/bug] `rearea` commits the ledger (index row, both detail pages) *before* touching
-`docs/data/capabilities/*.json`, and this JSON pass is unguarded ...
-- :649-650 [medium/bug] After removing/inserting a line, the `Row.line` values of every other row on
-the page are not shifted, so `target.rows.sort(key=lambda r: r.line)` ...
-- :783-783 [medium/performance] `git rev-list --all` materialises the entire commit history (and,
-with `--all`, every ref) into memory on every audit, and the prefix sets then ...
-- :1138-1139 [low/test] The selftest covers `add --after/--before` and plain `move`, but never
-exercises `move --after`/`move --before`, nor the failure paths this index ...
-- :240-241 [low/bug] Two robustness gaps here. (1) `line.split(' ', 1)` assumes every `git log` line
-has a space; a malformed line makes the `sha, _ = ...` unpack raise ...
-- :269-269 [low/security] `sha` comes straight from ledger content (`Commits: ...` lines) and is
-passed as the last argv element with no validation or `--` separator.
-- :450-450 [low/performance] `subject(h)` is called twice per hash in the non-JSON branch, so each
-recorded commit spawns two `git show` subprocesses.
-- :634-635 [low/bug] The "already in" guard is skipped whenever `heading` is falsy, which happens
-both when `resolve_release` matches the page stem and when the target ...
-- :78-78 [low/bug] `COMMIT_LINE` (`^Commits: (.*)$`) matches anywhere in a section body, not just as
-a trailing metadata line. Each member: mechanism confirmed in the cited file; consequence inferred.
-Fix top-down, one member per commit where independent; reproduce the failure mode before changing
-code.
+**`scripts/roadmap`: 11 verified sweep findings (5 medium, 6 low)** - closed 2026-12-17 in 198d615:
+writes stage unique per-process temp files and multi-file mutations roll back on failure; rows are
+renumbered after page splices; `rearea` validates capability JSON before any write and includes
+updates in the transaction; `audit` streams `rev-list --all` against recorded prefixes; `Commits:`
+is only trailing metadata and recorded hashes are validated before git; `git log --reverse` + stable
+sort handles timestamp ties and malformed lines are rejected; `subject` runs once per hash;
+heading-less/future no-op moves are refused.
+
+- `scripts/roadmap selftest` covers malformed capabilities, option-shaped hashes, prose `Commits:` preservation, `move --before/--after` and anchor failures, future-page no-op refusal and injected multi-file rollback.
+
+Commits: 198d615
 
 ## BUILD-285
 
-**`scripts/roadmap_lib.py`: 1 verified sweep finding (1 medium, 0 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :88-91 [medium/bug] `front_matter` builds entries from `line.partition(':')` and only filters on
-the key being non-empty. Each member: mechanism confirmed in the cited file; consequence inferred.
-Fix top-down, one member per commit where independent; reproduce the failure mode before changing
-code.
+**`scripts/roadmap_lib.py`: 1 verified sweep finding (1 medium, 0 low)** - closed 2026-12-17 in
+37527b8: `front_matter` skips lines with no non-empty colon-delimited key and strips only one
+matching quote pair.
+
+- `check_roadmap_lib_front_matter_fixture` in `scripts/tooling-smoke` covers colonless/continuation lines, doubled quotes and missing front matter.
+
+Commits: 37527b8
 
 ## BUILD-286
 
-**`scripts/screenshot-gpty`: 6 verified sweep findings (3 medium, 3 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :120-122 [medium/bug] The `_NET_WM_PID` check is nested inside the `"gpty" in name.lower()`
-branch, so a window is only considered when its title happens to contain "gpty" ...
-- :153-153 [medium/bug] The tree version is read from a CWD-relative path (`./scripts/release-
-prepare`) while `ui-sandbox` is sourced relative to `BASH_SOURCE`.
-- :81-82 [medium/bug] Teardown only signals the direct child and then `wait`s on it with no timeout.
-- :210-211 [low/bug] `SCREENSHOT_WAIT` and `SCREENSHOT_TIMEOUT` are passed straight to
-`sleep`/`timeout` without validation.
-- :228-228 [low/bug] `rm -f "$OUT"` unconditionally deletes the output path between backend
-attempts.
-- :92-92 [low/bug] The `--state` conflict guard scans every positional *value*, so a harmless
-command that happens to contain a bare `-s`, `--script` or `--` token ... Each member: mechanism
-confirmed in the cited file; consequence inferred. Fix top-down, one member per commit where
-independent; reproduce the failure mode before changing code.
+**`scripts/screenshot-gpty`: 6 verified sweep findings (3 medium, 3 low)** - closed 2026-12-17 in
+0d3cf48: window lookup matches the app's PID ancestry regardless of title (title fallback only when
+PID is unavailable) and distinguishes app exit from missing window; tree version/sandbox paths
+resolve from the script directory with whitespace-trimmed comparison; teardown signals the process
+group, waits boundedly and escalates to KILL; durations validate; the `--state` guard matches actual
+option positions and joined forms; capture writes a sandbox temp file and moves it to `OUT` only on
+success.
+
+- `check_screenshot_gpty_sweep_fixture` covers process-group child cleanup, stubborn-child bounded teardown, option values, joined forms, validated durations, script-relative version lookup and preserved `OUT`.
+
+Commits: 0d3cf48
 
 ## BUILD-287
 
-**`scripts/smoke_pane_api.py`: 5 verified sweep findings (4 medium, 1 low)** - confirmed medium/low
-findings from the 2026-12-11 OCR sweep of `scripts/` (open-code-review v1.13.13 on the local basalt
-model; each claim verified against the cited code), listed for batch fixing:
-- :316-321 [medium/bug] `cli_run` invokes `subprocess.run` with no `timeout`, unlike `run()` and the
-renderer launches which bound themselves with `RUN_TIMEOUT_S`.
-- :365-367 [medium/bug] `diag()` is called inside the argument list of `self.fail(...)` at every
-wait/read failure site (e.g.
-- :390-398 [medium/bug] The Windows named-pipe branch has no read deadline: `raw.readline()` blocks
-until a line arrives (or the pipe closes).
-- :577-586 [medium/bug] Two boundary problems here: 1.
-- :748-749 [low/bug] The opened log file handle is never closed in the parent.
-Each member: mechanism confirmed in the cited file; consequence inferred. Fix top-down, one member
-per commit where independent; reproduce the failure mode before changing code.
+**`scripts/smoke_pane_api.py`: 5 verified sweep findings (4 medium, 1 low)** - closed 2026-12-17 in
+e488fef: `cli_run` bounds every CLI call with `CLI_TIMEOUT_S`; `diag()` reads via `cli_run` with
+failure-proof catches; Windows named-pipe event/control reads use a deadline helper;
+`split_direction` validates integer rect keys and refuses a one-row target; `launch` closes the
+parent log handle via `with`.
+
+- `check_smoke_pane_api_sweep_fixture` in `scripts/tooling-smoke` covers CLI timeout, dead-pane diagnostics, pipe read deadline and split-rect validation.
+
+Commits: e488fef
 
 ## BUILD-288
 
