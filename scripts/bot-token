@@ -85,20 +85,42 @@ json() {
     fi
 }
 
-app=$(curl -fsS -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" "$api/app") || {
-    printf 'gpty-bot authentication failed: the app id or private key is wrong (see curl above).\n' >&2
-    exit 1
+# request <label> <method-or-empty> <url> <body-file> <error-file>
+# Carries the HTTP status in REQUEST_CODE and the response body in
+# <body-file>. A transport failure (DNS, connect, TLS) is reported here with
+# the endpoint label and curl's diagnostic; an HTTP failure is left to the
+# caller with its status and body so every API call gets the same split.
+REQUEST_CODE=""
+request() {
+    local label=$1 method=$2 url=$3 out=$4 err=$5 rc=0 code=""
+    local -a args
+    args=(-sS -o "$out" -w '%{http_code}')
+    if [ -n "$method" ]; then
+        args+=(-X "$method")
+    fi
+    args+=(-H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json")
+    code="$(curl "${args[@]}" "$url" 2>"$err")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        local detail
+        detail=$(<"$err")
+        printf 'gpty-bot %s failed%s\n' "$label" "${detail:+: $detail}" >&2
+        exit 1
+    fi
+    REQUEST_CODE=$code
 }
 
-installation_rc=0
-installation_code="$(curl -sS -o "$tmp/installation.json" -w '%{http_code}' \
-    -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
-    "$api/repos/$repo/installation" 2>"$tmp/installation.err")" || installation_rc=$?
-if [ "$installation_rc" -ne 0 ]; then
-    detail=$(<"$tmp/installation.err")
-    printf 'gpty-bot installation lookup failed%s\n' "${detail:+: $detail}" >&2
+request "app lookup" "" "$api/app" "$tmp/app.json" "$tmp/app.err"
+if [ "$REQUEST_CODE" != "200" ]; then
+    detail=$(<"$tmp/app.json")
+    detail="${detail:0:400}"
+    printf 'gpty-bot app lookup returned HTTP %s%s\n' "$REQUEST_CODE" "${detail:+: $detail}" >&2
     exit 1
 fi
+app=$(<"$tmp/app.json")
+
+request "installation lookup" "" "$api/repos/$repo/installation" \
+    "$tmp/installation.json" "$tmp/installation.err"
+installation_code=$REQUEST_CODE
 case "$installation_code" in
     200)
         installation=$(<"$tmp/installation.json")
@@ -151,8 +173,15 @@ if [ "$check" -eq 1 ]; then
     exit "$missing"
 fi
 
-token=$(curl -fsS -X POST -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
-    "$api/app/installations/$installation_id/access_tokens" | json '.token')
+request "token mint" "POST" "$api/app/installations/$installation_id/access_tokens" \
+    "$tmp/token.json" "$tmp/token.err"
+if [ "$REQUEST_CODE" != "200" ]; then
+    detail=$(<"$tmp/token.json")
+    detail="${detail:0:400}"
+    printf 'gpty-bot token mint returned HTTP %s%s\n' "$REQUEST_CODE" "${detail:+: $detail}" >&2
+    exit 1
+fi
+token=$(json '.token' "$(<"$tmp/token.json")" 2>/dev/null) || token=""
 if [ -z "$token" ] || [ "$token" = "null" ]; then
     printf 'gpty-bot could not mint an installation token.\n' >&2
     exit 1

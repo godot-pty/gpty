@@ -549,7 +549,24 @@ while [ $# -gt 0 ]; do
 done
 case "$url" in
     */app)
-        printf '{"name":"gpty-bot","slug":"gpty-bot"}\n'
+        case "${STUB_APP_MODE:-ok}" in
+            ok)
+                printf '{"name":"gpty-bot","slug":"gpty-bot"}\n' >"$out"
+                printf '200'
+                ;;
+            http-error)
+                printf '{"message":"Internal Server Error"}\n' >"$out"
+                printf '500'
+                ;;
+            network-error)
+                echo "curl: (7) Failed to connect" >&2
+                exit 7
+                ;;
+            *)
+                echo "stub curl: unknown app mode $STUB_APP_MODE" >&2
+                exit 99
+                ;;
+        esac
         ;;
     */installation)
         case "${STUB_CURL_MODE:?}" in
@@ -575,6 +592,30 @@ case "$url" in
                 ;;
             *)
                 echo "stub curl: unknown mode $STUB_CURL_MODE" >&2
+                exit 99
+                ;;
+        esac
+        ;;
+    */access_tokens)
+        case "${STUB_TOKEN_MODE:-ok}" in
+            ok)
+                printf '{"token":"ghs_test_token"}\n' >"$out"
+                printf '200'
+                ;;
+            http-error)
+                printf '{"message":"Internal Server Error"}\n' >"$out"
+                printf '500'
+                ;;
+            network-error)
+                echo "curl: (7) Failed to connect" >&2
+                exit 7
+                ;;
+            missing)
+                printf '{"token":null}\n' >"$out"
+                printf '200'
+                ;;
+            *)
+                echo "stub curl: unknown token mode $STUB_TOKEN_MODE" >&2
                 exit 99
                 ;;
         esac
@@ -684,6 +725,62 @@ SH
         printf 'the malformed 200 was not reported:\n%s\n' "$out"
         return 1
     }
+
+    # BUILD-315: app lookup and token mint failures name the failing endpoint
+    # and HTTP status or transport diagnostic; only a 401/403-style failure is
+    # reported as an HTTP error, never as an unrelated installation result.
+    rc=0
+    out="$(STUB_APP_MODE=http-error env PATH="$bin:$PATH" HOME="$base/home" \
+        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'app lookup returned HTTP 500' <<<"$out"; then
+        printf 'an app lookup 500 was not reported with its status (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if grep -q 'app id or private key is wrong' <<<"$out"; then
+        echo 'an app lookup 500 was still blamed on credentials'
+        return 1
+    fi
+    rc=0
+    out="$(STUB_APP_MODE=network-error env PATH="$bin:$PATH" HOME="$base/home" \
+        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'app lookup failed: curl: (7)' <<<"$out"; then
+        printf 'an app lookup transport failure was not named (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=network-error env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'token mint failed: curl: (7)' <<<"$out"; then
+        printf 'a token mint transport failure was not named (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=http-error env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'token mint returned HTTP 500' <<<"$out"; then
+        printf 'a token mint 500 was not reported with its status (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=ok env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ "$out" != "ghs_test_token" ]; then
+        printf 'a successful token mint did not print the token (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=missing env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token' <<<"$out"; then
+        printf 'a 200 without a token was not reported (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
 }
 check "bot-token fixture" check_bot_token_fixture
 
