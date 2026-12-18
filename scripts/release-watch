@@ -34,9 +34,11 @@ Three traps are encoded here, all measured during the v0.8.8 release:
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,6 +48,7 @@ import urllib.request
 from pathlib import Path
 
 WORKFLOW = "release.yml"
+MAX_GH_FAILURES = 10
 # The GitHub deployment environment protecting the release publish jobs
 # (release.yml publish/publish-crates and mcp-registry.yml). Not the
 # gpty-release-dist run artifact.
@@ -123,10 +126,26 @@ def find_run(name: str, tag: str) -> tuple[int | None, str | None]:
     if error:
         return None, error
     for run in runs:
+        if not isinstance(run, dict):
+            continue
         branch = str(run.get("headBranch") or "").strip()
         if branch in (tag, f"refs/tags/{tag}"):
-            return int(run["databaseId"]), None
+            database_id = run.get("databaseId")
+            try:
+                return int(database_id), None
+            except (TypeError, ValueError):
+                return None, (
+                    f"gh run list returned a run for {tag} without a usable databaseId"
+                )
     return None, f"no {WORKFLOW} run found for {tag} in the last 20 runs"
+
+
+def permanent_gh_error(message: str) -> bool:
+    lowered = message.lower()
+    return any(
+        marker in lowered
+        for marker in ("http 404", "http 401", "http 403", "not found")
+    )
 
 
 def cmd_watch(args: argparse.Namespace) -> int:
@@ -136,6 +155,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
         run_id, error = find_run(name, args.tag)
         if error:
             return fail(error)
+    if args.interval <= 0 or args.timeout <= 0:
+        return fail("--interval and --timeout must be positive integers")
     print(f"release-watch: watching run {run_id} (tag {args.tag})")
     deadline = time.monotonic() + args.timeout
     streak = 0
@@ -151,16 +172,25 @@ def cmd_watch(args: argparse.Namespace) -> int:
         )
         if rc != 0:
             # A transient API failure is expected during a release; keep
-            # polling instead of reporting a red run that is still building.
+            # polling instead of reporting a red run that is still building,
+            # but a permanent error or a long streak must not hide behind the
+            # timeout as "timed out".
             streak += 1
             message = last_line(err or out) or "unknown error"
+            if permanent_gh_error(message):
+                return fail(f"gh run view failed permanently on run {run_id}: {message}")
             if streak <= 3:
                 print(
                     f"release-watch: transient gh failure {streak}/3 on run "
                     f"{run_id}: {message}",
                     file=sys.stderr,
                 )
-            else:
+            elif streak >= MAX_GH_FAILURES:
+                return fail(
+                    f"gh run view failed {streak} times in a row on run "
+                    f"{run_id}: {message}"
+                )
+            elif streak == 4:
                 print(
                     f"release-watch: gh still failing on run {run_id}: {message}",
                     file=sys.stderr,
@@ -283,7 +313,13 @@ def cmd_approve(args: argparse.Namespace) -> int:
         "and mcp-registry - three approvals are expected."
     )
     print("release-watch: type 'approve' to approve, anything else to abort:")
-    answer = sys.stdin.readline().strip()
+    line = sys.stdin.readline()
+    if line == "":
+        return fail(
+            "stdin reached EOF before an answer; rerun interactively "
+            "(approve requires a typed confirmation)"
+        )
+    answer = line.strip()
     if answer != "approve":
         return fail("refused; nothing was approved")
 
@@ -317,10 +353,16 @@ def cmd_approve(args: argparse.Namespace) -> int:
     approved = set(environment_ids)
     still_pending: list[dict] = []
     remaining: list[dict] = []
+    readback_error = None
     for attempt in range(6):
         remaining, error = pending_deployments(name, args.run)
         if error:
-            return fail(error)
+            readback_error = error
+            if attempt < 5:
+                time.sleep(2)
+                continue
+            break
+        readback_error = None
         still_pending = [
             deployment
             for deployment in remaining
@@ -328,7 +370,14 @@ def cmd_approve(args: argparse.Namespace) -> int:
         ]
         if not still_pending:
             break
-        time.sleep(2)
+        if attempt < 5:
+            time.sleep(2)
+    if readback_error is not None:
+        return fail(
+            f"approval POSTed for environment ids {environment_ids}, but readback "
+            f"failed: {readback_error} - re-run `release-watch approve --run {args.run}` "
+            "to confirm"
+        )
     if still_pending:
         for deployment in still_pending:
             environment = deployment.get("environment") or {}
@@ -431,12 +480,48 @@ def workflow_ref(entry: dict) -> str:
     )
 
 
+def crate_version_payload(raw: str, version: str) -> tuple[bool, str]:
+    """Compare the crates.io version payload with the audited release."""
+    try:
+        payload = json.loads(raw) if raw.strip() else None
+    except json.JSONDecodeError:
+        return False, "unreadable version payload"
+    if not isinstance(payload, dict):
+        return False, "unreadable version payload"
+    item = payload.get("version")
+    if not isinstance(item, dict):
+        return False, "payload has no version object"
+    published = item.get("num")
+    if str(published) != version:
+        return False, f"published version is {published!r}, expected {version!r}"
+    return True, ""
+
+
+def prepare_download_dir(dir_arg: str | None) -> tuple[Path | None, bool, str | None]:
+    """A private per-run directory by default, or a validated explicit --dir."""
+    if dir_arg is None:
+        try:
+            return Path(tempfile.mkdtemp(prefix="gpty-release-")), True, None
+        except OSError as exc:
+            return None, False, f"cannot create a private download directory: {exc}"
+    target = Path(dir_arg)
+    if target.is_symlink():
+        return None, False, f"download directory {target} is a symlink; refusing"
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix" and target.stat().st_uid != os.getuid():
+            return None, False, (
+                f"download directory {target} is not owned by the current user"
+            )
+    except OSError as exc:
+        return None, False, f"cannot create the download directory {target}: {exc}"
+    return target, False, None
+
+
 def cmd_audit(args: argparse.Namespace) -> int:
     tag = args.tag
     version = tag[1:] if tag.startswith("v") else tag
     name = repo()
-    target = Path(args.dir)
-    target.mkdir(parents=True, exist_ok=True)
     results: list[tuple[bool, str]] = []
 
     def record(ok: bool, label: str) -> None:
@@ -447,6 +532,13 @@ def cmd_audit(args: argparse.Namespace) -> int:
         passed = sum(1 for ok, _ in results if ok)
         print(f"release-watch: {passed}/{len(results)} checks pass")
         return 0 if passed == len(results) else 1
+
+    target, temporary, error = prepare_download_dir(args.dir)
+    if error or target is None:
+        record(False, f"download directory: {error or 'unavailable'}")
+        return summary()
+    if temporary:
+        atexit.register(shutil.rmtree, target, ignore_errors=True)
 
     rc, out, err = gh(
         "release",
@@ -590,7 +682,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 f"attestation {asset}: no subject digest matches the file's sha256",
             )
             continue
-        if not any(ref.startswith(expected_ref) for ref in refs):
+        if not any(ref == expected_ref for ref in refs):
             record(
                 False,
                 f"attestation {asset}: no workflow ref under {expected_ref}",
@@ -631,8 +723,18 @@ def cmd_audit(args: argparse.Namespace) -> int:
             request = urllib.request.Request(url, headers={"User-Agent": CRATES_UA})
             try:
                 with urllib.request.urlopen(request, timeout=30) as response:
-                    ok = 200 <= response.status < 300
-                record(ok, f"crates.io {crate} {version}")
+                    status = response.status
+                    raw = response.read().decode("utf-8", "replace")
+                if not (200 <= status < 300):
+                    record(False, f"crates.io {crate} {version}: HTTP {status}")
+                else:
+                    matched, detail = crate_version_payload(raw, version)
+                    record(
+                        matched,
+                        f"crates.io {crate} {version}"
+                        if matched
+                        else f"crates.io {crate} {version}: {detail}",
+                    )
             except urllib.error.HTTPError as exc:
                 record(False, f"crates.io {crate} {version}: HTTP {exc.code}")
             except (urllib.error.URLError, OSError) as exc:
@@ -665,11 +767,14 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--tag", required=True, help="release tag, e.g. v0.8.9")
     watch.add_argument("--run", type=int, help="run id; skips the tag lookup")
     watch.add_argument(
-        "--interval", type=int, default=30, help="seconds between polls (default 30)"
+        "--interval",
+        type=positive_int,
+        default=30,
+        help="seconds between polls (default 30)",
     )
     watch.add_argument(
         "--timeout",
-        type=int,
+        type=positive_int,
         default=3600,
         help="seconds to wait before failing (default 3600)",
     )
@@ -701,7 +806,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit.add_argument("--tag", required=True, help="release tag, e.g. v0.8.9")
     audit.add_argument(
-        "--dir", default="/tmp/gpty-release", help="download directory"
+        "--dir",
+        default=None,
+        help="download directory (default: a private per-run temp directory)",
     )
     audit.add_argument(
         "--skip-crates",
@@ -711,6 +818,16 @@ def build_parser() -> argparse.ArgumentParser:
     audit.set_defaults(func=cmd_audit)
 
     return parser
+
+
+def positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value!r}") from None
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value!r}")
+    return number
 
 
 def main(argv: list[str]) -> int:

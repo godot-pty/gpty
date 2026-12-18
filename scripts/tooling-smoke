@@ -3233,6 +3233,21 @@ case "$path" in
     *) printf 'stub gh: unexpected path: %s\n' "$path" >&2; exit 1 ;;
 esac
 if [ "$method" = GET ]; then
+    if [ -f "$state/posted.json" ]; then
+        case "${STUB_READBACK_FAIL:-}" in
+            always)
+                echo "simulated transient readback failure" >&2
+                exit 1
+                ;;
+            once)
+                if [ ! -f "$state/readback_failed" ]; then
+                    : > "$state/readback_failed"
+                    echo "simulated transient readback failure" >&2
+                    exit 1
+                fi
+                ;;
+        esac
+    fi
     cat "$state/pending.json"
 else
     cp "$input" "$state/posted.json"
@@ -3323,6 +3338,53 @@ PY
         printf 'a nameless environment POSTed an approval\n' >&2
         return 1
     }
+    # BUILD-281: stdin EOF is named as such and nothing is POSTed.
+    printf '[{"id": 11, "environment": {"id": 42, "name": "release"}}]\n' \
+        >"$state/pending.json"
+    rm -f "$state/posted.json"
+    if out="$(env PATH="$bin:$PATH" GH_REPO=fixture/repo \
+        STUB_STATE="$state" STUB_AFTER="$state/after.json" \
+        "$PWD/scripts/release-watch" approve --run 7 </dev/null 2>&1)"; then
+        printf 'approve accepted stdin EOF:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'stdin reached EOF' <<<"$out" || {
+        printf 'the EOF refusal did not name stdin:\n%s\n' "$out"
+        return 1
+    }
+    [ ! -e "$state/posted.json" ] || {
+        printf 'stdin EOF POSTed an approval\n' >&2
+        return 1
+    }
+    # A transient readback failure after the POST retries and still proves landing.
+    printf '[{"id": 11, "environment": {"id": 42, "name": "release"}}]\n' \
+        >"$state/pending.json"
+    rm -f "$state/posted.json" "$state/readback_failed"
+    out="$(printf 'approve\n' | env PATH="$bin:$PATH" GH_REPO=fixture/repo \
+        STUB_STATE="$state" STUB_AFTER="$state/after.json" STUB_READBACK_FAIL=once \
+        "$PWD/scripts/release-watch" approve --run 7 2>&1)" || {
+        printf 'a transient readback failure failed the approval:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'the approval landed' <<<"$out" || {
+        printf 'the retried readback did not prove the approval:\n%s\n' "$out"
+        return 1
+    }
+    # A persistent readback failure after the POST is inconclusive, not "failed".
+    printf '[{"id": 11, "environment": {"id": 42, "name": "release"}}]\n' \
+        >"$state/pending.json"
+    rm -f "$state/posted.json"
+    if out="$(printf 'approve\n' | env PATH="$bin:$PATH" GH_REPO=fixture/repo \
+        STUB_STATE="$state" STUB_AFTER="$state/after.json" STUB_READBACK_FAIL=always \
+        "$PWD/scripts/release-watch" approve --run 7 2>&1)"; then
+        printf 'a persistent readback failure was reported as success:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'approval POSTed' <<<"$out" && grep -q 'readback failed' <<<"$out" \
+        && grep -q 're-run `release-watch approve --run 7`' <<<"$out" || {
+        printf 'the readback failure was not inconclusive:\n%s\n' "$out"
+        return 1
+    }
     return 0
 }
 check "release-watch approve fixture" check_release_watch_approve_fixture
@@ -3338,7 +3400,20 @@ check_release_watch_watch_fixture() {
 #!/usr/bin/env bash
 case "$1 $2" in
     "run view")
+        case "${STUB_WATCH_MODE:-}" in
+            fail-permanent)
+                echo "HTTP 404: Not Found" >&2
+                exit 1
+                ;;
+        esac
         printf '{"status":"waiting","conclusion":"","jobs":[{"name":"publish","status":"waiting","conclusion":""}]}\n' ;;
+    "run list")
+        if [ "${STUB_WATCH_MODE:-}" = missing-id ]; then
+            printf '[{"headBranch":"v9.9.9"}]\n'
+        else
+            printf '[]\n'
+        fi
+        ;;
     "api repos/fixture/repo/actions/runs/7/pending_deployments")
         printf '[{"environment":{"name":"release","id":42}}]\n' ;;
     *)
@@ -3356,6 +3431,32 @@ STUB
     }
     grep -q 'release-watch approve --run 7' <<<"$out" || {
         printf 'watch did not name the approve command:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-281: non-positive polling values are refused by the parser.
+    rc=0
+    out="$(env PATH="$bin:$PATH" GH_REPO=fixture/repo \
+        "$PWD/scripts/release-watch" watch --tag v9.9.9 --run 7 --interval 0 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'positive integer' <<<"$out" || {
+        printf 'watch accepted --interval 0 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    # A permanent gh error aborts instead of spinning to the timeout.
+    rc=0
+    out="$(env PATH="$bin:$PATH" GH_REPO=fixture/repo STUB_WATCH_MODE=fail-permanent \
+        "$PWD/scripts/release-watch" watch --tag v9.9.9 --run 7 --timeout 30 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'failed permanently' <<<"$out" \
+        && grep -q 'HTTP 404' <<<"$out" || {
+        printf 'watch did not abort a permanent gh failure (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    # A run without databaseId is a clean refusal, not a traceback.
+    rc=0
+    out="$(env PATH="$bin:$PATH" GH_REPO=fixture/repo STUB_WATCH_MODE=missing-id \
+        "$PWD/scripts/release-watch" watch --tag v9.9.9 --timeout 5 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'without a usable databaseId' <<<"$out" \
+        && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'a missing databaseId was not diagnosed cleanly (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     }
     return 0
@@ -3448,7 +3549,7 @@ case "$1 $2" in
             digest=0000000000000000000000000000000000000000000000000000000000000000
         fi
         printf '[{"verificationResult":{"statement":{"subject":[{"digest":{"sha256":"%s"}}]},"signature":{"certificate":{"buildSignerURI":"https://github.com/%s/.github/workflows/release.yml@refs/tags/%s","githubWorkflowRef":"refs/tags/%s"}}}}]\n' \
-            "$digest" "${STUB_REPO:?}" "$tag" "$tag"
+            "$digest" "${STUB_REPO:?}" "${tag}${STUB_REF_SUFFIX:-}" "$tag"
         ;;
     *)
         printf 'stub gh: unexpected args: %s\n' "$*" >&2
@@ -3509,6 +3610,61 @@ STUB
         printf 'the missing archive did not fail the checksum check:\n%s\n' "$out"
         return 1
     }
+    # BUILD-281: a longer tag sharing the expected prefix is not this tag.
+    if out="$(env "${fixture_env[@]}" STUB_REF_SUFFIX=-rc1 \
+        "$PWD/scripts/release-watch" audit --tag v9.9.9 \
+        --dir "$root/bad-ref" --skip-crates 2>&1)"; then
+        printf 'audit accepted a certificate for a longer tag:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'no workflow ref under' <<<"$out" || {
+        printf 'the longer-tag provenance did not fail the workflow ref check:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-281: an explicit --dir that is a symlink is refused, not followed.
+    ln -s "$root/real-vault" "$root/vault-link"
+    if out="$(env "${fixture_env[@]}" \
+        "$PWD/scripts/release-watch" audit --tag v9.9.9 \
+        --dir "$root/vault-link" --skip-crates 2>&1)"; then
+        printf 'audit followed a symlink download directory:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'is a symlink; refusing' <<<"$out" || {
+        printf 'the symlink download directory did not name the refusal:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-281: the default download directory is private, per-run and cleaned.
+    mkdir -p "$root/tmp"
+    out="$(env TMPDIR="$root/tmp" "${fixture_env[@]}" \
+        "$PWD/scripts/release-watch" audit --tag v9.9.9 --skip-crates 2>&1)" || {
+        printf 'audit failed with its default download directory:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'release-watch: 9/9 checks pass' <<<"$out" || {
+        printf 'audit with the default download directory did not pass:\n%s\n' "$out"
+        return 1
+    }
+    if find "$root/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-release-*' | grep -q .; then
+        printf 'audit left its default download directory behind:\n%s\n' \
+            "$(find "$root/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-release-*')"
+        return 1
+    fi
+    # The crates.io payload helper checks the published version, not just 2xx.
+    python3 - "$PWD/scripts/release-watch" <<'PY' || return 1
+import importlib.machinery
+import importlib.util
+import sys
+
+loader = importlib.machinery.SourceFileLoader("release_watch", sys.argv[1])
+spec = importlib.util.spec_from_loader("release_watch", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+assert module.crate_version_payload('{"version":{"num":"9.9.9"}}', "9.9.9")[0]
+ok, detail = module.crate_version_payload('{"version":{"num":"9.9.8"}}', "9.9.9")
+assert not ok and "9.9.8" in detail, (ok, detail)
+ok, _detail = module.crate_version_payload("not json", "9.9.9")
+assert not ok
+PY
     # A host without sha256sum records a FAIL instead of raising a traceback.
     mkdir -p "$root/no-sha/bin"
     local tool target_bin sha_bin
