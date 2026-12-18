@@ -7953,6 +7953,10 @@ SH
         echo 'install-cli changed the real current directory without --force'
         return 1
     }
+    if [ -e "$base/root2/1.2.3" ]; then
+        echo 'install-cli left the new version directory behind when refusing current'
+        return 1
+    fi
     out="$(env GPTY_INSTALL_ROOT="$base/root2" GPTY_BIN_DIR="$base/bin2" \
         PATH="$base/bin2:$PATH" ./scripts/install-cli --force "$src" 2>&1)" || {
         printf 'install-cli --force did not replace a real current directory:\n%s\n' "$out"

@@ -247,6 +247,13 @@ install_bundle() {
         || die "cannot read a version from $src (expected a VERSION file or gpty-vX.Y.Z-* directory; refusing to execute the bundle binary)"
     dst=$ROOT/$ver
 
+    # Validate the target link before copying or executing anything: refusing a
+    # non-symlink `current` after the new version is installed leaves a
+    # half-installed version directory behind while current and BIN stay put.
+    if [[ -e $ROOT/current && ! -L $ROOT/current ]] && ((!FORCE)); then
+        die "$ROOT/current is not a symlink; remove it or pass --force to replace it"
+    fi
+
     if [[ -d $dst && $(real "$src") != "$(real "$dst")" ]]; then
         if bundles_match "$src" "$dst"; then
             note "  ok      $ver is already installed"
