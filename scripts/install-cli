@@ -60,7 +60,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-    sed -n '2,/^$/p' "$0" | sed -e 's/^#//' -e 's/^ //'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
 }
 
 # Split PATH into one directory per line, in order, duplicates dropped.

@@ -704,6 +704,17 @@ check_tooling_usage_error_fixture() {
         return 1
     }
     rc=0
+    out="$(./scripts/install-cli --help 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && grep -q '^  scripts/install-cli <bundle-dir' <<<"$out" \
+        || {
+        printf 'install-cli --help lost its usage header (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    if grep -q '^set -euo pipefail$' <<<"$out"; then
+        echo 'install-cli --help printed the script body'
+        return 1
+    fi
+    rc=0
     out="$(./scripts/install-cli --keep 0 2>&1)" || rc=$?
     [ "$rc" -eq 2 ] && grep -q 'positive count' <<<"$out" || {
         printf 'install-cli --keep 0 exited %s:\n%s\n' "$rc" "$out"
@@ -4145,8 +4156,23 @@ for f in scripts/*; do
     esac
     help_scripts+=("$f")
 done
+# The help contract is the leading comment block, never the script body
+# (BUILD-314: install-cli's fixed blank-line slice printed set -euo pipefail).
+check_help() {
+    local f=$1 out rc=0
+    out="$("$f" --help 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'FAIL help %s (exited %s)\n%s\n' "$f" "$rc" "$out" >&2
+        fail=1
+    elif grep -q '^set -euo pipefail$' <<<"$out"; then
+        printf 'FAIL help %s (printed the script body)\n' "$f" >&2
+        fail=1
+    else
+        printf 'ok help %s\n' "$f"
+    fi
+}
 for f in ${help_scripts[@]+"${help_scripts[@]}"}; do
-    check "help $f" "$f" --help
+    check_help "$f"
 done
 for f in "${help_scripts[@]}"; do
     [[ "$f" == scripts/git-askpass-token ]] && continue
