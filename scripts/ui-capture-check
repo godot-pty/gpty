@@ -125,7 +125,7 @@ uniqueness_leg() {
 }
 
 usage() {
-    sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -307,6 +307,14 @@ WORK=""
 if [[ -n "$KEEP" ]]; then
     WORK="$KEEP"
     mkdir -p "$WORK"
+    # --keep reuses a caller-supplied directory, so it has neither mktemp's
+    # fresh path nor the cleanup trap. Clear this script's own per-run outputs
+    # before capturing so stale frames/logs from an earlier invocation cannot
+    # satisfy a comparison for a capture that failed now; other files in the
+    # directory are left alone.
+    rm -rf -- "$WORK/first" "$WORK/second" "$WORK/perturbed" "$WORK/unpinned"
+    rm -f -- "$WORK"/*-first.log "$WORK"/*-second.log "$WORK"/*-perturbed.log \
+        "$WORK/unpinned.log"
 else
     WORK="$(mktemp -d)"
     trap 'rm -rf "$WORK"' EXIT

@@ -3351,6 +3351,83 @@ STUB
 }
 check "ui-capture-check empty array fixture" check_ui_capture_check_empty_arrays_fixture
 
+# BUILD-290: --keep reuses a caller-supplied directory, so a run must clear
+# its own previous outputs before capturing; and --help prints the leading
+# comment block from BASH_SOURCE rather than a fixed physical line range.
+check_ui_capture_check_keep_fixture() {
+    local base="$tmp/ui-capture-check-keep" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/tmp" "$base/work/first" \
+        "$base/work/second" "$base/work/perturbed" "$base/work/unpinned"
+    cp scripts/ui-capture-check "$base/repo/scripts/ui-capture-check"
+    cat >"$base/repo/scripts/ui-capture" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == --compare ]]; then
+    cmp -s "$2" "$3"
+    exit $?
+fi
+for arg in "$@"; do
+    if [[ "$arg" == --unpinned-arrival ]]; then
+        echo "stub: arrival is still running" >&2
+        exit 1
+    fi
+done
+state="$1"
+out="$2"
+shift 2
+perturbed=0
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --perturb ]]; then
+        perturbed=1
+    fi
+    shift
+done
+mkdir -p "$out"
+if [[ $perturbed -eq 1 ]]; then
+    printf 'perturbed-%s\n' "$state" >"$out/$state.png"
+else
+    printf 'frame-%s\n' "$state" >"$out/$state.png"
+fi
+STUB
+    chmod +x "$base/repo/scripts/ui-capture"
+    for d in first second perturbed unpinned; do
+        printf 'stale\n' >"$base/work/$d/stale.png"
+    done
+    printf 'stale\n' >"$base/work/settings-first.log"
+    printf 'stale\n' >"$base/work/unpinned.log"
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/work" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q 'ui-capture-check: PASS (1 states)' <<<"$out"; then
+        printf 'a --keep run failed against the stub capture (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if find "$base/work" -name 'stale*' | grep -q .; then
+        printf '--keep kept stale outputs from an earlier run:\n%s\n' \
+            "$(find "$base/work" -name 'stale*')"
+        return 1
+    fi
+    [ ! -e "$base/work/first/stale.png" ] && [ -f "$base/work/first/settings.png" ] || {
+        echo "--keep did not clear first/ before writing the new frame"
+        return 1
+    }
+    out="$(cd "$base/repo/scripts" && ./ui-capture-check --help 2>&1)" || {
+        printf 'ui-capture-check --help failed from a relative invocation:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^Prove the UI capture harness is deterministic' <<<"$out" \
+        && grep -q '^Usage: scripts/ui-capture-check \[--keep <dir>\]' <<<"$out" \
+        || {
+        printf 'ui-capture-check --help lost its header or usage:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q '^set -euo pipefail$' <<<"$out"; then
+        echo 'ui-capture-check --help printed the script body'
+        return 1
+    fi
+}
+check "ui-capture-check keep/help fixture" check_ui_capture_check_keep_fixture
+
 # BUILD-230: when the determinism leg leaves no baseline frame, the perturbed
 # leg must report the missing baseline/perturbed pair instead of blaming a
 # pixel difference (fixed in 4b9d176; pinned here).
