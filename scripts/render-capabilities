@@ -142,8 +142,13 @@ def cell(text: str) -> str:
 
 
 def wikilink_label(text: str) -> str:
-    """A label safe inside `[[target|label]]`: no pipe, newline or `]]`."""
-    return cell(text).replace("]]", "] ]")
+    """A prose wikilink label: flatten newlines and neutralise `]]`."""
+    return str(text).replace("\n", " ").replace("]]", "] ]").strip()
+
+
+def table_wikilink_label(text: str) -> str:
+    """A wikilink label inside a Markdown table: also escape pipes."""
+    return cell(wikilink_label(text))
 
 
 def status_rank(status: str) -> int:
@@ -312,7 +317,7 @@ def vault_files(areas: list[dict], titles: dict[str, str]) -> dict[str, str]:
         ]
         for r in records:
             lines.append(
-                f"| {r['status']} | [[{name}/{r['id']}|{wikilink_label(r['statement'])}]] "
+                f"| {r['status']} | [[{name}/{r['id']}|{table_wikilink_label(r['statement'])}]] "
                 f"| {cell(r.get('spec', ''))} |"
             )
         put(f"{name}/index.md", "\n".join(lines) + "\n")

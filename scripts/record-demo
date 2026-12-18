@@ -23,6 +23,8 @@
 #      DEMO_FPS=20         director capture & MP4/WebM frame rate
 #      GIF_WIDTH=1000      showcase/profiles/appearance GIF width (default 920 others)
 #      GIF_FPS=12          GIF frame rate
+#      GIF_WIDTH_OVERRIDE / GIF_FPS_OVERRIDE
+#                          per-run override; wins over GIF_* in every scenario
 #      DEMO_NO_FRAME=1     omit studio padding/shadow/captions
 #      DEMO_KEEP=1         keep raw frames and timeline.json next to the output
 set -euo pipefail

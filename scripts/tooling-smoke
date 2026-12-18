@@ -8789,7 +8789,7 @@ while [ $# -gt 0 ]; do
         *) shift ;;
     esac
 done
-printf '%s\n' '[{"severity":"medium","path":"godot/scenes/foo.py","start_line":3,"content":"see loader.py:42"}]' > "$out"
+printf '%s\n' '[{"severity":"medium","path":"godot/scenes/foo.py","start_line":3,"content":"see loader.py:42"},{"severity":"low","path":null,"file":123,"line":9,"content":"numeric path"}]' > "$out"
 SH
     chmod +x "$bin/ocr"
     rc=0
@@ -8808,6 +8808,10 @@ SH
     }
     grep -q 'see loader.py:42' <<<"$out" && ! grep -q 'see loader.gd:42' <<<"$out" || {
         printf 'the rename rewrite leaked into the finding content:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '\[low\] 123:9 numeric path' <<<"$out" || {
+        printf 'a non-string finding path aborted the summary:\n%s\n' "$out"
         return 1
     }
     cat > "$shim/git" <<SH
@@ -9357,7 +9361,7 @@ PY
         printf 'a statement broke the wikilink label:\n%s\n' "$(cat "$root/vault/TERM/index.md")"
         return 1
     }
-    grep -Fq '[[TERM/term.a|a \| b c] ]]' "$root/vault/rows/GUI-12.md" || {
+    grep -Fq '[[TERM/term.a|a | b c] ]]' "$root/vault/rows/GUI-12.md" || {
         printf 'the row note statement was not wikilink-safe:\n%s\n' "$(cat "$root/vault/rows/GUI-12.md")"
         return 1
     }
@@ -9730,7 +9734,26 @@ check_screenshot_gpty_sweep_fixture() {
     cp "$PWD/scripts/screenshot-gpty" "$root/scripts/screenshot-gpty"
     cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
     printf '#!/bin/sh\nprintf "9.9.9\\n"\n' >"$root/scripts/release-prepare"
-    printf '#!/bin/sh\nexit 1\n' >"$bin/import"
+    cat >"$bin/import" <<'SH'
+#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -window) shift 2 ;;
+        *) out=$1; shift ;;
+    esac
+done
+case "${STUB_IMPORT_MODE:-fail}" in
+    ok)
+        printf 'fakepng' > "$out"
+        printf '\000\000\000\000IEND\256B\140\202' >> "$out"
+        ;;
+    partial)
+        printf 'partial' > "$out"
+        ;;
+    *) exit 1 ;;
+esac
+SH
     cat >"$bin/python3" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = "-c" ]; then
@@ -9784,6 +9807,25 @@ SH
         printf 'capture teardown leaked its sandbox\n'
         return 1
     fi
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 STUB_IMPORT_MODE=partial \
+        APP_CHILD_PID="$root/child.pid" \
+        "$root/scripts/screenshot-gpty" "$root/out.png" "$root/app" 2>&1)" || rc=$?
+    [ "$rc" -eq 5 ] && [ "$(cat "$root/out.png")" = "keep me" ] || {
+        printf 'a partial capture was accepted or destroyed OUT (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 STUB_IMPORT_MODE=ok \
+        APP_CHILD_PID="$root/child.pid" \
+        "$root/scripts/screenshot-gpty" "$root/out.png" "$root/app" 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && [ "$(head -c 7 "$root/out.png")" = "fakepng" ] || {
+        printf 'a complete capture was not installed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    printf 'keep me\n' >"$root/out.png"
 
     # A value named -s after --path is not a script option; joined forms are.
     rc=0
@@ -9793,6 +9835,15 @@ SH
         /bin/true --path -s 2>&1)" || rc=$?
     [ "$rc" -eq 4 ] && ! grep -q 'cannot be combined' <<<"$out" || {
         printf 'a -s option value was mistaken for a script option (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 STUB_PY_NO_WINDOW=1 \
+        "$root/scripts/screenshot-gpty" "$root/out.png" --state demo \
+        /bin/true -status 2>&1)" || rc=$?
+    [ "$rc" -eq 4 ] && ! grep -q 'cannot be combined' <<<"$out" || {
+        printf 'a -s-prefixed short option was mistaken for a script option (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     }
     for bad in "--script=res://x.gd" "-sres://x.gd" "--"; do

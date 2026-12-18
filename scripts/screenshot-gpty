@@ -54,12 +54,21 @@ state_conflict() {
             expect_value=0
             continue
         fi
+        if [[ "$arg" == "--" || "$arg" == "-s" || "$arg" == "--script" \
+            || "$arg" == "--script="* ]]; then
+            return 0
+        fi
+        if [[ "$arg" == -s?* && ( "$arg" == */* || "$arg" == *.* \
+            || "$arg" == *:* || "$arg" == *=* ) ]]; then
+            return 0
+        fi
         case "$arg" in
-            -- | -s | -s* | --script | --script=*) return 0 ;;
             --path|--rendering-driver|--display-driver|--audio-driver|--log-file|\
                 --main-pack|--resolution|--position|--quit-after|--fixed-fps|\
                 --max-fps|--time-scale|--target|--export-release|--export-debug|\
-                --export-pack|--write-movie)
+                --export-pack|--write-movie|--folder|--pack|--write-pkg|\
+                --export|--doctool|--gdscript-docs|--editor-pid|--screen|\
+                --d3d12-adapter|--vulkan-adapter)
                 expect_value=1
                 ;;
         esac
@@ -167,28 +176,41 @@ d = display.Display()
 root = d.screen().root
 pid_atom = d.intern_atom("_NET_WM_PID")
 
-def ancestry(pid):
-    chain = set()
-    while pid and pid not in chain:
-        chain.add(pid)
+def process_tree(root_pid):
+    children = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return {root_pid}
+    for entry in entries:
+        if not entry.isdigit():
+            continue
         try:
-            with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
-                parent = None
+            with open(f"/proc/{entry}/status", encoding="utf-8") as fh:
                 for line in fh:
                     if line.startswith("PPid:"):
                         parent = int(line.split()[1])
+                        children.setdefault(parent, []).append(int(entry))
                         break
-                pid = parent
-        except OSError:
-            break
-    return chain
+        except (OSError, ValueError):
+            continue
+    family = {root_pid}
+    queue = [root_pid]
+    while queue:
+        pid = queue.pop()
+        for child in children.get(pid, ()):
+            if child not in family:
+                family.add(child)
+                queue.append(child)
+    return family
 
-target_chain = ancestry(target_pid) if os.path.isdir("/proc") else {target_pid}
-found = [None]
+family = process_tree(target_pid) if os.path.isdir("/proc") else {target_pid}
+exact = [None]
+related = [None]
 fallback = [None]
 
 def walk(w):
-    if found[0]:
+    if exact[0]:
         return
     pid = None
     try:
@@ -197,10 +219,12 @@ def walk(w):
             pid = int(prop.value[0])
     except Exception:
         pid = None
-    if pid is not None and pid in target_chain:
-        found[0] = w.id
+    if pid == target_pid:
+        exact[0] = w.id
         return
-    if pid is None:
+    if pid is not None and pid in family and related[0] is None:
+        related[0] = w.id
+    elif pid is None:
         try:
             name = w.get_wm_name()
         except Exception:
@@ -214,7 +238,7 @@ def walk(w):
         pass
 
 walk(root)
-wid = found[0] or fallback[0]
+wid = exact[0] or related[0] or fallback[0]
 print(hex(wid) if wid else "")
 PY
 )" || WID=""
@@ -304,6 +328,10 @@ fi
 sleep "$SCREENSHOT_WAIT"  # let the first frames settle (SCREENSHOT_WAIT raises it)
 CAPTURE_TIMEOUT="$SCREENSHOT_TIMEOUT"
 CAPTURE_FILE="$TMP/capture.png"
+png_complete() {
+    [[ -s "$1" ]] || return 1
+    [[ "$(tail -c 12 "$1" | od -An -tx1 | tr -d ' \n')" == "0000000049454e44ae426082" ]]
+}
 # `if`, not a bare call: under `set -e` a backend that fails (or that `timeout`
 # kills at the deadline) aborts the script instead of handing over to the next
 # one, which is how the ffmpeg hang above turned into a silent exit.
@@ -317,7 +345,7 @@ grab() {
 CAPTURE=""
 for backend in "${BACKENDS[@]}"; do
     rm -f "$CAPTURE_FILE"
-    if grab "$backend" && [[ -s "$CAPTURE_FILE" ]]; then
+    if grab "$backend" && png_complete "$CAPTURE_FILE"; then
         CAPTURE="$backend"
         break
     fi

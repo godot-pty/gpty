@@ -114,7 +114,7 @@ summarize() { # <json> <py-to-gd?>
 	if [[ "$total" != "?" && "$total" -gt 0 ]]; then
 		jq -r --arg rename "$rename" '[.. | objects | select(has("severity"))]
 			| sort_by(.severity | ascii_downcase | if . == "critical" then 0 elif . == "high" then 1 else 2 end)
-			| .[] | "  [\(.severity)] \((.path // .file // "?") | if $rename != "" then sub("\\.py$"; ".gd") else . end):\(.start_line // .line // "?") \((.content // .title // .message // "") | gsub("[\n\t]"; " ") | .[0:110])"' "$f" 2>/dev/null || true
+			| .[] | "  [\(.severity)] \((.path // .file // "?") | tostring | if $rename != "" then sub("\\.py$"; ".gd") else . end):\(.start_line // .line // "?") \((.content // .title // .message // "") | gsub("[\n\t]"; " ") | .[0:110])"' "$f" 2>/dev/null || true
 	fi
 	STRICT_HIGH=$((STRICT_HIGH + ${high:-0}))
 }
@@ -242,8 +242,12 @@ if [[ ${#gd_files[@]} -gt 0 ]]; then
 			cd "$mirror"
 			git add -A
 			git -c user.name=ocr-review -c user.email=ocr-review@localhost commit -qm head --allow-empty
-		) >/dev/null 2>&1; then
+		) >/dev/null 2>"$mirror/head-build.err"; then
 			echo "ocr-review: mirror head build failed (advisory; skipping GDScript pass)" >&2
+			echo "ocr-review: mirror base ${mirror_base}" >&2
+			if [[ -s "$mirror/head-build.err" ]]; then
+				tail -n 3 "$mirror/head-build.err" >&2
+			fi
 			gd_files=()
 		fi
 	fi
