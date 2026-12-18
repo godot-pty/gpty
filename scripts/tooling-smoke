@@ -3019,6 +3019,159 @@ check "check-conflict-markers fixture" check_conflict_markers_fixture
 # refusal and the land refusals. No gh, no network.
 check "pr selftest" ./scripts/pr selftest
 
+# BUILD-283: ledger schema validation, single-escaped reasons, package-version
+# reading, atomic writes with clean I/O diagnostics, missing-series delta reset,
+# collision-free value labels and a wrapped bounded legend.
+check_render_cost_chart_sweep_fixture() {
+    local root="$tmp/render-cost-chart-sweep" out rc=0
+    rm -rf "$root"
+    mkdir -p "$root/scripts" "$root/docs/data" "$root/docs/static/images" \
+        "$root/crates/gpty-cli"
+    cp "$PWD/scripts/render-cost-chart" "$root/scripts/render-cost-chart"
+    printf '[workspace.package]\nversion = "9.9.9"\n\n[package]\nname = "gpty"\nversion = "0.2.0"\n' \
+        >"$root/crates/gpty-cli/Cargo.toml"
+
+    printf '{"series":[],"releases":[]}\n' >"$root/docs/data/cost-history.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-cost-chart" --check 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'needs a `series` object' <<<"$out" \
+        && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'a non-object ledger schema was not diagnosed:\n%s\n' "$out"
+        return 1
+    }
+    printf '{"series":{"cold":{"label":"Cold","panel":"bogus"}},"releases":[]}\n' \
+        >"$root/docs/data/cost-history.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-cost-chart" --check 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q "panel\` must be 'idle' or 'cold'" <<<"$out" || {
+        printf 'an unknown panel was not diagnosed:\n%s\n' "$out"
+        return 1
+    }
+    printf '{"series":{},"releases":[{"version":"1.0.0","values":{"unknown":1}}]}\n' \
+        >"$root/docs/data/cost-history.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-cost-chart" --check 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q "unknown series 'unknown'" <<<"$out" || {
+        printf 'an unknown value series was not diagnosed:\n%s\n' "$out"
+        return 1
+    }
+
+    cat >"$root/docs/data/cost-history.json" <<'JSON'
+{
+  "series": {
+    "cold": {"label": "Cold & <slow>", "panel": "cold"}
+  },
+  "releases": [
+    {"version": "0.1.0", "values": {}, "omitted": {"cold": "not & measured"}},
+    {"version": "0.2.0", "values": {"cold": 100}}
+  ]
+}
+JSON
+    out="$(python3 "$root/scripts/render-cost-chart" 2>&1)" || {
+        printf 'render-cost-chart failed on a valid ledger:\n%s\n' "$out"
+        return 1
+    }
+    svg="$root/docs/static/images/cost-history.svg"
+    grep -Fq 'Cold &amp; &lt;slow&gt;' "$svg" || {
+        printf 'legend text was not escaped once:\n%s\n' "$(cat "$svg")"
+        return 1
+    }
+    grep -Fq 'Cold &amp; &lt;slow&gt; has no v0.1.0 point: not &amp; measured' "$svg" || {
+        printf 'the omission reason was not escaped once:\n%s\n' "$(cat "$svg")"
+        return 1
+    }
+    if grep -Fq '&amp;amp;' "$svg"; then
+        printf 'the omission reason was double-escaped:\n%s\n' "$(cat "$svg")"
+        return 1
+    fi
+    python3 "$root/scripts/render-cost-chart" --require-current --check >/dev/null 2>&1 || {
+        printf '--require-current did not read the [package] version\n'
+        return 1
+    }
+
+    # A write failure (the SVG path is a directory) is a die message with no
+    # traceback and leaves no temp file behind.
+    rm -f "$svg"
+    mkdir "$svg"
+    rc=0
+    out="$(python3 "$root/scripts/render-cost-chart" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'cannot write docs/static/images/cost-history.svg' <<<"$out" \
+        && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'an unwritable SVG was not diagnosed cleanly:\n%s\n' "$out"
+        return 1
+    }
+    if find "$root/docs/static/images" -maxdepth 1 -name '.cost-history.svg.*.tmp' | grep -q .; then
+        printf 'a failed atomic write left a temp file\n'
+        return 1
+    fi
+    rmdir "$svg"
+
+    python3 - "$PWD/scripts/render-cost-chart" <<'PY' || return 1
+import importlib.machinery
+import importlib.util
+import re
+import sys
+
+loader = importlib.machinery.SourceFileLoader("render_cost_chart", sys.argv[1])
+spec = importlib.util.spec_from_loader("render_cost_chart", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+
+# A missing release resets the delta chain: 120 is not +20 over v0.3.0.
+ledger = {
+    "series": {
+        "cold": {"label": "Cold", "panel": "cold"},
+    },
+    "releases": [
+        {"version": "0.1.0", "values": {"cold": 100}},
+        {"version": "0.2.0", "values": {}},
+        {"version": "0.3.0", "values": {"cold": 120}},
+    ],
+}
+svg = module.render(ledger)
+assert ">120</text>" in svg, svg
+assert "(+20)" not in svg, svg
+
+# Long legend labels wrap inside WIDTH and increase the canvas height.
+long = "a very long series label that cannot fit beside the others in one row"
+ledger = {
+    "series": {
+        "idle_forward": {"label": long + " 1", "panel": "idle"},
+        "idle_opengl3": {"label": long + " 2", "panel": "idle"},
+        "cold": {"label": long + " 3", "panel": "cold"},
+    },
+    "releases": [
+        {"version": "0.1.0", "values": {"idle_forward": 500, "idle_opengl3": 300, "cold": 1000}},
+    ],
+}
+svg = module.render(ledger)
+height = int(re.search(r'<svg[^>]*height="(\d+)"', svg).group(1))
+assert height > module.HEIGHT, height
+for x in re.findall(r'<text class="txt" x="([\d.]+)" y="2[89]\d"', svg):
+    assert float(x) <= module.WIDTH, x
+
+# Dense short axes drop colliding value labels instead of overlapping them.
+releases = []
+for i in range(6):
+    releases.append({
+        "version": f"0.{i}.0",
+        "values": {"idle_forward": 800 + i, "idle_opengl3": 800 + i},
+    })
+ledger = {
+    "series": {
+        "idle_forward": {"label": "A", "panel": "idle"},
+        "idle_opengl3": {"label": "B", "panel": "idle"},
+    },
+    "releases": releases,
+}
+svg = module.render(ledger)
+val_count = len(re.findall(r'<text class="val"', svg))
+assert val_count < 16, val_count
+PY
+    return 0
+}
+check "render-cost-chart sweep fixture" check_render_cost_chart_sweep_fixture
+
 # BUILD-179: the capture check's uniqueness leg on a stub comparator - two
 # state names staging the same frame must be reported as a duplicate pair.
 # No display, no Godot.
