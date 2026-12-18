@@ -19,7 +19,7 @@ evidence and keeps the two fields that describe the product from outside.
 `--vault` writes the projection the wiki pane and the link graph consume: one
 note per area index, one per capability, and one per roadmap ID a record
 points at, with `[[wikilinks]]` joining them (capability -> area, capability ->
-row, row -> capabilities). Row notes are filed by ID (`rows/gui-12.md`) and
+row, row -> capabilities). Row notes are filed by ID (`rows/GUI-12.md`) and
 labelled `GUI-12 · Title`. It refuses a directory that is not empty and does
 not carry the `.generated` marker it wrote last time, so a typo cannot empty a
 notes vault.
@@ -57,7 +57,10 @@ def roadmap_titles() -> dict[str, str]:
 def load(area: str | None) -> list[dict]:
     areas = []
     for path in sorted(DATA.glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise RenderError(f"{path.name}: invalid JSON: {exc}") from None
         if not isinstance(data, dict):
             raise RenderError(f"{path.name}: catalogue file must be a JSON object")
         if area and data.get("area") != area:
@@ -138,6 +141,11 @@ def cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
 
 
+def wikilink_label(text: str) -> str:
+    """A label safe inside `[[target|label]]`: no pipe, newline or `]]`."""
+    return cell(text).replace("]]", "] ]")
+
+
 def status_rank(status: str) -> int:
     if status not in STATUS_ORDER:
         raise RenderError(
@@ -192,14 +200,14 @@ def row_label(row_id: str, titles: dict[str, str]) -> str:
 
 
 def row_file(row_id: str) -> str:
-    """A row note's filename: the ID, lowercase (`gui-12`)."""
-    return row_id.lower()
+    """A row note's filename: the raw ID (`GUI-12`) so case is not discarded."""
+    return row_id
 
 
-def row_order(row_id: str) -> tuple[str, int]:
-    """Sort by area, then by the numeric part, so GUI-2 precedes GUI-10."""
+def row_order(row_id: str) -> tuple[str, int, str]:
+    """Sort by area, numeric part, then full ID so ties are deterministic."""
     prefix, _, num = row_id.rpartition("-")
-    return (prefix, int(num) if num.isdigit() else 0)
+    return (prefix, int(num) if num.isdigit() else 0, row_id)
 
 
 def note(record: dict, area: str, rows: dict[str, list[dict]],
@@ -211,7 +219,7 @@ def note(record: dict, area: str, rows: dict[str, list[dict]],
         f"status: {record['status']}",
         "---",
         "",
-        f"# {record['statement']}",
+        f"# {cell(record['statement'])}",
         "",
         f"**Status** {record['status']} · **Area** [[{area}/index|{area}]]",
     ]
@@ -226,14 +234,18 @@ def note(record: dict, area: str, rows: dict[str, list[dict]],
         lines.append("")
     if "row" in record:
         row_id = record["row"]
-        lines.append(f"**Roadmap**: [[rows/{row_file(row_id)}|{row_label(row_id, titles)}]]")
+        lines.append(
+            f"**Roadmap**: [[rows/{row_file(row_id)}|{wikilink_label(row_label(row_id, titles))}]]"
+        )
         lines.append("")
         siblings = [r for r in rows[row_id] if r["id"] != record["id"]]
         if siblings:
             lines.append("## Also from that row")
             lines.append("")
             for s in siblings:
-                lines.append(f"- [[{area_of[s['id']]}/{s['id']}|{s['statement']}]]")
+                lines.append(
+                    f"- [[{area_of[s['id']]}/{s['id']}|{wikilink_label(s['statement'])}]]"
+                )
             lines.append("")
     return "\n".join(lines)
 
@@ -244,16 +256,29 @@ def vault_files(areas: list[dict], titles: dict[str, str]) -> dict[str, str]:
     area_of: dict[str, str] = {}
     for area in areas:
         for record in area["capabilities"]:
-            area_of[record["id"]] = area["area"]
+            cid = record["id"]
+            if cid in area_of:
+                raise RenderError(
+                    f"capability id {cid!r} appears in both {area_of[cid]!r} and "
+                    f"{area['area']!r}"
+                )
+            area_of[cid] = area["area"]
             if "row" in record:
                 rows.setdefault(record["row"], []).append(record)
 
     files: dict[str, str] = {}
+    folded: dict[str, str] = {}
 
     def put(relative: str, content: str) -> None:
-        if relative in files:
-            raise RenderError(f"two notes would share the path {relative}")
+        key = relative.casefold()
+        if relative in files or key in folded:
+            other = folded.get(key, relative)
+            raise RenderError(
+                f"two notes would share the path {relative}"
+                + (f" (with {other})" if other != relative else "")
+            )
         files[relative] = content
+        folded[key] = relative
 
     index = ["# Capabilities", "", "The product's capability catalogue, one note per fact.", ""]
     for area in areas:
@@ -265,7 +290,9 @@ def vault_files(areas: list[dict], titles: dict[str, str]) -> dict[str, str]:
         index.append(f"## Roadmap rows ({len(rows)})")
         index.append("")
         for row_id in sorted(rows, key=row_order):
-            index.append(f"- [[rows/{row_file(row_id)}|{row_label(row_id, titles)}]]")
+            index.append(
+                f"- [[rows/{row_file(row_id)}|{wikilink_label(row_label(row_id, titles))}]]"
+            )
     put("index.md", "\n".join(index) + "\n")
 
     for area in areas:
@@ -284,7 +311,10 @@ def vault_files(areas: list[dict], titles: dict[str, str]) -> dict[str, str]:
             "|---|---|---|",
         ]
         for r in records:
-            lines.append(f"| {r['status']} | [[{name}/{r['id']}|{cell(r['statement'])}]] | {cell(r.get('spec', ''))} |")
+            lines.append(
+                f"| {r['status']} | [[{name}/{r['id']}|{wikilink_label(r['statement'])}]] "
+                f"| {cell(r.get('spec', ''))} |"
+            )
         put(f"{name}/index.md", "\n".join(lines) + "\n")
         for r in records:
             put(f"{name}/{r['id']}.md", note(r, name, rows, area_of, titles))
@@ -296,7 +326,7 @@ def vault_files(areas: list[dict], titles: dict[str, str]) -> dict[str, str]:
             f"row: {row_id}",
             "---",
             "",
-            f"# {row_label(row_id, titles)}",
+            f"# {cell(row_label(row_id, titles))}",
             "",
             "A roadmap row's stable ID and title, joined from the capability catalogue.",
             "",
@@ -304,19 +334,34 @@ def vault_files(areas: list[dict], titles: dict[str, str]) -> dict[str, str]:
             "",
         ]
         for r in sorted(records, key=lambda r: r["id"]):
-            lines.append(f"- [[{area_of[r['id']]}/{r['id']}|{r['statement']}]] ({r['status']})")
+            lines.append(
+                f"- [[{area_of[r['id']]}/{r['id']}|{wikilink_label(r['statement'])}]] "
+                f"({r['status']})"
+            )
         put(f"rows/{row_file(row_id)}.md", "\n".join(lines) + "\n")
     return files
 
 
 def vault(areas: list[dict], target: Path) -> int:
-    if target.exists():
-        if not target.is_dir() or (any(target.iterdir()) and not (target / MARKER).exists()):
+    try:
+        if target.is_symlink():
             print(
-                f"render-capabilities: {target} is not empty and carries no {MARKER} marker; "
-                "refusing to overwrite a directory this script did not write"
+                f"render-capabilities: {target} is a symlink; refusing to replace it"
             )
             return 1
+        if target.exists():
+            if not target.is_dir():
+                print(f"render-capabilities: {target} is not a directory; refusing")
+                return 1
+            if any(target.iterdir()) and not (target / MARKER).exists():
+                print(
+                    f"render-capabilities: {target} is not empty and carries no {MARKER} marker; "
+                    "refusing to overwrite a directory this script did not write"
+                )
+                return 1
+    except OSError as exc:
+        print(f"render-capabilities: cannot inspect {target}: {exc}")
+        return 1
     try:
         files = vault_files(areas, roadmap_titles())
     except KeyError as exc:
@@ -383,7 +428,10 @@ def main() -> int:
         print(f"render-capabilities: cannot load the catalogue: {exc}")
         return 1
     if not areas:
-        print(f"render-capabilities: no area {args.area!r}")
+        if args.area:
+            print(f"render-capabilities: no catalogue entries for area {args.area!r}")
+        else:
+            print("render-capabilities: no catalogue files under docs/data/capabilities/")
         return 1
     problems = validate(areas)
     if problems:
@@ -392,7 +440,7 @@ def main() -> int:
             print(f"  {problem}")
         return 1
     if args.vault:
-        return vault(areas, Path(args.vault).resolve())
+        return vault(areas, Path(args.vault))
     print(table(areas, args.public))
     return 0
 

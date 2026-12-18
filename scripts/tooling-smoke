@@ -9095,6 +9095,132 @@ check_render_capabilities_fixture() {
 }
 check "render-capabilities fixture" check_render_capabilities_fixture
 
+# BUILD-282: raw row filenames, case-insensitive path collisions, area_of
+# duplicate detection, malformed JSON, empty/unknown-area messages, wikilink
+# escaping and symlink vault targets.
+check_render_capabilities_sweep_fixture() {
+    local root="$tmp/render-capabilities-sweep" out rc=0
+    make_render_capabilities_tree "$root"
+    mkdir -p "$root/docs/content/docs/roadmap"
+    cat >"$root/docs/content/docs/roadmap/v0.0.md" <<'EOF'
+---
+title: "v0.0 - Fixture"
+weight: 10
+---
+
+## v0.0.0 - Fixture
+
+| Done | ID | Item |
+|:---:|:---:|---|
+| ⬜ | [GUI-12](details/gui.md#gui-12) | **A row** |
+EOF
+    python3 - "$root/docs/data/capabilities/TERM.json" <<'PY'
+import json, sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(json.dumps({
+    "area": "TERM",
+    "capabilities": [{
+        "id": "term.a", "statement": "a | b\nc]]", "status": "done", "row": "GUI-12"
+    }],
+}))
+PY
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/vault" 2>&1)" || {
+        printf 'render-capabilities sweep vault failed:\n%s\n' "$out"
+        return 1
+    }
+    [ -f "$root/vault/rows/GUI-12.md" ] || {
+        printf 'the row note lost its raw ID filename:\n%s\n' "$(find "$root/vault" -type f)"
+        return 1
+    }
+    grep -Fq '[[TERM/term.a|a \| b c] ]]' "$root/vault/TERM/index.md" || {
+        printf 'a statement broke the wikilink label:\n%s\n' "$(cat "$root/vault/TERM/index.md")"
+        return 1
+    }
+    grep -Fq '[[TERM/term.a|a \| b c] ]]' "$root/vault/rows/GUI-12.md" || {
+        printf 'the row note statement was not wikilink-safe:\n%s\n' "$(cat "$root/vault/rows/GUI-12.md")"
+        return 1
+    }
+
+    python3 - "$root/docs/data/capabilities/TERM.json" <<'PY'
+import json, sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(json.dumps({
+    "area": "TERM",
+    "capabilities": [
+        {"id": "term.a", "statement": "a", "status": "done", "row": "GUI-12"},
+        {"id": "term.b", "statement": "b", "status": "done", "row": "gui-12"},
+    ],
+}))
+PY
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/vault-case" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'two notes would share the path' <<<"$out" \
+        && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'a case-insensitive row collision was not refused cleanly (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    [ ! -e "$root/vault-case" ] || {
+        printf 'a case-insensitive collision left a partial vault\n'
+        return 1
+    }
+
+    python3 - "$root/docs/data/capabilities/TERM.json" \
+        "$root/docs/data/capabilities/IPC.json" <<'PY'
+import json, sys
+from pathlib import Path
+for path, area in zip(sys.argv[1:], ("TERM", "IPC")):
+    Path(path).write_text(json.dumps({
+        "area": area,
+        "capabilities": [{"id": "same.id", "statement": "x", "status": "done"}],
+    }))
+PY
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/vault-dup" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'duplicate id' <<<"$out" \
+        && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'a cross-area duplicate id was not refused cleanly:\n%s\n' "$out"
+        return 1
+    }
+    rm -f "$root/docs/data/capabilities/IPC.json"
+
+    printf '{not json\n' >"$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --public 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'invalid JSON' <<<"$out" \
+        && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'malformed catalogue JSON was not diagnosed cleanly:\n%s\n' "$out"
+        return 1
+    }
+
+    printf '{"area":"TERM","capabilities":[]}\n' >"$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --area NOPE 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q "no catalogue entries for area 'NOPE'" <<<"$out" || {
+        printf 'an unknown area used the wrong diagnostic:\n%s\n' "$out"
+        return 1
+    }
+    rm -f "$root/docs/data/capabilities/TERM.json"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --public 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'no catalogue files under docs/data/capabilities/' <<<"$out" \
+        && ! grep -q "no area 'None'" <<<"$out" || {
+        printf 'an empty catalogue used the wrong diagnostic:\n%s\n' "$out"
+        return 1
+    }
+
+    printf '{"area":"TERM","capabilities":[]}\n' >"$root/docs/data/capabilities/TERM.json"
+    mkdir -p "$root/real-vault"
+    ln -s "$root/real-vault" "$root/vault-link"
+    rc=0
+    out="$(python3 "$root/scripts/render-capabilities" --vault "$root/vault-link" 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'is a symlink; refusing' <<<"$out" \
+        && [ -z "$(find "$root/real-vault" -mindepth 1)" ] || {
+        printf 'a symlink vault target was not refused cleanly:\n%s\n' "$out"
+        return 1
+    }
+    return 0
+}
+check "render-capabilities sweep fixture" check_render_capabilities_sweep_fixture
+
 # BUILD-226: the chart's panel maxima are derived from the ledger, so values
 # above the old fixed 800/1200 caps stay inside their panel.
 check_render_cost_chart_panel_fixture() {
