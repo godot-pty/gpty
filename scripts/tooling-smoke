@@ -9527,6 +9527,139 @@ SH
 }
 check "screenshot-gpty xlib fixture" check_screenshot_gpty_xlib_fixture
 
+# BUILD-286: script-relative version lookup, validated durations, option-aware
+# --state guard, bounded process-group teardown, and temp capture preserving OUT.
+check_screenshot_gpty_sweep_fixture() {
+    local root="$tmp/screenshot-gpty-sweep" sandboxes="$tmp/screenshot-gpty-sweep/sandboxes"
+    local bin="$root/bin" out rc=0 child_pid
+    rm -rf "$root"
+    mkdir -p "$root/scripts" "$bin" "$sandboxes"
+    cp "$PWD/scripts/screenshot-gpty" "$root/scripts/screenshot-gpty"
+    cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
+    printf '#!/bin/sh\nprintf "9.9.9\\n"\n' >"$root/scripts/release-prepare"
+    printf '#!/bin/sh\nexit 1\n' >"$bin/import"
+    cat >"$bin/python3" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ]; then
+    exit 0
+fi
+if [ $# -ge 2 ]; then
+    printf '9.9.9\n'
+    exit 0
+fi
+if [ "${STUB_PY_NO_WINDOW:-0}" = 1 ]; then
+    exit 0
+fi
+printf '0x1\n'
+SH
+    chmod +x "$root/scripts/release-prepare" "$bin/import" "$bin/python3"
+    cat >"$root/app" <<'SH'
+#!/bin/sh
+sleep 30 &
+printf '%s\n' "$!" > "$APP_CHILD_PID"
+wait
+SH
+    chmod +x "$root/app"
+    printf 'keep me\n' >"$root/out.png"
+
+    # Running from the repo root still reads the script directory's version,
+    # kills the app's process group, and keeps OUT intact when capture fails.
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 \
+        APP_CHILD_PID="$root/child.pid" \
+        "$root/scripts/screenshot-gpty" "$root/out.png" "$root/app" 2>&1)" || rc=$?
+    [ "$rc" -eq 5 ] && grep -q 'capture produced no image' <<<"$out" || {
+        printf 'screenshot-gpty did not reach a clean capture failure (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    [ "$(cat "$root/out.png")" = "keep me" ] || {
+        printf 'a failed capture destroyed the existing output:\n%s\n' "$(cat "$root/out.png")"
+        return 1
+    }
+    child_pid="$(cat "$root/child.pid")"
+    for _ in $(seq 1 20); do
+        kill -0 "$child_pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    if kill -0 "$child_pid" 2>/dev/null; then
+        kill -9 "$child_pid" 2>/dev/null || true
+        printf 'capture teardown left the app child %s alive\n' "$child_pid"
+        return 1
+    fi
+    if find "$sandboxes" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        printf 'capture teardown leaked its sandbox\n'
+        return 1
+    fi
+
+    # A value named -s after --path is not a script option; joined forms are.
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 STUB_PY_NO_WINDOW=1 \
+        "$root/scripts/screenshot-gpty" "$root/out.png" --state demo \
+        /bin/true --path -s 2>&1)" || rc=$?
+    [ "$rc" -eq 4 ] && ! grep -q 'cannot be combined' <<<"$out" || {
+        printf 'a -s option value was mistaken for a script option (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    for bad in "--script=res://x.gd" "-sres://x.gd" "--"; do
+        rc=0
+        out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+            SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 \
+            "$root/scripts/screenshot-gpty" "$root/out.png" --state demo \
+            /bin/true $bad 2>&1)" || rc=$?
+        [ "$rc" -eq 2 ] && grep -q 'cannot be combined' <<<"$out" || {
+            printf 'joined/terminator script option %s was not refused (rc=%s):\n%s\n' "$bad" "$rc" "$out"
+            return 1
+        }
+    done
+    for spec in "SCREENSHOT_WAIT=abc" "SCREENSHOT_WAIT=-1" "SCREENSHOT_TIMEOUT=0"; do
+        rc=0
+        out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+            "$spec" "$root/scripts/screenshot-gpty" "$root/out.png" /bin/true 2>&1)" || rc=$?
+        [ "$rc" -eq 2 ] && grep -q 'must be a' <<<"$out" || {
+            printf '%s was not refused (rc=%s):\n%s\n' "$spec" "$rc" "$out"
+            return 1
+        }
+    done
+
+    # The tree version comes from the script directory, not CWD: with no
+    # release-prepare beside the copy, it fails before the IPC probe even
+    # though ./scripts/release-prepare exists in the repo root.
+    local norelease="$tmp/screenshot-gpty-norel"
+    rm -rf "$norelease"
+    mkdir -p "$norelease/scripts" "$bin"
+    cp "$PWD/scripts/screenshot-gpty" "$norelease/scripts/screenshot-gpty"
+    cp "$PWD/scripts/ui-sandbox" "$norelease/scripts/ui-sandbox"
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 \
+        "$norelease/scripts/screenshot-gpty" "$root/out.png" /bin/sleep 30 2>&1)" || rc=$?
+    [ "$rc" -eq 7 ] && grep -q 'cannot read the tree version' <<<"$out" || {
+        printf 'the tree version lookup was not script-relative (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+
+    # A child that ignores SIGTERM cannot hang teardown: TERM then bounded wait
+    # then KILL; timeout 15 proves the script returns instead of waiting forever.
+    cat >"$root/stubborn" <<'SH'
+#!/bin/sh
+trap '' TERM
+while :; do sleep 1; done
+SH
+    chmod +x "$root/stubborn"
+    rc=0
+    out="$(timeout 15 env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 \
+        "$root/scripts/screenshot-gpty" "$root/out.png" "$root/stubborn" 2>&1)" || rc=$?
+    [ "$rc" -eq 5 ] || {
+        printf 'stubborn teardown did not finish cleanly (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    return 0
+}
+check "screenshot-gpty sweep fixture" check_screenshot_gpty_sweep_fixture
+
 # BUILD-217: a failure after gpty_sandbox_init must remove the throwaway
 # sandbox, and `all` must continue past a failing scenario and report it.
 check_record_demo_failure_fixture() {
