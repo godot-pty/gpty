@@ -2222,7 +2222,7 @@ check "check-macos-minos fixture" check_macos_minos_fixture
 # links. DOCS_ROOT points the gate at the copy, the same seam the roadmap's
 # ROADMAP_ROOT gives its selftest.
 check_docs_evidence_fixture() {
-    local base="$tmp/docs-fixture" out
+    local base="$tmp/docs-fixture" out rd_errors
     local pass="$base/pass" long="$base/long" nolink="$base/nolink"
     local titleonly="$base/titleonly" unknown="$base/unknown"
     rm -rf "$base"
@@ -2273,9 +2273,9 @@ Every TEST row.
 
 **First fixture row** - first body.
 
-Commits: prose-only mention.
+Prose mentions Commits: in a sentence, not as metadata.
 
-Trailing prose keeps that line out of the metadata position.
+Trailing prose stays body text.
 EOF
     cat >"$pass/docs/content/docs/roadmap/screenshots/v0.0.md" <<'EOF'
 ---
@@ -2439,25 +2439,24 @@ EOF
         return 1
     }
 
-    # BUILD-261: indented/quoted/duplicate headings, skipped-file anchors,
-    # double-backtick code spans, image titles/angle/paren targets, and the
-    # explicit dropped-row Commits rule.
+    # BUILD-261/324: ATX headings mirror build-docs (`^#{1,6} (.+)$`, closing
+    # hashes kept in the slug), duplicate collision suffixes, skipped-file
+    # anchors, double-backtick code spans, image titles/angle/paren targets,
+    # and the explicit dropped-row Commits rule.
     cp -r "$pass" "$base/anchors"
     mkdir -p "$base/anchors/TEMP"
     printf '# Notes\n\n## Hidden Target\n' >"$base/anchors/TEMP/notes.md"
     cat >"$base/anchors/extra.md" <<'EOF'
 # Extra
 
-   ## Step Three
-
-> ## Quoted Heading
+## Title ##
 
 ## Dup
 ## Dup
 ## Dup
 
-Self: [step](#step-three), [quoted](#quoted-heading), [dup](#dup),
-[dup1](#dup-1), [dup2](#dup-2), [hidden](TEMP/notes.md#hidden-target).
+Self: [title](#title-), [dup](#dup), [dup1](#dup-1), [dup2](#dup-2),
+[hidden](TEMP/notes.md#hidden-target).
 Inline code ``[missing](absent.md)`` is ignored.
 ![one](docs/static/images/issue-1.png "title")
 ![two](<docs/static/images/issue-2.png>)
@@ -2468,7 +2467,7 @@ EOF
     : >"$base/anchors/docs/static/images/issue-3(1).png"
     printf "\n[extra](extra.md 'Extra Title')\n" >>"$base/anchors/README.md"
     if ! out="$(env DOCS_ROOT="$base/anchors" ./scripts/docs-check 2>&1)"; then
-        printf 'indented/duplicate anchors, skipped-file anchors, double-backtick spans or titled images failed docs-check:\n%s\n' "$out"
+        printf 'closing-hash/duplicate anchors, skipped-file anchors, double-backtick spans or titled images failed docs-check:\n%s\n' "$out"
         return 1
     fi
     cp -r "$base/anchors" "$base/anchorsbad"
@@ -2479,6 +2478,43 @@ EOF
     fi
     grep -q 'link to missing anchor: TEMP/notes.md#missing-anchor' <<<"$out" || {
         printf 'the skipped-file anchor diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-324: an indented or blockquoted heading is not an ATX heading to
+    # build-docs, so docs-check must not accept a link to it.
+    cp -r "$base/anchors" "$base/anchors-indented"
+    cat >>"$base/anchors-indented/extra.md" <<'EOF'
+
+   ## Indented Heading
+
+> ## Quoted Heading
+
+[bad-indented](#indented-heading) and [bad-quoted](#quoted-heading).
+EOF
+    if out="$(env DOCS_ROOT="$base/anchors-indented" ./scripts/docs-check 2>&1)"; then
+        echo "indented or quoted headings were accepted as anchors"
+        return 1
+    fi
+    grep -q 'link to missing anchor: #indented-heading' <<<"$out" \
+        && grep -q 'link to missing anchor: #quoted-heading' <<<"$out" || {
+        printf 'the non-ATX heading anchors were not reported missing:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-324: a run of N backticks closes only at the same-length run.
+    # An unmatched single backtick before a live link must not hide it.
+    cp -r "$pass" "$base/backticks"
+    cat >"$base/backticks/extra.md" <<'EOF'
+# Extra
+
+Unclosed `[missing](absent.md)```
+EOF
+    printf '\n[extra](extra.md)\n' >>"$base/backticks/README.md"
+    if out="$(env DOCS_ROOT="$base/backticks" ./scripts/docs-check 2>&1)"; then
+        echo "an unmatched backtick hid a live link from docs-check"
+        return 1
+    fi
+    grep -q 'link to missing file: absent.md' <<<"$out" || {
+        printf 'the unmatched-backtick link diagnostic is missing:\n%s\n' "$out"
         return 1
     }
     cp -r "$pass" "$base/dropped"
@@ -2503,6 +2539,33 @@ EOF
         echo "a valid dropped row failed docs-check"
         return 1
     fi
+    # BUILD-324: a mid-block Commits line on an open row and two Commits lines
+    # on a closed row are both refusals, not just the trailing line.
+    cp -r "$pass" "$base/midblock"
+    printf '\nCommits: abc1234\n\nMore body after it.\n' \
+        >>"$base/midblock/docs/content/docs/roadmap/details/test.md"
+    if out="$(env DOCS_ROOT="$base/midblock" ./scripts/docs-check 2>&1)"; then
+        echo "an open row with a mid-block Commits line passed docs-check"
+        return 1
+    fi
+    grep -q 'an open row must not carry' <<<"$out" || {
+        printf 'the mid-block Commits diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    cp -r "$pass" "$base/twocommits"
+    sed 's/| ⬜ | \[TEST-1\]/| ✅ | [TEST-1]/' \
+        "$pass/docs/content/docs/roadmap/v0.0.md" \
+        >"$base/twocommits/docs/content/docs/roadmap/v0.0.md"
+    printf '\nCommits: abc1234\nCommits: def5678\n' \
+        >>"$base/twocommits/docs/content/docs/roadmap/details/test.md"
+    if out="$(env DOCS_ROOT="$base/twocommits" ./scripts/docs-check 2>&1)"; then
+        echo "a closed row with two Commits lines passed docs-check"
+        return 1
+    fi
+    grep -q 'a closed row needs exactly one' <<<"$out" || {
+        printf 'the duplicate-Commits diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
     # BUILD-316: links decode percent-encoded fragments, and the duplicate
     # suffix rule mirrors build-docs's collision map (a heading that already
     # owns a suffixed slug keeps it; the duplicate moves to the next free).
@@ -2523,6 +2586,50 @@ EOF
         printf 'percent-decoded or collision anchors failed docs-check:\n%s\n' "$out"
         return 1
     fi
+    # BUILD-324: an unreadable roadmap directory is reported by one list_dir
+    # call, not both roadmap loops; a missing split-page directory reports its
+    # list failure without spurious links-missing-page errors; an unreadable
+    # markdown file is excluded from the anchor map without a traceback.
+    cp -r "$pass" "$base/noroadmapdir"
+    rm -rf "$base/noroadmapdir/docs/content/docs/roadmap"
+    if out="$(env DOCS_ROOT="$base/noroadmapdir" ./scripts/docs-check 2>&1)"; then
+        echo "a tree without the roadmap directory passed docs-check"
+        return 1
+    fi
+    rd_errors="$(grep -c '^docs/content/docs/roadmap: cannot list directory:' <<<"$out" || true)"
+    [ "$rd_errors" -eq 1 ] || {
+        printf 'the unreadable roadmap directory was reported %s times:\n%s\n' \
+            "$rd_errors" "$out"
+        return 1
+    }
+    if grep -q 'links missing page' <<<"$out"; then
+        printf 'an unreadable roadmap directory produced spurious link errors:\n%s\n' "$out"
+        return 1
+    fi
+    cp -r "$pass" "$base/noagents"
+    rm -rf "$base/noagents/docs/content/docs/agents"
+    if out="$(env DOCS_ROOT="$base/noagents" ./scripts/docs-check 2>&1)"; then
+        echo "a tree without the agents directory passed docs-check"
+        return 1
+    fi
+    grep -q '^docs/content/docs/agents: cannot list directory:' <<<"$out" || {
+        printf 'the missing agents directory was not reported:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'links missing page' <<<"$out"; then
+        printf 'a missing agents directory produced spurious link errors:\n%s\n' "$out"
+        return 1
+    fi
+    cp -r "$pass" "$base/badutf"
+    printf '\377\n' >"$base/badutf/bad.md"
+    if out="$(env DOCS_ROOT="$base/badutf" ./scripts/docs-check 2>&1)"; then
+        echo "an unreadable markdown file passed docs-check"
+        return 1
+    fi
+    grep -q 'bad.md: cannot read' <<<"$out" && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'an unreadable markdown file was not reported cleanly:\n%s\n' "$out"
+        return 1
+    }
 }
 check "docs-check evidence fixture" check_docs_evidence_fixture
 check "fixture git environment" check_fixture_git_env
