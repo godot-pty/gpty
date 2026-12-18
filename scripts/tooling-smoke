@@ -8808,7 +8808,7 @@ check "media-deps Windows checks fixture" check_media_deps_windows_checks_fixtur
 check_media_deps_sweep_fixture() {
     local base="$tmp/media-deps-sweep" out rc
     local repo="$base/repo"
-    local h p1 p2 r1 r2 dead
+    local h p1 p2 r1 r2 dead spec name want body
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
         "$base/macbin" "$base/nohash" "$base/winbin" "$base/win/vcpkg"
@@ -9073,6 +9073,45 @@ SH
         "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'could not read the ffmpeg Version' <<<"$out"; then
         printf 'a vcpkg status record without Version was not diagnosed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+
+    # BUILD-318: a duplicated key, a continuation line, an empty per-key value
+    # and a CRLF-only value are refused with their own diagnostic instead of
+    # reaching FFmpeg's --enable-* flags; a CRLF components file itself parses
+    # cleanly with no carriage return in the configure arguments.
+    for spec in \
+        'duplicate|components.txt defines decoders more than once|decoders = h264\ndecoders = hevc\ndemuxers = matroska\nparsers = h264' \
+        'continuation|unexpected line|decoders = h264\n  hevc\ndemuxers = matroska\nparsers = h264' \
+        'empty|has an empty decoders value|decoders =\ndemuxers = matroska\nparsers = h264' \
+        'crlf-empty|has an empty demuxers value|decoders = h264\r\ndemuxers =\r\nparsers = h264'; do
+        IFS='|' read -r name want body <<<"$spec"
+        printf '%b\n' "$body" > "$repo/crates/gpty-media/components.txt"
+        rc=0
+        out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+            GPTY_MEDIA_PREFIX="$base/prefix-bad-$name" PATH="$base/bin:$PATH" \
+            "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q "$want" <<<"$out"; then
+            printf 'malformed components (%s) was not refused clearly (rc=%s):\n%s\n' \
+                "$name" "$rc" "$out"
+            return 1
+        fi
+    done
+    printf 'decoders = h264\r\ndemuxers = matroska\r\nparsers = h264\r\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix-crlf" PATH="$base/bin:$PATH" \
+        CONFIGURE_LOG="$base/conf-crlf.log" MAKE_LOG="$base/make-crlf.log" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || {
+        printf 'a CRLF components.txt failed media-deps:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q $'\r' "$base/conf-crlf.log" \
+        || ! grep -q -- '--enable-decoder=h264' "$base/conf-crlf.log" \
+        || ! grep -q -- '--enable-demuxer=matroska' "$base/conf-crlf.log" \
+        || ! grep -q -- '--enable-parser=h264' "$base/conf-crlf.log"; then
+        printf 'CRLF components.txt leaked or lost a configure value:\n%s\n' \
+            "$(cat "$base/conf-crlf.log" 2>/dev/null)"
         return 1
     fi
 }
