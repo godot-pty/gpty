@@ -7528,7 +7528,7 @@ check_install_cli_integrity_fixture() {
     mkdir -p "$src" "$base/archive" "$base/badsign" "$base/good" "$base/bin3" \
         "$base/dir/bundle" "$base/bin4" "$base/explicit" "$base/bin5" \
         "$base/withsums" "$base/bin6" "$base/noentry" "$base/malformed" \
-        "$base/missing" "$base/mismatch"
+        "$base/missing" "$base/mismatch" "$base/tmp"
     printf '1.2.3\n' > "$src/VERSION"
     cat > "$src/gpty" <<'SH'
 #!/bin/sh
@@ -7651,7 +7651,7 @@ SH
     ( cd "$base/good" && sha256sum gpty-v1.2.3-linux-x86_64.tar.gz > SHA256SUMS )
     : > "$base/exec3.log"
     rc=0
-    out="$(env GPTY_INSTALL_ROOT="$base/root3" GPTY_BIN_DIR="$base/bin3" \
+    out="$(env TMPDIR="$base/tmp" GPTY_INSTALL_ROOT="$base/root3" GPTY_BIN_DIR="$base/bin3" \
         EXEC_LOG="$base/exec3.log" PATH="$base/bin3:$PATH" \
         ./scripts/install-cli "$base/good/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -7664,6 +7664,11 @@ SH
         echo "the verified archive did not produce the 1.2.3 link"
         return 1
     }
+    if find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-install.*' | grep -q .; then
+        echo "install-cli leaked its archive extraction temp directory"
+        find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-install.*'
+        return 1
+    fi
 
     # --sha256 accepts an explicit digest without a checksum file.
     cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/explicit/"

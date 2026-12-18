@@ -44,6 +44,7 @@ INSTALLED_VERSION=""
 CHECKSUM_FILE=""
 CHECKSUM_HEX=""
 ARCHIVE_HINT=""
+RESOLVED_BUNDLE=""
 VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 BUNDLE_NAME_RE='^gpty-v?([0-9]+\.[0-9]+\.[0-9]+)(-.*)?$'
 
@@ -216,7 +217,7 @@ resolve_bundle() {
         fi
         p=$(dirname -- "${found_list[0]}")
     fi
-    real "$p"
+    RESOLVED_BUNDLE="$(real "$p")"
 }
 
 # True when two bundle directories hold the same file set and contents.
@@ -441,7 +442,8 @@ esac
 [[ -n $BUNDLE ]] || { usage; usage_error "no release bundle given"; }
 
 note "installing into $ROOT"
-install_bundle "$(resolve_bundle "$BUNDLE")"
+resolve_bundle "$BUNDLE"
+install_bundle "$RESOLVED_BUNDLE"
 prune_versions "$KEEP" "$INSTALLED_VERSION"
 note ""
 if check; then
