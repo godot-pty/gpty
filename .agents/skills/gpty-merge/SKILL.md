@@ -38,8 +38,10 @@ the approval handoff, and the post-merge reset.
   pushed from elsewhere, or pre-cadence history); never re-run it after fixes -
   follow-up commits are covered by the staged hook and the next session scan. Triage
   every HIGH/CRITICAL finding (fix on a new commit before the PR, or record the
-  concrete reason in the PR body). If `ocr` or the local Basalt endpoint is
-  unavailable, say so out loud in the report - never a silent pass.
+  concrete reason in the PR body). File confirmed medium/low survivors as review-sweep
+  rows per `docs/content/docs/agents/roadmap-workflow.md` ("Filing a review sweep")
+  before opening the PR - never leave them raw in the report. If `ocr` or the local
+  Basalt endpoint is unavailable, say so out loud in the report - never a silent pass.
 
 ## 2. Open the `dev→main` PR
 
@@ -57,8 +59,9 @@ are deleted at session end, and the range spans several sessions):
 - **Verification with real numbers:** the full-suite counts, the capture check's
   verdict, the audits' `over=0`/`unaccounted=0`/`unnamed=0`, the docs gates - never
   "should work".
-- **OCR review result:** the report file(s), total/high/critical counts, and the
-  triage of each high/critical finding (or the skip/absence reason).
+- **OCR review result:** the report file(s), total/high/critical counts, the triage of
+  each high/critical finding (or the skip/absence reason), and the confirmed
+  medium/low survivors filed (or why none).
 - **What is not in the PR and why** (rows left queued, a display refused a capture).
 
 Never open the PR with the maintainer credential (a creator cannot approve its own
