@@ -87,8 +87,37 @@ gpty_sandbox_init() {
 }
 
 gpty_sandbox_cleanup() {
-    if [[ -n "${GPTY_SANDBOX:-}" ]]; then
-        rm -rf "$GPTY_SANDBOX"
+    local sandbox="${GPTY_SANDBOX:-}" prefix d ok=false
+    if [[ -n "$sandbox" ]]; then
+        # GPTY_SANDBOX is normally the mktemp -d path from init, but an
+        # exported or overwritten variable must not turn cleanup into an
+        # arbitrary recursive delete. Accept only the mktemp shape under the
+        # sandbox root, a real directory (not a symlink), with the seven
+        # subdirectories init created.
+        prefix="${TMPDIR:-/tmp}"
+        if [[ "$sandbox" == "$prefix"/gpty-ui.* ]]; then
+            ok=true
+        elif [[ "$prefix" == */ ]]; then
+            prefix="${prefix%/}"
+            if [[ -n "$prefix" && "$sandbox" == "$prefix"/gpty-ui.* ]]; then
+                ok=true
+            fi
+        fi
+        if [[ "$ok" == true && -d "$sandbox" && ! -L "$sandbox" ]]; then
+            for d in home data config state cache runtime user; do
+                if [[ ! -d "$sandbox/$d" || -L "$sandbox/$d" ]]; then
+                    ok=false
+                    break
+                fi
+            done
+        else
+            ok=false
+        fi
+        if [[ "$ok" == true ]]; then
+            rm -rf -- "$sandbox"
+        else
+            echo "ui-sandbox: refusing to remove unexpected sandbox path '$sandbox'" >&2
+        fi
     fi
     local entry name
     for entry in "${GPTY_SANDBOX_SAVED[@]+"${GPTY_SANDBOX_SAVED[@]}"}"; do

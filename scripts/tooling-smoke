@@ -10392,6 +10392,55 @@ SH
         echo "a failed chmod leaked its sandbox directory"
         return 1
     fi
+    # BUILD-291: cleanup refuses a GPTY_SANDBOX that does not have the mktemp
+    # shape under TMPDIR (or looks like a sandbox without init's subdirectories).
+    mkdir -p "$base/outside/keep" "$base/validtmp" \
+        "$base/fake-tmp/gpty-ui.fake/keep"
+    printf 'sentinel\n' >"$base/outside/keep/file"
+    printf 'sentinel\n' >"$base/fake-tmp/gpty-ui.fake/keep/file"
+    out="$(env GPTY_SANDBOX="$base/outside" TMPDIR="$base/validtmp" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_cleanup
+        echo cleanup-refused
+    ' _ "$base/ui-sandbox" 2>&1)"
+    grep -q '^cleanup-refused$' <<<"$out" \
+        && grep -q 'refusing to remove unexpected sandbox path' <<<"$out" \
+        && [ -f "$base/outside/keep/file" ] || {
+        printf 'cleanup did not refuse an arbitrary GPTY_SANDBOX:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_SANDBOX="$base/fake-tmp/gpty-ui.fake" TMPDIR="$base/fake-tmp" \
+        bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_cleanup
+        echo cleanup-refused
+    ' _ "$base/ui-sandbox" 2>&1)"
+    grep -q 'refusing to remove unexpected sandbox path' <<<"$out" \
+        && [ -f "$base/fake-tmp/gpty-ui.fake/keep/file" ] || {
+        printf 'cleanup removed a gpty-ui-shaped directory without init subdirectories:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env TMPDIR="$base/validtmp/" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_init
+        printf "sandbox=%s\n" "$GPTY_SANDBOX"
+        gpty_sandbox_cleanup
+        echo cleanup-ok
+    ' _ "$base/ui-sandbox" 2>&1)" || {
+        printf 'a trailing-slash TMPDIR sandbox lifecycle failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^cleanup-ok$' <<<"$out" || {
+        printf 'a trailing-slash TMPDIR cleanup did not finish:\n%s\n' "$out"
+        return 1
+    }
+    if find "$base/validtmp" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        echo 'a trailing-slash TMPDIR cleanup left its sandbox behind'
+        return 1
+    fi
 }
 check "ui-sandbox mktemp failure fixture" check_ui_sandbox_mktemp_failure_fixture
 
