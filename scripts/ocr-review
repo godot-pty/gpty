@@ -42,11 +42,20 @@ passthrough=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--staged) mode=staged; shift ;;
-		--from) mode=range; target="$2"; shift 2 ;;
-		--to) head_ref="$2"; shift 2 ;;
-		--commit) mode=commit; target="$2"; head_ref="$2"; shift 2 ;;
-		--provider) provider="$2"; shift 2 ;;
-		--model) model="$2"; shift 2 ;;
+		--from | --to | --commit | --provider | --model)
+			[[ $# -ge 2 && -n "$2" ]] || {
+				echo "ocr-review: $1 requires a value" >&2
+				exit 2
+			}
+			case "$1" in
+				--from) mode=range; target="$2" ;;
+				--to) head_ref="$2" ;;
+				--commit) mode=commit; target="$2"; head_ref="$2" ;;
+				--provider) provider="$2" ;;
+				--model) model="$2" ;;
+			esac
+			shift 2
+			;;
 		--strict) strict=1; shift ;;
 		--help | -h) sed -n '2,28p' "$0"; exit 0 ;;
 		*) passthrough+=("$1"); shift ;;
@@ -103,10 +112,9 @@ summarize() { # <json> <py-to-gd?>
 		| select(. == "high" or . == "critical")] | length' "$f" 2>/dev/null || echo 0)"
 	echo "ocr-review: $f -> $total finding(s), $high high/critical"
 	if [[ "$total" != "?" && "$total" -gt 0 ]]; then
-		jq -r '[.. | objects | select(has("severity"))]
+		jq -r --arg rename "$rename" '[.. | objects | select(has("severity"))]
 			| sort_by(.severity | ascii_downcase | if . == "critical" then 0 elif . == "high" then 1 else 2 end)
-			| .[] | "  [\(.severity)] \(.path // .file // "?"):\(.start_line // .line // "?") \((.content // .title // .message // "") | gsub("[\n\t]"; " ") | .[0:110])"' "$f" 2>/dev/null |
-			{ [[ -n "$rename" ]] && sed 's/\.py:/.gd:/g' || cat; } || true
+			| .[] | "  [\(.severity)] \((.path // .file // "?") | if $rename != "" then sub("\\.py$"; ".gd") else . end):\(.start_line // .line // "?") \((.content // .title // .message // "") | gsub("[\n\t]"; " ") | .[0:110])"' "$f" 2>/dev/null || true
 	fi
 	STRICT_HIGH=$((STRICT_HIGH + ${high:-0}))
 }
@@ -225,16 +233,21 @@ if [[ ${#gd_files[@]} -gt 0 ]]; then
 		gd_files=()
 	}
 	if [[ ${#gd_files[@]} -gt 0 ]]; then
-		for f in "${gd_files[@]}"; do
-			mirror_head_show "$f" > "$mirror/${f%.gd}.py"
-		done
-		(
+		if ! (
 			set -e
 			unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR
+			for f in "${gd_files[@]}"; do
+				mirror_head_show "$f" > "$mirror/${f%.gd}.py"
+			done
 			cd "$mirror"
 			git add -A
 			git -c user.name=ocr-review -c user.email=ocr-review@localhost commit -qm head --allow-empty
-		) >/dev/null
+		) >/dev/null 2>&1; then
+			echo "ocr-review: mirror head build failed (advisory; skipping GDScript pass)" >&2
+			gd_files=()
+		fi
+	fi
+	if [[ ${#gd_files[@]} -gt 0 ]]; then
 		mirror_rule=""
 		if [[ -f .opencodereview/rule.json ]]; then
 			mirror_rule="$mirror/rule.json"

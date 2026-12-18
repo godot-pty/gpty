@@ -8386,6 +8386,87 @@ SH
 }
 check "ocr-review merge-base fixture" check_ocr_review_merge_base_fixture
 
+# BUILD-276: value-taking options refuse a missing value, the GDScript rename
+# rewrites only the path field, and a mirror head-build failure stays advisory.
+check_ocr_review_sweep_fixture() {
+    local base="$tmp/ocr-review-sweep" repo="$tmp/ocr-review-sweep/repo"
+    local home="$tmp/ocr-review-sweep/home" bin="$tmp/ocr-review-sweep/bin"
+    local shim="$tmp/ocr-review-sweep/shim" here="$PWD" out rc=0
+    rm -rf "$base"
+    mkdir -p "$repo/godot/scenes" "$home" "$bin" "$shim"
+    (
+        cd "$repo" || exit 1
+        git init -qb main
+        git config user.email fixture@example.invalid
+        git config user.name fixture
+        printf 'base\n' > godot/scenes/foo.gd
+        git add -A && git commit -qm base
+        git switch -qc feature
+        printf 'feature\n' > godot/scenes/foo.gd
+        git add -A && git commit -qm feature
+    ) > "$base/git.log" 2>&1 || {
+        echo "ocr-review sweep fixture git history failed:"
+        cat "$base/git.log"
+        return 1
+    }
+    rc=0
+    out="$(cd "$repo" && HOME="$home" "$here/scripts/ocr-review" --from 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q -- '--from requires a value' <<<"$out"; then
+        printf 'ocr-review accepted --from without a value (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    cat > "$bin/ocr" <<'SH'
+#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --output) out=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+printf '%s\n' '[{"severity":"medium","path":"godot/scenes/foo.py","start_line":3,"content":"see loader.py:42"}]' > "$out"
+SH
+    chmod +x "$bin/ocr"
+    rc=0
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" PATH="$bin:$PATH" "$here/scripts/ocr-review" \
+            --from main --to feature 2>&1
+    )" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'ocr-review fixture failed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    grep -q 'godot/scenes/foo.gd:3' <<<"$out" || {
+        printf 'the mirror path was not renamed to .gd:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'see loader.py:42' <<<"$out" && ! grep -q 'see loader.gd:42' <<<"$out" || {
+        printf 'the rename rewrite leaked into the finding content:\n%s\n' "$out"
+        return 1
+    }
+    cat > "$shim/git" <<SH
+#!/bin/sh
+case " \$* " in
+    *" commit -qm head "*) exit 1 ;;
+esac
+exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    -u GIT_OBJECT_DIRECTORY "$real_git" "\$@"
+SH
+    chmod +x "$shim/git"
+    rc=0
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" PATH="$shim:$bin:$PATH" REAL_GIT="$real_git" \
+            "$here/scripts/ocr-review" --from main --to feature 2>&1
+    )" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q 'mirror head build failed (advisory; skipping GDScript pass)' <<<"$out"; then
+        printf 'a mirror head-build failure was not advisory (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+check "ocr-review sweep fixture" check_ocr_review_sweep_fixture
+
 # A minimal release tree for release-prepare fixtures: seven workspace crates,
 # server.json, project.godot and both lockfiles, with stub cargo and git so the
 # bump's failure paths are deterministic and never touch the real checkout.
