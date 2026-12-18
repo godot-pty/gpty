@@ -8507,6 +8507,13 @@ PY
 #!/usr/bin/env bash
 set -euo pipefail
 root="${STUB_ROOT:?}"
+if [ "${STUB_CARGO_FAIL:-0}" = 1 ]; then
+    echo "simulated cargo network failure" >&2
+    exit 1
+fi
+if [ "${STUB_CARGO_NOOP:-0}" = 1 ]; then
+    exit 0
+fi
 python3 - "$root" "${STUB_CARGO_DRIFT:-0}" <<'PY'
 import sys
 from pathlib import Path
@@ -8531,7 +8538,7 @@ root="${STUB_ROOT:?}"
 mode="${STUB_GIT_MODE:-clean}"
 args="$1 ${2:-}"
 case "$args" in
-    "rev-parse --abbrev-ref") echo release-prep/9.9.9 ;;
+    "rev-parse --abbrev-ref") echo "${STUB_BRANCH:-release-prep/9.9.9}" ;;
     "status --porcelain") ;;
     "show HEAD:Cargo.lock" | "show HEAD:fuzz/Cargo.lock")
         if [ "$mode" = showfail ]; then
@@ -8573,9 +8580,10 @@ check_release_prepare_rollback_fixture() {
             return 1
         fi
     done
-    # A failing post-bump check() rolls the tree back too.
+    # A failing post-bump check() rolls the tree back too: a table-form pin
+    # outside the rewritten dependency sections stays stale.
     make_release_prepare_tree "$root"
-    printf '\n[dependencies]\ngpty-ai = { path = "../gpty-ai", version = "9.9.8" }\n' \
+    printf '\n[workspace.dependencies.gpty-ai]\npath = "../gpty-ai"\nversion = "9.9.8"\n' \
         >>"$root/crates/gpty/Cargo.toml"
     rm -rf "$orig"
     cp -a "$root" "$orig"
@@ -8630,6 +8638,152 @@ check_release_prepare_lockfile_guard_fixture() {
     return 0
 }
 check "release-prepare lockfile guard fixture" check_release_prepare_lockfile_guard_fixture
+
+# BUILD-280: flag combinations, malformed manifests/server fields, all workspace
+# crate pins in both inline orderings and table form, cargo metadata verification,
+# branch rules, and lockfile parsing diagnostics.
+check_release_prepare_sweep_fixture() {
+    local root="$tmp/release-prepare-sweep" orig="$tmp/release-prepare-sweep.orig"
+    local out rc=0 path branch bad
+    make_release_prepare_tree "$root"
+
+    for bad in "--check 1.2.3" "--print-version 1.2.3" "--dry-run 1.0.0 2.0.0" \
+        "--check --print-version"; do
+        rc=0
+        out="$(python3 "$root/scripts/release-prepare" $bad 2>&1)" || rc=$?
+        [ "$rc" -eq 2 ] || {
+            printf 'release-prepare %s exited %s, expected 2:\n%s\n' "$bad" "$rc" "$out"
+            return 1
+        }
+        grep -q 'error:' <<<"$out" || {
+            printf 'release-prepare %s gave no usage error:\n%s\n' "$bad" "$out"
+            return 1
+        }
+    done
+
+    printf 'name = "gpty-ai"\n' >"$root/crates/gpty-ai/Cargo.toml"
+    rc=0
+    out="$(python3 "$root/scripts/release-prepare" --check 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'has no \[package\] table' <<<"$out" \
+        && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'a manifest without [package] was not diagnosed cleanly:\n%s\n' "$out"
+        return 1
+    }
+    make_release_prepare_tree "$root"
+    printf '[package]\nname = "gpty-ai"\nversion.workspace = true\n' \
+        >"$root/crates/gpty-ai/Cargo.toml"
+    rc=0
+    out="$(python3 "$root/scripts/release-prepare" --check 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'no literal package version' <<<"$out" \
+        && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'a workspace-inherited version was not diagnosed cleanly:\n%s\n' "$out"
+        return 1
+    }
+    make_release_prepare_tree "$root"
+
+    printf '{"packages":[{"version":"9.9.8"}]}\n' >"$root/server.json"
+    rc=0
+    out="$(python3 "$root/scripts/release-prepare" --check 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'server.json version is missing or not a string' <<<"$out" \
+        && ! grep -q "version is 'None'" <<<"$out" || {
+        printf 'a missing server.json version was not named explicitly:\n%s\n' "$out"
+        return 1
+    }
+    make_release_prepare_tree "$root"
+
+    cat >"$root/crates/gpty/Cargo.toml" <<'TOML'
+[workspace.package]
+version = "9.9.8"
+
+[package]
+name = "gpty"
+version = "9.9.8"
+
+[dependencies]
+gpty-ai = { version = "9.9.8", path = "../gpty-ai" }
+gpty-media = { path = "../gpty-media", version = "9.9.8" }
+gpty-core = { path = "../gpty-core" }
+
+[dependencies.gpty-gdext]
+path = "../gpty-gdext"
+version = "9.9.8"
+TOML
+    out="$(env PATH="$root/bin:$PATH" STUB_ROOT="$root" \
+        python3 "$root/scripts/release-prepare" 9.9.9 2>&1)" || {
+        printf 'release-prepare failed on version-before-path and table pins:\n%s\n' "$out"
+        return 1
+    }
+    python3 - "$root/crates/gpty/Cargo.toml" <<'PY' || return 1
+import sys
+import tomllib
+from pathlib import Path
+
+data = tomllib.loads(Path(sys.argv[1]).read_text())
+assert data["workspace"]["package"]["version"] == "9.9.8", data
+assert data["package"]["version"] == "9.9.9", data
+deps = data["dependencies"]
+assert deps["gpty-ai"]["version"] == "9.9.9", deps
+assert deps["gpty-ai"]["path"] == "../gpty-ai", deps
+assert deps["gpty-media"]["version"] == "9.9.9", deps
+assert deps["gpty-gdext"]["version"] == "9.9.9", deps
+assert "version" not in deps["gpty-core"], deps
+PY
+
+    make_release_prepare_tree "$root"
+    rm -rf "$orig"
+    cp -a "$root" "$orig"
+    rc=0
+    out="$(env PATH="$root/bin:$PATH" STUB_ROOT="$root" STUB_CARGO_NOOP=1 \
+        python3 "$root/scripts/release-prepare" 9.9.9 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] && grep -q 'did not refresh Cargo.lock' <<<"$out" \
+        && grep -q 'restored the release targets' <<<"$out" || {
+        printf 'an unrefreshed lockfile was accepted:\n%s\n' "$out"
+        return 1
+    }
+    for path in crates server.json godot/project.godot Cargo.lock fuzz/Cargo.lock; do
+        if ! diff -r "$orig/$path" "$root/$path" >/dev/null; then
+            printf 'release-prepare left %s modified after an unrefreshed lockfile:\n' "$path"
+            return 1
+        fi
+    done
+
+    make_release_prepare_tree "$root"
+    rc=0
+    out="$(env PATH="$root/bin:$PATH" STUB_ROOT="$root" STUB_CARGO_FAIL=1 \
+        python3 "$root/scripts/release-prepare" 9.9.9 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] && grep -q 'simulated cargo network failure' <<<"$out" \
+        && grep -q 'cargo fetch' <<<"$out" && grep -q 'CARGO_NET_OFFLINE=true' <<<"$out" || {
+        printf 'a failed cargo metadata lost its diagnostic or hint:\n%s\n' "$out"
+        return 1
+    }
+
+    make_release_prepare_tree "$root"
+    rm -rf "$orig"
+    cp -a "$root" "$orig"
+    rc=0
+    out="$(env PATH="$root/bin:$PATH" STUB_ROOT="$root" STUB_BRANCH=feature \
+        python3 "$root/scripts/release-prepare" 9.9.9 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] && grep -q "refusing to bump on branch 'feature'" <<<"$out" || {
+        printf 'release-prepare did not refuse a feature branch:\n%s\n' "$out"
+        return 1
+    }
+    for path in crates server.json godot/project.godot Cargo.lock fuzz/Cargo.lock; do
+        if ! diff -r "$orig/$path" "$root/$path" >/dev/null; then
+            printf 'release-prepare modified %s on a refused branch:\n' "$path"
+            return 1
+        fi
+    done
+    for branch in main release/v0.8; do
+        make_release_prepare_tree "$root"
+        out="$(env PATH="$root/bin:$PATH" STUB_ROOT="$root" STUB_BRANCH="$branch" \
+            python3 "$root/scripts/release-prepare" 9.9.9 2>&1)" || {
+            printf 'release-prepare refused allowed branch %s:\n%s\n' "$branch" "$out"
+            return 1
+        }
+    done
+    return 0
+}
+check "release-prepare sweep fixture" check_release_prepare_sweep_fixture
 
 # A minimal capability catalogue tree for render-capabilities fixtures.
 make_render_capabilities_tree() {
