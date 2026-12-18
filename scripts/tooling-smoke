@@ -856,7 +856,10 @@ SH
     mkdir -p "$base/nostatbin"
     local tool target_bin
     for tool in curl jq openssl date mktemp tr awk rm dirname; do
-        target_bin="$(type -P "$tool")" || continue
+        if ! target_bin="$(type -P "$tool")"; then
+            printf 'bot-token fixture prerequisite is missing from PATH: %s\n' "$tool" >&2
+            return 1
+        fi
         ln -sf "$target_bin" "$base/nostatbin/$tool"
     done
     rc=0
