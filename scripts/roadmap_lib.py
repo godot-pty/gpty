@@ -83,6 +83,8 @@ def rows(root):
 def commit_line(body):
     """The trailing `Commits: ...` metadata line, or None."""
     lines = body.split('\n')
+    while lines and not lines[-1].strip():
+        lines.pop()
     if lines and COMMIT_LINE.match(lines[-1]):
         return lines[-1]
     return None

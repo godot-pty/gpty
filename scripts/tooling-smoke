@@ -4413,6 +4413,27 @@ PY
 }
 check "roadmap_lib front_matter fixture" check_roadmap_lib_front_matter_fixture
 
+# BUILD-344: commit_line ignores trailing blank/whitespace-only lines, and
+# still refuses a Commits line followed by prose.
+check_roadmap_lib_commit_line_fixture() {
+    python3 - "$PWD/scripts/roadmap_lib.py" <<'PY' || return 1
+import importlib.machinery
+import importlib.util
+import sys
+
+loader = importlib.machinery.SourceFileLoader("roadmap_lib", sys.argv[1])
+spec = importlib.util.spec_from_loader("roadmap_lib", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+assert module.commit_line("Body.\n\nCommits: abc1234\n") == "Commits: abc1234"
+assert module.commit_line("Body.\n\nCommits: abc1234\n   \n") == "Commits: abc1234"
+assert module.commit_line("Body.\n\nCommits: abc1234\n\n\t \n") == "Commits: abc1234"
+assert module.commit_line("Commits: abc1234\n\nAfter.\n") is None
+assert module.commit_line("") is None
+PY
+}
+check "roadmap_lib commit_line fixture" check_roadmap_lib_commit_line_fixture
+
 # ── The tooling help contract ───────────────────────────────────────────
 # Every tooling/docs script answers --help with usage and rejects an unknown
 # option with exit 2. git-askpass-token is the exception: its argument is git's
