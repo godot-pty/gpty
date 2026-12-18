@@ -3443,6 +3443,73 @@ SH
 }
 check "ui-capture empty flags fixture" check_ui_capture_empty_flags_fixture
 
+# BUILD-289: state names are validated before any launch (a state is an output
+# path component), and the negative compile probe derives its typed project
+# class from ui_motion.gd instead of hard-coding UiMotion (a rename must not
+# turn the probe into an unrelated unknown-identifier refusal).
+check_ui_capture_state_probe_fixture() {
+    local base="$tmp/ui-capture-state-probe" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/repo/godot/scenes/ui" \
+        "$base/repo/godot/tests/bench" "$base/bin" "$base/tmp"
+    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cp godot/scenes/ui/ui_motion.gd "$base/repo/godot/scenes/ui/"
+    cat >"$base/bin/godot" <<'SH'
+#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = --list ]; then
+        printf 'settings\n'
+        exit 0
+    fi
+done
+if [ -n "${PROBE_COPY_LOG:-}" ]; then
+    cat "${PROBE_REPO:?}/godot/tests/bench/.gate-probe.gd" >>"$PROBE_COPY_LOG" 2>/dev/null || true
+fi
+printf 'SCRIPT ERROR: Parse Error: typed project class refused\n'
+exit 0
+SH
+    chmod +x "$base/bin/godot"
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" '../escape' "$base/out" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'invalid state name' <<<"$out"; then
+        printf 'a path-like state was not refused with exit 2 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" --audit-focus 'Bad_State' 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'invalid state name' <<<"$out"; then
+        printf 'an uppercase audit state was not refused with exit 2 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    : >"$base/probe.log"
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        PROBE_REPO="$base/repo" PROBE_COPY_LOG="$base/probe.log" \
+        "$base/repo/scripts/ui-capture" --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q 'negative probe refused' <<<"$out"; then
+        printf 'ui-capture --check failed against the stub probe (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    grep -q 'var _probe: UiMotion$' "$base/probe.log" || {
+        printf 'the probe did not derive its class from ui_motion.gd:\n%s\n' "$(cat "$base/probe.log")"
+        return 1
+    }
+    rm -f "$base/repo/godot/scenes/ui/ui_motion.gd"
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'cannot derive a class_name' <<<"$out"; then
+        printf 'a missing probe class source did not fail loudly (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        echo 'ui-capture left a sandbox behind after the probe fixture'
+        return 1
+    fi
+}
+check "ui-capture state and probe fixture" check_ui_capture_state_probe_fixture
+
 # BUILD-172: the approval must be POSTed as JSON with integer environment ids
 # (`gh run approve` exits 0 without approving) and read back as proof; a
 # refusal changes nothing.

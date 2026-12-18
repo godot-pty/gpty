@@ -176,6 +176,18 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# A state names a row in godot/tests/bench/ui_capture.gd and is interpolated
+# into the output path (`$OUT/$STATE.png`), so hold it to the same grammar
+# `--list` prints: lowercase letters, digits and hyphens, starting with a letter.
+case "$MODE" in
+    capture | audit | audit_a11y | audit_layout | audit_labels)
+        if [[ ! "$STATE" =~ ^[a-z][a-z0-9-]*$ ]]; then
+            echo "ui-capture: invalid state name '$STATE' (expected ^[a-z][a-z0-9-]*$)" >&2
+            exit 2
+        fi
+        ;;
+esac
+
 if [[ -z "$GODOT_BIN" ]]; then
     echo "ui-capture: godot not found on PATH (set GODOT=<path>)" >&2
     exit 3
@@ -298,7 +310,19 @@ case "$MODE" in
         # The negative proof: a temporary probe with a typed field naming a
         # project class must fail to compile before the autoloads exist. That
         # is the trap `--list` exists to catch; if the probe loads clean, the
-        # gate has stopped proving anything.
+        # gate has stopped proving anything. Derive the class from the source
+        # so a rename cannot turn the probe into an unknown-identifier failure
+        # (which would still refuse while proving nothing about the load gate).
+        probe_class=""
+        if [[ -z "$PROBE" ]]; then
+            probe_class="$(sed -n 's/^class_name[[:space:]]\{1,\}\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' \
+                "$ROOT/godot/scenes/ui/ui_motion.gd" 2>/dev/null | head -n1)" \
+                || probe_class=""
+            if [[ -z "$probe_class" ]]; then
+                echo "ui-capture: cannot derive a class_name from godot/scenes/ui/ui_motion.gd for the negative probe" >&2
+                exit 1
+            fi
+        fi
         probe_candidates=()
         if [[ -n "$PROBE" ]]; then
             probe_candidates=("$PROBE")
@@ -309,9 +333,9 @@ case "$MODE" in
             probe_abs="$ROOT/godot/${candidate#res://}"
             if [[ -z "$PROBE" ]]; then
                 mkdir -p "$(dirname "$probe_abs")"
-                cat >"$probe_abs" <<'EOF'
+                cat >"$probe_abs" <<EOF
 extends SceneTree
-var _probe: UiMotion
+var _probe: $probe_class
 func _initialize() -> void:
 	quit(0)
 EOF
