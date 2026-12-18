@@ -3745,6 +3745,27 @@ STUB
         echo "--keep did not clear first/ before writing the new frame"
         return 1
     }
+    # A directory that does not look like a prior run keeps its files, and
+    # the repository root is refused outright as a --keep target.
+    mkdir -p "$base/unrelated"
+    printf 'keep\n' >"$base/unrelated/notes.txt"
+    printf 'keep\n' >"$base/unrelated/notes-first.log"
+    rc=0
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/unrelated" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -f "$base/unrelated/notes.txt" ] \
+        || [ ! -f "$base/unrelated/notes-first.log" ]; then
+        printf '--keep clobbered unrelated files in a non-run directory (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/repo" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'refusing --keep' <<<"$out"; then
+        printf '--keep at the repository root was not refused (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
     out="$(cd "$base/repo/scripts" && ./ui-capture-check --help 2>&1)" || {
         printf 'ui-capture-check --help failed from a relative invocation:\n%s\n' "$out"
         return 1

@@ -306,15 +306,23 @@ esac
 WORK=""
 if [[ -n "$KEEP" ]]; then
     WORK="$KEEP"
+    if [[ "$WORK" == / || "$WORK" == "$ROOT" ]]; then
+        echo "ui-capture-check: refusing --keep at $WORK (pass a dedicated run directory)" >&2
+        exit 2
+    fi
     mkdir -p "$WORK"
     # --keep reuses a caller-supplied directory, so it has neither mktemp's
     # fresh path nor the cleanup trap. Clear this script's own per-run outputs
-    # before capturing so stale frames/logs from an earlier invocation cannot
-    # satisfy a comparison for a capture that failed now; other files in the
-    # directory are left alone.
-    rm -rf -- "$WORK/first" "$WORK/second" "$WORK/perturbed" "$WORK/unpinned"
-    rm -f -- "$WORK"/*-first.log "$WORK"/*-second.log "$WORK"/*-perturbed.log \
-        "$WORK/unpinned.log"
+    # only when at least one previous-run directory is present, so a mistyped
+    # --keep pointing at an unrelated directory leaves its files alone; stale
+    # frames/logs from an earlier invocation cannot satisfy a comparison for
+    # a capture that failed now.
+    if [[ -d "$WORK/first" || -d "$WORK/second" || -d "$WORK/perturbed" \
+        || -d "$WORK/unpinned" ]]; then
+        rm -rf -- "$WORK/first" "$WORK/second" "$WORK/perturbed" "$WORK/unpinned"
+        rm -f -- "$WORK"/*-first.log "$WORK"/*-second.log "$WORK"/*-perturbed.log \
+            "$WORK/unpinned.log"
+    fi
 else
     WORK="$(mktemp -d)"
     trap 'rm -rf "$WORK"' EXIT
