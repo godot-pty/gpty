@@ -67,7 +67,10 @@ filter_gh_hints() {
 }
 
 gh() {
-    command gh "$@" 2> >(filter_gh_hints >&2)
+    # The pipeline stays synchronous: a process substitution detaches awk and
+    # lets a caller's command substitution finish before gh's stderr is
+    # filtered, losing or splitting the diagnostic.
+    { command gh "$@" 2>&1 1>&3 | filter_gh_hints >&2; } 3>&1
 }
 
 usage() {
@@ -170,7 +173,7 @@ reclaim_commit() {
     if [ "$(git config --bool commit.gpgsign 2>/dev/null || echo false)" = true ]; then
         sign=(-S)
     fi
-    git commit-tree "${sign[@]}" "$(git rev-parse "$parent^{tree}")" -p "$parent" \
+    git commit-tree ${sign[@]+"${sign[@]}"} "$(git rev-parse "$parent^{tree}")" -p "$parent" \
         -m "chore(ci): re-push as the bot" \
         -m "Signed-off-by: $name <$email>"
 }
@@ -219,7 +222,7 @@ bot_push_stamp() {
 bot_push_stamped() {
     local branch=$1 sha=$2 dir
     dir=$(git rev-parse --git-dir 2>/dev/null) || return 1
-    [ -f "$dir/gpty-pr-bot" ] && grep -qx -- "$branch $sha" "$dir/gpty-pr-bot"
+    [ -f "$dir/gpty-pr-bot" ] && grep -Fxq -- "$branch $sha" "$dir/gpty-pr-bot"
 }
 
 # The last-pusher guard's decision. Pure, so `pr selftest` pins it without
@@ -263,10 +266,16 @@ cmd_guard_push() {
 
 queue_state() {
     local pr=$1 base=$2 owner=$3 name=$4
+    [[ "$pr" =~ ^[0-9]+$ ]] || {
+        printf 'pr: PR number must be an integer, got %q\n' "$pr" >&2
+        return 2
+    }
     gh api graphql \
-        -f query="{repository(owner:\"$owner\",name:\"$name\"){mergeQueue(branch:\"$base\"){entries(first:50){nodes{position state pullRequest{number}}}}}}" \
-        --jq ".data.repository.mergeQueue.entries.nodes[]? | select(.pullRequest.number==$pr) | .state" \
-        2>/dev/null || true
+        -f query='query($owner: String!, $name: String!, $base: String!, $pr: Int!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $base) { entries(first: 50) { nodes { position state pullRequest { number } } } } } }' \
+        -F owner="$owner" -F name="$name" -F base="$base" -F pr="$pr" \
+        2>/dev/null |
+        jq -r --argjson pr "$pr" '.data.repository.mergeQueue.entries.nodes[]? | select(.pullRequest.number == $pr) | .state' \
+            2>/dev/null || true
 }
 
 merge_runs() {
@@ -394,7 +403,7 @@ pr_merge_value() {
 # the required set could not be read.
 build_checks_doc() {
     local pr=$1
-    local pr_json number head_sha run_json run_id jobs checks repo_name ruleset_id required now wedge_minutes
+    local pr_json number head_sha run_json run_id jobs checks repo_name ruleset_id required now wedge_minutes merge
     pr_json=$(read_pr "$pr") || {
         if [ -n "$pr" ]; then
             printf 'pr: cannot read PR #%s\n' "$pr" >&2
@@ -428,8 +437,14 @@ build_checks_doc() {
         --jq '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | sort' \
         2>/dev/null) || {
         printf 'pr: cannot read the required checks (ruleset API)\n' >&2; return 2; }
+    [ -n "$required" ] || required='[]'
+    [ -n "$jobs" ] || jobs='[]'
     now=$(date +%s)
     wedge_minutes=${PR_WEDGE_MINUTES:-10}
+    [[ "$wedge_minutes" =~ ^[1-9][0-9]*$ ]] || {
+        printf 'pr: PR_WEDGE_MINUTES must be a positive integer, got %q\n' "$wedge_minutes" >&2
+        return 2
+    }
     jq -n --argjson pr "$pr_json" --argjson run "$run_json" --argjson jobs "$jobs" \
         --argjson checks "$checks" --argjson required "$required" --argjson now "$now" \
         --argjson wedge_minutes "$wedge_minutes" --arg merge "$merge" '
@@ -662,7 +677,7 @@ prune_branches() {
     local dry=$1
     git fetch --prune origin || return 1
     local open_prs current worktrees
-    open_prs=$(gh pr list --state open --json headRefName --jq '.[].headRefName') || {
+    open_prs=$(gh pr list --state open --limit 1000 --json headRefName --jq '.[].headRefName') || {
         printf 'pr: cannot list open pull requests; refusing to delete branches\n' >&2
         return 1
     }
@@ -696,6 +711,10 @@ cmd_push() {
     [ -n "$key" ] && export GPTY_BOT_PRIVATE_KEY="$key"
     branch=${branch:-$(git branch --show-current)}
     [ -n "$branch" ] || die "no current branch"
+    local current
+    current=$(git branch --show-current)
+    [ -n "$current" ] || die "push: detached HEAD; switch to the branch first"
+    [ "$branch" = "$current" ] || die "push: $branch is not the checked-out branch ($current); switch to it first"
     case "$branch" in
         main|master) die "refusing to push $branch; open a release pull request instead" ;;
     esac
@@ -1227,6 +1246,113 @@ STUB
         [ "$(jq -r '.ok' <<<"$stub_doc")" = true ] \
             || die 'selftest: build_checks_doc did not read the required set as pass'
 
+        # BUILD-277: the queue query passes owner/name/base/pr as GraphQL
+        # variables and the jq filter receives the PR number as an argument;
+        # a non-numeric PR is refused before gh runs.
+        local queue_stub="$tmp/queue-stub" queue_log="$tmp/queue.log"
+        mkdir -p "$queue_stub"
+        cat >"$queue_stub/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$STUB_QUEUE_LOG"
+[ "$1" = api ] && [ "$2" = graphql ] || exit 1
+shift 2
+owner="" base="" pr=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -f)
+            case "$2" in
+                query=*'$owner'*'$name'*'$base'*'$pr'*) ;;
+                *) printf 'query not parameterized: %s\n' "$2" >&2; exit 1 ;;
+            esac
+            shift 2
+            ;;
+        -F)
+            case "${2%%=*}" in
+                owner) owner=${2#*=} ;;
+                name) ;;
+                base) base=${2#*=} ;;
+                pr) pr=${2#*=} ;;
+            esac
+            shift 2
+            ;;
+        *) printf 'unexpected arg: %s\n' "$1" >&2; exit 1 ;;
+    esac
+done
+[ "$owner" = 'own"er' ] && [ "$base" = 'main"x' ] && [ "$pr" = 91 ] || {
+    printf 'variables lost: owner=%s base=%s pr=%s\n' "$owner" "$base" "$pr" >&2
+    exit 1
+}
+printf '%s\n' '{"data":{"repository":{"mergeQueue":{"entries":{"nodes":[{"state":"QUEUED","pullRequest":{"number":91}},{"state":"DONE","pullRequest":{"number":92}}]}}}}}'
+STUB
+        chmod +x "$queue_stub/gh"
+        local queue_out
+        queue_out=$( ( export PATH="$queue_stub:$PATH" STUB_QUEUE_LOG="$queue_log"; \
+            queue_state 91 'main"x' 'own"er' 'name"x' ) ) \
+            || die 'selftest: queue_state failed on a parameterized query'
+        [ "$queue_out" = QUEUED ] \
+            || die "selftest: queue_state returned '$queue_out' for PR 91"
+        if ( export PATH="$queue_stub:$PATH" STUB_QUEUE_LOG="$queue_log"; \
+            queue_state '91)' main owner name ) >"$tmp/queue-bad.log" 2>&1; then
+            die 'selftest: queue_state accepted a non-numeric PR number'
+        fi
+        grep -q 'PR number must be an integer' "$tmp/queue-bad.log" \
+            || die 'selftest: the non-numeric PR refusal lost its message'
+
+        # BUILD-277: an empty jobs/required read and a malformed wedge window
+        # yield a clean document or exit 2, never a raw jq --argjson error.
+        local empty_stub="$tmp/empty-stub"
+        mkdir -p "$empty_stub"
+        cat >"$empty_stub/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "pr view") printf '%s\n' '{"number":91,"headRefName":"docs/x","headRefOid":"0123456789abcdef0123456789abcdef01234567","author":{"login":"app/gpty-bot"},"reviewDecision":"APPROVED","state":"OPEN","mergeStateStatus":"BLOCKED","url":"https://example.invalid/pull/91"}' ;;
+    "run list") printf '%s\n' '[{"databaseId":77,"status":"in_progress","conclusion":null,"updatedAt":"2026-01-01T00:00:00Z"}]' ;;
+    "run view") ;;
+    "pr checks") printf '[]\n' ;;
+    "repo view") printf 'fixture/repo\n' ;;
+    "api "*) case "$2" in *"/rulesets/"*) ;; *) printf '7\n' ;; esac ;;
+    *) printf 'stub gh: unexpected args: %s\n' "$*" >&2; exit 1 ;;
+esac
+STUB
+        chmod +x "$empty_stub/gh"
+        local empty_doc
+        empty_doc=$(PATH="$empty_stub:$PATH" build_checks_doc "") \
+            || die 'selftest: build_checks_doc failed on empty jobs/required output'
+        [ "$(jq -r '.ci.jobs.total' <<<"$empty_doc")" = 0 ] \
+            || die 'selftest: empty jobs output did not degrade to an empty list'
+        [ "$(jq -r '.required | length' <<<"$empty_doc")" = 0 ] \
+            || die 'selftest: empty required output did not degrade to an empty list'
+        local sweep_rc=0 sweep_out
+        sweep_out=$(PATH="$empty_stub:$PATH" PR_WEDGE_MINUTES=10m build_checks_doc "" 2>&1) \
+            || sweep_rc=$?
+        [ "$sweep_rc" -ne 0 ] \
+            && grep -q 'PR_WEDGE_MINUTES must be a positive integer' <<<"$sweep_out" \
+            && ! grep -q 'invalid JSON' <<<"$sweep_out" \
+            || die "selftest: a malformed PR_WEDGE_MINUTES was not a clean refusal: $sweep_out"
+
+        # BUILD-277: the synchronous gh wrapper filters hints, preserves stdout
+        # and passes the exit status through.
+        local filter_stub="$tmp/gh-filter-stub"
+        mkdir -p "$filter_stub"
+        cat >"$filter_stub/gh" <<'STUB'
+#!/bin/sh
+printf 'stdout-line\n'
+printf 'hint: suppress me\n  indented detail\nreal-error\n' >&2
+exit 7
+STUB
+        chmod +x "$filter_stub/gh"
+        local filter_rc=0 filter_out
+        filter_out=$(PATH="$filter_stub:$PATH" gh 2>&1) || filter_rc=$?
+        [ "$filter_rc" -eq 7 ] \
+            || die "selftest: the gh wrapper lost its exit status ($filter_rc)"
+        if grep -q 'suppress me\|indented detail' <<<"$filter_out"; then
+            die 'selftest: the synchronous gh wrapper leaked a hint'
+        fi
+        grep -qx 'real-error' <<<"$filter_out" \
+            && grep -qx 'stdout-line' <<<"$filter_out" \
+            || die "selftest: the synchronous gh wrapper lost output: $filter_out"
+
         # BUILD-182: a CONFLICTING PR is terminal until a human integrates the
         # branch - the queue cannot take it and the loop cannot resolve it -
         # so the wait must refuse at once with the integration command instead
@@ -1435,6 +1561,22 @@ STUB
     if ( clean_git_env; cd "$dir" && bot_push_stamped other "$stamp_sha" ); then
         die 'selftest: the stamp leaked across branches'
     fi
+    # BUILD-277: the stamp match is fixed-string, not a regex.
+    ( clean_git_env; cd "$dir" && bot_push_stamp 'feature/1x0' "$stamp_sha" )
+    if ( clean_git_env; cd "$dir" && bot_push_stamped 'feature/1.0' "$stamp_sha" ); then
+        die 'selftest: the stamp match treated the branch as a regex'
+    fi
+    ( clean_git_env; cd "$dir" && bot_push_stamped 'feature/1x0' "$stamp_sha" ) \
+        || die 'selftest: the fixed-string stamp match lost the exact branch'
+
+    # BUILD-277: naming a branch other than the checked-out one is refused
+    # before any push is attempted.
+    fixture_git switch -qc pushcheck "$h"
+    if ( clean_git_env; cd "$dir"; cmd_push --base feature main ) >"$tmp/push-branch.log" 2>&1; then
+        die 'selftest: push accepted a named branch that is not checked out'
+    fi
+    grep -q 'not the checked-out branch' "$tmp/push-branch.log" \
+        || die 'selftest: the branch mismatch refusal lost its message'
 
     # BUILD-180: a refused push must stay refused. The stamp used to be
     # push_bot's last command, so a failed push read as success: both
