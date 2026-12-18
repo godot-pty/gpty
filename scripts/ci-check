@@ -50,8 +50,11 @@ set -euo pipefail
 # pre-push hook provides it (CI_CHECK_RANGE_FROM), the index under --fast, and
 # the unpushed commits otherwise, always plus uncommitted and untracked files.
 # A range carrying a merge commit - a sync of the base branch - classifies the
-# branch's own base-head diff (merge-base(origin/main, HEAD) to HEAD) instead,
-# so the merged-in side's files never decide the class (BUILD-181).
+# branch's own base-head diff (merge-base(base, HEAD) to HEAD) instead, so the
+# merged-in side's files never decide the class (BUILD-181). The base is the
+# ref that contains the merge's non-branch parent (the branch's upstream for
+# a release sync, origin/main for a trunk sync), falling back to origin/HEAD
+# or origin/main.
 # CI_CHECK_FULL=1 forces the full suite.
 #
 # The class decides the steps in every mode, including a `--stamped` run whose
@@ -68,7 +71,7 @@ cd "$REPO_ROOT"
 # shellcheck source=scripts/ci-classes.env
 . "$REPO_ROOT/scripts/ci-classes.env"
 
-STEPS=(media fmt workflows docs capabilities secrets theme widgets guards ffi log markers lock clippy cost tooling cross tests gdext gut smoke audit deny)
+STEPS=(media fmt workflows docs capabilities secrets theme widgets guards ffi log markers lock clippy cost tooling cross versions tests gdext gut smoke audit deny)
 
 usage() {
     cat <<'EOF'
@@ -87,8 +90,8 @@ Usage: scripts/ci-check [--fast | --classify | --only <id[,id]> | --list-steps]
   --verbose     stream every gate's output (default; cancels --summary)
   -h | --help   this text
 
-Steps: media fmt workflows docs capabilities secrets theme widgets guards ffi log lock
-       clippy cost tooling cross tests gdext gut smoke audit deny
+Steps: media fmt workflows docs capabilities secrets theme widgets guards ffi log markers
+       lock clippy cost tooling cross versions tests gdext gut smoke audit deny
 EOF
 }
 
@@ -153,11 +156,82 @@ if $LIST_STEPS; then
     exit 0
 fi
 
+validate_class_patterns || exit 2
+
 if $VERBOSE; then SUMMARY=false; fi
+
+# validate_summary_dir <dir>: refuse anything that is not a dedicated summary
+# directory before --summary clears it. The path must be absolute, a canonical
+# directory owned by this user, not a symlink and not a shared directory; an
+# existing directory is accepted only when it carries our marker or holds the
+# legacy log shape (step logs and `results`), so a stray CI_CHECK_LOG_DIR can
+# never wipe a home directory, a repository or an unrelated folder.
+validate_summary_dir() {
+    local dir=$1 default=${2:-} entry tmp_root="${TMPDIR:-/tmp}" entries
+    while [[ "$tmp_root" == */ ]]; do
+        tmp_root="${tmp_root%/}"
+    done
+    if [[ "$dir" != /* ]]; then
+        echo "ci-check: CI_CHECK_LOG_DIR must be an absolute path: $dir" >&2
+        return 2
+    fi
+    if [ -L "$dir" ]; then
+        echo "ci-check: refusing a symlink summary directory: $dir" >&2
+        return 2
+    fi
+    case "$dir" in
+        / | "$HOME" | "$REPO_ROOT" | "$tmp_root" | /tmp)
+            echo "ci-check: refusing a shared directory as CI_CHECK_LOG_DIR: $dir" >&2
+            return 2
+            ;;
+    esac
+    if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+        echo "ci-check: CI_CHECK_LOG_DIR is not a directory: $dir" >&2
+        return 2
+    fi
+    if [ -d "$dir" ]; then
+        if [ ! -O "$dir" ]; then
+            echo "ci-check: CI_CHECK_LOG_DIR is not owned by this user: $dir" >&2
+            return 2
+        fi
+        if [ -f "$dir/.gpty-ci-check" ]; then
+            return 0
+        fi
+        if ! entries="$(find "$dir" -mindepth 1 -maxdepth 1 2>/dev/null)"; then
+            echo "ci-check: cannot inspect summary directory: $dir" >&2
+            return 2
+        fi
+        if [ -z "$entries" ]; then
+            if [ -n "$default" ] && [ "$dir" = "$default" ]; then
+                return 0
+            fi
+            echo "ci-check: refusing unmarked empty summary directory: $dir" >&2
+            return 2
+        fi
+        while IFS= read -r entry; do
+            case "${entry##*/}" in
+                *.log | results) ;;
+                *)
+                    echo "ci-check: refusing to clear non-summary directory $dir (found ${entry##*/})" >&2
+                    return 2
+                    ;;
+            esac
+        done <<<"$entries"
+    fi
+    return 0
+}
+
 if $SUMMARY; then
-    SUMMARY_DIR="${CI_CHECK_LOG_DIR:-${TMPDIR:-/tmp}/gpty-ci-check}"
-    rm -rf "$SUMMARY_DIR"
-    mkdir -p "$SUMMARY_DIR"
+    default_summary="${TMPDIR:-/tmp}"
+    while [[ "$default_summary" == */ ]]; do
+        default_summary="${default_summary%/}"
+    done
+    default_summary="${default_summary}/gpty-ci-check"
+    SUMMARY_DIR="${CI_CHECK_LOG_DIR:-$default_summary}"
+    validate_summary_dir "$SUMMARY_DIR" "$default_summary" || exit 2
+    rm -rf -- "$SUMMARY_DIR"
+    mkdir -p -- "$SUMMARY_DIR" || exit 2
+    : >"$SUMMARY_DIR/.gpty-ci-check"
     RESULTS="$SUMMARY_DIR/results"
     : >"$RESULTS"
 fi
@@ -325,30 +399,54 @@ changed_paths() {
 # code files and pays the full matrix (BUILD-181). When the range carries a
 # merge commit the changed set becomes the branch's own base-head diff -
 # merge-base(base, HEAD) to HEAD - the semantics GitHub's pull-request diff
-# uses. The base resolves from CI_CHECK_BASE, origin/HEAD, or origin/main; a
-# repo with none of those keeps the raw range (with a note on stderr).
+# uses. The base resolves from CI_CHECK_BASE, a candidate that contains the
+# merge's non-branch parent (the branch's upstream when it merged a release
+# branch, origin/main when it merged the trunk), origin/HEAD, or origin/main;
+# a repo with none of those keeps the raw range (with a note on stderr).
 resolve_base_ref() {
-    local base=""
+    local from=${1:-} merged="" upstream="" head_ref="" parent cand
+    local -a candidates=() trunk=()
     if [ -n "${CI_CHECK_BASE:-}" ]; then
         printf '%s\n' "$CI_CHECK_BASE"
         return 0
     fi
-    base="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-    if [ -n "$base" ]; then
-        printf '%s\n' "$base"
-        return 0
+    # A named ref (not a raw commit) is the upstream the caller classified.
+    if [ -n "$from" ] \
+        && [ -n "$(git rev-parse --symbolic-full-name "$from" 2>/dev/null || true)" ]; then
+        candidates+=("$from")
     fi
-    if git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null 2>&1; then
-        printf '%s\n' origin/main
-        return 0
+    upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+    [ -n "$upstream" ] && candidates+=("$upstream")
+    head_ref="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+    [ -n "$head_ref" ] && trunk+=("$head_ref")
+    trunk+=(origin/main)
+    candidates+=("${trunk[@]}")
+    merged="$(git rev-list --merges --max-count=1 "${from}..HEAD" 2>/dev/null || true)"
+    if [ -n "$merged" ]; then
+        for parent in $(git rev-list --parents -n1 "$merged" | cut -d' ' -f3-); do
+            for cand in "${candidates[@]}"; do
+                if git merge-base --is-ancestor "$parent" "$cand" 2>/dev/null; then
+                    printf '%s\n' "$cand"
+                    return 0
+                fi
+            done
+        done
     fi
+    # No candidate contains the merged-in parent: prefer the trunk over `from`
+    # (an ancestor branch ref would reproduce the poisoned raw range).
+    for cand in "${trunk[@]}"; do
+        if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
     return 1
 }
 
 range_changed_paths() {
     local from=$1 base_ref base
     if [ -n "$(git rev-list --merges --max-count=1 "${from}..HEAD" 2>/dev/null || true)" ]; then
-        base_ref="$(resolve_base_ref || true)"
+        base_ref="$(resolve_base_ref "$from" || true)"
         if [ -z "$base_ref" ]; then
             echo "ci-check: range carries a merge but no base branch is resolvable; classifying the raw range" >&2
         else
@@ -368,6 +466,9 @@ range_changed_paths() {
 # `scripts/classify-changes` and the CI `changes` job - one source, no copies.
 docs_class_path() {
     local path=$1 pat
+    if is_embedded_asset "$path"; then
+        return 1
+    fi
     for pat in "${DOCS_PATTERNS[@]}"; do
         case "$path" in $pat) return 0 ;; esac
     done
@@ -832,7 +933,22 @@ step_tooling() {
     run_tooling_scripts
 }
 
-# ── Step 3.5: Windows cross-check ─────────────────────────────────────
+# write_xwin_cc: write the clang-cl wrapper into the gitignored target/ tree
+# atomically, so an unwritable or raced wrapper fails the gate instead of
+# aborting mid-step (or clobbering a shared ~/.local/bin file).
+write_xwin_cc() {
+    local tmp
+    mkdir -p "$REPO_ROOT/target" || return 1
+    tmp="$(mktemp "$REPO_ROOT/target/xwin-clang-cl.XXXXXX")" || return 1
+    if ! printf '#!/bin/sh\nexec clang-cl --target=x86_64-pc-windows-msvc "$@"\n' >"$tmp" \
+        || ! chmod +x "$tmp" \
+        || ! mv -f "$tmp" "$XWIN_CC"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+}
+
+# ── Step 3.6: Windows cross-check ─────────────────────────────────────
 step_cross() {
     media_ready
     # Release parity check: release.yml builds on windows-latest; CI job
@@ -864,30 +980,31 @@ if rustup target list --installed 2>/dev/null | grep -q "^${WIN_TARGET}$" \
     && command -v llvm-lib >/dev/null 2>&1 \
     && [ -d "$HOME/.xwin/crt" ] \
     && [ -d "$HOST_MEDIA_PREFIX/lib/pkgconfig" ]; then
-    XWIN_CC="$HOME/.local/bin/xwin-clang-cl"
-    if [ ! -x "$XWIN_CC" ]; then
-        printf '#!/bin/sh\nexec clang-cl --target=x86_64-pc-windows-msvc "$@"\n' > "$XWIN_CC"
-        chmod +x "$XWIN_CC"
-    fi
-    XWIN_INCLUDE="$HOME/.xwin/crt/include;$HOME/.xwin/sdk/include/ucrt;$HOME/.xwin/sdk/include/um;$HOME/.xwin/sdk/include/shared"
-    XWIN_LIB="$HOME/.xwin/crt/lib/x86_64;$HOME/.xwin/sdk/lib/ucrt/x86_64;$HOME/.xwin/sdk/lib/um/x86_64"
-    # `--tests` is the half that was missing: a test-only `#[cfg(windows)]`
-    # breakage (an import or helper dead on Windows) compiled in no local gate,
-    # so it reached CI's `rust-windows` job first. Test profiles for every crate
-    # are built here now.
-    if PKG_CONFIG_ALLOW_CROSS=1 \
-        PKG_CONFIG_PATH="$HOST_MEDIA_PREFIX/lib/pkgconfig" \
-        CC_x86_64_pc_windows_msvc="$XWIN_CC" \
-        CXX_x86_64_pc_windows_msvc="$XWIN_CC" \
-        AR_x86_64_pc_windows_msvc="llvm-lib" \
-        INCLUDE="$XWIN_INCLUDE" \
-        LIB="$XWIN_LIB" \
-        RUSTFLAGS="-Dwarnings" \
-        cargo check --workspace --tests --locked --target "$WIN_TARGET" 2>&1; then
-        pass "windows cross-check"
-    else
-        fail "windows cross-check"
+    XWIN_CC="$REPO_ROOT/target/xwin-clang-cl"
+    if [ ! -x "$XWIN_CC" ] && ! write_xwin_cc; then
+        fail "windows cross-check — cannot write $XWIN_CC"
         check_failed
+    else
+        XWIN_INCLUDE="$HOME/.xwin/crt/include;$HOME/.xwin/sdk/include/ucrt;$HOME/.xwin/sdk/include/um;$HOME/.xwin/sdk/include/shared"
+        XWIN_LIB="$HOME/.xwin/crt/lib/x86_64;$HOME/.xwin/sdk/lib/ucrt/x86_64;$HOME/.xwin/sdk/lib/um/x86_64"
+        # `--tests` is the half that was missing: a test-only `#[cfg(windows)]`
+        # breakage (an import or helper dead on Windows) compiled in no local gate,
+        # so it reached CI's `rust-windows` job first. Test profiles for every crate
+        # are built here now.
+        if PKG_CONFIG_ALLOW_CROSS=1 \
+            PKG_CONFIG_PATH="$HOST_MEDIA_PREFIX/lib/pkgconfig" \
+            CC_x86_64_pc_windows_msvc="$XWIN_CC" \
+            CXX_x86_64_pc_windows_msvc="$XWIN_CC" \
+            AR_x86_64_pc_windows_msvc="llvm-lib" \
+            INCLUDE="$XWIN_INCLUDE" \
+            LIB="$XWIN_LIB" \
+            RUSTFLAGS="-Dwarnings" \
+            cargo check --workspace --tests --locked --target "$WIN_TARGET" 2>&1; then
+            pass "windows cross-check"
+        else
+            fail "windows cross-check"
+            check_failed
+        fi
     fi
 else
     skip_gate "windows cross-check — needs: rustup target add ${WIN_TARGET}; clang-cl + llvm-lib; xwin splat into ~/.xwin; ./scripts/media-deps for ${HOST_MEDIA_PREFIX}"
@@ -911,18 +1028,20 @@ if rustup target list --installed 2>/dev/null | grep -q "^${BSD_TARGET}$"; then
 else
     skip_gate "BSD cross-check — needs: rustup target add ${BSD_TARGET}"
 fi
+}
 
-# ── Step 3.6: uniform crate versions ───────────────────────────────────
+# ── Step 3.8: uniform crate versions ───────────────────────────────────
 # Release convention: every workspace crate ships the same version
 # (release skill step 5). One stale manifest = forgotten bump.
-header "crate versions"
-if CRATE_OUT="$(./scripts/release-prepare --check 2>&1)"; then
-    pass "crate versions uniform"
-else
-    fail "crate versions differ — './scripts/release-prepare --check' names every offender"
-    detail "$CRATE_OUT"
-    check_failed
-fi
+step_versions() {
+    header "crate versions"
+    if CRATE_OUT="$(./scripts/release-prepare --check 2>&1)"; then
+        pass "crate versions uniform"
+    else
+        fail "crate versions differ — './scripts/release-prepare --check' names every offender"
+        detail "$CRATE_OUT"
+        check_failed
+    fi
 }
 
 # ── Step 4: cargo test ─────────────────────────────────────────────────

@@ -35,10 +35,11 @@
 # when a code-scanning run passed on its head commit, and four skipped
 # analyses leave that head invisible (BUILD-174).
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+cd "$(dirname "$self")/.."
 
 usage() {
-    sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
 codeql=false
@@ -137,7 +138,10 @@ fi
 printf 'ci-changes: %s changed file(s) in %s..%s\n' \
     "$(wc -l <"$changed")" "$base" "$head" >&2
 if $codeql; then
-    bits="$(./scripts/classify-changes --codeql <"$changed")"
+    if ! bits="$(./scripts/classify-changes --codeql <"$changed")"; then
+        all_true "classify-changes failed"
+        exit 0
+    fi
     # A pull request run always uploads: Scorecard measures the head commit,
     # and the buildless actions scan is the cheap real analysis every tree
     # can carry (BUILD-174). A fork pull request exits above; the queue-reuse
@@ -147,5 +151,8 @@ if $codeql; then
     fi
     printf '%s\n' "$bits"
 else
-    ./scripts/classify-changes <"$changed"
+    if ! ./scripts/classify-changes <"$changed"; then
+        all_true "classify-changes failed"
+        exit 0
+    fi
 fi

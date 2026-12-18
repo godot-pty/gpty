@@ -10,31 +10,36 @@
 # path); an unclassified path prints all true so a new directory is never
 # silently skipped.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+cd "$(dirname "$self")/.."
 # shellcheck source=scripts/ci-classes.env
 . scripts/ci-classes.env
 
 usage() {
-    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
 codeql=false
-case "${1:-}" in
-    -h | --help)
-        usage
-        exit 0
-        ;;
-    --codeql)
-        codeql=true
-        ;;
-    "")
-        ;;
-    *)
-        echo "classify-changes: unknown option '$1'" >&2
-        usage >&2
-        exit 2
-        ;;
-esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --codeql)
+            codeql=true
+            ;;
+        "")
+            ;;
+        *)
+            echo "classify-changes: unknown option '$1'" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+validate_class_patterns || exit 2
 
 match_any() {
     local path=$1 pat
@@ -47,7 +52,7 @@ match_any() {
 
 if $codeql; then
     actions=false js=false python=false rust=false
-    while IFS= read -r path; do
+    while IFS= read -r path || [ -n "$path" ]; do
         [ -n "$path" ] || continue
         seen=false
         if match_any "$path" "${CODEQL_ACTIONS_PATTERNS[@]}"; then actions=true; seen=true; fi
@@ -55,7 +60,9 @@ if $codeql; then
         if match_any "$path" "${CODEQL_PYTHON_PATTERNS[@]}"; then python=true; seen=true; fi
         if match_any "$path" "${CODEQL_RUST_PATTERNS[@]}"; then rust=true; seen=true; fi
         if $seen; then continue; fi
-        if match_any "$path" "${DOCS_PATTERNS[@]}"; then continue; fi
+        if ! is_embedded_asset "$path" && match_any "$path" "${DOCS_PATTERNS[@]}"; then
+            continue
+        fi
         if match_any "$path" "${CODEQL_NONE_PATTERNS[@]}"; then continue; fi
         actions=true js=true python=true rust=true
     done
@@ -68,21 +75,19 @@ godot=false
 node=false
 macos=false
 
-while IFS= read -r path; do
+while IFS= read -r path || [ -n "$path" ]; do
     [ -n "$path" ] || continue
-    if match_any "$path" "${DOCS_PATTERNS[@]}"; then
+    if ! is_embedded_asset "$path" && match_any "$path" "${DOCS_PATTERNS[@]}"; then
         continue
     fi
     if match_any "$path" "${NODE_PATTERNS[@]}"; then
         node=true
         continue
     fi
-    case "$path" in
-        godot/*)
-            godot=true
-            continue
-            ;;
-    esac
+    if match_any "$path" "${GODOT_PATTERNS[@]}"; then
+        godot=true
+        continue
+    fi
     if match_any "$path" "${MACOS_PATTERNS[@]}"; then
         rust=true
         macos=true

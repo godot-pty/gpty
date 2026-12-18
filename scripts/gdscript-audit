@@ -22,7 +22,8 @@ advisory and read the flagged lines.
 Usage:
     ./scripts/gdscript-audit [--root godot/scenes] [--top 40] [--hot] [--json]
 
-Exit codes: 0 with findings, 1 when the root is missing or unreadable.
+Exit codes: 0 with findings (unreadable files are reported on stderr and
+skipped), 1 when the root is missing, unreadable or outside the repository.
 Reads only; never writes.
 """
 
@@ -254,6 +255,22 @@ def hits(path: Path, rel: str) -> list[dict]:
     lines = path.read_text(encoding="utf-8").splitlines()
     found = functions(lines)
     code = code_lines(lines)
+    # Loop scope per line, computed once per function in one forward pass.
+    in_loop_at = [False] * len(lines)
+    for fn in found:
+        loops: list[int] = []
+        for i in range(fn["start"], fn["end"] + 1):
+            s = code[i].strip()
+            if not s:
+                continue
+            ind = indent_len(lines[i])
+            while loops and ind <= loops[-1]:
+                loops.pop()
+            if re.match(r"^(for|while)\b", s):
+                in_loop_at[i] = True
+                loops.append(ind)
+            else:
+                in_loop_at[i] = bool(loops) and ind > loops[-1]
     out = []
     for i, raw in enumerate(lines):
         line_code = code[i]
@@ -262,20 +279,7 @@ def hits(path: Path, rel: str) -> list[dict]:
         fn = owner(found, i)
         if fn is None:
             continue
-        # Loop depth at this line, by indentation inside the function.
-        loops: list[int] = []
-        for j in range(fn["start"], i):
-            s = code[j].strip()
-            if not s:
-                continue
-            ind = indent_len(lines[j])
-            while loops and ind <= loops[-1]:
-                loops.pop()
-            if re.match(r"^(for|while)\b", s):
-                loops.append(ind)
-        in_loop = bool(loops) and indent_len(raw) > loops[-1]
-        if re.match(r"^(for|while)\b", line_code.strip()):
-            in_loop = True
+        in_loop = in_loop_at[i]
         for name, pattern, weight, why in ATOMS:
             if not pattern.search(line_code):
                 continue
@@ -305,17 +309,38 @@ def hits(path: Path, rel: str) -> list[dict]:
     return out
 
 
+def non_negative_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be non-negative")
+    return number
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Rank GDScript cost atoms (report only; not a CI gate)."
     )
     parser.add_argument("--root", default="godot/scenes", help="directory to scan")
-    parser.add_argument("--top", type=int, default=40, help="rows to print (0 = all)")
+    parser.add_argument(
+        "--top", type=non_negative_int, default=40, help="rows to print (0 = all)"
+    )
     parser.add_argument("--hot", action="store_true", help="keep frame/event-named functions")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args()
 
-    root = (ROOT / args.root).resolve()
+    repo_root = ROOT.resolve()
+    root = (repo_root / args.root).resolve()
+    try:
+        root.relative_to(repo_root)
+    except ValueError:
+        print(
+            f"gdscript-audit: root must be inside the repository: {args.root}",
+            file=sys.stderr,
+        )
+        return 1
     if not root.is_dir():
         print(f"gdscript-audit: no such directory: {args.root}", file=sys.stderr)
         return 1
@@ -326,13 +351,14 @@ def main() -> int:
         return 1
 
     all_hits = []
+    skipped = 0
     for path in files:
-        rel = path.relative_to(ROOT).as_posix()
+        rel = path.relative_to(repo_root).as_posix()
         try:
             all_hits.extend(hits(path, rel))
         except (OSError, UnicodeDecodeError) as exc:
-            print(f"gdscript-audit: cannot read {rel}: {exc}", file=sys.stderr)
-            return 1
+            print(f"gdscript-audit: skipping {rel}: {exc}", file=sys.stderr)
+            skipped += 1
 
     if args.hot:
         all_hits = [h for h in all_hits if HOT.match(h["function"])]
@@ -351,9 +377,10 @@ def main() -> int:
         )
     funcs = len({(h["path"], h["function"]) for h in all_hits})
     paths = len({h["path"] for h in all_hits})
+    skipped_note = f", {skipped} file(s) skipped" if skipped else ""
     print(
         f"gdscript-audit: {len(all_hits)} candidate(s) in {funcs} function(s) "
-        f"across {paths} file(s)"
+        f"across {paths} file(s){skipped_note}"
     )
     return 0
 

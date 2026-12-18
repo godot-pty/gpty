@@ -5,11 +5,13 @@ description: "Start a gpty work session - a roadmap row set or an ad-hoc task: c
 
 # gpty session plan
 
-The session lifecycle is four skills: this one opens it, `skill://gpty-roadmap-task`
-executes each row, `skill://gpty-feature-wrap-up` audits what the work rippled into,
-`skill://gpty-session-retro` grades how the session worked, and
-`skill://gpty-session-close` lands it and resets the checkout - strict order: close
-refuses to push until wrap-up and retro have answered (§1 of that page). The canonical opening
+The session lifecycle: this one opens it, `skill://gpty-roadmap-task` executes each
+row, `skill://gpty-feature-wrap-up` audits what the work rippled into (expected before
+closing a session), and `skill://gpty-session-close` pushes the branch and ends the
+session. `skill://gpty-session-retro` is optional and grades how the session worked;
+`skill://gpty-merge` is the separate maintainer-called step that opens and merges the
+`dev→main` PR. Explicit stop: a session ends at the pushed branch - never open a PR to
+`main` during a session. The canonical opening
 prompt (any release): *"Proceed with the next task item from the `<release>` release
 from the ROADMAP list - pull in more, if there are items that are related or relevant
 such that it would benefit us from working on them in the same session in terms of
@@ -36,7 +38,7 @@ git merge --ff-only origin/dev
 ```
 
 `dev` freezes while its `dev→main` PR is queued (a push dismisses the approval); if `dev` has
-an open PR, wait for the landing or ask the maintainer before committing.
+an open PR, wait for the merge (`skill://gpty-merge`) or ask the maintainer before committing.
 
 Cut a short-lived branch off current `main` when the task is an urgent fix, release-prep, or
 the maintainer calls for one:
@@ -124,23 +126,21 @@ Shape (the v0.8.8 close-out plan is the reference):
 Commit strategy (roadmap sessions): one commit per row, Conventional scope, `Roadmap: <ID>` trailer,
 `Signed-off-by:` last (DCO hook), `Cause: <class>` for fixes; the ledger closes via
 `./scripts/roadmap close <ID>` after each row's code commit. Docs and captures that
-belong to a row ride in that row's commit. Before the Join push run
-`./scripts/ocr-review --from origin/dev` over the session's new commits (fall back to
-`--from origin/main` when `origin/dev` does not exist yet; a short-lived branch off `main`
-keeps `--from origin/main`) and triage every HIGH/CRITICAL finding (fix it or record the
-concrete reason); if `ocr` or the local Basalt endpoint is unavailable, say so out loud
-rather than skipping silently - the pre-commit hook is staged-only and advisory. The one
-full `--from origin/main` pass over the whole `dev` diff runs when the maintainer calls a
-landing and the `dev→main` PR opens (`skill://gpty-session-close` §1). Join: push with `scripts/pr push` -
-never a raw `git push`: the ruleset requires the bot as the last pusher of a PR
-branch, the pre-push guard refuses the hand push, and `scripts/pr push --reclaim`
-undoes one that got through (BUILD-177). Stop at the pushed branch: run
-`skill://gpty-feature-wrap-up` and `skill://gpty-session-retro` first, and let
-`skill://gpty-session-close` push `dev` and, when the maintainer calls a landing,
-open the PR and watch its checks - opening the PR in
-the plan's last phase runs the lifecycle backwards and puts a wrap-up commit on an
-already-open branch (measured 2026-12-15: PR #162 was opened with the plan's last
-phase, then the wrap-up commit needed a second bot push). A branch with an
+belong to a row ride in that row's commit. Before closing the session run `./scripts/ocr-review --from origin/dev` over the
+session's new commits (fall back to `--from origin/main` when `origin/dev` does not
+exist yet; a short-lived branch off `main` keeps `--from origin/main`) and triage
+every HIGH/CRITICAL finding (fix it or record the concrete reason); if `ocr` or the
+local Basalt endpoint is unavailable, say so out loud rather than skipping silently -
+the pre-commit hook is staged-only and advisory. **Explicit stop:** a session ends at
+the pushed branch - run `skill://gpty-feature-wrap-up` (expected before closing), then
+`skill://gpty-session-close` pushes with `scripts/pr push` and stops there. Never
+open the `dev→main` PR in the plan's last phase: that is `skill://gpty-merge`, called
+separately by the maintainer; opening the PR during a session runs the lifecycle
+backwards and puts a wrap-up commit on an already-open branch (measured 2026-12-15:
+PR #162 was opened with the plan's last phase, then the wrap-up commit needed a
+second bot push). `scripts/pr push`, never a raw `git push`: the ruleset requires the
+bot as the last pusher of a PR branch, the pre-push guard refuses the hand push, and
+`scripts/pr push --reclaim` undoes one that got through (BUILD-177). A branch with an
 **open** PR integrates `origin/main` by merge, not rebase: `scripts/pr` never
 force-pushes, so a rebased history cannot replace the remote head and the PR sits
 CONFLICTING until a merge commit lands (measured 2026-12-08: the planned rebase

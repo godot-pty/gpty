@@ -40,6 +40,7 @@ Create a scratch file under `TEMP/` (gitignored). It must start:
   add, and the acceptance check. `**Title** - text` is the first paragraph; later paragraphs are
   plain prose.
 - Never include a `Commits:` line (close owns it), a literal run of three backticks, or an image.
+- Cite files by repo path whenever the basename repeats in the tree (`docs/content/docs/agents/testing.md:36`, `./README.md:123`); `docs-check` rejects an ambiguous bare-basename citation in a row body (`testing.md:36`, `README.md:123`) after the row is written, so `record` has to redo the section.
 - For a **declined alternative inside a shipped row**, tag it explicitly in the detail:
   `**Declined — not implemented:** option, what it would have changed, why it was declined, and
   what would reopen it.` A whole declined row uses `❌` with the reason and no `Commits:`; a

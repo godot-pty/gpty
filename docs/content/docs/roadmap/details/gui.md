@@ -6472,3 +6472,27 @@ to the tile. Preserve the inset-stroke clip fix and the option-4 inner-aura slot
 accent/aura outline encloses titlebar and body in a focused tile, hidden titlebar matches today's
 rect, titlebar button hit-testing and keyboard focus are unchanged, and the capture shows the top
 edge above the titlebar without masking controls.
+
+## GUI-263
+
+**test_app_dialog fails under Godot 4.8** - measured and documented:
+`godot/tests/unit/test_app_dialog.gd` fails on the system Godot 4.8
+(`4.8.stable.arch_linux.6b1d9928d`) and passes on the pinned 4.7.2; recorded in
+`docs/content/docs/agents/testing.md:36` (2026-12-16). The failing assertion was not captured in the
+ledger - reproduce first: `./scripts/gut-check test_app_dialog.gd` with the system 4.8 on PATH (no
+`GODOT` override).
+
+The test pins the AcceptDialog/ConfirmationDialog internal button-row geometry (one HBoxContainer,
+adjacent gaps at most `2*separation+1`, buttons grouped at the right edge -
+`test_the_buttons_group_at_the_right_edge`). `godot/scenes/ui/app_dialog.gd` builds borderless
+modals around 4.7.2's AcceptDialog layout. Inferred (confirm on reproduction): 4.8 changed the
+dialog's internal button container or spacer layout. The 4.8 migration guide lists no AcceptDialog
+change, so read the actual failure before theorizing.
+
+Fix direction: fix the source (`AppDialog`) if the engine layout change is intentional and the
+buttons still group correctly; update the test only if the pinned geometry is no longer the
+contract, documented in the commit body (repo rule: fix the source, not the test). A `fix` commit
+carries a `Cause:` trailer from `defect-classes.md`.
+
+Acceptance: `./scripts/gut-check test_app_dialog.gd` green on 4.8 and on 4.7.2 (no regression to the
+pinned build before the bump lands).

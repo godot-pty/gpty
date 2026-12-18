@@ -30,6 +30,7 @@ warn()  { printf "  ${YELLOW}NOTE${NC} %s\n" "$1"; }
 die()   { printf "  ${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
 
 STAGE=""
+LIB_STAGE=""
 INSTALL_ACTIVE=0
 INSTALL_PHASE=""
 INSTALL_STAGE=""
@@ -87,8 +88,14 @@ cleanup_build() {
     if [ -n "${STAGE:-}" ]; then
         rm -rf "$STAGE" 2>/dev/null || true
     fi
+    if [ -n "${LIB_STAGE:-}" ]; then
+        rm -f "$LIB_STAGE" 2>/dev/null || true
+    fi
     exit "$status"
 }
+trap cleanup_build EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ── Atomic install ──────────────────────────────────────────────────────
 # Put a finished artifact in place by renaming it, never by writing over the
@@ -193,10 +200,18 @@ ok "gdext release build"
 step "Install library into godot/bin/"
 mkdir -p godot/bin
 # A running `godot --path godot` has this library mapped, so it is staged
-# beside the destination and renamed (see install_atomic).
-cp "$LIB_SRC" "$LIB_DST.new"
-chmod 0755 "$LIB_DST.new"
-install_atomic "$LIB_DST.new" "$LIB_DST"
+# beside the destination under a unique name (a fixed staging path lets two
+# concurrent builds race on the same file) and renamed (see install_atomic).
+LIB_STAGE="$(mktemp "$LIB_DST.XXXXXX")" || die "could not create a staging file beside $LIB_DST"
+if ! cp "$LIB_SRC" "$LIB_STAGE" || ! chmod 0755 "$LIB_STAGE"; then
+    rm -f "$LIB_STAGE" 2>/dev/null || true
+    die "could not stage $LIB_DST"
+fi
+if ! install_atomic "$LIB_STAGE" "$LIB_DST"; then
+    rm -f "$LIB_STAGE" 2>/dev/null || true
+    die "could not install $LIB_DST"
+fi
+LIB_STAGE=""
 ok "$LIB_DST"
 
 # ── Step 2: Godot export ───────────────────────────────────────────────
@@ -269,9 +284,6 @@ step "Export $EXPORT_PRESET"
 # failed export leaves the previous build untouched.
 mkdir -p dist
 STAGE="$(mktemp -d "$REPO_ROOT/dist/.stage.XXXXXX")"
-trap cleanup_build EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 "$GODOT_BIN" --headless --path godot --export-release "$EXPORT_PRESET" "$STAGE/$EXPORT_NAME"
 ok "$STAGE/$EXPORT_NAME"
 

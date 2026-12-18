@@ -44,6 +44,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -52,6 +53,9 @@ WINDOWS = os.name == "nt"
 # A cargo or Godot invocation that never returns must fail the run, not hold
 # the CI runner to its six-hour cap. Green builds here take 1-3 minutes.
 RUN_TIMEOUT_S = 1800.0
+# A single CLI call is a short JSON-RPC round trip; a hung client fails the step.
+CLI_TIMEOUT_S = 60.0
+PIPE_TIMEOUT_S = 10.0
 # Cargo and Godot colourise through a pipe; a captured error should be
 # readable in a job log (the same strip gut-check applies).
 _ANSI = re.compile("\x1b\\[[0-9;?]*[A-Za-z]")
@@ -313,12 +317,19 @@ class Smoke:
         error envelope before it fails, and that envelope — not a lost status
         — is what a probe asserts on.
         """
-        proc = subprocess.run(
-            [str(self.cli_bin), *args],
-            capture_output=True,
-            text=True,
-            env=self.env,
-        )
+        try:
+            proc = subprocess.run(
+                [str(self.cli_bin), *args],
+                capture_output=True,
+                text=True,
+                env=self.env,
+                timeout=CLI_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail(
+                f"`gpty {' '.join(args)}` did not finish in {CLI_TIMEOUT_S:.0f}s"
+            )
+            raise  # unreachable
         payload: dict = {}
         if proc.stdout.strip():
             try:
@@ -363,16 +374,96 @@ class Smoke:
     # and a fresh short wait still misses). Every wait failure path calls it.
 
     def diag(self, pane_id: str, pattern: str | None = None) -> dict:
-        status = self.cli("pane-status", pane_id, "--json", check=False).get("result", {})
-        tail = self.read_pane(pane_id, lines=50).splitlines()[-15:]
-        diag: dict = {
-            "idle_ms": int(status.get("idle_ms") or 0),
-            "echo_reached": any(("%i" in line or "%s" in line) for line in tail),
-            "pane_tail": tail,
-        }
+        """Failure-time evidence that never raises over the real failure."""
+        diag: dict = {}
+        status: dict = {}
+        try:
+            code, payload, detail = self.cli_run("pane-status", pane_id, "--json")
+            result = payload.get("result") if isinstance(payload, dict) else None
+            if isinstance(result, dict):
+                status = result
+            else:
+                diag["status_error"] = detail or f"exit {code}"
+        except Exception as exc:
+            diag["status_error"] = str(exc)
+        tail: list[str] = []
+        try:
+            code, payload, detail = self.cli_run(
+                "pane-read", pane_id, "--lines", "50", "--json"
+            )
+            result = payload.get("result") if isinstance(payload, dict) else None
+            text = str(result.get("text", "")) if isinstance(result, dict) else ""
+            tail = text.splitlines()[-15:]
+            if not isinstance(result, dict) and (detail or code):
+                diag["read_error"] = detail or f"exit {code}"
+        except Exception as exc:
+            diag["read_error"] = str(exc)
+        try:
+            idle_ms = int(status.get("idle_ms") or 0)
+        except (TypeError, ValueError):
+            idle_ms = 0
+        diag.update(
+            {
+                "idle_ms": idle_ms,
+                "echo_reached": any(("%i" in line or "%s" in line) for line in tail),
+                "pane_tail": tail,
+            }
+        )
         if pattern is not None:
-            diag["fresh_wait"] = self.wait_for_output(pane_id, pattern, timeout_ms=2000)
+            try:
+                code, payload, detail = self.cli_run(
+                    "pane-wait",
+                    pane_id,
+                    "--pattern",
+                    pattern,
+                    "--timeout-ms",
+                    "2000",
+                    "--json",
+                )
+                result = payload.get("result") if isinstance(payload, dict) else None
+                if isinstance(result, dict):
+                    diag["fresh_wait"] = result
+                else:
+                    diag["fresh_wait"] = {"error": detail or f"exit {code}"}
+            except Exception as exc:
+                diag["fresh_wait"] = {"error": str(exc)}
         return diag
+
+    def _pipe_readline(
+        self, raw, deadline: float, what: str
+    ) -> bytes:
+        """Read one line from a Windows named pipe under a wall-clock deadline."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            self.fail(f"{what} did not answer within {PIPE_TIMEOUT_S:.0f}s")
+        result: list[bytes] = []
+        error: list[BaseException] = []
+
+        def reader() -> None:
+            try:
+                result.append(raw.readline())
+            except BaseException as exc:  # surfaced on the caller thread
+                error.append(exc)
+
+        thread = threading.Thread(target=reader, daemon=True)
+        thread.start()
+        thread.join(remaining)
+        if thread.is_alive():
+            abandoned = getattr(self, "_abandoned_pipes", None)
+            if abandoned is None:
+                abandoned = []
+                self._abandoned_pipes = abandoned
+            abandoned.append((raw, what))
+            self.fail(f"{what} did not answer within {PIPE_TIMEOUT_S:.0f}s")
+        if error:
+            raise error[0]
+        return result[0] if result else b""
+
+    def _close_pipe(self, raw) -> None:
+        """Close a pipe unless a timed-out reader thread still owns it."""
+        if any(raw is entry[0] for entry in getattr(self, "_abandoned_pipes", ())):
+            return
+        raw.close()
 
     # ── Event listener ────────────────────────────────────────────────
 
@@ -391,16 +482,17 @@ class Smoke:
             try:
                 raw.write(request)
                 data = b""
+                deadline = time.monotonic() + PIPE_TIMEOUT_S
                 while not data.endswith(b"\n"):
-                    chunk = raw.readline()
+                    chunk = self._pipe_readline(raw, deadline, f"event {method}")
                     if not chunk:
                         break
                     data += chunk
             finally:
-                raw.close()
+                self._close_pipe(raw)
         else:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-                conn.settimeout(10.0)
+                conn.settimeout(PIPE_TIMEOUT_S)
                 conn.connect(self.events)
                 conn.sendall(request)
                 data = b""
@@ -438,16 +530,17 @@ class Smoke:
             try:
                 raw.write(request)
                 data = b""
+                deadline = time.monotonic() + PIPE_TIMEOUT_S
                 while not data.endswith(b"\n"):
-                    chunk = raw.readline()
+                    chunk = self._pipe_readline(raw, deadline, f"control {method}")
                     if not chunk:
                         break
                     data += chunk
             finally:
-                raw.close()
+                self._close_pipe(raw)
         else:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-                conn.settimeout(10.0)
+                conn.settimeout(PIPE_TIMEOUT_S)
                 conn.connect(self.control)
                 conn.sendall(request)
                 data = b""
@@ -574,7 +667,30 @@ class Smoke:
                     break
                 time.sleep(0.1)
         self.require(bool(panes), "the workspace must hold a pane to split", before)
-        target = max(panes, key=lambda p: int(p["cspan"]) * int(p["rspan"]))
+
+        def rect(pane) -> dict[str, int]:
+            if not isinstance(pane, dict):
+                self.fail("list-panes must return pane objects", pane)
+            values: dict[str, int] = {}
+            for key in ("row", "col", "rspan", "cspan"):
+                try:
+                    values[key] = int(pane.get(key))
+                except (TypeError, ValueError):
+                    self.fail(
+                        f"list-panes pane {pane.get('id', '?')} has no integer {key}",
+                        pane,
+                    )
+            return values
+
+        for pane in panes:
+            rect(pane)
+        target = max(panes, key=lambda p: rect(p)["cspan"] * rect(p)["rspan"])
+        target_rect = rect(target)
+        self.require(
+            target_rect["rspan"] >= 2,
+            "the split target must be at least two rows tall to prove a top-half split",
+            target,
+        )
         payload = self.result(
             self.cli("new-pane", "-t", "code_viewer", "--split", "top", "--json"),
             "new-pane --split top",
@@ -583,12 +699,13 @@ class Smoke:
         after = self.result(self.cli("list-panes", "--json"), "list-panes")
         placed = next((p for p in after.get("panes") or [] if p.get("id") == new_id), None)
         self.require(placed is not None, "the new pane must be listed", after)
-        half = int(target["rspan"]) // 2
+        placed_rect = rect(placed)
+        half = target_rect["rspan"] // 2
         self.require(
-            int(placed["row"]) == int(target["row"])
-            and int(placed["rspan"]) == int(target["rspan"]) - half
-            and int(placed["col"]) == int(target["col"])
-            and int(placed["cspan"]) == int(target["cspan"]),
+            placed_rect["row"] == target_rect["row"]
+            and placed_rect["rspan"] == target_rect["rspan"] - half
+            and placed_rect["col"] == target_rect["col"]
+            and placed_rect["cspan"] == target_rect["cspan"],
             "the new pane must occupy the top half of the target, not its right edge",
             {"target": target, "placed": placed},
         )
@@ -745,21 +862,21 @@ class Smoke:
 
     def launch(self) -> None:
         self.enter("launch")
-        log = self.godot_log.open("w")
-        self.gui = subprocess.Popen(
-            [
-                self.godot,
-                "--headless",
-                "--log-file",
-                str(self.engine_log),
-                "--path",
-                "godot",
-            ],
-            cwd=ROOT,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            env=self.env,
-        )
+        with self.godot_log.open("w") as log:
+            self.gui = subprocess.Popen(
+                [
+                    self.godot,
+                    "--headless",
+                    "--log-file",
+                    str(self.engine_log),
+                    "--path",
+                    "godot",
+                ],
+                cwd=ROOT,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=self.env,
+            )
         deadline = time.monotonic() + READY_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.gui.poll() is not None:

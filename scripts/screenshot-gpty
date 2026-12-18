@@ -34,6 +34,7 @@
 # with X11 support (`import -window`), python3 + python-xlib, and a graphical
 # session with XWayland (DISPLAY set). Used by the release skill.
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 OUT="${1:?output path}"
 shift
@@ -46,8 +47,55 @@ fi
     echo "usage: screenshot-gpty <out.png> [--state <name>] <app-command...>" >&2
     exit 2
 }
+state_conflict() {
+    local expect_value=0 arg
+    for arg in "$@"; do
+        if (( expect_value )); then
+            expect_value=0
+            continue
+        fi
+        if [[ "$arg" == "--" || "$arg" == "-s" || "$arg" == "--script" \
+            || "$arg" == "--script="* ]]; then
+            return 0
+        fi
+        if [[ "$arg" == -s?* && ( "$arg" == */* || "$arg" == *.* \
+            || "$arg" == *:* || "$arg" == *=* ) ]]; then
+            return 0
+        fi
+        case "$arg" in
+            --path|--rendering-driver|--display-driver|--audio-driver|--log-file|\
+                --main-pack|--resolution|--position|--quit-after|--fixed-fps|\
+                --max-fps|--time-scale|--target|--export-release|--export-debug|\
+                --export-pack|--write-movie|--folder|--pack|--write-pkg|\
+                --export|--doctool|--gdscript-docs|--editor-pid|--screen|\
+                --d3d12-adapter|--vulkan-adapter)
+                expect_value=1
+                ;;
+        esac
+    done
+    return 1
+}
+if [[ -n "$STATE" ]] && state_conflict "$@"; then
+    echo "--state cannot be combined with a command that already passes a script option (-s/--script/--)" >&2
+    exit 2
+fi
+SCREENSHOT_WAIT="${SCREENSHOT_WAIT:-2}"
+SCREENSHOT_TIMEOUT="${SCREENSHOT_TIMEOUT:-20}"
+[[ "$SCREENSHOT_WAIT" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+    echo "screenshot-gpty: SCREENSHOT_WAIT must be a non-negative number, got '$SCREENSHOT_WAIT'" >&2
+    exit 2
+}
+if ! [[ "$SCREENSHOT_TIMEOUT" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+    || [[ "$SCREENSHOT_TIMEOUT" =~ ^0+([.]0+)?$ ]]; then
+    echo "screenshot-gpty: SCREENSHOT_TIMEOUT must be a positive number, got '$SCREENSHOT_TIMEOUT'" >&2
+    exit 2
+fi
 
 command -v python3 >/dev/null || { echo "missing tool: python3 (need python3-xlib)" >&2; exit 3; }
+python3 -c 'import Xlib' 2>/dev/null || {
+    echo "missing tool: python3-xlib (python3 cannot import Xlib)" >&2
+    exit 3
+}
 # A backend is *tried*, not trusted: ffmpeg's `x11grab -window_id` hangs rather
 # than failing when it cannot attach to the window (measured on an XWayland
 # session: no output for 30 s, where `import` produced the frame at once), and
@@ -73,13 +121,33 @@ if [[ ${#BACKENDS[@]} -eq 0 ]]; then
 fi
 [[ -n "${DISPLAY:-}" ]] || { echo "no DISPLAY — the app window must exist on X11/XWayland" >&2; exit 3; }
 
-. "$(dirname "${BASH_SOURCE[0]}")/ui-sandbox"
+. "$SCRIPT_DIR/ui-sandbox"
 gpty_sandbox_init
 TMP="$GPTY_SANDBOX"
 APP_PID=""
+APP_SESSION=0
 cleanup() {
-    [[ -n "$APP_PID" ]] && kill "$APP_PID" 2>/dev/null || true
-    [[ -n "$APP_PID" ]] && wait "$APP_PID" 2>/dev/null || true
+    if [[ -n "$APP_PID" ]]; then
+        if [[ "$APP_SESSION" == 1 ]]; then
+            kill -TERM -- "-$APP_PID" 2>/dev/null || true
+        else
+            kill -TERM "$APP_PID" 2>/dev/null || true
+        fi
+        local i
+        for i in $(seq 1 50); do
+            kill -0 "$APP_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -0 "$APP_PID" 2>/dev/null; then
+            if [[ "$APP_SESSION" == 1 ]]; then
+                kill -KILL -- "-$APP_PID" 2>/dev/null || true
+            else
+                kill -KILL "$APP_PID" 2>/dev/null || true
+            fi
+        fi
+        wait "$APP_PID" 2>/dev/null || true
+        APP_PID=""
+    fi
     gpty_sandbox_cleanup
 }
 trap cleanup EXIT
@@ -87,53 +155,93 @@ trap cleanup EXIT
 READY=""
 CMD=("$@")
 if [[ -n "$STATE" ]]; then
-    for arg in "$@"; do
-        case "$arg" in
-            -s | --script | --)
-                echo "--state cannot be combined with a command that already passes $arg" >&2
-                exit 2
-                ;;
-        esac
-    done
     READY="$TMP/ui-ready"
     CMD+=(--disable-vsync -s res://tests/bench/ui_capture.gd -- --state "$STATE" --hold --ready "$READY")
 fi
-"${CMD[@]}" >"$TMP/app.log" 2>&1 &
+if command -v setsid >/dev/null 2>&1; then
+    setsid "${CMD[@]}" >"$TMP/app.log" 2>&1 &
+    APP_SESSION=1
+else
+    "${CMD[@]}" >"$TMP/app.log" 2>&1 &
+fi
 APP_PID=$!
 
 WID=""
 for _ in $(seq 1 40); do
-    WID="$(APP_PID="$APP_PID" python3 - <<'PY' 2>/dev/null
+    WID="$(APP_PID="$APP_PID" python3 - <<'PY' 2>"$TMP/wid.err"
 import os, sys
 from Xlib import display
 target_pid = int(os.environ["APP_PID"])
 d = display.Display()
 root = d.screen().root
-found = [None]
-def walk(w):
-    if found[0]:
-        return
+pid_atom = d.intern_atom("_NET_WM_PID")
+
+def process_tree(root_pid):
+    children = {}
     try:
-        name = w.get_wm_name()
-    except Exception:
-        name = None
-    if name and "gpty" in (name or "").lower():
+        entries = os.listdir("/proc")
+    except OSError:
+        return {root_pid}
+    for entry in entries:
+        if not entry.isdigit():
+            continue
         try:
-            pid = w.get_full_property(d.intern_atom("_NET_WM_PID"), 0)
-            if pid and pid.value[0] == target_pid:
-                found[0] = w.id
-                return
+            with open(f"/proc/{entry}/status", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("PPid:"):
+                        parent = int(line.split()[1])
+                        children.setdefault(parent, []).append(int(entry))
+                        break
+        except (OSError, ValueError):
+            continue
+    family = {root_pid}
+    queue = [root_pid]
+    while queue:
+        pid = queue.pop()
+        for child in children.get(pid, ()):
+            if child not in family:
+                family.add(child)
+                queue.append(child)
+    return family
+
+family = process_tree(target_pid) if os.path.isdir("/proc") else {target_pid}
+exact = [None]
+related = [None]
+fallback = [None]
+
+def walk(w):
+    if exact[0]:
+        return
+    pid = None
+    try:
+        prop = w.get_full_property(pid_atom, 0)
+        if prop and prop.value:
+            pid = int(prop.value[0])
+    except Exception:
+        pid = None
+    if pid == target_pid:
+        exact[0] = w.id
+        return
+    if pid is not None and pid in family and related[0] is None:
+        related[0] = w.id
+    elif pid is None:
+        try:
+            name = w.get_wm_name()
         except Exception:
-            pass
+            name = None
+        if fallback[0] is None and name and "gpty" in name.lower():
+            fallback[0] = w.id
     try:
         for c in w.query_tree().children:
             walk(c)
     except Exception:
         pass
+
 walk(root)
-print(hex(found[0]) if found[0] else "")
+wid = exact[0] or related[0] or fallback[0]
+print(hex(wid) if wid else "")
 PY
-)"
+)" || WID=""
     [[ -n "$WID" ]] && break
     # A staging failure exits the app; do not spend the full window wait on a
     # process that is already gone.
@@ -142,18 +250,27 @@ PY
 done
 
 [[ -n "$WID" ]] || {
-    echo "gpty window not found (XWayland required). App log tail:" >&2
+    if ! kill -0 "$APP_PID" 2>/dev/null; then
+        echo "gpty window not found: the app exited before a window appeared. App log tail:" >&2
+    else
+        echo "gpty window not found within 20 s for PID $APP_PID (XWayland required). App log tail:" >&2
+    fi
     tail -20 "$TMP/app.log" >&2
+    if [[ -s "$TMP/wid.err" ]]; then
+        echo "window lookup errors:" >&2
+        tail -5 "$TMP/wid.err" >&2
+    fi
     exit 4
 }
 
 # The image is a published claim about the build that is running. Ask the
 # sandboxed app for its IPC `version` and refuse a capture from a different
 # build: the window being up only proves some library answered.
-TREE_VERSION="$(./scripts/release-prepare --print-version 2>/dev/null)" || {
+TREE_VERSION="$("$SCRIPT_DIR/release-prepare" --print-version 2>/dev/null)" || {
     echo "screenshot-gpty: cannot read the tree version (scripts/release-prepare --print-version)" >&2
     exit 7
 }
+TREE_VERSION="${TREE_VERSION//[[:space:]]/}"
 APP_VERSION="$(python3 - "$GPTY_SOCKET" <<'PY'
 import json, socket, sys, time
 
@@ -186,6 +303,7 @@ PY
     echo "screenshot-gpty: the app did not answer an IPC version probe on $GPTY_SOCKET" >&2
     exit 7
 }
+APP_VERSION="${APP_VERSION//[[:space:]]/}"
 [[ "$APP_VERSION" == "$TREE_VERSION" ]] || {
     echo "screenshot-gpty: refusing: app reports v$APP_VERSION, tree is v$TREE_VERSION - rebuild with ./scripts/build" >&2
     exit 7
@@ -207,25 +325,34 @@ if [[ -n "$READY" ]]; then
     }
 fi
 
-sleep "${SCREENSHOT_WAIT:-2}"  # let the first frames settle (SCREENSHOT_WAIT raises it)
-CAPTURE_TIMEOUT="${SCREENSHOT_TIMEOUT:-20}"
+sleep "$SCREENSHOT_WAIT"  # let the first frames settle (SCREENSHOT_WAIT raises it)
+CAPTURE_TIMEOUT="$SCREENSHOT_TIMEOUT"
+CAPTURE_FILE="$TMP/capture.png"
+png_complete() {
+    [[ -s "$1" ]] || return 1
+    [[ "$(tail -c 12 "$1" | od -An -tx1 | tr -d ' \n')" == "0000000049454e44ae426082" ]]
+}
 # `if`, not a bare call: under `set -e` a backend that fails (or that `timeout`
 # kills at the deadline) aborts the script instead of handing over to the next
 # one, which is how the ffmpeg hang above turned into a silent exit.
 grab() {
     case "$1" in
         ffmpeg) timeout "$CAPTURE_TIMEOUT" ffmpeg -y -loglevel error \
-                    -f x11grab -window_id "$WID" -i "${DISPLAY:-:0}" -frames:v 1 "$OUT" ;;
-        import) timeout "$CAPTURE_TIMEOUT" import -window "$WID" "$OUT" ;;
+                    -f x11grab -window_id "$WID" -i "${DISPLAY:-:0}" -frames:v 1 "$CAPTURE_FILE" ;;
+        import) timeout "$CAPTURE_TIMEOUT" import -window "$WID" "$CAPTURE_FILE" ;;
     esac
 }
 CAPTURE=""
 for backend in "${BACKENDS[@]}"; do
-    if grab "$backend" && [[ -s "$OUT" ]]; then
+    rm -f "$CAPTURE_FILE"
+    if grab "$backend" && png_complete "$CAPTURE_FILE"; then
         CAPTURE="$backend"
         break
     fi
-    rm -f "$OUT"
 done
 [[ -n "$CAPTURE" ]] || { echo "capture produced no image (tried: ${BACKENDS[*]})" >&2; exit 5; }
+mv -f "$CAPTURE_FILE" "$OUT" || {
+    echo "screenshot-gpty: cannot move the capture to $OUT" >&2
+    exit 5
+}
 echo "captured: $OUT (${CAPTURE})"

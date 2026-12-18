@@ -13,6 +13,13 @@ HOOKS=(
     commit-msg
 )
 
+for hook in "${HOOKS[@]}"; do
+    if [[ ! -f "$HOOKS_DIR/$hook" || ! -x "$HOOKS_DIR/$hook" ]]; then
+        echo "install-hooks: missing source hook or not executable: $HOOKS_DIR/$hook" >&2
+        exit 1
+    fi
+done
+
 INSTALLED=0
 SKIPPED=0
 
@@ -30,8 +37,14 @@ for hook in "${HOOKS[@]}"; do
         echo "  REPLACE $hook (points to $CURRENT, updating to $SRC)"
         rm "$DST"
     elif [[ -f "$DST" ]]; then
-        echo "  REPLACE $hook (existing file, backing up to $hook.bak)"
-        mv "$DST" "$DST.bak"
+        backup="$DST.bak"
+        n=1
+        while [[ -e "$backup" || -L "$backup" ]]; do
+            backup="$DST.bak.$n"
+            n=$((n + 1))
+        done
+        echo "  REPLACE $hook (existing file, backing up to $(basename "$backup"))"
+        mv "$DST" "$backup"
     fi
 
     ln -s "$SRC" "$DST"
@@ -39,6 +52,11 @@ for hook in "${HOOKS[@]}"; do
     INSTALLED=$((INSTALLED + 1))
 done
 
+verify_list=""
+for hook in "${HOOKS[@]}"; do
+    verify_list="${verify_list:+$verify_list,}$hook"
+done
+
 echo ""
 echo "Done: $INSTALLED installed, $SKIPPED already present."
-echo "Verify: ls -la .git/hooks/{pre-commit,pre-push,commit-msg}"
+echo "Verify: ls -la .git/hooks/{$verify_list}"

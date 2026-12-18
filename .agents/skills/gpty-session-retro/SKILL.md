@@ -1,14 +1,16 @@
 ---
 name: gpty-session-retro
-description: "Run the end-of-session retrospective: grade how the session worked rather than what it shipped - missed opportunities outside the feature spec, tooling and automation enhancements, token-cost findings, and nice-to-haves - and land each as an implemented fix, a roadmap row, or an explicit decline. Use after feature wrap-up, before `skill://gpty-session-close` pushes `dev` or opens the landing PR."
+description: "Run an optional end-of-session retrospective when the session is long enough to have process findings: grade how the session worked rather than what it shipped - missed opportunities outside the feature spec, tooling and automation enhancements, token-cost findings, and nice-to-haves - and land each as an implemented fix, a roadmap row, or an explicit decline. Use after skill://gpty-feature-wrap-up and before skill://gpty-session-close closes the session."
 ---
 
 # gpty session retro
 
-The feature work is wrapped (`skill://gpty-feature-wrap-up`); the PR is not yet open
-(`skill://gpty-session-close` pushes any commit this page adds, opens it, and writes
-the PR body - the session-plan join may already have pushed the branch once, so
-same-branch fixes here land in a follow-up `scripts/pr push`).
+The feature work is wrapped (`skill://gpty-feature-wrap-up`); the session is not yet
+closed (`skill://gpty-session-close` pushes any commit this page adds - the
+session-plan join may already have pushed the branch once, so same-branch fixes here
+land in a follow-up `scripts/pr push`; opening the PR to `main` is `skill://gpty-merge`
+when the maintainer calls a merge). This pass is optional: run it when the session is
+long enough to have process findings, and say so when it is skipped.
 This page asks the different question: not *is the code done* but *did the session
 work well*, and it ends with every finding acted on - implemented, queued, or
 declined in writing. Nothing may be left "noted".
@@ -70,4 +72,5 @@ declined in writing. Nothing may be left "noted".
 
 A short report: findings per category, each with its artifact (row ID, commit, or
 "declined: <why>"), plus the skill/memory edits made. Then the session hands to
-`skill://gpty-session-close` for the merge and the local reset.
+`skill://gpty-session-close` to push the branch; `skill://gpty-merge` takes `dev` to
+`main` when the maintainer calls a merge.

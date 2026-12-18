@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Print or install an optional fast linker for the dev inner loop.
 #
-# Usage: scripts/dev-linker [--check | --write]
+# Usage: scripts/dev-linker [--check | --write [--force]]
 #
 #   (no option)  print the export line for the detected linker
 #   --check      exit 0 when a linker is found, 1 otherwise
-#   --write      write the gitignored .cargo/config.toml for the detected linker
+#   --write      write the gitignored .cargo/config.toml for the detected linker;
+#                refuses to replace an existing file unless --force is given
+#   --force      allow --write to replace an existing .cargo/config.toml
 #
 # Linux prefers mold then ld.lld; macOS uses lld; Git Bash on Windows uses
 # lld-link. The flag is opt-in: a clean build works without this script.
@@ -14,11 +16,12 @@
 #   DEV_LINKER_BIN_DIR  search this directory instead of PATH (tests)
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$self")/.." && pwd)"
 cd "$ROOT"
 
 usage() {
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
 die_usage() {
@@ -27,10 +30,25 @@ die_usage() {
 }
 
 MODE=print
+FORCE=false
+tmp=""
+cleanup() {
+    if [[ -n "$tmp" ]]; then
+        rm -f -- "$tmp"
+    fi
+}
+trap cleanup EXIT
 for arg in "$@"; do
     case "$arg" in
-        --check) MODE=check ;;
-        --write) MODE=write ;;
+        --check)
+            [[ "$MODE" == print ]] || { echo "dev-linker: mode already selected; --check and --write are mutually exclusive" >&2; die_usage; }
+            MODE=check
+            ;;
+        --write)
+            [[ "$MODE" == print ]] || { echo "dev-linker: mode already selected; --check and --write are mutually exclusive" >&2; die_usage; }
+            MODE=write
+            ;;
+        --force | -f) FORCE=true ;;
         -h | --help)
             usage
             exit 0
@@ -41,6 +59,10 @@ for arg in "$@"; do
             ;;
     esac
 done
+if $FORCE && [[ "$MODE" != write ]]; then
+    echo "dev-linker: --force only applies to --write" >&2
+    die_usage
+fi
 
 case "$(uname -s)" in
     Linux*)
@@ -87,10 +109,16 @@ case "$MODE" in
         echo "dev-linker: using $found" >&2
         ;;
     write)
+        if [[ ( -e .cargo/config.toml || -L .cargo/config.toml ) ]] && ! $FORCE; then
+            echo "dev-linker: .cargo/config.toml already exists; pass --force to overwrite it" >&2
+            exit 1
+        fi
         mkdir -p .cargo
         tmp="$(mktemp .cargo/config.toml.XXXXXX)"
         printf '[build]\nrustflags = ["-C", "link-arg=-fuse-ld=%s"]\n' "$found_flag" >"$tmp"
-        mv "$tmp" .cargo/config.toml
+        chmod 644 "$tmp"
+        mv -f "$tmp" .cargo/config.toml
+        tmp=""
         echo "dev-linker: wrote .cargo/config.toml (using $found)"
         ;;
 esac

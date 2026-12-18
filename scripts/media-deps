@@ -59,6 +59,12 @@ case "$(uname -m)" in
     *) die "unsupported architecture: $(uname -m)" ;;
 esac
 
+if [ "$PLATFORM" != "windows" ] \
+    && ! command -v sha256sum >/dev/null 2>&1 \
+    && ! command -v shasum >/dev/null 2>&1; then
+    die "neither sha256sum nor shasum is available to verify the FFmpeg tarball"
+fi
+
 PREFIX="${GPTY_MEDIA_PREFIX:-$REPO_ROOT/dist/ffmpeg/$PLATFORM-$ARCH}"
 case "$PREFIX" in
     /*) ;;
@@ -80,6 +86,69 @@ for guarded in "$REPO_ROOT/dist/ffmpeg/src" \
     esac
 done
 
+# Serialize concurrent builds: two invocations racing on the tarball, the
+# unpacked build tree and the install prefix can leave a half-installed prefix
+# with a stamp that marks it good. A dead owner's lock is broken explicitly.
+LOCK_DIR="$REPO_ROOT/dist/ffmpeg/.lock"
+MEDIA_LOCKED=0
+release_media_lock() {
+    if [ "$MEDIA_LOCKED" = "1" ]; then
+        local owner=""
+        owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        if [ "$owner" = "$$" ]; then
+            rm -rf -- "$LOCK_DIR"
+        fi
+        MEDIA_LOCKED=0
+    fi
+}
+trap release_media_lock EXIT
+owner_alive() {
+    local err rc=0
+    err="$(LC_ALL=C kill -0 "$1" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        return 0
+    fi
+    case "$err" in
+        *"not permitted"*|*"Permission denied"*) return 0 ;;
+    esac
+    return 1
+}
+acquire_media_lock() {
+    mkdir -p "$(dirname "$LOCK_DIR")"
+    local owner waited=0
+    while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+        owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        case "$owner" in
+            ''|*[!0-9]*) owner="" ;;
+        esac
+        # Only a numeric same-namespace pid can prove a live owner; a
+        # non-numeric or corrupt pid falls through to the age check instead
+        # of deleting a live build's lock.
+        if [ -n "$owner" ] && ! owner_alive "$owner"; then
+            warn "removing stale media-deps lock (pid $owner is gone)"
+            rm -rf -- "$LOCK_DIR"
+            continue
+        fi
+        if [ -z "$owner" ] \
+            && [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+            warn "removing stale media-deps lock (no owner pid)"
+            rm -rf -- "$LOCK_DIR"
+            continue
+        fi
+        if [ "$waited" -ge 900 ]; then
+            die "timed out waiting for $LOCK_DIR (owner pid ${owner:-unknown})"
+        fi
+        if [ "$waited" -eq 0 ]; then
+            step "Waiting for another media-deps run to finish"
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    printf '%s\n' "$$" > "$LOCK_DIR/pid"
+    MEDIA_LOCKED=1
+}
+acquire_media_lock
+
 # What a built prefix was built *by*: the pinned version, the component list, the
 # platform, whether an assembler was available - and this script's own checksum,
 # so editing a build flag invalidates the prefix even locally. CI already keys
@@ -95,10 +164,12 @@ stamp() {
 }
 
 sha256_of() {
-    if command -v sha256sum >/dev/null; then
+    if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | cut -d' ' -f1
-    else
+    elif command -v shasum >/dev/null 2>&1; then
         shasum -a 256 "$1" | cut -d' ' -f1
+    else
+        die "neither sha256sum nor shasum is available to verify the FFmpeg tarball"
     fi
 }
 
@@ -160,7 +231,33 @@ write_env_vcpkg() {
     printf '  source "%s/env.sh"\n' "$PREFIX"
 }
 
-if [ -f "$PREFIX/.stamp" ] && [ "$(cat "$PREFIX/.stamp")" = "$(stamp)" ]; then
+prefix_is_complete() {
+    local file lib ext found
+    if [ "$PLATFORM" = "windows" ]; then
+        found=0
+        for file in "$PREFIX/bin"/*.dll; do
+            if [ -f "$file" ]; then
+                found=1
+                break
+            fi
+        done
+        [ "$found" -eq 1 ] || return 1
+        for file in "$PREFIX/licenses"/*; do
+            if [ -f "$file" ]; then
+                return 0
+            fi
+        done
+        return 1
+    fi
+    if [ "$PLATFORM" = "macos" ]; then ext=".dylib"; else ext=".so"; fi
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        [ -e "$PREFIX/lib/$lib$ext" ] || return 1
+    done
+    return 0
+}
+
+if [ -f "$PREFIX/.stamp" ] && [ "$(cat "$PREFIX/.stamp")" = "$(stamp)" ] \
+    && [ -f "$PREFIX/env.sh" ] && prefix_is_complete; then
     if [ "$PLATFORM" = "windows" ]; then
         if [ -n "${VCPKG_ROOT:-}" ] \
             && [ -d "$VCPKG_ROOT/installed/x64-windows" ]; then
@@ -191,8 +288,13 @@ if [ "$PLATFORM" = "windows" ]; then
     # enforce the FFmpeg version below; the port revision is packaging, not the
     # compatibility or licensing contract.
     "$VCPKG_ROOT/vcpkg" install ffmpeg:x64-windows
-    installed_version="$(awk -v RS='' '/^Package: ffmpeg/ {for (i=1;i<=NF;i++) if ($i=="Version:") {print $(i+1); exit}}' "$VCPKG_ROOT/installed/vcpkg/status")"
-    installed_port="$(awk -v RS='' '/^Package: ffmpeg/ {for (i=1;i<=NF;i++) if ($i=="Port-Version:") {print $(i+1); exit}}' "$VCPKG_ROOT/installed/vcpkg/status")"
+    status_file="$VCPKG_ROOT/installed/vcpkg/status"
+    [ -f "$status_file" ] \
+        || die "vcpkg status file missing: $status_file (vcpkg install failed or changed layout)"
+    installed_version="$(awk -v RS='' '/^Package: ffmpeg/ {for (i=1;i<=NF;i++) if ($i=="Version:") {print $(i+1); exit}}' "$status_file")"
+    installed_port="$(awk -v RS='' '/^Package: ffmpeg/ {for (i=1;i<=NF;i++) if ($i=="Port-Version:") {print $(i+1); exit}}' "$status_file")"
+    [ -n "$installed_version" ] \
+        || die "could not read the ffmpeg Version from $status_file (status record format changed?)"
     [ "$installed_version" = "$VERSION" ] \
         || die "vcpkg installed ffmpeg $installed_version, expected $VERSION"
     # Compilation uses the vcpkg prefix (headers, import libs); the stable
@@ -230,6 +332,8 @@ if [ "$PLATFORM" = "windows" ]; then
         printf 'features = avcodec,avdevice,avfilter,avformat,swresample,swscale\n'
     } > "$PREFIX/components.txt"
     write_env_vcpkg "$VCPKG_PREFIX"
+    prefix_is_complete \
+        || die "incomplete FFmpeg prefix at $PREFIX (expected DLLs under bin/ and a license file under licenses/)"
     stamp > "$PREFIX/.stamp"
     step "FFmpeg $VERSION ready"
     exit 0
@@ -240,10 +344,11 @@ SRC_DIR="$REPO_ROOT/dist/ffmpeg/src"
 TARBALL="$SRC_DIR/ffmpeg-$VERSION.tar.xz"
 mkdir -p "$SRC_DIR"
 if [ ! -f "$TARBALL" ]; then
+    part="$TARBALL.part.$$"
     curl -fL --retry 3 --connect-timeout 20 \
-        -o "$TARBALL.part" "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" \
-        || die "cannot download FFmpeg $VERSION"
-    mv "$TARBALL.part" "$TARBALL"
+        -o "$part" "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" \
+        || { rm -f -- "$part"; die "cannot download FFmpeg $VERSION"; }
+    mv "$part" "$TARBALL"
 fi
 ACTUAL="$(sha256_of "$TARBALL")"
 [ "$ACTUAL" = "$SHA256" ] || die "FFmpeg tarball checksum mismatch (expected $SHA256, got $ACTUAL)"
@@ -259,7 +364,9 @@ cd "$BUILD_DIR/ffmpeg-$VERSION"
 EXTRA=()
 if [ "$PLATFORM" = "macos" ]; then
     # Dylibs must be relocatable into the app bundle: ids and dependencies use
-    # @rpath, and each library carries @loader_path so its siblings resolve.
+    # @rpath, @loader_path resolves siblings beside the consumer, and
+    # @executable_path/../Frameworks matches where bundle-media places the
+    # libraries beside the app's Contents/MacOS binary.
     # The deployment target is the app's declared floor (Godot's macOS template
     # itself is 10.13 on x86_64 and 11.0 on arm64). Without it the compiler's
     # default follows the runner's macOS (26 on macos-latest), which makes the
@@ -272,7 +379,7 @@ if [ "$PLATFORM" = "macos" ]; then
     export MACOSX_DEPLOYMENT_TARGET="$MACOS_MIN"
     EXTRA+=(--install-name-dir=@rpath
             --extra-cflags="-mmacosx-version-min=$MACOS_MIN"
-            --extra-ldflags="-Wl,-rpath,@loader_path -mmacosx-version-min=$MACOS_MIN")
+            --extra-ldflags="-Wl,-rpath,@loader_path -Wl,-rpath,@executable_path/../Frameworks -mmacosx-version-min=$MACOS_MIN")
 fi
 if [ "$ARCH" = "x86_64" ]; then
     if ! command -v nasm >/dev/null; then
@@ -304,7 +411,7 @@ step "Configuring (LGPLv3, shared, minimal components)"
     --enable-decoder="$DECODERS" \
     --enable-demuxer="$DEMUXERS" \
     --enable-parser="$PARSERS" \
-    "${EXTRA[@]}" \
+    ${EXTRA[@]+"${EXTRA[@]}"} \
     > "$BUILD_DIR/configure.log" 2>&1 \
     || { tail -20 "$BUILD_DIR/configure.log"; die "FFmpeg configure failed"; }
 
@@ -324,6 +431,8 @@ for license in COPYING.LGPLv2.1 COPYING.LGPLv3; do
     [ -f "$license" ] && cp "$license" "$PREFIX/licenses/"
 done
 cp "$COMPONENTS" "$PREFIX/components.txt"
+prefix_is_complete \
+    || die "incomplete FFmpeg prefix at $PREFIX (expected libavcodec/libavformat/libavutil/libswresample/libswscale shared libraries under $PREFIX/lib)"
 stamp > "$PREFIX/.stamp"
 
 step "FFmpeg $VERSION ready"

@@ -4,6 +4,7 @@
 #   scripts/accessibility-probe            # dist/gpty, built by scripts/build
 #   GPTY_A11Y_BIN=/path/to/gpty scripts/accessibility-probe
 #   GPTY_CLI=/path/to/gpty scripts/accessibility-probe   # the marker injector
+#   A11Y_APP_NAME=name scripts/accessibility-probe       # registry node (default gpty)
 #
 # What it does:
 #   1. refuses unless a display exists, the binary is an export that carries the
@@ -14,7 +15,9 @@
 #      exists for, so it exits 3 instead of failing a marker nothing typed;
 #   2. emulates a screen reader on the session bus
 #      (`org.a11y.Status.IsEnabled=true`, restored on exit — it is the same
-#      switch a desktop's assistive-technology setting throws);
+#      switch a desktop's assistive-technology setting throws; a lock file
+#      serializes concurrent probes so one cannot restore the switch while
+#      another is still using it);
 #   3. launches the app with `--accessibility always --accessibility-driver
 #      accesskit`, waits for the engine's `adapter created` line, then walks the
 #      registry's root with python-dbus and prints every node's name. The app
@@ -24,8 +27,9 @@
 #   4. asserts the controls this repo named are in the tree and that the
 #      terminal pane publishes its visible grid as text, and prints a
 #      report-only `a11y-values:` line — the count of nodes that answer the
-#      `Text` and `Value` interfaces, whether the typed marker reached either,
-#      and every distinct role name — plus the first few non-empty `a11y-text:`
+#      `Text` and `Value` interfaces, whether the typed marker reached a `Text`
+#      answer or a `Value` answer (reported separately), and every distinct
+#      role name — plus the first few non-empty `a11y-text:`
 #      answers. That line is how a newer engine is graded: it never gates the
 #      run — but the log is: the app must not call the accessibility server
 #      outside its update notification (see the end);
@@ -34,7 +38,8 @@
 # What the tree looks like (measured on the 4.7.2 export, 2026-11-05 unless
 # dated otherwise):
 #   - the adapter implements the `Name` *property*, not the deprecated
-#     `GetName` method, and no role method: nodes are names here, not roles;
+#     `GetName` method, and no role method: nodes are names here, not roles,
+#     and the walk stops asking for roles after the first refusal;
 #   - the role and value writes are accepted only inside the node's update
 #     notification (anywhere else is an engine error and the write is dropped;
 #     the run fails on that log line). The role does reach the node — a
@@ -74,6 +79,7 @@ fi
 grep -aq 'AccessKit driver loaded' "$BIN" \
     || missing "$BIN carries no AccessKit driver (an editor build on this distribution does not; only the export does)"
 command -v busctl >/dev/null || missing "busctl (systemd) is required to reach the at-spi bus"
+command -v flock >/dev/null || missing "flock (util-linux) is required to serialize session-wide accessibility probes"
 command -v python3 >/dev/null || missing "python3 is required"
 python3 -c 'import dbus' 2>/dev/null || missing "python3-dbus is required (Arch: python-dbus)"
 
@@ -82,18 +88,42 @@ python3 -c 'import dbus' 2>/dev/null || missing "python3-dbus is required (Arch:
 # so a missing CLI is a prerequisite, never a silent skip (measured
 # 2026-11-13: no `gpty` on PATH, the injection never happened, and the run
 # failed as if the app had lost its text). A checkout's own build is accepted.
-CLI="${GPTY_CLI:-$(command -v gpty || true)}"
-if [[ ! -x "$CLI" ]]; then
-    for candidate in "$ROOT/target/release/gpty" "$ROOT/target/debug/gpty"; do
-        [[ -x "$candidate" ]] && { CLI="$candidate"; break; }
-    done
+if [[ -n "${GPTY_CLI:-}" ]]; then
+    CLI="$GPTY_CLI"
+    [[ -x "$CLI" ]] || missing "GPTY_CLI=$CLI is not executable"
+else
+    CLI="$(command -v gpty || true)"
+    if [[ ! -x "$CLI" ]]; then
+        for candidate in "$ROOT/target/release/gpty" "$ROOT/target/debug/gpty"; do
+            [[ -x "$candidate" ]] && { CLI="$candidate"; break; }
+        done
+    fi
+    [[ -x "$CLI" ]] \
+        || missing "no gpty CLI to inject the probe marker with — set GPTY_CLI, or run cargo build -p gpty-cli"
 fi
-[[ -x "$CLI" ]] \
-    || missing "no gpty CLI to inject the probe marker with — set GPTY_CLI, or run cargo build -p gpty-cli"
 
+# org.a11y.Status.IsEnabled is session-wide, so two probes must not interleave
+# their read/set/restore windows. The lock lives in a private per-user
+# directory under the caller's runtime dir because gpty_sandbox_init replaces
+# XDG_RUNTIME_DIR with the sandbox's; the wait is bounded by PROBE_TIMEOUT.
+LOCK_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
+LOCK_DIR="$LOCK_BASE/gpty-accessibility-probe-${UID:-$(id -u)}"
+if [[ ! -d "$LOCK_DIR" ]]; then
+    mkdir -m 700 "$LOCK_DIR" 2>/dev/null || true
+fi
+[[ -d "$LOCK_DIR" && ! -L "$LOCK_DIR" && -O "$LOCK_DIR" ]] \
+    || missing "cannot use a private accessibility-probe lock directory at $LOCK_DIR"
+LOCK_FILE="$LOCK_DIR/lock"
+exec 9>"$LOCK_FILE" || missing "could not open the accessibility-probe lock $LOCK_FILE"
+flock -w "$PROBE_TIMEOUT" 9 \
+    || missing "another accessibility probe holds $LOCK_FILE for more than ${PROBE_TIMEOUT}s"
+
+SANDBOX_LIB="$ROOT/scripts/ui-sandbox"
+[[ -f "$SANDBOX_LIB" && -r "$SANDBOX_LIB" ]] \
+    || missing "scripts/ui-sandbox is missing or unreadable at $SANDBOX_LIB"
 # shellcheck source=scripts/ui-sandbox
-. "$ROOT/scripts/ui-sandbox"
-gpty_sandbox_init
+. "$SANDBOX_LIB"
+gpty_sandbox_init || missing "could not initialize the ui-sandbox for the probe"
 
 APP_PID=""
 OLD_ENABLED=""
@@ -203,6 +233,7 @@ REG_DEST = "org.a11y.atspi.Registry"
 REG_PATH = "/org/a11y/atspi/accessible/root"
 ## Names this repo commits to. Substrings, because the engine appends a
 ## button's text to its explicit name ("Minimize pane: <glyph>").
+APP_NAME = os.environ.get("A11Y_APP_NAME") or "gpty"
 REQUIRED = (
     # The v0.8.0 pane chrome is settings, More, Close: minimize moved into the
     # More menu, whose items are only published while the popup is open, so the
@@ -274,6 +305,9 @@ def name_of(dest, path):
         return ""
 
 
+role_probe = True
+
+
 def probe_interfaces(dest, path):
     """What this node exposes beyond its name: text, a numeric value, a role.
 
@@ -281,6 +315,7 @@ def probe_interfaces(dest, path):
     4.7.2: the adapter implements no role method); a string is an answer, even
     an empty one. Report-only: this discovery never gates the run.
     """
+    global role_probe
     try:
         text = str(call(bus, dest, path, TEXT, "GetText", "ii", (0, -1)))
     except DBusException:
@@ -289,10 +324,15 @@ def probe_interfaces(dest, path):
         value = str(call(bus, dest, path, PROPS, "Get", "ss", (VALUE, "CurrentValue")))
     except DBusException:
         value = None
-    try:
-        role = str(call(bus, dest, path, ACC, "GetRoleName"))
-    except DBusException:
-        role = None
+    role = None
+    if role_probe:
+        try:
+            role = str(call(bus, dest, path, ACC, "GetRoleName"))
+        except DBusException:
+            # The 4.7.2 adapter implements no role method; one refusal means
+            # the rest of the tree will refuse too, so stop paying the
+            # roundtrip per node while still grading an engine that answers.
+            role_probe = False
     return text, value, role
 
 
@@ -353,8 +393,8 @@ def print_registry_timeout(apps):
     for app_name, _, _ in apps:
         print("a11y-app: %s" % app_name[:80])
     print(
-        "a11y-fail: gpty's application node is not in the registry (%d applications; "
-        "if the adapter loaded, the app did not publish a tree)" % len(apps)
+        "a11y-fail: %s's application node is not in the registry (%d applications; "
+        "if the adapter loaded, the app did not publish a tree)" % (APP_NAME, len(apps))
     )
     sys.exit(1)
 
@@ -370,7 +410,7 @@ while not selected:
     apps = []
     for app_dest, app_path in children_of(REG_DEST, REG_PATH):
         apps.append((name_of(app_dest, app_path), app_dest, app_path))
-    selected = [app for app in apps if app[0] == "gpty"]
+    selected = [app for app in apps if app[0].casefold() == APP_NAME.casefold()]
     if selected:
         break
     if time.monotonic() >= deadline:
@@ -435,6 +475,7 @@ def walk_tree():
     text_nodes = 0
     value_nodes = 0
     roles = []
+    marker_in_text = False
     marker_in_value = False
     # The first few non-empty Text answers, printed by the caller: on 4.7.2 the
     # pane element answers the interface with an empty string even when the app
@@ -452,7 +493,7 @@ def walk_tree():
         text, value, role = probe_interfaces(dest, path)
         if text is not None:
             text_nodes += 1
-            marker_in_value = marker_in_value or "A11Y_PROBE_MARKER" in text
+            marker_in_text = marker_in_text or "A11Y_PROBE_MARKER" in text
             if text and len(text_samples) < MAX_TEXT_SAMPLES:
                 text_samples.append(text)
         if value is not None:
@@ -463,7 +504,23 @@ def walk_tree():
         if depth < MAX_DEPTH:
             for child_dest, child_path in children_of(dest, path):
                 queue.append((child_dest, child_path, depth + 1))
-    return names, text_nodes, value_nodes, roles, marker_in_value, text_samples
+    return names, text_nodes, value_nodes, roles, marker_in_text, marker_in_value, text_samples
+
+
+def missing_names(names):
+    return [
+        required
+        for required in REQUIRED
+        if not any(required in name for name in names if name)
+    ]
+
+
+def has_required(names):
+    return not missing_names(names)
+
+
+def has_marker(names):
+    return any("A11Y_PROBE_MARKER" in name for name in names if name)
 
 
 # The app publishes its elements while it builds, so the first sweep after the
@@ -472,10 +529,17 @@ def walk_tree():
 # so a real regression still fails fast instead of hanging.
 attempt = 0
 while True:
-    names, text_nodes, value_nodes, roles, marker_in_value, text_samples = walk_tree()
-    joined = "\n".join(names)
+    (
+        names,
+        text_nodes,
+        value_nodes,
+        roles,
+        marker_in_text,
+        marker_in_value,
+        text_samples,
+    ) = walk_tree()
     attempt += 1
-    if all(required in joined for required in REQUIRED) and "A11Y_PROBE_MARKER" in joined:
+    if has_required(names) and has_marker(names):
         break
     if attempt >= REQUIRED_ATTEMPTS:
         break
@@ -494,17 +558,24 @@ roles_text = ", ".join(roles[:MAX_ROLES]) if roles else "-"
 if len(roles) > MAX_ROLES:
     roles_text += ", ..."
 print(
-    "a11y-values: text-interfaces=%d value-interfaces=%d marker-in-value=%s role-names=%s"
-    % (text_nodes, value_nodes, "yes" if marker_in_value else "no", roles_text)
+    "a11y-values: text-interfaces=%d value-interfaces=%d marker-in-text=%s "
+    "marker-in-value=%s role-names=%s"
+    % (
+        text_nodes,
+        value_nodes,
+        "yes" if marker_in_text else "no",
+        "yes" if marker_in_value else "no",
+        roles_text,
+    )
 )
 
-missing = [required for required in REQUIRED if required not in joined]
+missing = missing_names(names)
 if missing:
     print("a11y-fail: names missing from the tree: %s" % ", ".join(missing))
     sys.exit(1)
 # The visible grid is published as a text node on the pane's title bar, so its
 # name is the whole screen and carries the marker the probe typed into it.
-if "A11Y_PROBE_MARKER" not in joined:
+if not has_marker(names):
     print("a11y-fail: no published terminal text (a name carrying A11Y_PROBE_MARKER)")
     sys.exit(1)
 print("a11y-probe: asserted %d nodes after %d sweep(s)" % (len(names), attempt))

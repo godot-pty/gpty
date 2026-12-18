@@ -38,6 +38,7 @@ esac
 
 # shellcheck source=scripts/ci-classes.env
 source "$ROOT/scripts/ci-classes.env"
+validate_class_patterns || exit 2
 
 # Mirror of ci-check's docs_class_path; the patterns' owner is ci-classes.env,
 # so a new docs path needs no edit here.
@@ -49,7 +50,16 @@ docs_path() {
     return 1
 }
 
-staged="$(git -C "$ROOT" diff --cached --name-only)"
+# core.quotePath=false keeps non-ASCII paths unquoted so the docs patterns can
+# match them; --no-renames reports a rename as delete+add so removing a docs
+# path is seen. An unborn HEAD (first commit) has no object to diff against,
+# so fall back to the empty tree.
+if git -C "$ROOT" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+    staged="$(git -C "$ROOT" -c core.quotePath=false diff --cached --name-only --no-renames)"
+else
+    empty_tree="$(git -C "$ROOT" hash-object -t tree /dev/null)"
+    staged="$(git -C "$ROOT" -c core.quotePath=false diff --cached --name-only --no-renames "$empty_tree")"
+fi
 [ -n "$staged" ] || exit 0
 
 hit=0
@@ -64,5 +74,24 @@ done <<<"$staged"
 
 python3 "$ROOT/scripts/build-docs"
 python3 "$ROOT/scripts/build-wiki"
+missing=0
+if [ ! -f "$ROOT/godot/docs.json" ]; then
+    printf 'docs-stamp: scripts/build-docs produced no godot/docs.json\n' >&2
+    missing=1
+fi
+if [ ! -f "$ROOT/godot/knowledge.json" ]; then
+    printf 'docs-stamp: scripts/build-wiki produced no godot/knowledge.json\n' >&2
+    missing=1
+fi
+if [ "$missing" -eq 0 ]; then
+    if ! python3 "$ROOT/scripts/build-docs" --check >/dev/null 2>&1; then
+        printf 'docs-stamp: godot/docs.json is stale after build-docs\n' >&2
+        missing=1
+    elif ! python3 "$ROOT/scripts/build-wiki" --check >/dev/null 2>&1; then
+        printf 'docs-stamp: godot/knowledge.json is stale after build-wiki\n' >&2
+        missing=1
+    fi
+fi
+[ "$missing" -eq 0 ] || exit 1
 git -C "$ROOT" add godot/docs.json godot/knowledge.json
 printf 'docs-stamp: rebuilt godot/docs.json and godot/knowledge.json into the index\n'

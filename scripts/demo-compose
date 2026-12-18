@@ -29,6 +29,10 @@ ImageFilter = None
 ImageFont = None
 
 
+class ComposeError(Exception):
+    """A malformed timeline or frame reported as a clean diagnostic."""
+
+
 def _require_pil() -> bool:
     global Image, ImageDraw, ImageFilter, ImageFont
     if Image is not None:
@@ -101,15 +105,20 @@ def load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFon
 
 def build_studio_backdrop(canvas_w: int, canvas_h: int) -> Image.Image:
     """Create a subtle radial-glow studio backdrop matching gPTY's dark palette."""
-    # Render small gradient and upscale smoothly with BICUBIC for speed & smoothness.
-    sw, sh = max(canvas_w // 4, 64), max(canvas_h // 4, 64)
+    # Build a small gradient (at most ~128 px wide) and upscale it with BICUBIC;
+    # the radial gradient is smooth, so the Python loop stays a few thousand
+    # pixels instead of canvas/4² (~100k+).
+    sw = max(16, min(128, canvas_w // 16))
+    sh = max(16, int(round(sw * canvas_h / float(canvas_w))))
     small = Image.new("RGB", (sw, sh))
     px = small.load()
     cx, cy = sw * 0.5, sh * 0.42
-    max_d = math.hypot(cx, cy)
+    max_d = math.hypot(cx, cy) or 1.0
+    dx2 = [(x - cx) ** 2 for x in range(sw)]
     for y in range(sh):
+        dy2 = (y - cy) ** 2
         for x in range(sw):
-            d = min(math.hypot(x - cx, y - cy) / max_d, 1.0)
+            d = min(math.sqrt(dx2[x] + dy2) / max_d, 1.0)
             t = 1.0 - (d ** 1.6)
             r = int(BG_CORNER[0] + (BG_GLOW[0] - BG_CORNER[0]) * t)
             g = int(BG_CORNER[1] + (BG_GLOW[1] - BG_CORNER[1]) * t)
@@ -119,8 +128,8 @@ def build_studio_backdrop(canvas_w: int, canvas_h: int) -> Image.Image:
 
 
 def build_rounded_mask(w: int, h: int, radius: int) -> Image.Image:
-    """4x supersampled rounded-rect alpha mask."""
-    scale = 4
+    """2x supersampled rounded-rect alpha mask."""
+    scale = 2
     big = Image.new("L", (w * scale, h * scale), 0)
     draw = ImageDraw.Draw(big)
     draw.rounded_rectangle(
@@ -177,9 +186,10 @@ def render_footer_strip(
     strip = Image.new("RGBA", (canvas_w, PAD_BOTTOM), (0, 0, 0, 0))
     draw = ImageDraw.Draw(strip)
 
-    right_edge = canvas_w - PAD_X
     if chord:
         keys = [k.strip() for k in chord.split("+") if k.strip()]
+        plus_b = draw.textbbox((0, 0), "+", font=label_font)
+        plus_advance = max(plus_b[2] - plus_b[0], 4) + 6
         pill_rects: list[tuple[str, int, int]] = []
         total_kw = 0
         for idx, k in enumerate(keys):
@@ -189,12 +199,12 @@ def render_footer_strip(
             pill_rects.append((k, pw, tw))
             total_kw += pw
             if idx < len(keys) - 1:
-                total_kw += 12
+                total_kw += plus_advance
         label_w = 0
         if label:
             lb = draw.textbbox((0, 0), label, font=label_font)
             label_w = (lb[2] - lb[0]) + 12
-        kx = right_edge - total_kw - label_w
+        kx = max(PAD_X, canvas_w - PAD_X - total_kw - label_w)
         cy = PAD_BOTTOM // 2 - 2
         if label:
             lb = draw.textbbox((0, 0), label, font=label_font)
@@ -226,15 +236,13 @@ def render_footer_strip(
             )
             kx += pw
             if idx < len(pill_rects) - 1:
-                plus_b = draw.textbbox((0, 0), "+", font=label_font)
                 draw.text(
                     (kx + 3, cy - (plus_b[3] - plus_b[1]) // 2 - plus_b[1]),
                     "+",
                     font=label_font,
                     fill=(*FOOTER_MUTED, 220),
                 )
-                kx += 12
-        right_edge = right_edge - total_kw - label_w - 20
+                kx += plus_advance
 
     if caption:
         cb = draw.textbbox((0, 0), caption, font=cap_font)
@@ -242,8 +250,6 @@ def render_footer_strip(
         ch = cb[3] - cb[1]
         cy = PAD_BOTTOM // 2 - 2
         tx = PAD_X if chord else max(PAD_X, (canvas_w - cw) // 2)
-        if tx + cw > right_edge and chord:
-            tx = PAD_X
         draw.text(
             (tx - cb[0], cy - ch // 2 - cb[1]),
             caption,
@@ -306,6 +312,23 @@ def discard_outputs(*paths: Path) -> None:
             pass
 
 
+def run_transcode(cmd: list[str], label: str, output: Path | None = None) -> int:
+    """Run a transcode step, returning 0 or a tidy diagnostic on failure."""
+    try:
+        subprocess.run(cmd, check=True)
+    except subprocess.CalledProcessError as error:
+        if output is not None:
+            discard_outputs(output)
+        print(f"demo-compose: {label} encode failed (exit {error.returncode})", file=sys.stderr)
+        return error.returncode if error.returncode > 0 else 1
+    except OSError as error:
+        if output is not None:
+            discard_outputs(output)
+        print(f"demo-compose: {label} encode failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def compose_video(args: argparse.Namespace) -> int:
     raw_dir = Path(args.raw_dir)
     out_base = Path(args.out_base)
@@ -315,21 +338,129 @@ def compose_video(args: argparse.Namespace) -> int:
     if not timeline_path.is_file():
         print(f"demo-compose: missing {timeline_path}", file=sys.stderr)
         return 2
-    timeline = json.loads(timeline_path.read_text(encoding="utf-8"))
+    try:
+        timeline = json.loads(timeline_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        print(f"demo-compose: cannot read {timeline_path}: {error}", file=sys.stderr)
+        return 2
+    if not isinstance(timeline, dict):
+        print("demo-compose: timeline must be a JSON object", file=sys.stderr)
+        return 2
+    for key in ("width", "height"):
+        if key not in timeline:
+            print(f"demo-compose: timeline is missing '{key}'", file=sys.stderr)
+            return 2
+    try:
+        win_w = int(timeline["width"])
+        win_h = int(timeline["height"])
+        fps = int(timeline.get("fps", 20))
+    except (TypeError, ValueError):
+        print("demo-compose: timeline width, height and fps must be integers", file=sys.stderr)
+        return 2
+    if win_w <= 0 or win_h <= 0:
+        print("demo-compose: timeline width and height must be positive", file=sys.stderr)
+        return 2
+    if fps <= 0:
+        print("demo-compose: timeline fps must be positive", file=sys.stderr)
+        return 2
+    try:
+        duration = float(timeline.get("duration", 1.0))
+        poster_raw = timeline.get("poster_t")
+        poster_t = float(poster_raw) if poster_raw is not None else None
+    except (TypeError, ValueError):
+        print("demo-compose: timeline duration and poster_t must be numbers", file=sys.stderr)
+        return 2
+    if not math.isfinite(duration) or duration <= 0:
+        print("demo-compose: timeline duration must be positive", file=sys.stderr)
+        return 2
+    duration = max(duration, 1.0 / fps)
+    if poster_t is None:
+        poster_t = duration * 0.5
+    elif not math.isfinite(poster_t):
+        print("demo-compose: timeline poster_t must be finite", file=sys.stderr)
+        return 2
     frames = timeline.get("frames", [])
-    if not frames:
+    if not isinstance(frames, list) or not frames:
         print("demo-compose: timeline has no frames", file=sys.stderr)
         return 2
-
-    win_w = int(timeline["width"])
-    win_h = int(timeline["height"])
-    fps = int(timeline.get("fps", 20))
-    duration = max(float(timeline.get("duration", 1.0)), 1.0 / fps)
-    poster_t = float(timeline.get("poster_t", duration * 0.5))
     captions = timeline.get("captions", [])
     keycaps = timeline.get("keycaps", [])
-    frame_times = [float(f["t"]) for f in frames]
-    frame_paths = [raw_dir / "frames" / f["file"] for f in frames]
+    if not isinstance(captions, list) or not isinstance(keycaps, list):
+        print("demo-compose: timeline captions and keycaps must be lists", file=sys.stderr)
+        return 2
+    for kind, items, required in (
+        ("caption", captions, ("t0", "t1", "text")),
+        ("keycap", keycaps, ("t0", "t1", "chord")),
+    ):
+        for index, item in enumerate(items):
+            if not isinstance(item, dict) or any(key not in item for key in required):
+                print(
+                    f"demo-compose: timeline {kind} {index} needs {', '.join(required)}",
+                    file=sys.stderr,
+                )
+                return 2
+            try:
+                t0 = float(item["t0"])
+                t1 = float(item["t1"])
+            except (TypeError, ValueError):
+                print(
+                    f"demo-compose: timeline {kind} {index} has non-numeric times",
+                    file=sys.stderr,
+                )
+                return 2
+            if not math.isfinite(t0) or not math.isfinite(t1):
+                print(f"demo-compose: timeline {kind} {index} has invalid times", file=sys.stderr)
+                return 2
+            if kind == "caption" and not isinstance(item["text"], str):
+                print(
+                    f"demo-compose: timeline caption {index} text must be a string",
+                    file=sys.stderr,
+                )
+                return 2
+            if kind == "keycap":
+                if not isinstance(item["chord"], str):
+                    print(
+                        f"demo-compose: timeline keycap {index} chord must be a string",
+                        file=sys.stderr,
+                    )
+                    return 2
+                if "label" in item and not isinstance(item["label"], str):
+                    print(
+                        f"demo-compose: timeline keycap {index} label must be a string",
+                        file=sys.stderr,
+                    )
+                    return 2
+    frame_times: list[float] = []
+    frame_paths: list[Path] = []
+    for index, frame in enumerate(frames):
+        if not isinstance(frame, dict) or "t" not in frame or "file" not in frame:
+            print(f"demo-compose: timeline frame {index} needs 't' and 'file'", file=sys.stderr)
+            return 2
+        try:
+            frame_t = float(frame["t"])
+        except (TypeError, ValueError):
+            print(f"demo-compose: timeline frame {index} has a non-numeric t", file=sys.stderr)
+            return 2
+        if not math.isfinite(frame_t) or frame_t < 0:
+            print(f"demo-compose: timeline frame {index} has an invalid time", file=sys.stderr)
+            return 2
+        if frame_t > duration:
+            print(
+                f"demo-compose: timeline frame {index} at t={frame_t} is after duration {duration}",
+                file=sys.stderr,
+            )
+            return 2
+        if frame_times and frame_t < frame_times[-1]:
+            print(
+                f"demo-compose: timeline frame {index} at t={frame_t} is before the previous frame",
+                file=sys.stderr,
+            )
+            return 2
+        if not isinstance(frame["file"], str) or not frame["file"]:
+            print(f"demo-compose: timeline frame {index} has an invalid file", file=sys.stderr)
+            return 2
+        frame_times.append(frame_t)
+        frame_paths.append(raw_dir / "frames" / frame["file"])
 
     cap_font = load_font(20, bold=True)
     key_font = load_font(15, bold=True)
@@ -353,9 +484,17 @@ def compose_video(args: argparse.Namespace) -> int:
     def get_raw(idx: int) -> Image.Image:
         img = raw_cache.get(idx)
         if img is None:
-            if len(raw_cache) > 4:
-                raw_cache.clear()
-            img = Image.open(frame_paths[idx]).convert("RGBA")
+            if len(raw_cache) >= 4:
+                raw_cache.pop(min(raw_cache))
+            try:
+                img = Image.open(frame_paths[idx]).convert("RGBA")
+            except OSError as error:
+                raise ComposeError(f"cannot read frame {frame_paths[idx]}: {error}") from error
+            if img.size != (win_w, win_h):
+                raise ComposeError(
+                    f"frame {frame_paths[idx].name} is {img.size[0]}x{img.size[1]}, "
+                    f"expected {win_w}x{win_h}"
+                )
             raw_cache[idx] = img
         return img
 
@@ -410,10 +549,11 @@ def compose_video(args: argparse.Namespace) -> int:
                 klabel = str(key_item.get("label", "")) if key_item else ""
 
                 if cap_text or chord:
-                    alpha = min(cap_alpha if cap_text else 1.0, key_alpha if chord else 1.0)
-                    if not cap_text:
+                    if cap_text and chord:
+                        alpha = min(cap_alpha, key_alpha)
+                    elif chord:
                         alpha = key_alpha
-                    elif not chord:
+                    else:
                         alpha = cap_alpha
                     strip = get_strip(cap_text, chord, klabel)
                     if alpha < 0.999:
@@ -436,6 +576,11 @@ def compose_video(args: argparse.Namespace) -> int:
             except OSError:
                 write_failed = True
                 break
+    except ComposeError as error:
+        stop_encoder(proc)
+        discard_outputs(mp4_path, poster_path)
+        print(f"demo-compose: {error}", file=sys.stderr)
+        return 1
     except BaseException:
         stop_encoder(proc)
         discard_outputs(mp4_path, poster_path)
@@ -457,29 +602,32 @@ def compose_video(args: argparse.Namespace) -> int:
         )
         return 1
 
-    # Transcode WebM (VP9) and crisp GIF from the lossless-ish master MP4
-    subprocess.run(
+    # Transcode WebM (VP9) and crisp GIF from the lossless-ish master MP4.
+    rc = run_transcode(
         [
             "ffmpeg", "-loglevel", "error", "-y", "-i", str(mp4_path),
             "-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-row-mt", "1", "-an",
             str(webm_path),
         ],
-        check=True,
+        "webm",
+        webm_path,
     )
+    if rc != 0:
+        return rc
     gif_vf = (
         f"fps={args.gif_fps},scale={args.gif_width}:-1:flags=lanczos,"
         "split[a][b];"
         "[a]palettegen=stats_mode=diff[p];"
         "[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle"
     )
-    subprocess.run(
+    return run_transcode(
         [
             "ffmpeg", "-loglevel", "error", "-y", "-i", str(mp4_path),
             "-vf", gif_vf, str(gif_path),
         ],
-        check=True,
+        "gif",
+        gif_path,
     )
-    return 0
 
 
 def frame_single_image(args: argparse.Namespace) -> int:

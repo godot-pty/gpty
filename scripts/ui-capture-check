@@ -31,7 +31,8 @@
 # matched and someone ran md5sum.
 #
 # `--unique` consumes the state names that follow it until the next option or
-# `--`; put `--` before a positional state list when both are given.
+# `--`; put `--` before a positional state list when both are given. It needs
+# at least two states: the leg compares pairs, so a lone state is refused.
 #
 # After the perturb leg it pixel-compares every pair of a named set
 # (`--unique <state>...`; by default the release-named `v<ver>-*` states of
@@ -81,10 +82,17 @@ compare_pair() { # <a> <b>
 uniqueness_leg() {
     local work="$1"
     shift
-    local states=("$@") state i j a b pairs=0 dupes=0 errors=0 missing=0
+    local states=() state i j a b pairs=0 dupes=0 errors=0 missing=0
+    if [[ $# -gt 0 ]]; then
+        states=("$@")
+    fi
     echo "== every pair of named states must be a distinct frame"
+    if [[ ${#states[@]} -eq 0 ]]; then
+        echo "  SKIP no named states - no pair to compare"
+        return 0
+    fi
     if [[ ${#states[@]} -lt 2 ]]; then
-        echo "  SKIP ${#states[@]} named state - no pair to compare"
+        fail "only ${#states[@]} named state - a pair needs at least two"
         return 0
     fi
     for state in "${states[@]}"; do
@@ -110,11 +118,7 @@ uniqueness_leg() {
             fi
         done
     done
-    if ((pairs == 0)); then
-        if ((missing == 0 && errors == 0)); then
-            echo "  SKIP no framed pair to compare"
-        fi
-    elif ((dupes == 0 && errors == 0 && missing == 0)); then
+    if ((dupes == 0 && errors == 0 && missing == 0)); then
         echo "  PASS $pairs pairs compared, all distinct"
     fi
     return 0
@@ -152,7 +156,7 @@ while [[ $# -gt 0 ]]; do
                 UNIQUE+=("$1")
                 shift
             done
-            [[ ${#UNIQUE[@]} -gt 0 ]] || { echo "ui-capture-check: --unique needs at least one state" >&2; exit 2; }
+            [[ ${#UNIQUE[@]} -ge 2 ]] || { echo "ui-capture-check: --unique needs at least two states" >&2; exit 2; }
             ;;
         --)
             shift
@@ -228,7 +232,16 @@ STUB
     if grep -q 'PASS ' "$st_out"; then
         st_die "a failed comparison still printed PASS: $(cat "$st_out")"
     fi
-    echo "ui-capture-check selftest: PASS (duplicate pair reported, distinct set passed, missing frame and comparison error refused)"
+    FAILED=0
+    st_out="$st_dir/single.out"
+    uniqueness_leg "$st_dir" distinct-c >"$st_out" 2>&1
+    [[ $FAILED -eq 1 ]] || st_die "a single named state did not fail the uniqueness leg: $(cat "$st_out")"
+    grep -q "only 1 named state" "$st_out" \
+        || st_die "the single named state was not named: $(cat "$st_out")"
+    if grep -q 'PASS ' "$st_out"; then
+        st_die "a single named state still printed PASS: $(cat "$st_out")"
+    fi
+    echo "ui-capture-check selftest: PASS (duplicate pair reported, distinct set passed, missing frame and comparison error refused, single state refused)"
     exit 0
 fi
 
@@ -276,6 +289,10 @@ else
         [[ "$state" == v[0-9]* ]] && UNIQUE+=("$state")
     done
 fi
+if [[ ${#UNIQUE[@]} -eq 1 ]]; then
+    echo "  SKIP only one release-named state - no pair to compare"
+    UNIQUE=()
+fi
 
 case "$(uname -s)" in
     Linux)
@@ -299,7 +316,8 @@ fi
 capture() {
     local state="$1" out="$2"
     shift 2
-    if ! "$CAPTURE" "${RENDER_ARGS[@]}" "$state" "$out" "$@" >"$WORK/$state-$(basename "$out").log" 2>&1; then
+    if ! "$CAPTURE" "${RENDER_ARGS[@]+"${RENDER_ARGS[@]}"}" "$state" "$out" "$@" \
+        >"$WORK/$state-$(basename "$out").log" 2>&1; then
         echo "  log: $WORK/$state-$(basename "$out").log"
         tail -20 "$WORK/$state-$(basename "$out").log" | sed 's/^/    /'
         return 1
@@ -365,12 +383,12 @@ else
     fail "expected only '$PERTURB' to change, but [${differing[*]}] did"
 fi
 
-uniqueness_leg "$WORK" "${UNIQUE[@]}"
+uniqueness_leg "$WORK" "${UNIQUE[@]+"${UNIQUE[@]}"}"
 
 echo "== an unpinned arrival must fail the capture"
 UNPINNED_LOG="$WORK/unpinned.log"
-if "$CAPTURE" "${RENDER_ARGS[@]}" "$PERTURB" "$WORK/unpinned" --unpinned-arrival \
-        >"$UNPINNED_LOG" 2>&1; then
+if "$CAPTURE" "${RENDER_ARGS[@]+"${RENDER_ARGS[@]}"}" "$PERTURB" "$WORK/unpinned" \
+        --unpinned-arrival >"$UNPINNED_LOG" 2>&1; then
     fail "--unpinned-arrival captured a running arrival (the pin gate did not run)"
 elif grep -q "arrival is still running" "$UNPINNED_LOG"; then
     echo "  PASS the live arrival was refused"

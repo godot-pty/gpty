@@ -66,13 +66,13 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from smoke_pane_api import (  # noqa: E402
-    READY_TIMEOUT_S,
     ROOT,
     SECRET,
     WINDOWS,
@@ -289,11 +289,12 @@ def probe_two_pane_control() -> None:
 
         cli = shlex.quote(str(smoke.cli_bin))
         work = shlex.quote(str(smoke.tmp))
+        pane_b_q = shlex.quote(pane_b)
         command = (
             f"cd {work}; "
             f"{cli} list-panes --json > pane-a-list.json 2> pane-a-list.err; "
             f'echo "A_LIST_EXIT=$?"; '
-            f"{cli} inject {pane_b} --text PROBE_B_TEXT_RECEIVED; "
+            f"{cli} inject {pane_b_q} --text PROBE_B_TEXT_RECEIVED; "
             f'echo "A_INJECT_EXIT=$?"; '
             f'echo "A_DONE=$$"'
         )
@@ -660,22 +661,22 @@ def probe_malformed_batch() -> None:
             "a pipelined batch must answer one response per request",
             lines,
         )
-        answers = [json.loads(line) for line in lines]
+        pipelined_answers = [json.loads(line) for line in lines]
         smoke.require(
-            [answer.get("id") for answer in answers] == [1, 2, 3],
+            [answer.get("id") for answer in pipelined_answers] == [1, 2, 3],
             "the answers must be in request order",
-            [answer.get("id") for answer in answers],
+            [answer.get("id") for answer in pipelined_answers],
         )
         smoke.require(
-            "result" in answers[0] and "result" in answers[2],
+            "result" in pipelined_answers[0] and "result" in pipelined_answers[2],
             "the frames around the bad one must both be served",
-            answers,
+            pipelined_answers,
         )
-        malformed = (answers[1].get("error") or {}).get("code")
+        malformed = (pipelined_answers[1].get("error") or {}).get("code")
         smoke.require(
             int(malformed or 0) == -32602,
             "the non-object params must be refused as invalid params",
-            answers[1],
+            pipelined_answers[1],
         )
 
         # ── Shape 2: the queue the audit's defect lived in. ───────────
@@ -694,11 +695,22 @@ def probe_malformed_batch() -> None:
             except (OSError, ValueError, IndexError) as exc:
                 failures.append(f"id {request['id']}: {type(exc).__name__}: {exc}")
 
-        threads = [threading.Thread(target=send, args=(request,)) for request in requests]
-        for thread in threads:
+        threads = [
+            (request["id"], threading.Thread(target=send, args=(request,)))
+            for request in requests
+        ]
+        for _, thread in threads:
             thread.start()
-        for thread in threads:
+        alive = []
+        for request_id, thread in threads:
             thread.join(timeout=40)
+            if thread.is_alive():
+                alive.append(request_id)
+        smoke.require(
+            not alive,
+            "every queued request thread must finish within 40s",
+            alive,
+        )
         smoke.require(not failures, "every queued caller must get an answer", failures)
         print(
             f"queued: answered ids {sorted(answers)}; middle response "
@@ -845,7 +857,7 @@ def probe_plugin_hostile_manifest() -> None:
 
 # ── Runner ─────────────────────────────────────────────────────────────
 
-PROBES: list[tuple[str, object]] = [
+PROBES: list[tuple[str, Callable[[], None]]] = [
     ("two-pane-control", probe_two_pane_control),
     ("crafted-layout-resource", probe_crafted_layout_resource),
     ("paste-early-close", probe_paste_early_close),

@@ -85,13 +85,15 @@ godot --headless --path godot --export-release "Linux/X11" ../dist/gpty
 
 `scripts/dev-linker` detects `mold`/`ld.lld` (or `lld-link` on Windows), prints the
 `RUSTFLAGS` export that uses it, and with `--write` generates a gitignored
-`.cargo/config.toml` for the current machine. `--check` only reports whether a linker is
+`.cargo/config.toml` for the current machine. `--write` refuses to replace an existing
+config unless `--force` is passed, and `--check` only reports whether a linker is
 available. The choice is opt-in: a clean `cargo build -p gpty-gdext` works without it, and
 the generated config must never be committed.
 
 ```bash
 ./scripts/dev-linker --check
-./scripts/dev-linker --write   # .cargo/config.toml, gitignored
+./scripts/dev-linker --write          # .cargo/config.toml, gitignored
+./scripts/dev-linker --write --force  # replace an existing config
 ```
 
 ### Clean
@@ -278,7 +280,7 @@ See the agent guide for the complete conventions and patterns: [Rust](docs/conte
 
 ## Branches
 
-`main` is the trunk. Branch from it and open pull requests against it; feature branches are short-lived. `dev` is the long-lived work branch for accumulating changes across sessions: commit directly on it, push with `scripts/pr push`, and land it through a `dev→main` pull request when the maintainer calls a landing; after each landing or release, merge `origin/main` back into `dev`, and freeze `dev` while its PR is queued. Short-lived branches off `main` remain the path for urgent fixes and release-prep. A line that has stopped receiving features has a long-lived maintenance branch `release/vX.Y`, created from `main` at the line's last release commit when development moves to the next minor. Fixes are cherry-picked onto it, its patches are tagged there, and it never receives feature work. An archived line's tag is the shipped tree; its branch may carry one later CI-trigger commit.
+`main` is the trunk. Branch from it and open pull requests against it; feature branches are short-lived. `dev` is the long-lived work branch for accumulating changes across sessions: commit directly on it, push with `scripts/pr push`, and land it through a `dev→main` pull request when the maintainer calls a merge; after each merge or release, merge `origin/main` back into `dev`, and freeze `dev` while its PR is queued. Short-lived branches off `main` remain the path for urgent fixes and release-prep. A line that has stopped receiving features has a long-lived maintenance branch `release/vX.Y`, created from `main` at the line's last release commit when development moves to the next minor. Fixes are cherry-picked onto it, its patches are tagged there, and it never receives feature work. An archived line's tag is the shipped tree; its branch may carry one later CI-trigger commit.
 
 `scripts/pr push` pushes work branches, `scripts/pr open` opens the pull request as `gpty-bot`, and the app never approves or merges. When the branch edits `.github/workflows/**`, `pr push` pushes the newest workflow-touching commit with the maintainer's credential and then a final non-workflow commit as the app, making the app the last pusher so the maintainer's approval satisfies the last-push rule. `scripts/pr land <pr> --approve` posts that approval and enqueues the merge queue; the remote branch is deleted on merge (except the `dev` work branch, whose ruleset blocks deletion), and `scripts/pr prune` removes local branches already in `origin/main` (keeping `dev` and `release/*`). A branch rebuilt on a new base is pushed by hand, which makes the maintainer the last pusher and blocks their approval; `scripts/pr push --reclaim` pushes a same-tree commit as the bot, which clears that without changing a file. Dependency updates target `main`.
 

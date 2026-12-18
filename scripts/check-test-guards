@@ -19,9 +19,11 @@ size, return when it is short, and index the local:
     assert_eq(meta[0], "note.md")
 
 This is the tripwire. It reads every GDScript under `godot/tests/`, skipping
-`bench/` (measurement scripts, not GUT tests), and fails a line that applies an
-integer index directly to a call's result. A line that is genuinely fine says
-so:
+any directory component named `bench` (measurement scripts, not GUT tests),
+and fails a line that applies an integer index directly to a call's result.
+String literals and trailing comments are ignored (a documentation line
+mentioning the shape is not a call), and a line that is genuinely fine says
+so in a comment:
 
     var first = _rows(ws)[0]  # guard-ok: the helper builds its list here
 
@@ -29,7 +31,8 @@ The marker is a claim a reviewer checks; it is deliberately not a path list,
 because a path list goes stale the moment the file moves and then the check
 quietly stops covering it.
 
-Exit codes: 0 clean, 1 violations found. Reads only; never writes.
+Exit codes: 0 clean, 1 violations or unreadable files, 2 layout error. Reads
+only; never writes.
 """
 
 from __future__ import annotations
@@ -48,38 +51,111 @@ INDEX_ON_CALL = re.compile(r"\)\s*\[\s*-?\d+\s*\]")
 FUNC = re.compile(r"^func\s+(\w+)")
 
 
+def split_code_comment(line: str, triple: str | None) -> tuple[str, str, str | None]:
+    """(code without strings/comments, trailing comment, open triple quote)."""
+    code: list[str] = []
+    i = 0
+    n = len(line)
+    if triple is not None:
+        close = line.find(triple)
+        if close == -1:
+            return "", "", triple
+        i = close + 3
+        triple = None
+    quote: str | None = None
+    while i < n:
+        c = line[i]
+        if quote is not None:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c == "#":
+            return "".join(code), line[i:], triple
+        if line.startswith('"""', i) or line.startswith("'''", i):
+            triple = line[i : i + 3]
+            close = line.find(triple, i + 3)
+            if close == -1:
+                return "".join(code), "", triple
+            i = close + 3
+            triple = None
+            continue
+        if c in "\"'":
+            quote = c
+            i += 1
+            continue
+        code.append(c)
+        i += 1
+    return "".join(code), "", triple
+
+
 def main() -> int:
+    if not TESTS.is_dir():
+        print(
+            f"check-test-guards: {TESTS} is not a directory (wrong checkout layout?)",
+            file=sys.stderr,
+        )
+        return 2
     files = sorted(TESTS.rglob("*.gd"))
+    if not files:
+        print(f"check-test-guards: no GDScript tests under {TESTS}", file=sys.stderr)
+        return 2
     reports: list[str] = []
+    unchecked: list[str] = []
     checked = 0
+    violations = 0
     for path in files:
         rel = path.relative_to(TESTS)
-        if rel.parts and rel.parts[0] == "bench":
+        if "bench" in rel.parts[:-1]:
             continue
         checked += 1
         function = "?"
-        for line_no, raw in enumerate(path.read_text().splitlines(), 1):
-            match = FUNC.match(raw)
+        triple: str | None = None
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            unchecked.append(
+                f"check-test-guards: {path.relative_to(ROOT)}: cannot read ({error})"
+            )
+            continue
+        for line_no, raw in enumerate(text.splitlines(), 1):
+            code, comment, triple = split_code_comment(raw, triple)
+            match = FUNC.match(code.strip())
             if match:
                 function = match.group(1)
-            stripped = raw.strip()
-            if not stripped or stripped.startswith("#"):
+            stripped = code.strip()
+            if not stripped:
                 continue
-            if not INDEX_ON_CALL.search(raw):
+            if ALLOW in comment:
                 continue
-            if ALLOW in raw:
+            if not INDEX_ON_CALL.search(code):
                 continue
+            violations += 1
             reports.append(f"check-test-guards: {path.relative_to(ROOT)}:{line_no}: {function}")
-            reports.append(f"    {stripped}")
-    if reports:
-        print("check-test-guards: index a call's list only after hoisting it and guarding the index")
-        for report in reports:
-            print(report)
+            reports.append(f"    {raw.strip()}")
+    if checked == 0 and not reports and not unchecked:
         print(
-            f"  {len(reports) // 2} violation(s): hoist the call's list into a local, "
-            f"assert its size, return when it is short, then index the local - or mark "
-            f"the line `# {ALLOW} <why it is safe>`"
+            f"check-test-guards: no scannable GDScript tests under {TESTS}",
+            file=sys.stderr,
         )
+        return 2
+    if reports or unchecked:
+        if reports:
+            print("check-test-guards: index a call's list only after hoisting it and guarding the index")
+            for report in reports:
+                print(report)
+            print(
+                f"  {violations} violation(s): hoist the call's list into a local, "
+                f"assert its size, return when it is short, then index the local - or mark "
+                f"the line `# {ALLOW} <why it is safe>`"
+            )
+        if unchecked:
+            print("check-test-guards: files could not be checked")
+            for problem in unchecked:
+                print(f"  {problem}")
         return 1
     print(f"check-test-guards: no unguarded indexes in {checked} test files")
     return 0

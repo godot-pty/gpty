@@ -80,15 +80,30 @@ def rows(root):
     return found
 
 
+def commit_line(body):
+    """The trailing `Commits: ...` metadata line, or None."""
+    lines = body.split('\n')
+    if lines and COMMIT_LINE.match(lines[-1]):
+        return lines[-1]
+    return None
+
+
 def front_matter(text):
     """A page's front matter as a dict of stripped values, or None."""
     m = FRONT_RE.match(text)
     if not m:
         return None
-    return dict(
-        (k.strip(), v.strip().strip('"'))
-        for k, _, v in (line.partition(':') for line in m.group(1).split('\n'))
-        if k.strip())
+    result = {}
+    for line in m.group(1).split('\n'):
+        key, sep, value = line.partition(':')
+        key = key.strip()
+        if not sep or not key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1]
+        result[key] = value
+    return result
 
 
 def long_lines(text, limit=MAX_LINE):

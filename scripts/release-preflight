@@ -20,16 +20,44 @@ newest commit touching the UI surfaces (`UI_PATHS` below, BUILD-171).
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-IMAGE_RE = re.compile(r"/images/[A-Za-z0-9._-]+")
+# A local path only: an absolute URL's trailing `/images/...` is not a file
+# under docs/static, and the character before a local reference is a delimiter
+# (`(`, quote, space), never a hostname character or path separator.
+IMAGE_RE = re.compile(r"(?<![A-Za-z0-9._:/-])/images/[A-Za-z0-9._-]+")
 VERSION_RE = re.compile(r"^v?(\d+\.\d+\.\d+)$")
+# A gate that never returns must fail the preflight, not hold the release shell.
+# PREFLIGHT_TIMEOUT_S lets a slow release host raise this without editing.
+RUN_TIMEOUT_S = 300.0
+
+
+def gate_timeout() -> float:
+    raw = os.environ.get("PREFLIGHT_TIMEOUT_S")
+    if raw is None or raw == "":
+        return RUN_TIMEOUT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not math.isfinite(value) or value <= 0:
+        print(
+            f"release-preflight: PREFLIGHT_TIMEOUT_S must be a positive number, got {raw!r}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    return value
 
 # BUILD-171: the surfaces a release image can go stale under. A commit here
 # newer than the image's own last commit means the capture predates the tree
@@ -60,60 +88,101 @@ def clean_git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in GIT_ENV_KEYS}
 
 
+class GitReadError(RuntimeError):
+    """A git history read failed for a reason other than 'no matching commit'."""
+
+
+def git_error(result: subprocess.CompletedProcess[str], what: str) -> GitReadError:
+    lines = (result.stderr or "").strip().splitlines()
+    detail = lines[-1].strip() if lines else f"git exited {result.returncode}"
+    return GitReadError(f"{what}: {detail}")
+
+
 def last_commit_ts(
     paths: list[str], root: Path, before: int | None = None
 ) -> int | None:
-    """The newest committer timestamp touching `paths`, or None when git has
-    no answer - an untracked file, no commit, or a history read that failed."""
+    """The newest committer timestamp touching `paths`, or None when no commit
+    matches. A failed git read raises GitReadError instead of reading as "no
+    commit" (BUILD-218)."""
     cmd = ["git", "-C", str(root), "log", "-1", "--format=%ct"]
     if before is not None:
         cmd.append(f"--before={before}")
     cmd += ["--", *paths]
     result = subprocess.run(cmd, capture_output=True, text=True, env=clean_git_env())
+    if result.returncode != 0:
+        raise git_error(result, "git log failed")
     stamp = result.stdout.strip()
-    if result.returncode != 0 or not stamp:
+    if not stamp:
         return None
     try:
         return int(stamp)
     except ValueError:
-        return None
+        raise GitReadError(f"git log returned a non-timestamp {stamp!r}") from None
 
 
 def tag_time(version: str, root: Path) -> int | None:
-    """The tagged commit's timestamp, or None while the release is untagged."""
-    result = subprocess.run(
-        ["git", "-C", str(root), "log", "-1", "--format=%ct", f"refs/tags/v{version}"],
+    """The tagged commit's timestamp, or None while the release is untagged.
+    Any git error other than the absent tag raises GitReadError."""
+    ref = f"refs/tags/v{version}"
+    probe = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", ref],
         capture_output=True,
         text=True,
         env=clean_git_env(),
     )
+    if probe.returncode != 0:
+        if probe.returncode == 1 and not probe.stderr.strip():
+            return None
+        raise git_error(probe, f"cannot resolve {ref}")
+    result = subprocess.run(
+        ["git", "-C", str(root), "log", "-1", "--format=%ct", ref],
+        capture_output=True,
+        text=True,
+        env=clean_git_env(),
+    )
+    if result.returncode != 0:
+        raise git_error(result, f"cannot read {ref}")
     stamp = result.stdout.strip()
-    if result.returncode != 0 or not stamp:
-        return None
+    if not stamp:
+        raise GitReadError(f"{ref} has no commit timestamp")
     try:
         return int(stamp)
     except ValueError:
-        return None
+        raise GitReadError(f"{ref} returned a non-timestamp {stamp!r}") from None
 
 
 def stale_assets(version: str, root: Path) -> list[str]:
     """Release images that predate the UI they are supposed to show. The
     boundary is the release's own tag: while it is untagged every UI commit
     counts (the set must show the tree about to ship), and after it later
-    commits belong to the next release, not a staleness of this one."""
+    commits belong to the next release, not a staleness of this one. A failed
+    history read is an offender, never a silent pass (BUILD-218).
+
+    The comparison uses committer timestamps (`%ct`), which a rebase or amend
+    rewrites: the gate trusts history anyone can rewrite, and the strict `<`
+    treats an image committed in the same second as a UI change as fresh.
+    That heuristic is deliberate: it keeps the gate GPU-free and history-based
+    without requiring the image commit to descend from the UI commit."""
     images = sorted((root / "docs" / "static" / "images").glob(f"v{version}_*.png"))
     if not images:
         return []  # the missing-screenshot case is asset_offenders' job
-    boundary = tag_time(version, root)
-    ui_ct = last_commit_ts(UI_PATHS, root, before=boundary)
-    if boundary is None and last_commit_ts(UI_PATHS, root) is None:
-        return ["cannot read the UI history - the stale gate needs a committed tree"]
+    try:
+        boundary = tag_time(version, root)
+        ui_ct = last_commit_ts(UI_PATHS, root, before=boundary)
+    except GitReadError as exc:
+        return [f"cannot read the release history - the stale gate fails closed: {exc}"]
     if ui_ct is None:
         return []  # no UI commit inside this release's window: nothing to stale
     offenders: list[str] = []
     for image in images:
         rel = image.relative_to(root).as_posix()
-        img_ct = last_commit_ts([rel], root)
+        try:
+            img_ct = last_commit_ts([rel], root)
+        except GitReadError as exc:
+            offenders.append(
+                f"cannot read the history of {rel} - the stale gate fails closed: {exc}"
+            )
+            continue
         if img_ct is None:
             offenders.append(f"stale release image {rel} - not committed; recapture and commit")
         elif img_ct < ui_ct:
@@ -123,10 +192,44 @@ def stale_assets(version: str, root: Path) -> list[str]:
     return offenders
 
 
-def run(cmd: list[str]) -> tuple[bool, str]:
-    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-    output = (result.stdout + result.stderr).strip()
-    return result.returncode == 0, output
+def run(cmd: list[str], timeout: float | None = None) -> tuple[bool, str]:
+    if timeout is None:
+        timeout = gate_timeout()
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=clean_git_env(),
+            start_new_session=(os.name == "posix"),
+        )
+    except OSError as exc:
+        return False, f"cannot run {cmd[0]}: {exc}"
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        else:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return False, f"{cmd[0]} timed out after {timeout:g}s"
+    output = ((stdout or "") + (stderr or "")).strip()
+    return proc.returncode == 0, output
 
 
 def tree_version() -> str | None:
@@ -171,7 +274,8 @@ def selftest() -> int:
         blog.parent.mkdir(parents=True)
         (root / "docs" / "static" / "images").mkdir(parents=True)
         blog.write_text(
-            "![shot](/images/v9.9.9_1.png)\n![gone](/images/missing.png)\n",
+            "![shot](/images/v9.9.9_1.png)\n![gone](/images/missing.png)\n"
+            "![remote](https://cdn.example.com/images/logo.png)\n",
             encoding="utf-8",
         )
         offenders = asset_offenders("9.9.9", root)
@@ -179,6 +283,10 @@ def selftest() -> int:
             problems.append(f"missing screenshot not reported: {offenders}")
         if not any("missing.png" in o for o in offenders):
             problems.append(f"missing blog image not reported: {offenders}")
+        if any("logo.png" in o for o in offenders):
+            problems.append(
+                f"an absolute URL's /images/ path was checked as a local file: {offenders}"
+            )
         (root / "docs" / "static" / "images" / "v9.9.9_1.png").write_bytes(b"")
         (root / "docs" / "static" / "images" / "missing.png").write_bytes(b"")
         if asset_offenders("9.9.9", root):
@@ -254,6 +362,144 @@ def selftest() -> int:
         offenders = stale_assets("9.9.9", root)
         if not any("v9.9.9_1.png" in o and "newer UI commit" in o for o in offenders):
             problems.append(f"untagged set not judged post-tag: {offenders}")
+        # BUILD-218: a failed UI history read under a tag must fail closed,
+        # not collapse to None and report the images fresh.
+        subprocess.run(
+            ["git", "-C", str(root), "tag", "v9.9.9"], env=clean_git_env(), check=True
+        )
+        shim_dir = root / "shim"
+        shim_dir.mkdir()
+        real_git = shutil.which("git")
+        if not real_git:
+            problems.append("git is not on PATH for the history-failure fixture")
+        else:
+            shim = shim_dir / "git"
+            shim.write_text(
+                "#!/bin/sh\n"
+                'for arg in "$@"; do\n'
+                '    case "$arg" in\n'
+                "        --before=*)\n"
+                '            if [ "${STUB_FAIL_UI:-}" = 1 ]; then\n'
+                '                echo "fatal: simulated history read failure" >&2\n'
+                "                exit 128\n"
+                "            fi\n"
+                "            ;;\n"
+                "        */v9.9.9_1.png)\n"
+                '            if [ "${STUB_FAIL_IMAGE:-}" = 1 ]; then\n'
+                '                echo "fatal: simulated image history failure" >&2\n'
+                "                exit 128\n"
+                "            fi\n"
+                "            ;;\n"
+                "    esac\n"
+                "done\n"
+                f'exec {shlex.quote(real_git)} "$@"\n',
+                encoding="utf-8",
+            )
+            shim.chmod(0o755)
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = str(shim_dir) + (f":{old_path}" if old_path else "")
+            try:
+                os.environ["STUB_FAIL_UI"] = "1"
+                offenders = stale_assets("9.9.9", root)
+                if not any("cannot read the release history" in o for o in offenders):
+                    problems.append(
+                        f"a failed UI history read passed the stale gate: {offenders}"
+                    )
+                os.environ.pop("STUB_FAIL_UI", None)
+                os.environ["STUB_FAIL_IMAGE"] = "1"
+                offenders = stale_assets("9.9.9", root)
+                if not any(
+                    "cannot read the history of" in o and "v9.9.9_1.png" in o
+                    for o in offenders
+                ):
+                    problems.append(
+                        f"a failed image history read passed the stale gate: {offenders}"
+                    )
+            finally:
+                os.environ.pop("STUB_FAIL_UI", None)
+                os.environ.pop("STUB_FAIL_IMAGE", None)
+                os.environ["PATH"] = old_path
+    with tempfile.TemporaryDirectory() as tmp:
+        # A tree whose git read fails (an unusable .git) is an offender too.
+        root = Path(tmp)
+        (root / "docs" / "static" / "images").mkdir(parents=True)
+        (root / "docs" / "static" / "images" / "v9.9.9_1.png").write_bytes(b"")
+        (root / ".git").write_text("gitdir: /nonexistent-gitdir\n", encoding="utf-8")
+        offenders = stale_assets("9.9.9", root)
+        if not any("cannot read the release history" in o for o in offenders):
+            problems.append(
+                f"an unreadable history passed the stale gate: {offenders}"
+            )
+    # A missing gate binary and a hung gate both stay per-gate FAIL results,
+    # and the gate never inherits a caller's git env (BUILD-279).
+    ok, output = run(["/nonexistent-release-preflight-gate"])
+    if ok or "cannot run" not in output:
+        problems.append(f"a missing gate binary was not a clean failure: {ok} {output!r}")
+    ok, output = run(
+        [sys.executable, "-c", "import time; time.sleep(2)"], timeout=0.2
+    )
+    if ok or "timed out" not in output:
+        problems.append(f"a hung gate was not a clean failure: {ok} {output!r}")
+    old_timeout_env = os.environ.get("PREFLIGHT_TIMEOUT_S")
+    os.environ["PREFLIGHT_TIMEOUT_S"] = "0.2"
+    try:
+        ok, output = run([sys.executable, "-c", "import time; time.sleep(2)"])
+    finally:
+        if old_timeout_env is None:
+            os.environ.pop("PREFLIGHT_TIMEOUT_S", None)
+        else:
+            os.environ["PREFLIGHT_TIMEOUT_S"] = old_timeout_env
+    if ok or "timed out" not in output:
+        problems.append(
+            f"PREFLIGHT_TIMEOUT_S did not override the gate timeout: {ok} {output!r}"
+        )
+    if os.name == "posix":
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "child.pid"
+            script = (
+                "import pathlib, subprocess, time\n"
+                "p = subprocess.Popen(['sleep', '30'])\n"
+                f"pathlib.Path({str(pidfile)!r}).write_text(str(p.pid))\n"
+                "time.sleep(30)\n"
+            )
+            ok, output = run([sys.executable, "-c", script], timeout=2.0)
+            if ok or "timed out" not in output:
+                problems.append(
+                    f"a timed-out gate spawning a child was not killed: {ok} {output!r}"
+                )
+            elif not pidfile.exists():
+                problems.append("the timeout orphan fixture never spawned its child")
+            else:
+                pid = int(pidfile.read_text())
+                alive = True
+                for _ in range(40):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    time.sleep(0.05)
+                if alive:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    problems.append(
+                        f"a timed-out gate left its child {pid} alive"
+                    )
+    old_git_dir = os.environ.get("GIT_DIR")
+    os.environ["GIT_DIR"] = "/nonexistent-git-dir"
+    try:
+        ok, output = run(
+            [sys.executable, "-c", "import os; print(os.environ.get('GIT_DIR', ''))"]
+        )
+    finally:
+        if old_git_dir is None:
+            os.environ.pop("GIT_DIR", None)
+        else:
+            os.environ["GIT_DIR"] = old_git_dir
+    if not ok or output.strip():
+        problems.append(f"run() leaked the caller's GIT_DIR: {ok} {output!r}")
     if problems:
         for problem in problems:
             print(f"release-preflight: selftest: {problem}", file=sys.stderr)

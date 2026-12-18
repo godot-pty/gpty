@@ -12,12 +12,15 @@
 # without a log line proving the new line is also import-order noise.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$self")/.." && pwd)"
 cd "$ROOT"
 
 ALLOWED=(
     'Could not resolve class "BasePersistenceManager"'
     'Identifier "GptyTerminal" not declared'
+    # Intentionally broad: the import pass can name any class whose autoload
+    # failed to resolve first; tightening this needs a captured release log.
     'Could not find type'
     'Cannot infer the type of "failure" variable'
 )
@@ -43,7 +46,7 @@ ALLOWED_FAILED=(
 )
 
 usage() {
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
 judge() {
@@ -84,8 +87,9 @@ fi
 if [[ "${1:-}" == "--check-log" ]]; then
     [[ $# -eq 2 ]] || { usage >&2; exit 2; }
     [[ -f "$2" ]] || { echo "export-check: $2 is not a file" >&2; exit 2; }
-    judge "$2" "$2"
-    exit $?
+    status=0
+    judge check-log "$2" || status=$?
+    exit "$status"
 fi
 
 if [[ $# -lt 3 || "$2" != "--" ]]; then

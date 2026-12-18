@@ -23,6 +23,8 @@
 #      DEMO_FPS=20         director capture & MP4/WebM frame rate
 #      GIF_WIDTH=1000      showcase/profiles/appearance GIF width (default 920 others)
 #      GIF_FPS=12          GIF frame rate
+#      GIF_WIDTH_OVERRIDE / GIF_FPS_OVERRIDE
+#                          per-run override; wins over GIF_* in every scenario
 #      DEMO_NO_FRAME=1     omit studio padding/shadow/captions
 #      DEMO_KEEP=1         keep raw frames and timeline.json next to the output
 set -euo pipefail
@@ -31,6 +33,11 @@ export LC_ALL=C
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GODOT_BIN="${GODOT:-$(command -v godot || true)}"
 DIRECTOR="res://tests/bench/demo_director.gd"
+case ":$PATH:" in
+    *":$ROOT/target/debug:"*) ;;
+    *) PATH="$ROOT/target/debug:$PATH" ;;
+esac
+export PATH
 
 usage() {
     cat <<'EOF'
@@ -131,16 +138,18 @@ else
     esac
 fi
 
-for tool in ffmpeg python3 git; do
-    command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 3; }
-done
-[[ -n "$GODOT_BIN" ]] || { echo "record-demo: godot not found on PATH (set GODOT=<path>)" >&2; exit 3; }
-python3 -c 'import PIL' 2>/dev/null || { echo "missing python3-pillow (PIL)" >&2; exit 3; }
-[[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || {
-    echo "no DISPLAY/WAYLAND_DISPLAY — the Godot director needs a display driver" >&2
-    exit 3
-}
-[[ -x "$ROOT/target/debug/gpty" ]] || { echo "build first: cargo build --workspace" >&2; exit 3; }
+if [[ "${RECORD_DEMO_CHILD:-}" != 1 ]]; then
+    for tool in ffmpeg python3 git; do
+        command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 3; }
+    done
+    [[ -n "$GODOT_BIN" ]] || { echo "record-demo: godot not found on PATH (set GODOT=<path>)" >&2; exit 3; }
+    python3 -c 'import PIL' 2>/dev/null || { echo "missing python3-pillow (PIL)" >&2; exit 3; }
+    [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || {
+        echo "no DISPLAY/WAYLAND_DISPLAY — the Godot director needs a display driver" >&2
+        exit 3
+    }
+    [[ -x "$ROOT/target/debug/gpty" ]] || { echo "build first: cargo build --workspace" >&2; exit 3; }
+fi
 
 SIZE="${DEMO_SIZE:-1280x760}"
 WIN_W="${SIZE%x*}"
@@ -150,17 +159,36 @@ FPS="${DEMO_FPS:-20}"
 # shellcheck source=scripts/ui-sandbox
 . "$ROOT/scripts/ui-sandbox"
 
+if [[ -n "${GPTY_SANDBOX:-}" ]]; then
+    echo "record-demo: a ui-sandbox is already active ($GPTY_SANDBOX); run outside it" >&2
+    exit 1
+fi
+
+# Any failure after gpty_sandbox_init (cp, ffmpeg, demo-compose, the final ls)
+# must not leave the throwaway sandbox behind. Only clean up a sandbox this
+# process created, and make the cleanup idempotent (BUILD-217, OCR follow-up).
+SANDBOX_OWNED=0
+cleanup() {
+    if [[ "$SANDBOX_OWNED" == 1 ]]; then
+        gpty_sandbox_cleanup
+        SANDBOX_OWNED=0
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 record_one() {
     local sc="$1"
     local gif_w gif_fps
     case "$sc" in
         showcase | profiles | appearance)
-            gif_w="${GIF_WIDTH:-1000}"
-            gif_fps="${GIF_FPS:-12}"
+            gif_w="${GIF_WIDTH_OVERRIDE:-${GIF_WIDTH:-1000}}"
+            gif_fps="${GIF_FPS_OVERRIDE:-${GIF_FPS:-12}}"
             ;;
         media)
             gif_w="${GIF_WIDTH_OVERRIDE:-${GIF_WIDTH:-880}}"
-            gif_fps="${GIF_FPS_OVERRIDE:-8}"
+            gif_fps="${GIF_FPS_OVERRIDE:-${GIF_FPS:-8}}"
             ;;
         *)
             gif_w="${GIF_WIDTH_OVERRIDE:-${GIF_WIDTH:-920}}"
@@ -169,6 +197,7 @@ record_one() {
     esac
 
     gpty_sandbox_init
+    SANDBOX_OWNED=1
     local sandbox="$GPTY_SANDBOX"
     local raw_dir="$sandbox/raw"
     mkdir -p "$raw_dir"
@@ -219,7 +248,6 @@ RC
 
     local dir_log="$sandbox/director.log"
     export GPTY_CLI="$ROOT/target/debug/gpty"
-    export PATH="$ROOT/target/debug:$PATH"
 
     set +e
     (cd "$HOME" && "$GODOT_BIN" --path "$ROOT/godot" --disable-vsync \
@@ -232,7 +260,7 @@ RC
     if grep -qE 'SCRIPT ERROR|Failed to load script' "$dir_log" || [[ $dir_rc -ne 0 ]]; then
         echo "record-demo: director failed for '$sc' (exit $dir_rc)" >&2
         tail -25 "$dir_log" >&2
-        gpty_sandbox_cleanup
+        cleanup
         return 1
     fi
 
@@ -248,10 +276,25 @@ RC
         cp -r "$raw_dir" "$base.raw"
     fi
     ls -lh "$base".{gif,mp4,webm} "$base-poster.webp"
-    gpty_sandbox_cleanup
+    cleanup
 }
 
+failed=()
 for sc in "${TARGETS[@]}"; do
-    echo "=== recording: $sc ==="
-    record_one "$sc"
+    if [[ "$SCENARIO" == "all" ]]; then
+        # Each scenario runs in its own process so the child keeps set -e
+        # inside record_one, runs after the parent's preflight, and one bad
+        # scenario does not stop the batch.
+        if ! RECORD_DEMO_CHILD=1 "$ROOT/scripts/record-demo" "$sc" "$OUT_DIR"; then
+            echo "record-demo: scenario '$sc' failed" >&2
+            failed+=("$sc")
+        fi
+    else
+        echo "=== recording: $sc ==="
+        record_one "$sc"
+    fi
 done
+if (( ${#failed[@]} > 0 )); then
+    echo "record-demo: failed scenarios: ${failed[*]}" >&2
+    exit 1
+fi

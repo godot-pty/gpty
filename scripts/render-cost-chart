@@ -21,8 +21,12 @@ everywhere.
 """
 
 import json
+import math
+import os
 import pathlib
 import sys
+import tempfile
+import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LEDGER = ROOT / "docs/data/cost-history.json"
@@ -30,8 +34,7 @@ OUT = ROOT / "docs/static/images/cost-history.svg"
 
 PANEL_IDLE = (64, 64, 420, 236)   # left, top, right, bottom
 PANEL_COLD = (520, 64, 876, 236)
-IDLE_MAX = 800
-COLD_MAX = 1200
+GRID_INTERVALS = 5
 WIDTH, HEIGHT = 900, 312
 
 # One colour per series, for the light theme and for the dark one. Order here
@@ -44,18 +47,108 @@ SERIES_STYLE = {
 }
 
 
-def die(msg):
+def die(msg, status=1):
     print(f"render-cost-chart: {msg}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(status)
 
 
 def load(path=LEDGER):
     try:
-        return json.loads(pathlib.Path(path).read_text())
+        data = json.loads(pathlib.Path(path).read_text())
     except FileNotFoundError:
         die(f"no ledger at {path}")
+    except OSError as exc:
+        die(f"cannot read {path}: {exc}")
     except json.JSONDecodeError as exc:
         die(f"{path} is not valid JSON: {exc}")
+    return validate_ledger(data)
+
+
+def validate_ledger(ledger):
+    """Refuse a ledger the renderer cannot safely draw, naming the field."""
+    if not isinstance(ledger, dict):
+        die("the ledger must be a JSON object")
+    series = ledger.get("series")
+    if not isinstance(series, dict):
+        die("the ledger needs a `series` object")
+    for series_id, style in series.items():
+        if series_id not in SERIES_ORDER:
+            die(
+                f"ledger series {series_id!r} has no render style "
+                f"(known: {', '.join(SERIES_ORDER)})"
+            )
+        if not isinstance(style, dict):
+            die(f"ledger series {series_id!r} must be an object")
+        label = style.get("label")
+        if not isinstance(label, str) or not label:
+            die(f"ledger series {series_id!r} needs a non-empty string `label`")
+        if style.get("panel") not in ("idle", "cold"):
+            die(f"ledger series {series_id!r} `panel` must be 'idle' or 'cold'")
+    releases = ledger.get("releases")
+    if not isinstance(releases, list):
+        die("the ledger needs a `releases` list")
+    for index, release in enumerate(releases):
+        where = f"releases[{index}]"
+        if not isinstance(release, dict):
+            die(f"{where} must be an object")
+        version = release.get("version")
+        if (
+            isinstance(version, bool)
+            or not isinstance(version, (str, int, float))
+            or str(version) == ""
+        ):
+            die(f"{where} needs a non-empty `version`")
+        where = f"release {str(version)!r}"
+        values = release.get("values")
+        if not isinstance(values, dict):
+            die(f"{where} needs a `values` object")
+        for series_id, value in values.items():
+            if series_id not in series:
+                die(f"{where} names unknown series {series_id!r}")
+            if value is None:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                die(
+                    f"{where} value for {series_id!r} must be a finite "
+                    "non-negative number"
+                )
+    return ledger
+
+
+def write_atomic(path, text, what=None):
+    """Write via a sibling temp file and os.replace; die on any I/O error."""
+    path = pathlib.Path(path)
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        existing_mode = path.stat().st_mode & 0o7777 if path.exists() else None
+        fd, tmp = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+        )
+        mode = existing_mode
+        if mode is None:
+            mask = os.umask(0)
+            os.umask(mask)
+            mode = 0o666 & ~mask
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            os.fchmod(handle.fileno(), mode)
+            handle.write(text)
+        os.replace(tmp, path)
+        tmp = None
+    except OSError as exc:
+        name = what or str(path)
+        die(f"cannot write {name}: {exc}")
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def version_key(release):
@@ -120,19 +213,54 @@ def label_indices(count, limit=7):
     return chosen
 
 
-def panel(svg, box, title, series_ids, releases, ymax):
+def nice_step(raw):
+    """The smallest integer step of 1/2/2.5/3/4/5 x 10^n that covers raw."""
+    if raw <= 1:
+        return 1
+    scale = 1
+    while raw > 10 * scale:
+        scale *= 10
+    for multiple in (1, 2, 2.5, 3, 4, 5):
+        step = multiple * scale
+        if step >= raw:
+            return max(1, int(math.ceil(step)))
+    return int(10 * scale)
+
+
+def panel_scale(releases, series_ids):
+    """The panel's y-axis maximum and grid step, derived from its data so a
+    value above a fixed cap cannot be drawn outside the panel (BUILD-226)."""
+    peak = 0
+    for release in releases:
+        values = release.get("values", {})
+        for series_id in series_ids:
+            value = values.get(series_id)
+            if isinstance(value, (int, float)) and value > peak:
+                peak = value
+    if peak <= 0:
+        return GRID_INTERVALS, 1
+    step = nice_step(peak / GRID_INTERVALS)
+    # Keep the highest point below the panel top so its label clears the title.
+    while step * GRID_INTERVALS <= peak:
+        step = nice_step(step * 1.5)
+    return step * GRID_INTERVALS, step
+
+
+def panel(svg, box, title, series_ids, releases):
     left, top, right, bottom = box
     height = bottom - top
     count = len(releases)
     xs = x_positions(box, count)
     shown = label_indices(count)
+    ymax, step = panel_scale(releases, series_ids)
+    label_boxes = []
 
     svg.append(
         f'<text class="ttl" x="{left}" y="{top - 16}" fill="#1f2328" font-size="12" '
         f'font-weight="600">{esc(title)}</text>'
     )
 
-    for value in range(0, ymax + 1, ymax // 4):
+    for value in range(0, ymax + 1, step):
         y = bottom - value / ymax * height
         svg.append(
             f'<line class="grid" x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}" '
@@ -161,7 +289,10 @@ def panel(svg, box, title, series_ids, releases, ymax):
         previous = None
         for x, release in zip(xs, releases):
             value = release.get("values", {}).get(series_id)
-            if value is None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                # The polyline bridges measured points, but the delta label
+                # must not compare across a release with no measurement.
+                previous = None
                 continue
             points.append((x, bottom - value / ymax * height, value, previous))
             previous = value
@@ -178,35 +309,91 @@ def panel(svg, box, title, series_ids, releases, ymax):
             )
 
         radius = 4 if count <= 10 else 2.5
-        for position, (x, y, value, previous) in enumerate(points):
+        for x, y, _value, _previous in points:
             light = SERIES_STYLE[series_id][0]
             svg.append(
                 f'<circle class="s{index}" cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{light}"/>'
             )
-            # The first release and the current one always carry their number;
-            # the ones between them only when the axis is short enough to hold
-            # them without collision.
-            last = position == len(points) - 1
-            if not (last or position == 0 or count <= 7):
-                continue
-            label_x = min(max(x, left + 20), right - 20)
-            # A flat line still has a story: the change against the series'
-            # previous point rides beside the current one.
-            label = f"{value} ({value - previous:+d})" if last and previous is not None else str(value)
-            svg.append(
-                f'<text class="val" x="{label_x:.1f}" y="{y - 10:.1f}" text-anchor="middle" '
-                f'fill="#1f2328" font-size="11">{label}</text>'
-            )
+        # Value labels: the current point and the first point carry their
+        # number; middle points join only when the axis is short enough and
+        # the estimated label box does not collide with one already placed.
+        if points:
+            last = len(points) - 1
+            order = [last]
+            if last != 0:
+                order.append(0)
+            if count <= 7:
+                order.extend(i for i in range(len(points)) if i not in order)
+            for position in order:
+                x, y, value, previous = points[position]
+                # A flat line still has a story: the change against the series'
+                # previous point rides beside the current one.
+                if position == last and previous is not None:
+                    delta = value - previous
+                    delta_text = (
+                        f"{delta:+d}"
+                        if isinstance(delta, int) or float(delta).is_integer()
+                        else f"{delta:+g}"
+                    )
+                    label = f"{value} ({delta_text})"
+                else:
+                    label = str(value)
+                width = 5.6 * len(label) + 4
+                half = width / 2
+                if half * 2 > right - left:
+                    continue
+                label_x = min(max(x, left + half + 2), right - half - 2)
+                box_rect = (label_x - half, y - 18, label_x + half, y - 5)
+                if any(
+                    not (
+                        box_rect[2] <= other[0]
+                        or box_rect[0] >= other[2]
+                        or box_rect[3] <= other[1]
+                        or box_rect[1] >= other[3]
+                    )
+                    for other in label_boxes
+                ):
+                    continue
+                label_boxes.append(box_rect)
+                svg.append(
+                    f'<text class="val" x="{label_x:.1f}" y="{y - 10:.1f}" text-anchor="middle" '
+                    f'fill="#1f2328" font-size="11">{label}</text>'
+                )
+
+
+def legend_layout(series_ids, ledger):
+    """Rows of legend entries whose estimated text stays inside WIDTH."""
+    rows = []
+    row = []
+    x = PANEL_IDLE[0]
+    for series_id in series_ids:
+        label = ledger["series"][series_id]["label"]
+        max_width = WIDTH - 8 - PANEL_IDLE[0]
+        while len(label) > 1 and 30 + 5.6 * len(label) > max_width:
+            label = label[:-2] + "…"
+        width = 30 + 5.6 * len(label)
+        if row and x + width > WIDTH - 8:
+            rows.append(row)
+            row = []
+            x = PANEL_IDLE[0]
+        row.append((series_id, label, x))
+        x += width
+    if row:
+        rows.append(row)
+    return rows
 
 
 def render(ledger):
     releases = sorted(ledger["releases"], key=version_key)
     idle_ids = [k for k in SERIES_ORDER if ledger["series"].get(k, {}).get("panel") == "idle"]
     cold_ids = [k for k in SERIES_ORDER if ledger["series"].get(k, {}).get("panel") == "cold"]
+    legend = legend_layout(idle_ids + cold_ids, ledger)
+    extra_rows = max(0, len(legend) - 1)
+    canvas_height = HEIGHT + extra_rows * 14
 
     svg = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" '
-        f'width="{WIDTH}" height="{HEIGHT}" role="img" aria-labelledby="chart-title chart-desc" '
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {canvas_height}" '
+        f'width="{WIDTH}" height="{canvas_height}" role="img" aria-labelledby="chart-title chart-desc" '
         f'font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">',
         '<title id="chart-title">gPTY memory cost by release</title>',
         '<desc id="chart-desc">Resident memory (VmRSS) in MiB: an idle one-pane window on the '
@@ -215,21 +402,21 @@ def render(ledger):
         style_block(),
     ]
 
-    panel(svg, PANEL_IDLE, "Idle, one pane (MiB)", idle_ids, releases, IDLE_MAX)
-    panel(svg, PANEL_COLD, "First launch, cold cache (MiB)", cold_ids, releases, COLD_MAX)
+    panel(svg, PANEL_IDLE, "Idle, one pane (MiB)", idle_ids, releases)
+    panel(svg, PANEL_COLD, "First launch, cold cache (MiB)", cold_ids, releases)
 
     # Legend under the idle panel, in the same order the series were drawn.
-    x = PANEL_IDLE[0]
-    y = HEIGHT - 26
-    for series_id in idle_ids + cold_ids:
-        index = SERIES_ORDER.index(series_id)
-        label = ledger["series"][series_id]["label"]
-        light = SERIES_STYLE[series_id][0]
-        svg.append(f'<circle class="s{index}" cx="{x + 4}" cy="{y - 4}" r="3.5" fill="{light}"/>')
-        svg.append(
-            f'<text class="txt" x="{x + 14}" y="{y}" fill="#6e7781" font-size="11">{esc(label)}</text>'
-        )
-        x += 30 + 5.6 * len(label)
+    for row_index, row in enumerate(legend):
+        y = HEIGHT - 26 + row_index * 14
+        for series_id, label, x in row:
+            index = SERIES_ORDER.index(series_id)
+            light = SERIES_STYLE[series_id][0]
+            svg.append(
+                f'<circle class="s{index}" cx="{x + 4}" cy="{y - 4}" r="3.5" fill="{light}"/>'
+            )
+            svg.append(
+                f'<text class="txt" x="{x + 14}" y="{y}" fill="#6e7781" font-size="11">{esc(label)}</text>'
+            )
 
     # A series that starts at the second release would read as an omission;
     # say why, and only when it is true.
@@ -240,13 +427,15 @@ def render(ledger):
                 continue
             omitted = ledger.get("omitted_for", {}).get(sid) or releases[0].get("omitted", {}).get(sid)
             reason = omitted or "no measurement was recorded for it"
-            reasons.append(f'{esc(ledger["series"][sid]["label"])} has no v{esc(releases[0]["version"])} point: {esc(reason)}')
+            reasons.append(
+                f'{ledger["series"][sid]["label"]} has no v{releases[0]["version"]} point: {reason}'
+            )
     else:
         reasons = []
     if reasons:
         note = "; ".join(reasons)
         svg.append(
-            f'<text class="txt" x="{PANEL_IDLE[0]}" y="{HEIGHT - 6}" fill="#6e7781" '
+            f'<text class="txt" x="{PANEL_IDLE[0]}" y="{canvas_height - 6}" fill="#6e7781" '
             f'font-size="10">{esc(note)}</text>'
         )
 
@@ -264,9 +453,13 @@ def main(argv):
         arg = args.pop(0)
         if arg == "--check":
             mode = "check"
-        elif arg == "--record" and args:
+        elif arg == "--record":
+            if not args:
+                die("--record needs a file argument", 2)
             record = pathlib.Path(args.pop(0))
-        elif arg == "--require" and args:
+        elif arg == "--require":
+            if not args:
+                die("--require needs a version", 2)
             require = args.pop(0)
         elif arg == "--require-current":
             require_current = True
@@ -274,7 +467,7 @@ def main(argv):
             print(__doc__.strip())
             return 0
         else:
-            die(f"unknown argument '{arg}' (see --help)")
+            die(f"unknown argument '{arg}' (see --help)", 2)
 
     ledger = load()
 
@@ -289,7 +482,12 @@ def main(argv):
         releases = [r for r in ledger["releases"] if str(r.get("version")) != str(entry["version"])]
         releases.append(entry)
         ledger["releases"] = sorted(releases, key=version_key)
-        LEDGER.write_text(json.dumps(ledger, indent=2) + "\n")
+        validate_ledger(ledger)
+        write_atomic(
+            LEDGER,
+            json.dumps(ledger, indent=2) + "\n",
+            what=str(LEDGER.relative_to(ROOT)),
+        )
         print(
             f"render-cost-chart: recorded v{entry['version']} in {LEDGER.relative_to(ROOT)} "
             f"({len(ledger['releases'])} releases)",
@@ -299,10 +497,16 @@ def main(argv):
 
     if require_current:
         crate = ROOT / "crates/gpty-cli/Cargo.toml"
-        match = [ln.split('"')[1] for ln in crate.read_text().splitlines() if ln.startswith('version = "')]
-        if not match:
+        try:
+            with crate.open("rb") as handle:
+                manifest = tomllib.load(handle)
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            die(f"cannot read the version from {crate.relative_to(ROOT)}: {exc}")
+        package = manifest.get("package") if isinstance(manifest, dict) else None
+        version = package.get("version") if isinstance(package, dict) else None
+        if not isinstance(version, str) or not version:
             die(f"cannot read a version from {crate.relative_to(ROOT)}")
-        require = match[0]
+        require = version
 
     if require is not None:
         known = {str(r.get("version")) for r in ledger["releases"]}
@@ -324,7 +528,7 @@ def main(argv):
         print(f"render-cost-chart: {OUT.relative_to(ROOT)} matches {LEDGER.relative_to(ROOT)} - OK")
         return 0
 
-    OUT.write_text(rendered)
+    write_atomic(OUT, rendered, what=str(OUT.relative_to(ROOT)))
     print(f"render-cost-chart: wrote {OUT.relative_to(ROOT)}", file=sys.stderr)
     return 0
 

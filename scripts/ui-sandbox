@@ -37,10 +37,27 @@ gpty_sandbox_init() {
         echo "ui-sandbox: a sandbox is already active ($GPTY_SANDBOX)" >&2
         return 1
     fi
-    GPTY_SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/gpty-ui.XXXXXX")"
-    chmod 700 "$GPTY_SANDBOX"
-    mkdir -p "$GPTY_SANDBOX"/{home,data,config,state,cache,runtime,user}
-    chmod 700 "$GPTY_SANDBOX"/{home,data,config,state,cache,runtime,user}
+    local sandbox
+    if ! sandbox="$(mktemp -d "${TMPDIR:-/tmp}/gpty-ui.XXXXXX")"; then
+        echo "ui-sandbox: could not create a sandbox directory under ${TMPDIR:-/tmp}" >&2
+        return 1
+    fi
+    if ! chmod 700 "$sandbox"; then
+        rm -rf "$sandbox" 2>/dev/null || true
+        echo "ui-sandbox: could not restrict the sandbox directory $sandbox to mode 0700" >&2
+        return 1
+    fi
+    if ! mkdir -p "$sandbox"/{home,data,config,state,cache,runtime,user}; then
+        rm -rf "$sandbox" 2>/dev/null || true
+        echo "ui-sandbox: could not create the sandbox directories under $sandbox" >&2
+        return 1
+    fi
+    if ! chmod 700 "$sandbox"/{home,data,config,state,cache,runtime,user}; then
+        rm -rf "$sandbox" 2>/dev/null || true
+        echo "ui-sandbox: could not restrict the sandbox directories under $sandbox to mode 0700" >&2
+        return 1
+    fi
+    GPTY_SANDBOX="$sandbox"
 
     GPTY_SANDBOX_SAVED=()
     local var
@@ -74,7 +91,7 @@ gpty_sandbox_cleanup() {
         rm -rf "$GPTY_SANDBOX"
     fi
     local entry name
-    for entry in "${GPTY_SANDBOX_SAVED[@]}"; do
+    for entry in "${GPTY_SANDBOX_SAVED[@]+"${GPTY_SANDBOX_SAVED[@]}"}"; do
         name="${entry%%=*}"
         if [[ "$entry" == *=* ]]; then
             export "$name=${entry#*=}"

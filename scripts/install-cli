@@ -50,6 +50,7 @@ BUNDLE_NAME_RE='^gpty-v?([0-9]+\.[0-9]+\.[0-9]+)(-.*)?$'
 note() { printf '%s\n' "$*"; }
 warn() { printf 'install-cli: %s\n' "$*" >&2; }
 die() { printf 'install-cli: %s\n' "$*" >&2; exit 1; }
+usage_error() { printf 'install-cli: %s\n' "$*" >&2; exit 2; }
 real() { realpath -m -- "$1"; }
 
 cleanup() {
@@ -92,7 +93,7 @@ bundle_version() {
     name=$(basename -- "$dir")
     candidates+=("$name")
     [[ -n ${ARCHIVE_HINT:-} ]] && candidates+=("$ARCHIVE_HINT")
-    for raw in "${candidates[@]}"; do
+    for raw in ${candidates[@]+"${candidates[@]}"}; do
         if [[ $raw =~ $BUNDLE_NAME_RE ]]; then
             ver=${BASH_REMATCH[1]}
             if [[ $ver =~ $VERSION_RE ]]; then
@@ -152,11 +153,38 @@ verify_archive() {
     fi
 }
 
+verify_tar_members() {
+    local archive=$1 listing verbose member
+    if ! listing="$(tar -tzf "$archive")"; then
+        die "cannot list archive members: $archive"
+    fi
+    while IFS= read -r member; do
+        [[ -n $member ]] || continue
+        case $member in
+            /*|../*|*/../*|*/..|..)
+                die "refusing archive with an unsafe member path: $member"
+                ;;
+        esac
+    done <<<"$listing"
+    if ! verbose="$(tar -tvzf "$archive")"; then
+        die "cannot inspect archive members: $archive"
+    fi
+    while IFS= read -r member; do
+        [[ -n $member ]] || continue
+        case $member in
+            l*|h*)
+                die "refusing archive with a link member: $member"
+                ;;
+        esac
+    done <<<"$verbose"
+}
+
 # A directory holding the bundle, extracting an archive into a temporary root
 # first. Accepts the `.tar.gz`, its extracted directory, or a directory above
 # the extracted `gpty-v<version>-<os>-<arch>/` (a downloads folder).
 resolve_bundle() {
-    local p=$1 found
+    local p=$1 hit
+    local -a found_list=()
     [[ -e $p ]] || die "no such path: $p"
     if [[ -f $p ]]; then
         case $p in
@@ -164,6 +192,7 @@ resolve_bundle() {
             *) die "expected a release .tar.gz or an extracted bundle directory: $p" ;;
         esac
         verify_archive "$p"
+        verify_tar_members "$p"
         ARCHIVE_HINT=$(basename -- "$p")
         TMP_EXTRACT=$(mktemp -d "${TMPDIR:-/tmp}/gpty-install.XXXXXX")
         # stderr: this function's stdout is captured as the bundle path.
@@ -174,11 +203,39 @@ resolve_bundle() {
         die "--sha256sums/--sha256 verify a release archive, not an extracted bundle directory"
     fi
     if [[ ! -f $p/gpty ]]; then
-        found=$(find "$p" -maxdepth 3 -type f -name gpty -print -quit)
-        [[ -n $found ]] || die "no gpty binary under $(real "$p")"
-        p=$(dirname -- "$found")
+        while IFS= read -r hit; do
+            [[ -n $hit ]] && found_list+=("$hit")
+        done < <(find "$p" -maxdepth 3 -type f -name gpty | sort)
+        ((${#found_list[@]})) || die "no gpty binary under $(real "$p")"
+        if ((${#found_list[@]} > 1)); then
+            warn "multiple gpty binaries under $(real "$p"):"
+            for hit in ${found_list[@]+"${found_list[@]}"}; do
+                warn "  $hit"
+            done
+            die "pass the bundle directory containing exactly one gpty"
+        fi
+        p=$(dirname -- "${found_list[0]}")
     fi
     real "$p"
+}
+
+# True when two bundle directories hold the same file set and contents.
+bundles_match() {
+    local a=$1 b=$2 rel
+    while IFS= read -r rel; do
+        rel=${rel#./}
+        if [[ -L $a/$rel ]]; then
+            [[ -L $b/$rel && $(readlink -- "$a/$rel") == "$(readlink -- "$b/$rel")" ]] || return 1
+        else
+            [[ -f $b/$rel && ! -L $b/$rel ]] || return 1
+            cmp -s -- "$a/$rel" "$b/$rel" || return 1
+        fi
+    done < <(cd "$a" && find . \( -type f -o -type l \) | sort)
+    while IFS= read -r rel; do
+        rel=${rel#./}
+        [[ -e $a/$rel || -L $a/$rel ]] || return 1
+    done < <(cd "$b" && find . \( -type f -o -type l \) | sort)
+    return 0
 }
 
 # Copy the bundle into $ROOT/<version>, repoint `current`, and link the two
@@ -190,7 +247,7 @@ install_bundle() {
     dst=$ROOT/$ver
 
     if [[ -d $dst && $(real "$src") != "$(real "$dst")" ]]; then
-        if cmp -s -- "$src/gpty" "$dst/gpty"; then
+        if bundles_match "$src" "$dst"; then
             note "  ok      $ver is already installed"
         elif ((FORCE)); then
             note "  replace $ver (different bundle)"
@@ -215,6 +272,14 @@ install_bundle() {
         die "bundle reports '${reported:-no version}', expected 'gpty $ver' (VERSION metadata or directory name disagrees with the binary)"
     fi
 
+    if [[ -e $ROOT/current && ! -L $ROOT/current ]]; then
+        if ((FORCE)); then
+            note "  replace $ROOT/current (not a symlink)"
+            rm -rf -- "$ROOT/current"
+        else
+            die "$ROOT/current is not a symlink; remove it or pass --force to replace it"
+        fi
+    fi
     ln -sfn -- "$ver" "$ROOT/current"
     note "  current $ver"
 
@@ -242,7 +307,7 @@ prune_versions() {
     ((${#versions[@]})) || return 0
     while IFS= read -r v; do sorted+=("$v"); done \
         < <(printf '%s\n' "${versions[@]}" | sort -V -r)
-    for v in "${sorted[@]}"; do
+    for v in ${sorted[@]+"${sorted[@]}"}; do
         [[ $v == "$cur" ]] && continue
         i=$((i + 1))
         ((i < keep)) && continue
@@ -296,7 +361,7 @@ check() {
         [[ -x $d/gpty && -z $first ]] && first=$d/gpty
     done < <(path_dirs)
 
-    for c in "${candidates[@]}"; do
+    for c in ${candidates[@]+"${candidates[@]}"}; do
         if [[ -L $c && ! -e $c ]]; then
             note "PATH broken    $c -> $(readlink -- "$c")  (target missing, never executable)"
         elif [[ $c != "$first" ]]; then
@@ -334,18 +399,18 @@ while (($#)); do
     case $1 in
         --keep)
             KEEP=${2:-}
-            [[ $KEEP =~ ^[0-9]+$ ]] && ((KEEP >= 1)) || die "--keep wants a positive count"
+            [[ $KEEP =~ ^[0-9]+$ ]] && ((KEEP >= 1)) || usage_error "--keep wants a positive count"
             shift 2
             ;;
         --sha256sums)
-            [[ $# -ge 2 && -n $2 ]] || die "--sha256sums needs a file"
-            [[ -z $CHECKSUM_HEX ]] || die "pass either --sha256sums or --sha256, not both"
+            [[ $# -ge 2 && -n $2 ]] || usage_error "--sha256sums needs a file"
+            [[ -z $CHECKSUM_HEX ]] || usage_error "pass either --sha256sums or --sha256, not both"
             CHECKSUM_FILE=$2
             shift 2
             ;;
         --sha256)
-            [[ $# -ge 2 && -n $2 ]] || die "--sha256 needs a digest"
-            [[ -z $CHECKSUM_FILE ]] || die "pass either --sha256sums or --sha256, not both"
+            [[ $# -ge 2 && -n $2 ]] || usage_error "--sha256 needs a digest"
+            [[ -z $CHECKSUM_FILE ]] || usage_error "pass either --sha256sums or --sha256, not both"
             CHECKSUM_HEX=$2
             shift 2
             ;;
@@ -353,9 +418,9 @@ while (($#)); do
         --check) MODE=check; shift ;;
         --current) MODE=current; shift ;;
         -h|--help) usage; exit 0 ;;
-        -*) die "unknown option: $1 (try --help)" ;;
+        -*) usage_error "unknown option: $1 (try --help)" ;;
         *)
-            [[ -z $BUNDLE ]] || die "one bundle at a time"
+            [[ -z $BUNDLE ]] || usage_error "one bundle at a time"
             BUNDLE=$1
             shift
             ;;
@@ -373,7 +438,7 @@ case $MODE in
         ;;
 esac
 
-[[ -n $BUNDLE ]] || { usage; die "no release bundle given"; }
+[[ -n $BUNDLE ]] || { usage; usage_error "no release bundle given"; }
 
 note "installing into $ROOT"
 install_bundle "$(resolve_bundle "$BUNDLE")"

@@ -19,7 +19,7 @@ evidence and keeps the two fields that describe the product from outside.
 `--vault` writes the projection the wiki pane and the link graph consume: one
 note per area index, one per capability, and one per roadmap ID a record
 points at, with `[[wikilinks]]` joining them (capability -> area, capability ->
-row, row -> capabilities). Row notes are filed by ID (`rows/gui-12.md`) and
+row, row -> capabilities). Row notes are filed by ID (`rows/GUI-12.md`) and
 labelled `GUI-12 · Title`. It refuses a directory that is not empty and does
 not carry the `.generated` marker it wrote last time, so a typo cannot empty a
 notes vault.
@@ -32,8 +32,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import roadmap_lib
@@ -43,6 +45,8 @@ DATA = ROOT / "docs" / "data" / "capabilities"
 MARKER = ".generated"
 
 STATUS_ORDER = ["planned", "partial", "undecided", "done", "rejected"]
+# Every catalogue field used as a filename must be one path component.
+SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def roadmap_titles() -> dict[str, str]:
@@ -53,11 +57,83 @@ def roadmap_titles() -> dict[str, str]:
 def load(area: str | None) -> list[dict]:
     areas = []
     for path in sorted(DATA.glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if area and data["area"] != area:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise RenderError(f"{path.name}: invalid JSON: {exc}") from None
+        if not isinstance(data, dict):
+            raise RenderError(f"{path.name}: catalogue file must be a JSON object")
+        if area and data.get("area") != area:
             continue
         areas.append(data)
     return areas
+
+
+class RenderError(RuntimeError):
+    """The catalogue cannot be turned into its rendered output."""
+
+
+def validate(areas: list[dict]) -> list[str]:
+    """Problems that make the catalogue unusable before any output is made."""
+    problems: list[str] = []
+    seen_ids: dict[str, str] = {}
+    seen_areas: dict[str, str] = {}
+    for index, area in enumerate(areas):
+        where = f"area[{index}]"
+        if not isinstance(area, dict):
+            problems.append(f"{where}: must be an object")
+            continue
+        name = area.get("area")
+        if not isinstance(name, str) or not name:
+            problems.append(f"{where}: `area` must be a non-empty string")
+        elif not SAFE_COMPONENT.fullmatch(name):
+            problems.append(f"{where}: area name {name!r} is not a safe path component")
+        else:
+            if name in seen_areas:
+                problems.append(
+                    f"{where}: duplicate area name {name!r} (also in {seen_areas[name]})"
+                )
+            else:
+                seen_areas[name] = where
+            where = name
+        records = area.get("capabilities")
+        if not isinstance(records, list):
+            problems.append(f"{where}: `capabilities` must be a list")
+            continue
+        for i, record in enumerate(records):
+            rwhere = f"{where}[{i}]"
+            if not isinstance(record, dict):
+                problems.append(f"{rwhere}: must be an object")
+                continue
+            cid = record.get("id")
+            if isinstance(cid, str) and cid:
+                rwhere = f"{where}/{cid}"
+                if not SAFE_COMPONENT.fullmatch(cid):
+                    problems.append(f"{rwhere}: id {cid!r} is not a safe path component")
+                elif cid == "index":
+                    problems.append(
+                        f"{rwhere}: id 'index' would collide with the area index note"
+                    )
+            row = record.get("row")
+            if isinstance(row, str) and row and not SAFE_COMPONENT.fullmatch(row):
+                problems.append(f"{rwhere}: row {row!r} is not a safe path component")
+            for key in ("id", "statement", "status"):
+                if not isinstance(record.get(key), str) or not record.get(key):
+                    problems.append(f"{rwhere}: `{key}` must be a non-empty string")
+            status = record.get("status")
+            if isinstance(status, str) and status and status not in STATUS_ORDER:
+                problems.append(
+                    f"{rwhere}: status {status!r} is not one of {', '.join(STATUS_ORDER)}"
+                )
+            for key in ("mechanism", "evidence", "spec", "row"):
+                if key in record and not isinstance(record[key], str):
+                    problems.append(f"{rwhere}: `{key}` must be a string")
+            if isinstance(cid, str) and cid:
+                if cid in seen_ids:
+                    problems.append(f"{rwhere}: duplicate id (also in {seen_ids[cid]})")
+                else:
+                    seen_ids[cid] = where
+    return problems
 
 
 def cell(text: str) -> str:
@@ -65,10 +141,33 @@ def cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
 
 
+def wikilink_label(text: str) -> str:
+    """A prose wikilink label: flatten newlines and neutralise `]]`."""
+    return str(text).replace("\n", " ").replace("]]", "] ]").strip()
+
+
+def table_wikilink_label(text: str) -> str:
+    """A wikilink label inside a Markdown table: also escape pipes."""
+    return cell(wikilink_label(text))
+
+
+def status_rank(status: str) -> int:
+    if status not in STATUS_ORDER:
+        raise RenderError(
+            f"unknown capability status {status!r} (expected one of {', '.join(STATUS_ORDER)})"
+        )
+    return STATUS_ORDER.index(status)
+
+
 def count(records: list[dict]) -> dict[str, int]:
     totals = {s: 0 for s in STATUS_ORDER}
     for record in records:
-        totals[record["status"]] = totals.get(record["status"], 0) + 1
+        status = record.get("status")
+        if status not in totals:
+            raise RenderError(
+                f"unknown capability status {status!r} (expected one of {', '.join(STATUS_ORDER)})"
+            )
+        totals[status] += 1
     return totals
 
 
@@ -80,7 +179,7 @@ def table(areas: list[dict], public: bool) -> str:
     out.append(f"{len(every)} capabilities in {len(areas)} area(s): {summary}")
     out.append("")
     for area in areas:
-        records = sorted(area["capabilities"], key=lambda r: (STATUS_ORDER.index(r["status"]), r["id"]))
+        records = sorted(area["capabilities"], key=lambda r: (status_rank(r["status"]), r["id"]))
         out.append(f"## {area['area']}")
         out.append("")
         if public:
@@ -106,14 +205,14 @@ def row_label(row_id: str, titles: dict[str, str]) -> str:
 
 
 def row_file(row_id: str) -> str:
-    """A row note's filename: the ID, lowercase (`gui-12`)."""
-    return row_id.lower()
+    """A row note's filename: the raw ID (`GUI-12`) so case is not discarded."""
+    return row_id
 
 
-def row_order(row_id: str) -> tuple[str, int]:
-    """Sort by area, then by the numeric part, so GUI-2 precedes GUI-10."""
+def row_order(row_id: str) -> tuple[str, int, str]:
+    """Sort by area, numeric part, then full ID so ties are deterministic."""
     prefix, _, num = row_id.rpartition("-")
-    return (prefix, int(num) if num.isdigit() else 0)
+    return (prefix, int(num) if num.isdigit() else 0, row_id)
 
 
 def note(record: dict, area: str, rows: dict[str, list[dict]],
@@ -125,7 +224,7 @@ def note(record: dict, area: str, rows: dict[str, list[dict]],
         f"status: {record['status']}",
         "---",
         "",
-        f"# {record['statement']}",
+        f"# {cell(record['statement'])}",
         "",
         f"**Status** {record['status']} · **Area** [[{area}/index|{area}]]",
     ]
@@ -140,40 +239,51 @@ def note(record: dict, area: str, rows: dict[str, list[dict]],
         lines.append("")
     if "row" in record:
         row_id = record["row"]
-        lines.append(f"**Roadmap**: [[rows/{row_file(row_id)}|{row_label(row_id, titles)}]]")
+        lines.append(
+            f"**Roadmap**: [[rows/{row_file(row_id)}|{wikilink_label(row_label(row_id, titles))}]]"
+        )
         lines.append("")
         siblings = [r for r in rows[row_id] if r["id"] != record["id"]]
         if siblings:
             lines.append("## Also from that row")
             lines.append("")
             for s in siblings:
-                lines.append(f"- [[{area_of[s['id']]}/{s['id']}|{s['statement']}]]")
+                lines.append(
+                    f"- [[{area_of[s['id']]}/{s['id']}|{wikilink_label(s['statement'])}]]"
+                )
             lines.append("")
     return "\n".join(lines)
 
 
-def vault(areas: list[dict], target: Path) -> int:
-    if target.exists():
-        if not target.is_dir() or (any(target.iterdir()) and not (target / MARKER).exists()):
-            print(
-                f"render-capabilities: {target} is not empty and carries no {MARKER} marker; "
-                "refusing to overwrite a directory this script did not write"
-            )
-            return 1
-        shutil.rmtree(target)
-    target.mkdir(parents=True, exist_ok=True)
-    (target / MARKER).write_text(
-        "Written by scripts/render-capabilities --vault. Safe to delete.\n", encoding="utf-8"
-    )
-
+def vault_files(areas: list[dict], titles: dict[str, str]) -> dict[str, str]:
+    """Every note's relative path and content, built before the vault is touched."""
     rows: dict[str, list[dict]] = {}
     area_of: dict[str, str] = {}
     for area in areas:
         for record in area["capabilities"]:
-            area_of[record["id"]] = area["area"]
+            cid = record["id"]
+            if cid in area_of:
+                raise RenderError(
+                    f"capability id {cid!r} appears in both {area_of[cid]!r} and "
+                    f"{area['area']!r}"
+                )
+            area_of[cid] = area["area"]
             if "row" in record:
                 rows.setdefault(record["row"], []).append(record)
-    titles = roadmap_titles()
+
+    files: dict[str, str] = {}
+    folded: dict[str, str] = {}
+
+    def put(relative: str, content: str) -> None:
+        key = relative.casefold()
+        if relative in files or key in folded:
+            other = folded.get(key, relative)
+            raise RenderError(
+                f"two notes would share the path {relative}"
+                + (f" (with {other})" if other != relative else "")
+            )
+        files[relative] = content
+        folded[key] = relative
 
     index = ["# Capabilities", "", "The product's capability catalogue, one note per fact.", ""]
     for area in areas:
@@ -185,12 +295,14 @@ def vault(areas: list[dict], target: Path) -> int:
         index.append(f"## Roadmap rows ({len(rows)})")
         index.append("")
         for row_id in sorted(rows, key=row_order):
-            index.append(f"- [[rows/{row_file(row_id)}|{row_label(row_id, titles)}]]")
-    (target / "index.md").write_text("\n".join(index) + "\n", encoding="utf-8")
+            index.append(
+                f"- [[rows/{row_file(row_id)}|{wikilink_label(row_label(row_id, titles))}]]"
+            )
+    put("index.md", "\n".join(index) + "\n")
 
     for area in areas:
         name = area["area"]
-        records = sorted(area["capabilities"], key=lambda r: (STATUS_ORDER.index(r["status"]), r["id"]))
+        records = sorted(area["capabilities"], key=lambda r: (status_rank(r["status"]), r["id"]))
         lines = [
             "---",
             f"area: {name}",
@@ -204,13 +316,13 @@ def vault(areas: list[dict], target: Path) -> int:
             "|---|---|---|",
         ]
         for r in records:
-            lines.append(f"| {r['status']} | [[{name}/{r['id']}|{cell(r['statement'])}]] | {cell(r.get('spec', ''))} |")
-        (target / name / "index.md").parent.mkdir(parents=True, exist_ok=True)
-        (target / name / "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        for r in records:
-            (target / name / f"{r['id']}.md").write_text(
-                note(r, name, rows, area_of, titles), encoding="utf-8"
+            lines.append(
+                f"| {r['status']} | [[{name}/{r['id']}|{table_wikilink_label(r['statement'])}]] "
+                f"| {cell(r.get('spec', ''))} |"
             )
+        put(f"{name}/index.md", "\n".join(lines) + "\n")
+        for r in records:
+            put(f"{name}/{r['id']}.md", note(r, name, rows, area_of, titles))
 
     for row_id, records in sorted(rows.items(), key=lambda kv: row_order(kv[0])):
         lines = [
@@ -219,7 +331,7 @@ def vault(areas: list[dict], target: Path) -> int:
             f"row: {row_id}",
             "---",
             "",
-            f"# {row_label(row_id, titles)}",
+            f"# {cell(row_label(row_id, titles))}",
             "",
             "A roadmap row's stable ID and title, joined from the capability catalogue.",
             "",
@@ -227,13 +339,81 @@ def vault(areas: list[dict], target: Path) -> int:
             "",
         ]
         for r in sorted(records, key=lambda r: r["id"]):
-            lines.append(f"- [[{area_of[r['id']]}/{r['id']}|{r['statement']}]] ({r['status']})")
-        page = target / "rows" / f"{row_file(row_id)}.md"
-        page.parent.mkdir(parents=True, exist_ok=True)
-        page.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            lines.append(
+                f"- [[{area_of[r['id']]}/{r['id']}|{wikilink_label(r['statement'])}]] "
+                f"({r['status']})"
+            )
+        put(f"rows/{row_file(row_id)}.md", "\n".join(lines) + "\n")
+    return files
 
-    files = len(list(target.rglob("*.md")))
-    print(f"render-capabilities: wrote {files} notes to {target}")
+
+def vault(areas: list[dict], target: Path) -> int:
+    try:
+        if target.is_symlink():
+            print(
+                f"render-capabilities: {target} is a symlink; refusing to replace it"
+            )
+            return 1
+        if target.exists():
+            if not target.is_dir():
+                print(f"render-capabilities: {target} is not a directory; refusing")
+                return 1
+            if any(target.iterdir()) and not (target / MARKER).exists():
+                print(
+                    f"render-capabilities: {target} is not empty and carries no {MARKER} marker; "
+                    "refusing to overwrite a directory this script did not write"
+                )
+                return 1
+    except OSError as exc:
+        print(f"render-capabilities: cannot inspect {target}: {exc}")
+        return 1
+    try:
+        files = vault_files(areas, roadmap_titles())
+    except KeyError as exc:
+        print(f"render-capabilities: cannot build the vault: missing field {exc.args[0]!r}")
+        return 1
+    except (ValueError, RenderError) as exc:
+        print(f"render-capabilities: cannot build the vault: {exc}")
+        return 1
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix=f".{target.name}.tmp-", dir=target.parent))
+        try:
+            stage_base = stage.resolve()
+            for relative, content in files.items():
+                path = stage / relative
+                try:
+                    path.resolve().relative_to(stage_base)
+                except ValueError:
+                    raise RenderError(
+                        f"refusing to write outside the vault: {relative}"
+                    ) from None
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            (stage / MARKER).write_text(
+                "Written by scripts/render-capabilities --vault. Safe to delete.\n",
+                encoding="utf-8",
+            )
+            backup = None
+            if target.exists():
+                backup = Path(tempfile.mkdtemp(prefix=f".{target.name}.old-", dir=target.parent))
+                backup.rmdir()
+                target.rename(backup)
+            try:
+                stage.rename(target)
+            except OSError:
+                if backup is not None and not target.exists():
+                    backup.rename(target)
+                raise
+            if backup is not None:
+                shutil.rmtree(backup, ignore_errors=True)
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+    except (OSError, RenderError) as exc:
+        print(f"render-capabilities: failed to write the vault: {exc}")
+        return 1
+    print(f"render-capabilities: wrote {len(files)} notes to {target}")
     return 0
 
 
@@ -247,12 +427,25 @@ def main() -> int:
     if not DATA.is_dir():
         print("render-capabilities: no docs/data/capabilities/")
         return 1
-    areas = load(args.area)
+    try:
+        areas = load(args.area)
+    except (OSError, json.JSONDecodeError, RenderError) as exc:
+        print(f"render-capabilities: cannot load the catalogue: {exc}")
+        return 1
     if not areas:
-        print(f"render-capabilities: no area {args.area!r}")
+        if args.area:
+            print(f"render-capabilities: no catalogue entries for area {args.area!r}")
+        else:
+            print("render-capabilities: no catalogue files under docs/data/capabilities/")
+        return 1
+    problems = validate(areas)
+    if problems:
+        print("render-capabilities: refusing the catalogue:")
+        for problem in problems:
+            print(f"  {problem}")
         return 1
     if args.vault:
-        return vault(areas, Path(args.vault).resolve())
+        return vault(areas, Path(args.vault))
     print(table(areas, args.public))
     return 0
 

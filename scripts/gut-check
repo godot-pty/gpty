@@ -50,8 +50,8 @@ Options:
   -s, --select <pattern>    Run scripts whose filenames contain <pattern>
   -t, --test <pattern>      Run individual test methods matching <pattern>
   -d, --dir <dir>           Limit test discovery to <dir> (e.g. unit, integration)
-      --timeout <sec>       Override overall timeout in seconds (default: 600)
-      --stall-timeout <sec> Override stall detection timeout in seconds (default: 120)
+      --timeout <sec>       Override overall timeout in seconds (default: 600; 0 disables)
+      --stall-timeout <sec> Override stall detection timeout in seconds (default: 120; 0 disables)
   -h, --help                Show this help message and exit
 
 Positional arguments:
@@ -61,6 +61,7 @@ EOF
 }
 
 SELECT=""
+SELECT_PATH=""
 TEST_NAME=""
 CUSTOM_DIRS=()
 GUT_TIMEOUT="${GUT_TIMEOUT:-600}"
@@ -73,10 +74,12 @@ while [[ $# -gt 0 ]]; do
             ;;
         -s|--select)
             if [[ $# -lt 2 ]]; then echo "gut-check: $1 requires an argument" >&2; exit 2; fi
+            SELECT_PATH="$2"
             SELECT="$(basename "$2")"
             shift 2
             ;;
         --select=*)
+            SELECT_PATH="${1#*=}"
             SELECT="$(basename "${1#*=}")"
             shift
             ;;
@@ -122,6 +125,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         *)
             if [[ -z "$SELECT" ]]; then
+                SELECT_PATH="$1"
                 SELECT="$(basename "$1")"
             else
                 echo "gut-check: unexpected argument '$1' (only one script filter is supported)" >&2
@@ -139,28 +143,48 @@ for var in GUT_TIMEOUT GUT_STALL_TIMEOUT; do
     fi
 done
 
+PROJECT_ROOT="$(cd "$ROOT/godot" && pwd -P)"
 if (( ${#CUSTOM_DIRS[@]} > 0 )); then
     TEST_DIRS=()
     for d in "${CUSTOM_DIRS[@]}"; do
+        resolved=""
         case "$d" in
             unit|godot/tests/unit|tests/unit)
-                TEST_DIRS+=(godot/tests/unit)
+                resolved="godot/tests/unit"
                 ;;
             integration|godot/tests/integration|tests/integration)
-                TEST_DIRS+=(godot/tests/integration)
+                resolved="godot/tests/integration"
                 ;;
             *)
                 clean_d="${d#godot/}"
                 if [[ -d "godot/$clean_d" ]]; then
-                    TEST_DIRS+=("godot/$clean_d")
+                    candidate="$ROOT/godot/$clean_d"
                 elif [[ -d "$d" ]]; then
-                    TEST_DIRS+=("$d")
+                    candidate="$d"
                 else
                     echo "gut-check: test directory '$d' does not exist" >&2
                     exit 2
                 fi
+                resolved="$(cd "$candidate" && pwd -P)"
+                if [[ "$resolved" != "$PROJECT_ROOT" && "$resolved" != "$PROJECT_ROOT"/* ]]; then
+                    echo "gut-check: test directory '$d' is outside the Godot project ($PROJECT_ROOT)" >&2
+                    exit 2
+                fi
+                if [[ "$resolved" == "$PROJECT_ROOT" ]]; then
+                    resolved="godot"
+                else
+                    resolved="godot/${resolved#"$PROJECT_ROOT"/}"
+                fi
                 ;;
         esac
+        seen=0
+        for existing in ${TEST_DIRS[@]+"${TEST_DIRS[@]}"}; do
+            if [[ "$existing" == "$resolved" ]]; then
+                seen=1
+                break
+            fi
+        done
+        (( seen )) || TEST_DIRS+=("$resolved")
     done
 else
     TEST_DIRS=(godot/tests/unit godot/tests/integration)
@@ -239,7 +263,58 @@ esac
 # A developer's shell may carry a secret this instance has no client for.
 unset GPTY_SECRET
 
-trap 'rm -f "$LOG" "$PLAIN"; rm -rf "$SANDBOX"' EXIT
+GUT_PID=""
+TAIL_PID=""
+signal_tree() {
+    local sig="$1" root="$2" kid
+    if [[ "$IS_WINDOWS" == "1" ]]; then
+        if command -v taskkill >/dev/null 2>&1; then
+            if [[ "$sig" == "KILL" ]]; then
+                taskkill //PID "$root" //T //F >/dev/null 2>&1 || true
+            else
+                taskkill //PID "$root" //T >/dev/null 2>&1 || true
+            fi
+        fi
+    else
+        while IFS= read -r kid; do
+            [[ -n "$kid" ]] && signal_tree "$sig" "$kid"
+        done < <(ps -eo pid=,ppid= 2>/dev/null | awk -v p="$root" '$2 == p { print $1 }')
+    fi
+    kill "-$sig" "$root" 2>/dev/null || true
+}
+stop_gut() {
+    if [[ -z "$GUT_PID" ]] || ! kill -0 "$GUT_PID" 2>/dev/null; then
+        # Once the Godot root is gone its pane children are reparented and can
+        # no longer be discovered by ppid; Godot normally reaps them on exit.
+        return 0
+    fi
+    signal_tree TERM "$GUT_PID"
+    for _ in 1 2 3 4 5; do
+        kill -0 "$GUT_PID" 2>/dev/null || return 0
+        sleep 0.2
+    done
+    signal_tree KILL "$GUT_PID"
+}
+stop_tail() {
+    if [[ -n "$TAIL_PID" ]]; then
+        kill "$TAIL_PID" 2>/dev/null || true
+        wait "$TAIL_PID" 2>/dev/null || true
+        TAIL_PID=""
+    fi
+}
+teardown() {
+    trap - EXIT INT TERM
+    stop_gut
+    if [[ -n "$GUT_PID" ]]; then
+        wait "$GUT_PID" 2>/dev/null || true
+    fi
+    stop_tail
+    rm -f "$LOG" "$PLAIN"
+    rm -rf "$SANDBOX"
+}
+trap teardown EXIT
+trap 'teardown; exit 130' INT
+trap 'teardown; exit 143' TERM
 
 # No `-d`: Godot parses it as `--debug`, so a runtime error in a test breaks
 # into the interactive debugger (`Debugger Break`, `debug>`) — measured on
@@ -249,7 +324,11 @@ trap 'rm -f "$LOG" "$PLAIN"; rm -rf "$SANDBOX"' EXIT
 # are what judge the run, not Godot's debugger.
 GUT_ARGS=(-s addons/gut/gut_cmdln.gd)
 for dir in "${TEST_DIRS[@]}"; do
-    GUT_ARGS+=("-gdir=res://${dir#godot/}")
+    if [[ "$dir" == "godot" ]]; then
+        GUT_ARGS+=("-gdir=res://")
+    else
+        GUT_ARGS+=("-gdir=res://${dir#godot/}")
+    fi
 done
 if [[ -n "$SELECT" ]]; then
     GUT_ARGS+=("-gselect=$SELECT")
@@ -282,10 +361,6 @@ fi
 GUT_PID=$!
 tail -n +1 -f "$LOG" 2>/dev/null &
 TAIL_PID=$!
-stop_tail() {
-    kill "$TAIL_PID" 2>/dev/null || true
-    wait "$TAIL_PID" 2>/dev/null || true
-}
 
 set +e
 STATUS=0
@@ -293,6 +368,7 @@ TIMEOUT_HIT=0
 COLLECT_ABORT=0
 STALL_HIT=0
 LOG_BLOWN=0
+TEST_STARTED=0
 # A repeating runtime error prints without ever finishing a test, so the stall
 # detector sees progress forever. 64 MiB is far past this suite's ~1 MB log and
 # still bounds a runaway.
@@ -310,10 +386,15 @@ while kill -0 "$GUT_PID" 2>/dev/null; do
     # `Unexpected Errors:` and runs the next one - and killing the run there is
     # what turned three out-of-bounds reads (windows-smoke 44648884305) into
     # "not trustworthy" with every later failure unrun.
-    if ! grep -q '^\* ' "$LOG" 2>/dev/null \
-        && grep -qE 'SCRIPT ERROR|Parse Error|Failed to load script' "$LOG" 2>/dev/null; then
-        COLLECT_ABORT=1
-        break
+    # The pre-test scan latches off once the first test line appears, so the
+    # log is not re-grepped for the rest of the run.
+    if (( ! TEST_STARTED )); then
+        if grep -q '^\* ' "$LOG" 2>/dev/null; then
+            TEST_STARTED=1
+        elif grep -qE 'SCRIPT ERROR|Parse Error|Failed to load script' "$LOG" 2>/dev/null; then
+            COLLECT_ABORT=1
+            break
+        fi
     fi
     SIZE="$(wc -c <"$LOG" 2>/dev/null || echo -1)"
     if [[ "$SIZE" =~ ^[0-9]+$ ]] && (( SIZE > LOG_LIMIT )); then
@@ -327,22 +408,18 @@ while kill -0 "$GUT_PID" 2>/dev/null; do
         STALL_HIT=1
         break
     fi
-    if (( SECONDS >= DEADLINE )); then
+    if (( GUT_TIMEOUT > 0 && SECONDS >= DEADLINE )); then
         TIMEOUT_HIT=1
         break
     fi
     sleep 0.2
 done
 if (( COLLECT_ABORT || TIMEOUT_HIT || STALL_HIT || LOG_BLOWN )); then
-    kill -TERM "$GUT_PID" 2>/dev/null || true
-    for _ in 1 2 3 4 5; do
-        kill -0 "$GUT_PID" 2>/dev/null || break
-        sleep 0.2
-    done
-    kill -KILL "$GUT_PID" 2>/dev/null || true
+    stop_gut
 fi
 wait "$GUT_PID"
 STATUS=$?
+GUT_PID=""
 stop_tail
 set -e
 
@@ -536,6 +613,47 @@ else
     if [[ -z "$TESTS_RAN" || "$TESTS_RAN" -lt 1 ]]; then
         UNTRUSTED+=("no tests ran matching the filter")
     fi
+    if [[ -n "$SELECT_PATH" && "$SELECT_PATH" == */* ]]; then
+        selector_dir="${SELECT_PATH%/*}"
+        case "$selector_dir" in
+            /*) selector_candidate="$selector_dir" ;;
+            *)
+                if [[ -d "$ROOT/godot/${selector_dir#./}" ]]; then
+                    selector_candidate="$ROOT/godot/${selector_dir#./}"
+                else
+                    selector_candidate="$ROOT/$selector_dir"
+                fi
+                ;;
+        esac
+        resolved_dir=""
+        if [[ -d "$selector_candidate" ]]; then
+            resolved_dir="$(cd "$selector_candidate" && pwd -P)"
+        fi
+        INTENDED_DIR=""
+        if [[ "$resolved_dir" == "$PROJECT_ROOT" ]]; then
+            INTENDED_DIR="godot"
+        elif [[ "$resolved_dir" == "$PROJECT_ROOT"/* ]]; then
+            INTENDED_DIR="godot/${resolved_dir#"$PROJECT_ROOT"/}"
+        fi
+        if [[ -n "$INTENDED_DIR" ]]; then
+            OUTSIDE=()
+            while IFS= read -r file; do
+                [[ -n "$file" ]] || continue
+                case "$(basename "$file")" in
+                    *"$SELECT"*) ;;
+                    *) continue ;;
+                esac
+                [[ "$file" == "$INTENDED_DIR"/* ]] && continue
+                OUTSIDE+=("$file")
+            done < <(find "${TEST_DIRS[@]}" -name 'test_*.gd' 2>/dev/null | sort)
+            if (( ${#OUTSIDE[@]} > 0 )); then
+                UNTRUSTED+=("the selector '$SELECT_PATH' is filtered by filename '${SELECT}' and also matches outside $INTENDED_DIR:")
+                for file in "${OUTSIDE[@]}"; do
+                    UNTRUSTED+=("    $file")
+                done
+            fi
+        fi
+    fi
 fi
 if (( ${#NESTED[@]} > 0 )); then
     UNTRUSTED+=("GUT does not recurse into subdirectories; these never run:")
@@ -576,7 +694,11 @@ fi
 echo
 FILTER_LABEL=""
 if (( IS_FILTERED )); then
-    FILTER_LABEL=" (filtered)"
+    FILTER_LABEL=" (filtered"
+    [[ -n "$SELECT_PATH" ]] && FILTER_LABEL+=" select=$SELECT_PATH"
+    [[ -n "$TEST_NAME" ]] && FILTER_LABEL+=" test=$TEST_NAME"
+    (( ${#CUSTOM_DIRS[@]} > 0 )) && FILTER_LABEL+=" dir=${TEST_DIRS[*]}"
+    FILTER_LABEL+=")"
 fi
 if [[ "$PENDING" == "0" ]]; then
     echo "gut-check: OK${FILTER_LABEL} — $SCRIPTS_RAN scripts, $TESTS_RAN tests, all passed"

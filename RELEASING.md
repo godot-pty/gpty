@@ -16,7 +16,7 @@ the merge result. `main` is the trunk: feature pull requests land there.
 `main` is the trunk: the only gated branch, and every change lands through a
 pull request against it. Feature branches are short-lived. The long-lived `dev`
 work branch accumulates direct commits (signed, no PR rule of its own) and
-lands through a `dev→main` pull request; after each landing or release,
+lands through a `dev→main` pull request; after each merge or release,
 `origin/main` is merged back into `dev`, and `dev` freezes while its PR is
 queued. Short-lived branches off `main` remain for urgent fixes and release-prep.
 
@@ -640,7 +640,7 @@ gh release download vX.Y.Z --pattern 'SHA256SUMS' --dir /tmp/gpty-release
 gh release download vX.Y.Z --pattern 'gpty-vX.Y.Z-*' --dir /tmp/gpty-release
 gh release download vX.Y.Z --pattern 'gpty-vX.Y.Z.spdx.json' --dir /tmp/gpty-release
 cd /tmp/gpty-release
-sha256sum -c --ignore-missing SHA256SUMS
+sha256sum -c SHA256SUMS
 ```
 
 The release page lists exactly six assets: the three archives, `SHA256SUMS`, the
