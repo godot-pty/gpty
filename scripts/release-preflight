@@ -30,8 +30,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-IMAGE_RE = re.compile(r"/images/[A-Za-z0-9._-]+")
+# A local path only: an absolute URL's trailing `/images/...` is not a file
+# under docs/static, and the character before a local reference is a delimiter
+# (`(`, quote, space), never a hostname character or path separator.
+IMAGE_RE = re.compile(r"(?<![A-Za-z0-9._:/-])/images/[A-Za-z0-9._-]+")
 VERSION_RE = re.compile(r"^v?(\d+\.\d+\.\d+)$")
+# A gate that never returns must fail the preflight, not hold the release shell.
+RUN_TIMEOUT_S = 300.0
 
 # BUILD-171: the surfaces a release image can go stale under. A commit here
 # newer than the image's own last commit means the capture predates the tree
@@ -130,7 +135,13 @@ def stale_assets(version: str, root: Path) -> list[str]:
     boundary is the release's own tag: while it is untagged every UI commit
     counts (the set must show the tree about to ship), and after it later
     commits belong to the next release, not a staleness of this one. A failed
-    history read is an offender, never a silent pass (BUILD-218)."""
+    history read is an offender, never a silent pass (BUILD-218).
+
+    The comparison uses committer timestamps (`%ct`), which a rebase or amend
+    rewrites: the gate trusts history anyone can rewrite, and the strict `<`
+    treats an image committed in the same second as a UI change as fresh.
+    That heuristic is deliberate: it keeps the gate GPU-free and history-based
+    without requiring the image commit to descend from the UI commit."""
     images = sorted((root / "docs" / "static" / "images").glob(f"v{version}_*.png"))
     if not images:
         return []  # the missing-screenshot case is asset_offenders' job
@@ -160,8 +171,20 @@ def stale_assets(version: str, root: Path) -> list[str]:
     return offenders
 
 
-def run(cmd: list[str]) -> tuple[bool, str]:
-    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+def run(cmd: list[str], timeout: float = RUN_TIMEOUT_S) -> tuple[bool, str]:
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            env=clean_git_env(),
+            timeout=timeout,
+        )
+    except OSError as exc:
+        return False, f"cannot run {cmd[0]}: {exc}"
+    except subprocess.TimeoutExpired:
+        return False, f"{cmd[0]} timed out after {timeout:g}s"
     output = (result.stdout + result.stderr).strip()
     return result.returncode == 0, output
 
@@ -208,7 +231,8 @@ def selftest() -> int:
         blog.parent.mkdir(parents=True)
         (root / "docs" / "static" / "images").mkdir(parents=True)
         blog.write_text(
-            "![shot](/images/v9.9.9_1.png)\n![gone](/images/missing.png)\n",
+            "![shot](/images/v9.9.9_1.png)\n![gone](/images/missing.png)\n"
+            "![remote](https://cdn.example.com/images/logo.png)\n",
             encoding="utf-8",
         )
         offenders = asset_offenders("9.9.9", root)
@@ -216,6 +240,10 @@ def selftest() -> int:
             problems.append(f"missing screenshot not reported: {offenders}")
         if not any("missing.png" in o for o in offenders):
             problems.append(f"missing blog image not reported: {offenders}")
+        if any("logo.png" in o for o in offenders):
+            problems.append(
+                f"an absolute URL's /images/ path was checked as a local file: {offenders}"
+            )
         (root / "docs" / "static" / "images" / "v9.9.9_1.png").write_bytes(b"")
         (root / "docs" / "static" / "images" / "missing.png").write_bytes(b"")
         if asset_offenders("9.9.9", root):
@@ -359,6 +387,29 @@ def selftest() -> int:
             problems.append(
                 f"an unreadable history passed the stale gate: {offenders}"
             )
+    # A missing gate binary and a hung gate both stay per-gate FAIL results,
+    # and the gate never inherits a caller's git env (BUILD-279).
+    ok, output = run(["/nonexistent-release-preflight-gate"])
+    if ok or "cannot run" not in output:
+        problems.append(f"a missing gate binary was not a clean failure: {ok} {output!r}")
+    ok, output = run(
+        [sys.executable, "-c", "import time; time.sleep(2)"], timeout=0.2
+    )
+    if ok or "timed out" not in output:
+        problems.append(f"a hung gate was not a clean failure: {ok} {output!r}")
+    old_git_dir = os.environ.get("GIT_DIR")
+    os.environ["GIT_DIR"] = "/nonexistent-git-dir"
+    try:
+        ok, output = run(
+            [sys.executable, "-c", "import os; print(os.environ.get('GIT_DIR', ''))"]
+        )
+    finally:
+        if old_git_dir is None:
+            os.environ.pop("GIT_DIR", None)
+        else:
+            os.environ["GIT_DIR"] = old_git_dir
+    if not ok or output.strip():
+        problems.append(f"run() leaked the caller's GIT_DIR: {ok} {output!r}")
     if problems:
         for problem in problems:
             print(f"release-preflight: selftest: {problem}", file=sys.stderr)
