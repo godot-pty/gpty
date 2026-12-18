@@ -5389,13 +5389,14 @@ Commits: 919307a
 ## BUILD-280
 
 **`scripts/release-prepare`: 10 verified sweep findings (6 medium, 4 low)** - closed 2026-12-17 in
-5fdf682: workspace crate names are discovered from `manifests()` (with only the explicit fuzz-lock
-exclusion); malformed manifests, workspace-inherited versions and server.json fields fail with named
+5fdf682 (with OCR follow-ups in 8365b76): workspace crate names are discovered from `manifests()`
+and the fuzz-lock set is derived from `fuzz/Cargo.toml` path dependencies (no hand-maintained list);
+malformed manifests, workspace-inherited versions and server.json fields fail with named
 diagnostics; `bump_manifests` edits only the `[package]` version and rewrites inline pins for every
 workspace crate in either path/version order plus table-form pins; `refresh_lockfiles` verifies both
-lockfiles carry the bumped workspace versions and hints at `cargo fetch`/`CARGO_NET_OFFLINE`;
-`lock_signature` is shared by the guard; `NoReturn` is imported; mixed flag/version combinations
-exit 2.
+lockfiles carry the bumped workspace versions and turns cargo OSError/failure into a clean
+diagnostic with a `cargo fetch`/`CARGO_NET_OFFLINE` hint; `lock_signature` is shared by the guard;
+`NoReturn` is imported; mixed flag/version combinations exit 2.
 
 - The rollback fixture now uses a table-form workspace dependency for the post-bump check failure; `check_release_prepare_sweep_fixture` covers the new behavior.
 
