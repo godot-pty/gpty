@@ -124,6 +124,8 @@ done
 # with a stamp that marks it good. A dead owner's lock is broken explicitly.
 LOCK_DIR="$REPO_ROOT/dist/ffmpeg/.lock"
 MEDIA_LOCKED=0
+PART_FILE=""
+CURL_PID=""
 release_media_lock() {
     if [ "$MEDIA_LOCKED" = "1" ]; then
         local owner=""
@@ -134,7 +136,21 @@ release_media_lock() {
         MEDIA_LOCKED=0
     fi
 }
-trap release_media_lock EXIT
+cleanup_media() {
+    if [ -n "$CURL_PID" ]; then
+        kill "$CURL_PID" 2>/dev/null || true
+        wait "$CURL_PID" 2>/dev/null || true
+        CURL_PID=""
+    fi
+    if [ -n "$PART_FILE" ]; then
+        rm -f -- "$PART_FILE"
+        PART_FILE=""
+    fi
+    release_media_lock
+}
+trap cleanup_media EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 owner_alive() {
     local err rc=0
     err="$(LC_ALL=C kill -0 "$1" 2>&1)" || rc=$?
@@ -377,11 +393,18 @@ SRC_DIR="$REPO_ROOT/dist/ffmpeg/src"
 TARBALL="$SRC_DIR/ffmpeg-$VERSION.tar.xz"
 mkdir -p "$SRC_DIR"
 if [ ! -f "$TARBALL" ]; then
-    part="$TARBALL.part.$$"
+    PART_FILE="$TARBALL.part.$$"
     curl -fL --retry 3 --connect-timeout 20 \
-        -o "$part" "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" \
-        || { rm -f -- "$part"; die "cannot download FFmpeg $VERSION"; }
-    mv "$part" "$TARBALL"
+        -o "$PART_FILE" "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" &
+    CURL_PID=$!
+    download_rc=0
+    wait "$CURL_PID" || download_rc=$?
+    CURL_PID=""
+    if [ "$download_rc" -ne 0 ]; then
+        die "cannot download FFmpeg $VERSION"
+    fi
+    mv -- "$PART_FILE" "$TARBALL"
+    PART_FILE=""
 fi
 ACTUAL="$(sha256_of "$TARBALL")"
 [ "$ACTUAL" = "$SHA256" ] || die "FFmpeg tarball checksum mismatch (expected $SHA256, got $ACTUAL)"

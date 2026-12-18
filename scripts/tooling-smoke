@@ -9286,6 +9286,73 @@ SH
 }
 check "media-deps sweep fixture" check_media_deps_sweep_fixture
 
+# BUILD-339: SIGTERM during the FFmpeg download removes the per-PID partial
+# tarball and releases the build lock instead of leaving both behind.
+check_media_deps_interrupt_fixture() {
+    local base="$tmp/media-deps-interrupt" repo rc=0
+    repo="$base/repo"
+    local pid waited=0
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" "$base/prefix"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    cat > "$base/bin/curl" <<'SH'
+#!/bin/sh
+part=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) part=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+[ -n "$part" ] || exit 9
+trap 'exit 143' TERM INT
+printf 'partial download\n' >"$part"
+i=0
+while [ "$i" -lt 30 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+SH
+    chmod +x "$base/bin/curl"
+    env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix" \
+        PATH="$base/bin:$PATH" "$BASH" "$repo/scripts/media-deps" \
+        >"$base/run.out" 2>&1 &
+    pid=$!
+    while [ "$waited" -lt 50 ]; do
+        if find "$repo/dist/ffmpeg/src" -name '*.part.*' 2>/dev/null | grep -q .; then
+            break
+        fi
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    if ! find "$repo/dist/ffmpeg/src" -name '*.part.*' 2>/dev/null | grep -q .; then
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        printf 'the interrupt fixture never saw a partial download:\n%s\n' \
+            "$(cat "$base/run.out" 2>/dev/null)"
+        return 1
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" || rc=$?
+    if [ "$rc" -ne 143 ]; then
+        printf 'an interrupted media-deps exited %s, expected 143:\n%s\n' \
+            "$rc" "$(cat "$base/run.out" 2>/dev/null)"
+        return 1
+    fi
+    if find "$repo/dist/ffmpeg/src" -name '*.part.*' | grep -q .; then
+        printf 'an interrupted download left a partial tarball:\n%s\n' \
+            "$(find "$repo/dist/ffmpeg/src" -name '*.part.*')"
+        return 1
+    fi
+    if [ -e "$repo/dist/ffmpeg/.lock" ]; then
+        echo 'an interrupted media-deps left its lock behind'
+        return 1
+    fi
+}
+check "media-deps interrupt fixture" check_media_deps_interrupt_fixture
+
 # BUILD-215: the range GDScript mirror must base files on the three-dot diff's
 # merge-base, not the target tip when the target has advanced.
 check_ocr_review_merge_base_fixture() {
