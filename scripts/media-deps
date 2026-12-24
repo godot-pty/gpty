@@ -13,8 +13,8 @@ set -euo pipefail
 # not tied to a distro's FFmpeg soname. Why LGPLv3 and no GPL: every decoder
 # we need is LGPL; dynamic linking keeps the license obligations simple.
 #
-# Windows uses vcpkg's FFmpeg (the version follows the vcpkg baseline;
-# ffmpeg-the-third supports 5.1–9.0) rather than the source tarball. The
+# Windows uses vcpkg's FFmpeg pinned to the same release as the Unix tarballs
+# (ffmpeg-the-third supports 5.1–9.0) rather than the source tarball. The
 # runtime allowlist in src/lib.rs still gates which demuxers/codecs may run,
 # but the Windows build carries a wider set of internal codecs than the
 # minimal Unix build — the release-packaging item tracks narrowing it.
@@ -22,6 +22,8 @@ set -euo pipefail
 # Environment:
 #   GPTY_MEDIA_PREFIX  install prefix (default: dist/ffmpeg/<platform>-<arch>)
 #   VCPKG_ROOT         Windows only: vcpkg checkout used to build FFmpeg
+#   VCPKG_BASELINE     Windows only: vcpkg release tag to pin the checkout to
+#                      when its ffmpeg port no longer carries VERSION
 #
 # After a build the script writes `<prefix>/env.sh` and, in GitHub Actions,
 # appends FFMPEG_DIR/PKG_CONFIG_PATH/LD_LIBRARY_PATH/PATH to the job env.
@@ -39,17 +41,33 @@ die()  { printf "${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
 
 [ -f "$COMPONENTS" ] || die "missing $COMPONENTS"
 
-# Every non-comment line is a top-level key=value line: a continuation line
-# or stray text must fail rather than silently contributing a partial value.
+# One key list drives validation, extraction and the configure step, so
+# adding or renaming a component key is a single edit (BUILD-346).
+COMPONENT_KEYS=(decoders demuxers parsers)
+
+# The components.txt grammar mirrors crates/gpty-media/tests/build_recipe.rs
+# exactly, which strips the `key=` prefix: no whitespace around the `=`, a
+# `#` inside a value is refused rather than passed to the --enable-* flags,
+# and whole-line `#` comments and blank lines are skipped. A continuation
+# line or stray text must fail here rather than silently contributing a
+# partial value or panicking the Rust recipe test (BUILD-346/354/359).
 validate_components() {
-    local line n=0
+    local line n=0 key alternation=""
+    for key in "${COMPONENT_KEYS[@]}"; do
+        alternation="${alternation:+$alternation|}$key"
+    done
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
         line=${line%$'\r'}
         case "$line" in
             ''|'#'*) continue ;;
         esac
-        if [[ "$line" =~ ^(decoders|demuxers|parsers)[[:space:]]*= ]]; then
+        if [[ "$line" =~ ^($alternation)= ]]; then
+            case "$line" in
+                *'#'*)
+                    die "components.txt:$n: inline comment (comments must occupy their own line): $line"
+                    ;;
+            esac
             continue
         fi
         die "components.txt:$n: unexpected line (expected key=value or # comment, no continuation lines): $line"
@@ -57,28 +75,50 @@ validate_components() {
 }
 
 component() {
-    local key=$1 line count=0 value=""
+    local key=$1 line count=0 value="" rest="" elem="" out="" more=1
     while IFS= read -r line || [ -n "$line" ]; do
         line=${line%$'\r'}
-        if [[ "$line" =~ ^$key[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+        if [[ "$line" == "$key="* ]]; then
             count=$((count + 1))
-            value="${BASH_REMATCH[1]}"
+            value="${line#*=}"
         fi
     done < "$COMPONENTS"
     if [ "$count" -eq 0 ]; then
         die "components.txt is missing a $key line"
     elif [ "$count" -gt 1 ]; then
         die "components.txt defines $key more than once"
-    elif [ -z "$value" ]; then
+    fi
+    # Trim the value and every comma element the way build_recipe.rs trims
+    # them, so stray whitespace never reaches the --enable-* flags; an empty
+    # element is a typo, not a separator to swallow.
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [ -z "$value" ]; then
         die "components.txt has an empty $key value"
     fi
-    printf '%s\n' "$value"
+    rest="$value"
+    while [ "$more" -eq 1 ]; do
+        case "$rest" in
+            *,*) elem="${rest%%,*}"; rest="${rest#*,}" ;;
+            *) elem="$rest"; more=0 ;;
+        esac
+        elem="${elem#"${elem%%[![:space:]]*}"}"
+        elem="${elem%"${elem##*[![:space:]]}"}"
+        [ -n "$elem" ] || die "components.txt has an empty element in the $key value: $value"
+        out="${out:+$out,}$elem"
+    done
+    printf '%s\n' "$out"
 }
 
 validate_components
-DECODERS="$(component decoders)"
-DEMUXERS="$(component demuxers)"
-PARSERS="$(component parsers)"
+for key in "${COMPONENT_KEYS[@]}"; do
+    # Capture before printf -v: the assignment keeps set -e honest, so a die
+    # inside the command substitution fails the script instead of filling the
+    # variable with empty output. tr keeps the uppercasing portable (macOS's
+    # system bash is 3.2 and has no ${key^^}).
+    value="$(component "$key")"
+    printf -v "$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')" '%s' "$value"
+done
 
 case "$(uname -s)" in
     Linux*) PLATFORM="linux" ;;
