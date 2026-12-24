@@ -4,8 +4,8 @@ weight: 6
 ---
 
 The architecture decisions behind gPTY, the current-state review that prompted them, and the
-trade-offs they encode. Decisions are accepted as of 2026-12-14 and bind through v1.0; they are
-revisited at v1.0 with scheduled triggers.
+trade-offs they encode. Decisions were accepted 2026-12-14 (revised 2026-12-18) and bind through
+v1.0; all ADRs are revisited at v1.0, and earlier if any ADR's falsifiable triggers fire.
 
 - [Architecture review (2026-12-14)](architecture-review.md) - system map, assumption stress test,
   risk register, roadmap stress test, and positioning lens.
