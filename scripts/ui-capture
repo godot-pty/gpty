@@ -310,16 +310,40 @@ case "$MODE" in
         # The negative proof: a temporary probe with a typed field naming a
         # project class must fail to compile before the autoloads exist. That
         # is the trap `--list` exists to catch; if the probe loads clean, the
-        # gate has stopped proving anything. Derive the class from the source
-        # so a rename cannot turn the probe into an unknown-identifier failure
-        # (which would still refuse while proving nothing about the load gate).
+        # gate has stopped proving anything. Derive the class from the sources
+        # so a move or rename cannot strand the probe on one file (which would
+        # fail while the load gate is healthy, or worse, point it at a leaf
+        # class that compiles clean and proves nothing): enumerate every
+        # `class_name` source under godot/scenes, keep those whose code also
+        # names an autoload from project.godot - the coupling is what makes
+        # the compile fail - and take the first in sorted order. With no
+        # autoload names to couple against (a stub project), any class_name
+        # source qualifies. Hard-fail only when none exists.
         probe_class=""
         if [[ -z "$PROBE" ]]; then
-            probe_class="$(sed -n 's/^class_name[[:space:]]\{1,\}\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' \
-                "$ROOT/godot/scenes/ui/ui_motion.gd" 2>/dev/null | head -n1)" \
-                || probe_class=""
+            autoload_names="$(sed -n '/^\[autoload\]/,/^\[/{/^\[autoload\]/d;/^\[/d;s/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p;}' \
+                "$ROOT/godot/project.godot" 2>/dev/null | paste -sd'|' -)" \
+                || autoload_names=""
+            while IFS= read -r src; do
+                class="$(sed -n 's/^class_name[[:space:]]\{1,\}\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$src" | head -n1)" \
+                    || class=""
+                [[ -n "$class" ]] || continue
+                if [[ -z "$autoload_names" ]]; then
+                    probe_class="$class"
+                    break
+                fi
+                # Comment-stripped via command substitution, not a pipe: an
+                # early-exiting `grep -q` can SIGPIPE the first grep, and
+                # pipefail would call that a miss.
+                code="$(grep -vE '^[[:space:]]*#' "$src")" || code=""
+                if [[ -n "$code" ]] \
+                    && grep -qE "(^|[^A-Za-z0-9_])($autoload_names)([^A-Za-z0-9_]|$)" <<<"$code"; then
+                    probe_class="$class"
+                    break
+                fi
+            done < <(find "$ROOT/godot/scenes" -name '*.gd' -type f 2>/dev/null | sort)
             if [[ -z "$probe_class" ]]; then
-                echo "ui-capture: cannot derive a class_name from godot/scenes/ui/ui_motion.gd for the negative probe" >&2
+                echo "ui-capture: cannot derive a class_name from any godot/scenes source for the negative probe" >&2
                 exit 1
             fi
         fi
