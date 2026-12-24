@@ -6127,6 +6127,8 @@ Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_
 test_first_off_dismiss_latches_permanent_invisibility 1/1 passed.. Command:
 `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_50.gd`.
 
+Commits: 512ea02
+
 ## GUI-244
 
 **Check double_click before pressed in the window chrome mouse handler** - In
