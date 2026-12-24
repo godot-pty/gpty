@@ -18,7 +18,9 @@ set -euo pipefail
 #   - Socket files with a live listener are skipped, so a running GUI or
 #     an in-flight test run is never disturbed. If neither ss nor lsof can
 #     detect listeners, socket removal is skipped rather than risking a live
-#     socket.
+#     socket. Listener paths are compared after stripping macOS's /private
+#     alias (/tmp, /var, /etc) so a /private/tmp listener still matches the
+#     /tmp candidate the script computes.
 #   - User data (user:// settings, profiles, layouts, history.db) is
 #     never touched.
 #   - Close the Godot editor before running; it recreates .godot on open.
@@ -44,7 +46,8 @@ BOLD='\033[1m'
 step()  { printf "\n${BOLD}── %s ──${NC}\n" "$1"; }
 ok()    { printf "  ${GREEN}OK${NC} %s\n" "$1"; }
 warn()  { printf "  ${YELLOW}NOTE${NC} %s\n" "$1"; }
-die()   { printf "  ${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
+# Parse errors exit 2 so a gate/CI caller can tell them from a run failure.
+usage_error() { printf "  ${RED}ERROR${NC} %s\n" "$1" >&2; exit 2; }
 
 # ── Arguments ───────────────────────────────────────────────────────────
 DRY_RUN=false
@@ -54,7 +57,7 @@ for arg in "$@"; do
         --dry-run|-n) DRY_RUN=true ;;
         --all|--deep) DEEP=true ;;
         -h|--help)    usage; exit 0 ;;
-        *)            die "unknown argument: $arg (see --help)" ;;
+        *)            usage_error "unknown argument: $arg (see --help)" ;;
     esac
 done
 
@@ -86,21 +89,51 @@ remove() {
 detect_ss() {
     local out
     out="$(ss -xlH 2>/dev/null)" || return 1
-    # Reject an unexpected/empty-column layout rather than silently producing
-    # an empty listener list that would delete live sockets.
+    # Reject a row too short to carry a path column rather than silently
+    # producing an empty listener list that would delete live sockets.
+    # Measured against iproute2-7.3.0 `ss -xlH`: a row is `<netid> <state>
+    # <recvq> <sendq> <path fields...> <inode> <peer> <socket-type>` — the
+    # path starts at $5 and the trailing group is exactly 3 fields, so a
+    # path containing whitespace is reconstructed by joining $5..$(NF-3)
+    # (BUILD-319). Rows with 5–8 fields degenerate to the single-$5 reading
+    # (the join loop only runs when the path spans extra words), which is
+    # the historical behavior for unusual layouts.
     if [ -n "$out" ] && ! awk 'NF < 5 { exit 1 }' <<<"$out"; then
         return 1
     fi
-    # -H drops the header; the local address column ($5) is the socket path
-    # for listening unix sockets (unnamed sockets carry `*` there).
-    printf '%s\n' "$out" | awk '$5 ~ /^\// {print $5}'
+    # -H drops the header; unnamed sockets carry `*` in the path column.
+    printf '%s\n' "$out" | awk '{
+        path = $5
+        for (i = 6; i <= NF - 3; i++) path = path " " $i
+        if (path ~ /^\//) print path
+    }'
 }
 
 detect_lsof() {
-    local out
-    out="$(lsof -U -Fn 2>/dev/null)" || return 1
+    local out rc=0
+    out="$(lsof -U -Fn 2>/dev/null)" || rc=$?
+    # lsof exits 1 when no files matched: that is a valid empty listener
+    # list, not a detection failure (BUILD-319). Anything else is fatal.
+    if [ "$rc" -gt 1 ]; then
+        return 1
+    fi
     # -Fn emits one `n<name>` line per name; keep only path names.
     printf '%s\n' "$out" | sed -n 's/^n\(\/.*\)$/\1/p'
+}
+
+# macOS resolves /tmp, /var and /etc through /private, and the listener tools
+# report the canonical /private/... spelling while this script computes the
+# symlink spelling. Strip a leading /private when the remainder starts with
+# one of those three so the exact comparison still matches. Pure string work:
+# macOS has no GNU realpath and no new dependencies are allowed (BUILD-319).
+normalize_listener_path() {
+    local p="$1"
+    case "$p" in
+        /private/var/*)  p="/${p#/private/}" ;;
+        /private/tmp/*)  p="/${p#/private/}" ;;
+        /private/etc/*)  p="/${p#/private/}" ;;
+    esac
+    printf '%s\n' "$p"
 }
 
 LIVE_DETECT=false
@@ -122,6 +155,13 @@ elif command -v lsof >/dev/null 2>&1; then
 else
     warn "neither ss nor lsof found — live listeners cannot be detected; skipping socket removal"
 fi
+# Apply the macOS /private normalization once to the whole listener list so
+# the per-candidate comparison stays a single exact grep.
+if [[ "$LIVE_DETECT" == "true" && -n "$LISTENING" ]]; then
+    LISTENING="$(printf '%s\n' "$LISTENING" | while IFS= read -r listener; do
+        normalize_listener_path "$listener"
+    done)"
+fi
 
 clean_socket() {
     local path="$1"
@@ -133,7 +173,10 @@ clean_socket() {
         SKIPPED=$((SKIPPED + 1))
         return
     fi
-    if [[ -n "$LISTENING" ]] && grep -Fqx "$path" <<<"$LISTENING"; then
+    # Both sides go through the same normalization: a /private-spelled
+    # candidate must still match a /private-spelled (or symlink-spelled)
+    # listener.
+    if [[ -n "$LISTENING" ]] && grep -Fqx "$(normalize_listener_path "$path")" <<<"$LISTENING"; then
         printf "  ${YELLOW}skip (live)${NC} %s\n" "$path"
         SKIPPED=$((SKIPPED + 1))
         return
