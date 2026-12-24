@@ -728,7 +728,7 @@ jobs:
           cp -a godot/assets/fonts "$S/embedded/godot/assets/fonts"
           cp -a godot/schemes "$S/embedded/godot/schemes"
           ./scripts/bundle-sbom "$S" "$VERSION" "$D/gpty-${VERSION}.spdx.json" \
-            --crates "$RUNNER_TEMP/crates.txt"
+            --crates "$RUNNER_TEMP/crates.txt" ${note[@]+"${note[@]}"}
 
       # Three archives, their bill of materials and one checksum file, nothing
       # else. The per-library assets (the GDExtension and its pinned FFmpeg) are

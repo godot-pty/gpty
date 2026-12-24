@@ -202,6 +202,7 @@ jobs:
       # The checksum file lists names, so a rename invalidates it and it is
       # rebuilt here rather than edited.
       - name: Give the assets their permanent names
+        id: rename
         env:
           VERSION: ${{ needs.gate.outputs.version }}
           MACOS: ${{ steps.assets.outputs.macos }}
@@ -220,6 +221,17 @@ jobs:
           rm -f SHA256SUMS
           sha256sum $files > SHA256SUMS
           cat SHA256SUMS
+          # The enumerated shipped set for provenance attestation: exactly the
+          # files the checksum lists, so a file landing in dist/ later cannot
+          # be attested without a SHA256SUMS entry (BUILD-360).
+          {
+            echo "subjects<<GPTY_NIGHTLY_SUBJECTS"
+            for f in $files; do
+              echo "dist/$f"
+            done
+            echo "dist/SHA256SUMS"
+            echo "GPTY_NIGHTLY_SUBJECTS"
+          } >> "$GITHUB_OUTPUT"
 
       # Scorecard scores the five most recent releases and a prerelease counts,
       # so the nightly carries its own provenance bundle asset (the
@@ -229,9 +241,10 @@ jobs:
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          # Exactly what shipped this run: on a degraded night that is the two
-          # archives without gpty-macos.zip (which the stale disclosure covers).
-          subject-path: dist/*
+          # Exactly what shipped this run: the renamed set the checksum file
+          # lists, so on a degraded night that is the two archives without
+          # gpty-macos.zip (which the stale disclosure covers).
+          subject-path: ${{ steps.rename.outputs.subjects }}
 
       - name: Stage the attestation bundle
         run: |

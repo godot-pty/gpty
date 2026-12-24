@@ -3,7 +3,7 @@
 
 Usage:
     scripts/bundle-sbom --self-test
-    scripts/bundle-sbom <stage-dir> <version> <output.spdx.json> [--crates FILE]
+    scripts/bundle-sbom <stage-dir> <version> <output.spdx.json> [--crates FILE] [--note TEXT]
 
 `--crates` is the release job's `cargo tree` dump: one `name vVERSION|LICENSE`
 line per compiled crate, gathered per shipped target with the dev and optional
@@ -12,6 +12,10 @@ edges gone. That is the set the binaries were compiled from - the same set
 the executable, so a release needs no special build and this script parses no
 ELF, PE or Mach-O container. Workspace crates are skipped: they are the `gpty`
 package, not dependencies of it.
+
+`--note` stamps free text into `creationInfo.comment`: a degraded build that
+omits a target records the omission in the document itself instead of leaving
+the reduced scope unmarked (BUILD-360).
 
 <stage-dir> is the tree the release job assembles:
 
@@ -326,6 +330,7 @@ def build(
     version: str,
     crates: Path | None = None,
     workspace: set[str] | None = None,
+    note: str | None = None,
 ) -> dict:
     if not stage.is_dir():
         fail(f"no such stage directory: {stage}")
@@ -472,6 +477,9 @@ def build(
         "creationInfo": {
             "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "creators": ["Tool: gpty-bundle-sbom"],
+            # A reduced build scope (a degraded night that omitted macOS, for
+            # example) is stamped here so the document records what it covers.
+            **({"comment": note} if note is not None else {}),
         },
         "packages": packages,
         "files": files,
@@ -534,6 +542,15 @@ def self_test() -> None:
         again = build(work, "v0.0.0")
         if again["documentNamespace"] == document["documentNamespace"]:
             fail("self-test: the namespace did not change with the content")
+
+        # The degraded-build note reaches creationInfo.comment, and a
+        # document built without one carries no comment key at all
+        # (BUILD-360).
+        noted = build(work, "v0.0.0", note="macOS targets omitted")
+        if noted["creationInfo"].get("comment") != "macOS targets omitted":
+            fail("self-test: the note did not reach creationInfo.comment")
+        if "comment" in document["creationInfo"]:
+            fail("self-test: a document built without a note grew a comment")
 
         # The crate inventory: a third-party crate becomes a package with the
         # manifest's expression, and the workspace's own crates are skipped.
@@ -653,13 +670,21 @@ def main(argv: list[str]) -> int:
         except IndexError:
             fail("--crates needs a file")
         del rest[index : index + 2]
+    note = None
+    if "--note" in rest:
+        index = rest.index("--note")
+        try:
+            note = rest[index + 1]
+        except IndexError:
+            fail("--note needs text")
+        del rest[index : index + 2]
     if len(rest) != 3:
         fail(
             "usage: bundle-sbom <stage-dir> <version> <output.spdx.json> "
-            "[--crates FILE] | --self-test"
+            "[--crates FILE] [--note TEXT] | --self-test"
         )
     stage, version, output = Path(rest[0]), rest[1], Path(rest[2])
-    document = build(stage, version, crates)
+    document = build(stage, version, crates, note=note)
     output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     print(
         f"bundle-sbom: wrote {output} "
