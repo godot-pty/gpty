@@ -258,7 +258,6 @@ install_bundle() {
     if [[ -e $ROOT/current && ! -L $ROOT/current ]] && ((!FORCE)); then
         refuse_non_symlink_current
     fi
-    local b
     for b in gpty gpty-gui; do
         [[ -f $src/$b ]] || continue
         if [[ -e $BIN/$b && ! -L $BIN/$b ]] && ((!FORCE)); then
@@ -293,7 +292,8 @@ install_bundle() {
     fi
 
     if [[ -e $ROOT/current && ! -L $ROOT/current ]]; then
-        ((FORCE)) || refuse_non_symlink_current
+        # The refusal at the top of this function already died without
+        # --force, so only a forced install reaches this replacement.
         note "  replace $ROOT/current (not a symlink)"
         rm -rf -- "$ROOT/current"
     fi
