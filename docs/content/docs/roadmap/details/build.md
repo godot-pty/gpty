@@ -6802,3 +6802,69 @@ open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against th
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
 Commits: 76bea6f
+
+## BUILD-366
+
+**The 2026-12-24 sweep OCR review's medium findings** - confirmed medium findings from the session
+review of the BUILD sweep (`TEMP/ocr-review-dev-20261224-110107.json`, open-code-review v1.14.15 on
+basalt Qwen4-35B-A3B, 43 files, 53 comments: 3 high - fixed in the same session - 17 medium, 33
+low). Each claim was read against the cited code; consequences inferred unless reproduced. Listed
+for batch fixing, medium first:
+
+- `scripts/media-deps:385` [medium/bug] the version probe is best-effort (`2>/dev/null || true`)
+and reads only `version`/`version-string`: a missing jq, an unparsable `ports/ffmpeg/vcpkg.json` or
+a `version-semver`/`version-date` manifest silently skips the baseline pin and lets the install
+build the wrong FFmpeg. Die when jq is absent or the manifest cannot be read, and read all four
+version fields (a manifest carries exactly one of `version`, `version-string`, `version-semver` or
+`version-date`).
+- `scripts/media-deps:392` [medium/bug] the baseline pin moves `$VCPKG_ROOT` irreversibly (a
+shared checkout has `--depth 1` fetch + detached checkout with no record of the prior ref);
+record/save the previous HEAD and restore or refuse when the checkout is not detached/clean.
+
+- `scripts/check-uid-pairs:179` [medium/bug] the docstring promises exit 2 for a git/layout
+failure, but `self_test()`'s end-to-end part calls git with `check=True` unwrapped: a missing `git`
+raises a traceback instead of the documented exit 2.
+- `scripts/release-preflight:251` [medium/bug] the SIGTERM/SIGINT handler calls `os._exit()`,
+which skips flushing: under a block-buffered CI log pipe every PASS line printed so far is dropped.
+Flush `sys.stdout`/`sys.stderr` before `os._exit`.
+- `scripts/accessibility-probe:352` [medium/bug] keeping `role_probe` on for a non-UnknownMethod
+failure removes the one-refusal cap and the warning is unbounded across the interface walk;
+bound/summarize the warning (e.g. count once, cap lines).
+- `scripts/ui-capture:338` [medium/bug] the coupling test strips only whole-line comments, so a
+token match inside an inline comment or string satisfies "this class's code uses an autoload". Scan
+comment-stripped code or anchor on a member reference.
+- `scripts/ocr-triage:229` [medium/bug] `write_results()` runs inside the model-call `try` whose
+`except (OSError, ValueError)` treats a checkpoint-write failure (disk full, read-only dir) as a
+model failure and may blindly retry; write the checkpoint outside the call's exception scope or
+distinguish write errors.
+- `scripts/ocr-triage:115` [medium/bug] `--resume` accepts any prior JSON array whose entries
+carry `id_key`; nothing ties it to the same `--input` (an entry already carries a different
+schema/prompt version). At minimum require every resumed entry's id to exist (already checked) and
+document/validate the expected shape or record a fingerprint of the input/instructions.
+- `scripts/pr:387` [medium/bug] `wait_pr` maps only `qrc -eq 2`/`-eq 3`; any other non-zero rc
+from `queue_state` falls through to the empty-queue branch. Treat every non-zero rc as unknown.
+- `scripts/pr:273` [medium/bug] `cmd_status` still calls `queue_state ... || true`, so the new
+rc 3 "queue state unknown" is reported as `none`; propagate it like `wait_pr`.
+- `scripts/bundle-sbom:484` [medium/bug] `comment` is not a field of SPDX 2.3's `CreationInfo`;
+the spec-defined place for free text is `creationInfo.creatorComment` (tag-value `CreatorComment`).
+The existing `--note` self-test pins the wrong key.
+- `scripts/clean:105` [medium/bug] the path reconstruction joins `$5..NF-3` with single spaces,
+while awk splits on spaces and tabs and never rebuilds the original separators. Use a
+separator-preserving reconstruction (e.g. `match`/`substr`) or document the limitation and reject
+tabs.
+- `scripts/clean:114` [medium/bug] lsof's exit status 1 means "an error occurred" as well as
+"nothing matched"; accepting rc 1 as an empty listener list can treat a real detection failure as
+"no live listeners" and remove live sockets. Distinguish by output/err or drop the lsof fallback
+when ss is missing.
+- `scripts/tooling-smoke:223` [medium/bug] the heredoc scan matches `<<TAG` anywhere on a line,
+including comments and quoted strings (the file's own comment at :2352 carries `<<'PY'`). Skip
+matches in comments/strings or anchor to unquoted shell heredoc positions.
+- `scripts/gut-check:165` [medium/bug] the third compile-failure marker is `Failed to load
+script` while Godot reports `ERROR: Failed loading resource: res://...` for a failed script load
+(the fixture's fake-godot emits the former). Match both wordings and pin the engine wording in the
+fixture.
+- `scripts/tooling-smoke:3386` [medium/bug] the contract block `exec_module`s `scripts/docs-check`,
+which has no `__main__` guard: importing runs the whole scan (subprocess `git` calls and
+`sys.exit`). Guard docs-check's main body or run it as a subprocess in the fixture.
+
+The 33 low findings remain in the same report; fold whichever are cheap into this row.
