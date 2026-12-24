@@ -293,10 +293,12 @@ jobs:
             # one on the release, so only then is "previous build" true.
             has_macos="$(gh release view nightly --json assets \
               --jq 'any(.assets[]; .name == "gpty-macos.zip")')"
+            # Single quotes: the note carries Markdown backticks, which a
+            # double-quoted assignment would run as commands.
             if [ "$has_macos" = "true" ]; then
-              macos_note="**macOS:** this run could not acquire a macOS arm64 runner. `gpty-macos.zip` is the previous nightly's build; it is not covered by this run's `SHA256SUMS` or provenance attestation."
+              macos_note='**macOS:** this run could not acquire a macOS arm64 runner. `gpty-macos.zip` is the previous nightly'\''s build; it is not covered by this run'\''s `SHA256SUMS` or provenance attestation.'
             else
-              macos_note="**macOS:** this run could not acquire a macOS arm64 runner. No macOS asset is published; `SHA256SUMS` and the provenance attestation cover the Linux and Windows assets only."
+              macos_note='**macOS:** this run could not acquire a macOS arm64 runner. No macOS asset is published; `SHA256SUMS` and the provenance attestation cover the Linux and Windows assets only.'
             fi
             printf '\n\n<!-- nightly-macos-stale -->\n%s\n' "$macos_note" >> "$RUNNER_TEMP/notes.md"
           fi
