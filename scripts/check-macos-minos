@@ -100,6 +100,9 @@ def main(argv):
     index = 1
     while index < len(argv):
         arg = argv[index]
+        if arg in ("-h", "--help"):
+            print(__doc__)
+            return 0
         if arg == "--x86_64" and index + 1 < len(argv):
             maxes["x86_64"] = parse_version(argv[index + 1])
             index += 2

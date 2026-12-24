@@ -442,6 +442,9 @@ def selftest() -> int:
 
 
 def main() -> int:
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
     if sys.argv[1:]:

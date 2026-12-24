@@ -5697,12 +5697,11 @@ check "roadmap clean/rollback fixture" check_roadmap_clean_rollback_fixture
 # sourced library/harness or a tool that has not adopted --help yet. A new
 # script is therefore checked (or must be classified here) instead of slipping
 # past a hard-coded inventory.
+# BUILD-367 tracks burning this list down to classified exceptions; the seven
+# check scripts adopted the contract in the 2026-12-24 defect review.
 help_exempt=(
     scripts/accessibility-probe scripts/build scripts/bundle-media scripts/bundle-sbom
-    scripts/check-capabilities scripts/check-conflict-markers scripts/check-ffi-surface
-    scripts/check-log-hygiene scripts/check-macos-minos scripts/check-test-guards
-    scripts/check-theme-tokens scripts/install-hooks
-    scripts/lint-workflows scripts/mcp-registry scripts/media-deps
+    scripts/install-hooks scripts/lint-workflows scripts/mcp-registry scripts/media-deps
     scripts/screenshot-gpty scripts/smoke_pane_api.py scripts/ui-sandbox
 )
 help_scripts=()
@@ -7540,6 +7539,9 @@ sys.path.insert(0, str(script.parent))
 loader.exec_module(mod)
 mod.DATA = data
 out = io.StringIO()
+# main() guards sys.argv; call it as a real no-arg invocation, not with the
+# harness's own argv (the build-docs fixture pattern).
+sys.argv = ["check-capabilities"]
 with redirect_stdout(out):
     rc = mod.main()
 text = out.getvalue()

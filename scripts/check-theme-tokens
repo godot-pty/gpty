@@ -99,6 +99,15 @@ def violations(path: Path) -> list[tuple[int, str, str]]:
 
 
 def main() -> int:
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if sys.argv[1:]:
+        print(
+            f"check-theme-tokens: unknown argument(s): {' '.join(sys.argv[1:])}",
+            file=sys.stderr,
+        )
+        return 2
     reports: list[str] = []
     files = 0
     for path in sorted(SCENES.rglob("*.gd")):
