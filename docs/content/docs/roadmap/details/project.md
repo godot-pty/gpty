@@ -193,3 +193,35 @@ before the script acts on it, or a destructive step running ahead of the verific
 catch its failure). A repo-wide "silent failure" lint is not the goal and would be a false-positive
 machine; the `ui`/`core`/`ipc` members are surfacing bugs whose control is a targeted test at the
 surface, not a generic gate, and the row should scope them out rather than chase them.
+
+The 2026-12-24 v0.8.10/v0.8.11 sweep landed 18 more `Cause: silent-failure` fix commits on `dev` in
+one session (BUILD-184/185/186/188/189, 193, 319, 321, 325, 328, 330, 331, 333, 335, 348/349, 350,
+353, 355/357/358, 360, 363 and the session review fix `f9e17c4`): unguarded `load()`/settle results
+in the bench scripts, swallowed script exit codes and truncated parsers in the installers and
+gates, stale-directory cleanup that missed its own state. Scope and mechanism are unchanged - the
+shell-script check this row asks for is the control.
+
+## PROJECT-15
+
+**The untrusted-input defect class has no mechanical control** - `defect-classes.md` pairs every
+class with the control that catches it, and `untrusted-input` ("file-, env- or socket-supplied data
+reaching a dangerous operation unvalidated") lists only the review tool (`scripts/audit-probes.py`)
+- nothing in the build or gate fails when a new member appears. The class is past the threshold
+for a control row: six more members landed on `dev` in the 2026-12-24 v0.8.10/v0.8.11 sweep alone,
+concentrated in the shell/python tooling where env values, CLI args and file paths become directory
+or command inputs - BUILD-320 (CI_CHECK_LOG_DIR blocklist matched raw spellings), BUILD-323
+(demo-compose frame paths escaping the frames dir), BUILD-340 (release-watch writable download dir),
+BUILD-341 (render-capabilities catalogue encoding/emptiness), BUILD-342 (scripts/pr PR-number
+validation), BUILD-351/362 (ui-capture-check --keep shared roots). `scripts/fix-forensics` counts
+the class and has no control to point at.
+
+Fix direction: the same house shape as PROJECT-14 and a scope small enough to avoid a false-positive
+machine. The decidable slice is the tooling's trust boundary: a directory or path argument (env var,
+CLI flag, file/archive member, downloaded catalogue) accepted as the input to a destructive or spawn
+operation without the canonical/owned-dir/marker check the fixed members now apply. Either (a) an
+`audit-probes.py` probe family that mechanically drives each script's path/env inputs with
+shared-root, symlink, traversal and writable-dir payloads and fails on an accepted bad input,
+registered so `ci-check --only tooling` runs it, or (b) a `check-untrusted-input` static check
+limited to `scripts/` (canonical comparison, writable-ancestor absence) with the `...-ok:` marker -
+choose by running the probe against the six closed members and proving it red-before and
+green-after. The Rust/GDScript surface keeps its targeted seam tests; the row scopes them out.
