@@ -174,7 +174,7 @@ reported before any target, the coverage work, then the final silver save.
 
 **The silent-failure defect class has no mechanical control** - `defect-classes.md` pairs every
 class with the control that catches it, and silent-failure ("a failure or absence that reaches
-neither the user nor a gate") is one of the seven classes still prose-only. It is well past the
+neither the user nor a gate") is one of the classes still prose-only. It is well past the
 review loop's threshold for a control row: 13 `Cause: silent-failure` fixes sit on `main` (ui 5, ci
 4, build/cli/core/ipc 1 each), three more on `feat/multi-session` (BUILD-180, BUILD-182, BUILD-293 -
 the last closed this session), and `scripts/fix-forensics` counts the class but has no control to

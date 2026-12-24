@@ -6897,3 +6897,30 @@ Acceptance: `help_exempt` holds only classified exceptions, and the derived cont
 adopted script's `--help` (exit 0, non-empty usage, non-blank first line) and unknown-option exit 2.
 The derivation already forces every new shebang script to be checked or classified, so the list can
 only shrink; the gate is `./scripts/tooling-smoke` (the `tooling` step of `scripts/ci-check`).
+
+Progress 2026-12-24: dd92a33 adopted the contract for the seven check scripts
+(check-capabilities, check-conflict-markers, check-ffi-surface, check-log-hygiene,
+check-macos-minos, check-test-guards, check-theme-tokens) and removed their exemptions;
+probes rc 0/2, tooling-smoke exit 0 (299 checks). Eleven scripts remain.
+
+## BUILD-368
+
+**fix-forensics' no-test metric misses the tooling harness** - measured 2026-12-24 (defect review,
+default `--no-test` range): 65 of 72 fixes "touched no test path", but `TEST_PATH`
+(scripts/fix-forensics:77) matches only `tests/` dirs and `*_test.*` files - not
+`scripts/tooling-smoke`, where the tooling fixes land their regression fixtures (22 of the
+v0.8.9..HEAD range's fixes touched it, the top hotspot). A fix that added a fixture to the harness
+is reported as test-less, so the metric undercounts exactly the class of fix this release range is
+made of. `skill://gpty-defect-review` frames the rate as context, not a target - but a context
+figure that mislabels the harness is wrong, not imprecise.
+
+Fix direction: add `scripts/tooling-smoke` to `TEST_PATH` as an exact-path alternative (the harness
+is one file with inline fixtures, not a `tests/` dir), and name it in the `--no-test` docstring so
+the definition is discoverable. Do not widen further without a measured instance:
+`scripts/ui-capture-check` and the bench harnesses are gates whose fixes are gate fixes; whether
+their inline assertions count is the row's open question, answered by re-running `--no-test` and
+reading the delta, not by guessing.
+
+Acceptance: a fix commit that touches `scripts/tooling-smoke` counts as touched-test; `--no-test`
+re-run over the same 100-commit range reports the corrected figure beside the old 65/72 in this
+section; `python3 scripts/fix-forensics --check --since v0.8.9` still exits 0.
