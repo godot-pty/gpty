@@ -61,7 +61,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --target)
-            [[ $# -ge 2 ]] || { echo "install-rust: --target needs a triple" >&2; exit 2; }
+            [[ $# -ge 2 && -n "$2" ]] || { echo "install-rust: --target needs a triple" >&2; exit 2; }
             targets+=("$2")
             shift 2
             ;;
@@ -89,15 +89,25 @@ if $print_only; then
     exit 0
 fi
 
-components=()
-while IFS= read -r component; do
-    if [[ -n "$component" ]]; then
-        components+=("$component")
-    fi
-done < <(awk '
+# Parse the [toolchain] components array. Scoping matters (BUILD-331):
+# another section's `components` key must not leak in, and an array that is
+# cut by a section header or never closed at EOF is malformed TOML — the
+# parser dies instead of silently installing a component-less toolchain.
+components_raw=""
+if ! components_raw="$(awk '
     {
         raw = $0
         sub(/#.*/, "", raw)
+        if (raw ~ /^[[:space:]]*\[/) {
+            if (in_array) {
+                print "unterminated components array cut by section header" > "/dev/stderr"
+                errored = 1
+                exit 1
+            }
+            in_section = (raw ~ /^[[:space:]]*\[toolchain\][[:space:]]*$/)
+            next
+        }
+        if (!in_section) next
         if (raw ~ /^[[:space:]]*components[[:space:]]*=/) {
             line = raw
             sub(/^[^[]*\[/, "", line)
@@ -123,7 +133,23 @@ done < <(awk '
             body = body line "\n"
         }
     }
-' "$toml" | tr ',' '\n' | sed -e 's/"//g' -e 's/[[:space:]]//g' || true)
+    END {
+        if (errored) exit 1
+        if (in_array) {
+            print "unterminated components array at EOF" > "/dev/stderr"
+            exit 1
+        }
+    }
+' "$toml" | tr ',' '\n' | sed -e 's/"//g' -e 's/[[:space:]]//g')"; then
+    echo "install-rust: $toml has a malformed components array" >&2
+    exit 1
+fi
+components=()
+while IFS= read -r component; do
+    if [[ -n "$component" ]]; then
+        components+=("$component")
+    fi
+done <<<"$components_raw"
 profile="$(toml_string profile "$toml")"
 [[ -n "$profile" ]] || profile=minimal
 
