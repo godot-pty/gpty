@@ -45,3 +45,23 @@ func test_no_redraw_before_half_period_elapses():
 	assert_eq(_probe.redraw_requests, 0, "no redraw until the blink interval is exceeded")
 	_probe._process(0.01)  # crosses 0.4 — first toggle
 	assert_eq(_probe.redraw_requests, 1, "first toggle after the interval requests a redraw")
+
+func test_cursor_alpha_snaps_at_off_and_ramps_when_on():
+	_probe.cursor_blink = true
+	SettingsManager.cfg_motion = UiMotion.OFF
+	_probe._process(0.45)  # toggle hidden; Off snaps the fade
+	assert_false(_probe._cursor_visible)
+	assert_almost_eq(_probe._cursor_alpha, 0.0, 0.001, "Off snaps the block to zero")
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	_probe._cursor_alpha = 1.0  # a fresh ramp toward the hidden target
+	_probe._process(0.04)  # no toggle; ramp 1 -> 0 by 0.04 / 0.08 = 0.5
+	assert_almost_eq(_probe._cursor_alpha, 0.5, 0.01, "Subtle ramps the fade")
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+
+func test_pin_cursor_blink_freezes_a_mid_fade():
+	_probe.cursor_blink = true
+	_probe.pin_cursor_blink(0.5)
+	assert_almost_eq(_probe._cursor_alpha, 0.5, 0.001)
+	_probe._process(0.45)
+	assert_almost_eq(_probe._cursor_alpha, 0.5, 0.001,
+		"the pin holds against the blink clock")

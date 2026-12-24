@@ -247,6 +247,13 @@ const STATES := {
 			"settings": {"type": "terminal", "attachment_id": "capture-scrollback",
 				"shell_args": ["-c", "seq 1 300; sleep 600"]}},
 	]},
+	# The scrollback edge shadow (GUI-207): a scrolled terminal shows the soft
+	# gradient on the edges with hidden content, the chevrons settled.
+	"scrollback-hints": {"size": Vector2i(1280, 760), "open": "scrollback-return", "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60,
+			"settings": {"type": "terminal", "attachment_id": "capture-scrollback-hints",
+				"shell_args": ["-c", "seq 1 300; sleep 600"]}},
+	]},
 	# Audio-only media's waveform (GUI-204): the scope is pinned to a fixed peak
 	# frame and the pane paused at zero, so the shot never depends on a decode.
 	"media-audio": {"size": Vector2i(1280, 760), "tiles": [

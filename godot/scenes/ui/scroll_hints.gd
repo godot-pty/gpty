@@ -44,6 +44,9 @@ var _clears_scrollbar := false
 ## same target must not restart its ramp: the bars emit `changed` on every
 ## scroll and content change.
 var _shown := {"top": false, "bottom": false}
+## A soft gradient on the edge with history (the terminal opts in; other panes
+## keep false). Drawn only while the side's chevron is shown (GUI-207).
+var edge_shadow := false
 
 ## Build the pair over `region` and add it to `pane` as its topmost child.
 ##
@@ -64,6 +67,10 @@ static func attach(pane: Control, region: Control,
 		"ScrollToBottom", Icons.CARET_DOWN, down_name, hints._on_bottom_pressed)
 	hints.add_child(hints.top_button)
 	hints.add_child(hints.bottom_button)
+	# The shadow follows the chevron's ramp: a button redraws each ramp frame,
+	# which redraws the shadow; a settled chevron costs no per-frame work.
+	hints.top_button.draw.connect(hints.queue_redraw)
+	hints.bottom_button.draw.connect(hints.queue_redraw)
 	pane.add_child(hints)
 	hints.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	# Topmost sibling: a pane that adds its own overlays (a search strip, an
@@ -147,6 +154,34 @@ func sync() -> void:
 	_set_chevron(top_button, "top", live and _can_up.is_valid() and _can_up.call())
 	_set_chevron(bottom_button, "bottom", live and _can_down.is_valid() and _can_down.call())
 	_place()
+
+## Opt a pane into the edge shadow (the terminal grid); a no-op when unchanged.
+func set_edge_shadow(on: bool) -> void:
+	if edge_shadow == on:
+		return
+	edge_shadow = on
+	queue_redraw()
+
+func _draw():
+	if not edge_shadow or size.x <= 0.0:
+		return
+	var shadow: Color = UiPalette.active().SHADOW
+	if _shown["top"] and top_button != null:
+		_draw_edge(shadow, top_button.modulate.a, true)
+	if _shown["bottom"] and bottom_button != null:
+		_draw_edge(shadow, bottom_button.modulate.a, false)
+
+## Twelve one-pixel lines from the edge fading to transparent, scaled by the
+## chevron's ramp alpha so the shadow arrives and leaves with it.
+func _draw_edge(shadow: Color, ramp_alpha: float, top: bool) -> void:
+	if ramp_alpha <= 0.0:
+		return
+	for i in 12:
+		var alpha := 0.35 * (1.0 - float(i) / 12.0) * ramp_alpha
+		if alpha <= 0.0:
+			continue
+		var y := float(i) if top else size.y - 1.0 - float(i)
+		draw_rect(Rect2(0.0, y, size.x, 1.0), Color(shadow, alpha))
 
 func _set_chevron(button: Button, key: String, wanted: bool) -> void:
 	if wanted == _shown[key]:

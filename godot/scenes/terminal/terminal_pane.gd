@@ -292,6 +292,8 @@ var _indicator_target := 0.0
 var _indicator_text := ""
 var _indicator_tween: Tween = null
 var _cursor_visible: bool = true
+var _cursor_alpha: float = 1.0
+var _cursor_pinned := false
 var _last_title: String = ""
 var _selecting: bool = false
 ## Selected cells for drawing, as packed (row, first column, last column)
@@ -745,6 +747,7 @@ func _ready():
 		"Return to the start of the scrollback", "Return to live output")
 	_scroll_hints.bind_custom(_can_scroll_start, _can_scroll_live,
 		_jump_to_start, _jump_to_live)
+	_scroll_hints.set_edge_shadow(true)
 
 	# A restored pane or a test may have set the effect before `_ready`; the
 	# broadcast that follows normally does it, but this makes the pane correct
@@ -1138,14 +1141,29 @@ func _process(delta):
 		# fires for one.
 		_start_child_if_ready()
 
-	if cursor_blink:
-		_cursor_blink_timer += delta
-		if _cursor_blink_timer > cursor_blink_speed:
-			_cursor_blink_timer = 0.0
-			_cursor_visible = not _cursor_visible
-			_request_cursor_redraw()
-	else:
-		_cursor_visible = true
+	if not _cursor_pinned:
+		if cursor_blink:
+			_cursor_blink_timer += delta
+			var toggled := false
+			if _cursor_blink_timer > cursor_blink_speed:
+				_cursor_blink_timer = 0.0
+				_cursor_visible = not _cursor_visible
+				toggled = true
+			# The block fades between blink states instead of cutting; at Off it
+			# snaps (GUI-207). The ramp rides _process, so a settled cursor adds
+			# no redraw and no idle wakeup.
+			var target := 1.0 if _cursor_visible else 0.0
+			var prev := _cursor_alpha
+			if not UiMotion.enabled():
+				_cursor_alpha = target
+			else:
+				_cursor_alpha = move_toward(_cursor_alpha, target,
+					delta / minf(0.08, cursor_blink_speed * 0.25))
+			if toggled or _cursor_alpha != prev:
+				_request_cursor_redraw()
+		else:
+			_cursor_visible = true
+			_cursor_alpha = 1.0
 
 	if _resize_pending:
 		_resize_timer += delta
@@ -1388,6 +1406,13 @@ func _resolve_badge() -> AgentBadge:
 	return tb.get_node_or_null("StateBadge") as AgentBadge
 
 func _request_cursor_redraw() -> void:
+	_repaint_overlay()
+
+## Capture only: freeze the cursor block at `alpha` (0-1) for a mid-fade shot;
+## the blink clock holds still while pinned (GUI-207).
+func pin_cursor_blink(alpha: float) -> void:
+	_cursor_pinned = true
+	_cursor_alpha = clampf(alpha, 0.0, 1.0)
 	_repaint_overlay()
 
 func _grid_offset() -> Vector2:
@@ -1792,8 +1817,9 @@ func _draw_overlay(item: CanvasItem):
 			_draw_focus_border(item)
 		if _aura_visible():
 			_draw_agent_aura(item)
-		# Cursor
-		if _cursor_visible:
+		# Cursor: drawn from its own alpha so a blink fades the block instead of
+		# cutting it (GUI-207).
+		if _cursor_alpha > 0.01:
 			_draw_cursor(item, off, baseline)
 		# Scrollback indicator: text cached by `_sync_scroll_indicator`, drawn
 		# from its own alpha so returning to live output fades it out instead of
@@ -1944,18 +1970,21 @@ func pin_agent_aura(phase: float) -> void:
 func _draw_cursor(item: CanvasItem, off: Vector2, baseline: float):
 	var cr = _terminal.get_cursor_row(); var cc = _terminal.get_cursor_col()
 	if cr < 0 or cc < 0: return
+	if _cursor_alpha < 0.01: return
 	var cx = off.x + cc * _cell_w; var cy = off.y + cr * _cell_h
 	var cursor_ch = ""
 	if cr < _cell_cache.get("rows", 0) and cc < _cell_cache.get("cols", 0):
 		var chars: Array = _cell_cache["chars"]
 		cursor_ch = chars[cr][cc]
 	var colour := _cursor_draw_color()
+	colour.a *= _cursor_alpha
+	var char_ink := Color(0, 0, 0, _cursor_alpha)
 
 	match cursor_shape:
 		0:
 			item.draw_rect(Rect2(cx, cy, _cell_w, _cell_h), colour)
 			if cursor_ch != " " and cursor_ch != "":
-				item.draw_string(_font, Vector2(cx, cy + baseline), cursor_ch, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color.BLACK)
+				item.draw_string(_font, Vector2(cx, cy + baseline), cursor_ch, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, char_ink)
 		1:
 			item.draw_rect(Rect2(cx, cy + _cell_h - underline_cursor_height, _cell_w, underline_cursor_height), colour)
 		2:
@@ -1963,7 +1992,7 @@ func _draw_cursor(item: CanvasItem, off: Vector2, baseline: float):
 		_:
 			item.draw_rect(Rect2(cx, cy, _cell_w, _cell_h), colour)
 			if cursor_ch != " " and cursor_ch != "":
-				item.draw_string(_font, Vector2(cx, cy + baseline), cursor_ch, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color.BLACK)
+				item.draw_string(_font, Vector2(cx, cy + baseline), cursor_ch, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, char_ink)
 
 func _draw_selection(item: CanvasItem, off: Vector2):
 	for i in range(0, _sel_cells.size(), 3):
