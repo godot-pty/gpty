@@ -175,7 +175,13 @@ func refresh() -> void:
 			continue
 		var seg: Dictionary = _segments[i]
 		if _slot[i] != seg:
-			_clear_hover(i)
+			# A layout shift under a stationary pointer must not blank the band:
+			# mouse_entered never re-fires, so re-arm the ramp for the slot the
+			# pointer is still over (GUI-256).
+			if _hovered == i:
+				_ramp_hover(i, 1.0)
+			else:
+				_clear_hover(i)
 		_slot[i] = seg
 		var rect := handle_rect(seg, extent, PaneTypes.GRID)
 		handle.position = rect.position
