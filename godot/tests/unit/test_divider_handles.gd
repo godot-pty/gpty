@@ -90,6 +90,24 @@ func test_a_short_segment_maps_to_its_own_stretch():
 	assert_almost_eq(rect.size.x, (GRID - 35) * 1200.0 / GRID, 0.01,
 		"the band ends with the panes it separates")
 
+func test_the_drag_badge_formats_the_ratio_and_grid():
+	var layer := DividerHandles.new(null)
+	add_child_autofree(layer)
+	layer.pin_divider_drag(50, 80, 24)
+	assert_true(layer._drag_badge.visible, "the staged badge is shown")
+	assert_eq(layer._drag_badge_label.text, "50 %  ·  80×24")
+	layer.pin_divider_drag(25, 0, 0)
+	assert_eq(layer._drag_badge_label.text, "25 %",
+		"no terminal under the pointer shows the ratio only")
+
+func test_the_drag_badge_is_hidden_when_not_dragging_and_no_tab_stop():
+	var layer := DividerHandles.new(null)
+	add_child_autofree(layer)
+	assert_false(layer._drag_badge.visible, "the badge starts hidden")
+	assert_eq(layer._drag_badge.focus_mode, Control.FOCUS_NONE, "the badge is not a tab stop")
+	assert_eq(layer._drag_badge.mouse_filter, Control.MOUSE_FILTER_IGNORE)
+	assert_eq(layer._drag_badge_label.focus_mode, Control.FOCUS_NONE)
+
 func test_the_hover_band_ramps_and_off_is_instant():
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	var layer := DividerHandles.new(null)

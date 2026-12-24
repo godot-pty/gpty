@@ -766,6 +766,11 @@ func _grid_for_size(px: Vector2) -> Vector2i:
 		return Vector2i.ZERO
 	return Vector2i(fitted_cols, fitted_rows)
 
+## The grid a body of `px` would fit, for the divider drag badge: the same maths
+## the resize debounce settles on, read without resizing the PTY (GUI-206).
+func preview_grid_size(px: Vector2) -> Vector2i:
+	return _grid_for_size(px)
+
 ## Whether the child's start has been decided (`_started`, whether it
 ## succeeded or not). A held pane answer waits for this.
 func child_start_resolved() -> bool:

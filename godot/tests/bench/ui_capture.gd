@@ -683,6 +683,10 @@ const STATES := {
 	# reflowed and the margin beside it is the terminal's own background.
 	"resize-drag": {"size": DEFAULT_SIZE, "tiles": RESIZE_TILES,
 		"open": "resize-drag", "keep_pointer": true},
+	# The divider drag badge (GUI-206): the split a drag is about to commit,
+	# staged at the half-way line with the left pane's fitted grid.
+	"divider-drag": {"size": DEFAULT_SIZE, "tiles": RESIZE_TILES,
+		"divider_drag": 50},
 	# The Commands tab with two seeded commands: the list, the Insert/Run hint
 	# each row carries, and the eight-tab bar that has to hold it. The entries
 	# are written through the store's own API, so the image cannot show a state
@@ -1392,6 +1396,17 @@ func _pin_chrome(state: Dictionary) -> void:
 		layer.pin_hover(0, float(state["divider_hover"]))
 	elif layer._hovered >= 0:
 		layer.pin_hover(layer._hovered, 1.0)
+	if state.has("divider_drag"):
+		if layer._segments.is_empty():
+			_fail("the state names a divider drag but the grid has no divider")
+			return
+		var cr := Vector2i.ZERO
+		var body = _workspace._tm._find_body(_workspace._tm.tiles[0].wrapper)
+		if body != null and body.has_method("preview_grid_size"):
+			cr = body.preview_grid_size(body.size)
+		layer.pin_divider_drag(int(state["divider_drag"]), cr.x, cr.y)
+	elif layer._drag_badge.visible:
+		layer.pin_badge()
 
 
 ## GUI-222: a text field's caret blinks on the engine clock, and the terminal

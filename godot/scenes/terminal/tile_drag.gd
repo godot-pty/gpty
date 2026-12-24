@@ -105,6 +105,7 @@ func begin_line_drag(axis: String, line: int, at: Vector2) -> bool:
 			"right": w.offset_right, "bottom": w.offset_bottom,
 		}
 	_tm.divider_drag_started.emit(axis)
+	_tm.divider_drag_moved.emit(axis, line)
 	return true
 
 ## End the drag: apply the previewed travel to the tile model and relayout
@@ -244,6 +245,7 @@ func _preview_edge_drag(delta_px: float):
 	var clamped := clampf(delta_px, float(_drag_lo) * _drag_unit, float(_drag_hi) * _drag_unit)
 	var step := clampi(int(roundf(clamped / _drag_unit)), _drag_lo, _drag_hi)
 	_drag_preview_px = float(step) * _drag_unit
+	_tm.divider_drag_moved.emit(_drag_axis, _drag_line + step)
 	for o in _drag_before:
 		var w: Control = o.wrapper
 		if not is_instance_valid(w): continue

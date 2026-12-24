@@ -56,6 +56,9 @@ signal tiles_swapped(before: Dictionary)
 ## the panes, which reflow at a throttle while the drag runs, and sets the
 ## pointer's shape for the axis.
 signal divider_drag_started(axis: String)
+## The preview line a drag is about to commit, in grid units: emitted once when
+## the drag begins and on every motion, so the badge reads the released ratio.
+signal divider_drag_moved(axis: String, line: int)
 ## A divider drag committed and `tiles_resized` has been emitted: the panes ask
 ## for the one final reflow the throttle may have left pending.
 signal divider_drag_finished()
