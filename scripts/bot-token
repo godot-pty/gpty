@@ -35,7 +35,7 @@ case "${1:-}" in
         ;;
 esac
 
-for tool in curl jq openssl date mktemp tr awk rm dirname stat; do
+for tool in curl jq openssl date mktemp tr awk rm dirname stat chmod; do
     command -v "$tool" >/dev/null 2>&1 || {
         printf 'bot-token: missing required tool: %s\n' "$tool" >&2
         exit 3
@@ -99,10 +99,12 @@ json() {
 }
 
 # request <label> <method-or-empty> <url> <body-file> <error-file>
-# Carries the HTTP status in REQUEST_CODE and the response body in
-# <body-file>. A transport failure (DNS, connect, TLS) is reported here with
-# the endpoint label and curl's diagnostic; an HTTP failure is left to the
-# caller with its status and body so every API call gets the same split.
+# Contract (BUILD-353), top-level only: a transport failure (DNS, connect,
+# TLS) is reported here with the endpoint label and curl's bounded diagnostic
+# and exits 1 - so never call this from a subshell or command substitution,
+# where the exit would be swallowed. An HTTP completion returns via the
+# global REQUEST_CODE with the response body in <body-file>, leaving the
+# failure decision to the caller so every API call gets the same split.
 REQUEST_CODE=""
 request() {
     local label=$1 method=$2 url=$3 out=$4 err=$5 rc=0 code=""
@@ -116,18 +118,27 @@ request() {
     if [ "$rc" -ne 0 ]; then
         local detail
         detail=$(<"$err")
+        detail="${detail:0:400}"
         printf 'gpty-bot %s failed%s\n' "$label" "${detail:+: $detail}" >&2
         exit 1
     fi
     REQUEST_CODE=$code
 }
 
+# report_http <label> <body-file>: the bounded HTTP-failure refusal for
+# $REQUEST_CODE, shared by the app, installation and token-mint paths so the
+# 400-char detail cap cannot drift between call sites (BUILD-353).
+report_http() {
+    local label=$1 detail
+    detail=$(<"$2")
+    detail="${detail:0:400}"
+    printf 'gpty-bot %s returned HTTP %s%s\n' "$label" "$REQUEST_CODE" "${detail:+: $detail}" >&2
+    exit 1
+}
+
 request "app lookup" "" "$api/app" "$tmp/app.json" "$tmp/app.err"
 if [ "$REQUEST_CODE" != "200" ]; then
-    detail=$(<"$tmp/app.json")
-    detail="${detail:0:400}"
-    printf 'gpty-bot app lookup returned HTTP %s%s\n' "$REQUEST_CODE" "${detail:+: $detail}" >&2
-    exit 1
+    report_http "app lookup" "$tmp/app.json"
 fi
 app=$(<"$tmp/app.json")
 
@@ -145,11 +156,7 @@ case "$installation_code" in
         exit 1
         ;;
     *)
-        detail=$(<"$tmp/installation.json")
-        detail="${detail:0:400}"
-        printf 'gpty-bot installation lookup returned HTTP %s%s\n' \
-            "$installation_code" "${detail:+: $detail}" >&2
-        exit 1
+        report_http "installation lookup" "$tmp/installation.json"
         ;;
 esac
 
@@ -195,16 +202,17 @@ case "$REQUEST_CODE" in
         # carries the freshly minted token.
         ;;
     *)
-        detail=$(<"$tmp/token.json")
-        detail="${detail:0:400}"
-        printf 'gpty-bot token mint returned HTTP %s%s\n' "$REQUEST_CODE" "${detail:+: $detail}" >&2
-        exit 1
+        report_http "token mint" "$tmp/token.json"
         ;;
 esac
-token=$(json '.token' "$(<"$tmp/token.json")" 2>"$tmp/token.err") || token=""
+# BUILD-353: jq's stderr goes to its own file - $tmp/token.err carries curl's
+# transport diagnostic for this request - and the refusal names the HTTP
+# status, so a 2xx body without a usable token is not a bare "could not mint".
+token=$(json '.token' "$(<"$tmp/token.json")" 2>"$tmp/token-jq.err") || token=""
 if [ -z "$token" ] || [ "$token" = "null" ]; then
-    detail=$(<"$tmp/token.err")
-    printf 'gpty-bot could not mint an installation token%s.\n' "${detail:+: $detail}" >&2
+    detail=$(<"$tmp/token-jq.err")
+    printf 'gpty-bot could not mint an installation token (HTTP %s)%s.\n' \
+        "$REQUEST_CODE" "${detail:+: $detail}" >&2
     exit 1
 fi
 printf '%s\n' "$token"
