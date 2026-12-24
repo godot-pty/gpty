@@ -6523,6 +6523,14 @@ gap.
 Acceptance: the named test green in isolation and the full gate's GUT step green, with no engine
 "invalid position" error in the run log.
 
+**Dropped 2026-12-24 (🚫):** not a code defect — this is the documented Godot 4.8-only GUT failure
+(testing.md's GUT-gate bullet names `test_app_dialog` and `test_wiki_pane`). The filing gate ran
+with system Godot 4.8; on the pinned 4.7.2 the named test passes in isolation
+(`GODOT=$HOME/.local/opt/godot-4.7.2/Godot_v4.7.2-stable_linux.x86_64 scripts/gut-check --select
+test_app_dialog.gd --test test_the_picker_header_is_inserted_once_across_a_popup` → "All tests
+passed!", 2026-12-24). Gates must run with GODOT set to the pin (AGENTS.local.md). The systemic gap
+— the gate silently using a mismatched system Godot — is queued as BUILD-369.
+
 ## GUI-265
 
 **test_wiki_pane's fragment-scroll test waits a fixed three frames for a layout pass** - found
@@ -6545,3 +6553,11 @@ determinism pattern in docs/content/docs/agents/testing.md.
 
 Acceptance: the named test green in isolation and the full gate's GUT step green, with the scroll
 assertion still proving the heading was followed, not weakened to pass.
+
+**Dropped 2026-12-24 (🚫):** not a code defect — this is the documented Godot 4.8-only GUT failure
+(testing.md's GUT-gate bullet names `test_app_dialog` and `test_wiki_pane`). The filing gate ran
+with system Godot 4.8; on the pinned 4.7.2 the named test passes in isolation
+(`GODOT=$HOME/.local/opt/godot-4.7.2/Godot_v4.7.2-stable_linux.x86_64 scripts/gut-check --select
+test_wiki_pane.gd --test test_a_fragment_mention_scrolls_the_preview_to_the_heading` → "All tests
+passed!", 2026-12-24). Gates must run with GODOT set to the pin (AGENTS.local.md). The systemic gap
+— the gate silently using a mismatched system Godot — is queued as BUILD-369.

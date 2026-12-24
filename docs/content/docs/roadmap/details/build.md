@@ -6924,3 +6924,19 @@ reading the delta, not by guessing.
 Acceptance: a fix commit that touches `scripts/tooling-smoke` counts as touched-test; `--no-test`
 re-run over the same 100-commit range reports the corrected figure beside the old 65/72 in this
 section; `python3 scripts/fix-forensics --check --since v0.8.9` still exits 0.
+
+## BUILD-369
+
+**The GUT gate silently runs a mismatched system Godot when GODOT is unset** - filed 2026-12-24
+after GUI-264/GUI-265 were misfiled as defects: the defect-review session's pre-push gate ran with
+system Godot 4.8, and the two failures it reported are the documented 4.8-only GUT failures
+(testing.md's GUT-gate bullet names `test_app_dialog` and `test_wiki_pane`; both pass on the pinned
+4.7.2). `scripts/gut-check:148` resolves `GODOT="${GODOT:-$(command -v godot)}"` and never compares
+the resolved binary against `scripts/godot-version.json` (pin 4.7.2), so a gate run without the
+export silently tests the wrong engine and its failures read as code defects. Fix direction:
+gut-check (and ci-check's GUT step) reads the pin; when the resolved binary's `--version`
+major.minor differs, auto-resolve the installed pinned binary (`scripts/install-godot`'s dest
+convention, `$HOME/.local/opt/godot-<version>/`) or fail fast with a message naming
+`scripts/install-godot editor --dest DIR`; never silently run the wrong engine. Acceptance: with
+system 4.8 on PATH and no GODOT export, the gate uses 4.7.2 (or refuses with the install recipe);
+`tooling-smoke` covers the resolution.
