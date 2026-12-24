@@ -41,9 +41,14 @@ source "$ROOT/scripts/ci-classes.env"
 validate_class_patterns || exit 2
 
 # Mirror of ci-check's docs_class_path; the patterns' owner is ci-classes.env,
-# so a new docs path needs no edit here.
+# so a new docs path needs no edit here. Embedded skill markdown is checked
+# first (BUILD-343): it is compiled into the Rust binary, not into the docs
+# bundles, so staging it must not trigger a rebuild.
 docs_path() {
     local path=$1 pat
+    if is_embedded_asset "$path"; then
+        return 1
+    fi
     for pat in "${DOCS_PATTERNS[@]}"; do
         case "$path" in $pat) return 0 ;; esac
     done

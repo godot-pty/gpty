@@ -30,9 +30,9 @@ set -euo pipefail
 # `scripts/ci-classes.env`, the same file `scripts/classify-changes` reads for
 # the CI bits: docs, Markdown, the generated bundles, the capability
 # catalogue, the licenses, workflow YAML (lint-only; the app suites cannot
-# exercise a workflow) and the six docs-only scripts (`scripts/docs-check`,
+# exercise a workflow) and the seven docs-only scripts (`scripts/docs-check`,
 # `scripts/build-wiki`, `scripts/build-docs`, `scripts/check-capabilities`,
-# `scripts/roadmap`, `scripts/roadmap_lib.py`).
+# `scripts/roadmap`, `scripts/roadmap_lib.py`, `scripts/docs_rules.py`).
 #
 # A tooling-class change runs the docs gates, the cost gates and a syntax/plan
 # check of the tooling scripts themselves, and stops there. It is an
