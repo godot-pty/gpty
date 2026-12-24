@@ -54,6 +54,9 @@ check() {
     local out
     if out="$("$@" 2>&1)"; then
         printf 'ok %s\n' "$name"
+        # BUILD-355: a fixture's skip notice rides on stdout, so the ok line
+        # carries it - captured output is printed after ok when non-empty.
+        [ -z "$out" ] || printf '%s\n' "$out"
     else
         printf 'FAIL %s\n%s\n' "$name" "$out" >&2
         fail=1
@@ -173,20 +176,56 @@ check_fixture_git_env() {
 # body is dead code that `bash -n` compiles and a selftest may exercise; no
 # other gate looks for one. The pattern is a top-level definition, the house
 # style for every function in scripts/.
+# BUILD-355: heredoc bodies hold fixture-generated scripts whose definitions
+# are not this script's - skip them (track <<[-]'TAG' through the closing
+# tag; `<<<` here-strings are not heredocs). A header with the brace on the
+# next line still counts: the old grep matched headers wherever the brace was.
 dup_function_names() {
     awk '
-        /^[[:space:]]*function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]*\(\))?[[:space:]]*\{/ {
-            sub(/^[[:space:]]*function[[:space:]]+/, "")
-            name = $0
-            sub(/[^A-Za-z0-9_].*$/, "", name)
-            print name
-            next
+        BEGIN {
+            sq = sprintf("%c", 39)
+            dq = sprintf("%c", 34)
+            hd_re = "<<-?[" sq dq "]?[A-Za-z_][A-Za-z0-9_]*"
+            pending = ""
+            hd = ""
         }
-        /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/ {
-            sub(/^[[:space:]]+/, "")
-            name = $0
-            sub(/[^A-Za-z0-9_].*$/, "", name)
-            print name
+        {
+            if (hd != "") {
+                t = $0
+                sub(/^[ \t]+/, "", t)
+                if (t == hd) hd = ""
+                next
+            }
+            name = ""
+            if ($0 ~ /^[[:space:]]*function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]*\(\))?[[:space:]]*\{/) {
+                name = $0
+                sub(/^[[:space:]]*function[[:space:]]+/, "", name)
+                sub(/[^A-Za-z0-9_].*$/, "", name)
+            } else if ($0 ~ /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/) {
+                name = $0
+                sub(/^[[:space:]]+/, "", name)
+                sub(/[^A-Za-z0-9_].*$/, "", name)
+            } else if (pending != "") {
+                t = $0
+                sub(/^[[:space:]]+/, "", t)
+                if (t ~ /^\{/) print pending
+                pending = ""
+            } else if ($0 ~ /^[[:space:]]*(function[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*$/) {
+                pending = $0
+                sub(/^[[:space:]]*(function[[:space:]]+)?/, "", pending)
+                sub(/[[:space:]]*\(\)[[:space:]]*$/, "", pending)
+                next
+            }
+            if (name != "") {
+                print name
+                pending = ""
+            }
+            if (match($0, hd_re)) {
+                tag = substr($0, RSTART, RLENGTH)
+                sub(/^<<-?/, "", tag)
+                gsub(/[^A-Za-z0-9_]/, "", tag)
+                hd = tag
+            }
         }
     ' "$1" | sort | uniq -d
 }
@@ -204,24 +243,39 @@ check_shell_function_dups() {
         done <<<"$dups"
         rc=1
     done
-    {
-        printf '%s\n' '#!/bin/sh'
-        printf '%s\n' 'foo() { :; }' 'function foo { :; }'
-        printf '%s\n' '  indented() { :; }' '  indented() { :; }'
-        printf '%s\n' 'unique() { :; }'
-    } >"$tmp/dup-copy.sh"
+    # BUILD-355: a definition inside a heredoc body is not this script's, and
+    # a header with the brace on the next line still counts. Written as a
+    # quoted heredoc so the gate's own scan of this file skips the body.
+    cat >"$tmp/dup-copy.sh" <<'GEN'
+#!/bin/sh
+foo() { :; }
+function foo { :; }
+  indented() { :; }
+  indented() { :; }
+unique() { :; }
+heredoc_helper() { :; }
+cat <<'EOS'
+heredoc_helper() { :; }
+EOS
+nextline()
+{ :; }
+nextline()
+{ :; }
+GEN
     dups="$(dup_function_names "$tmp/dup-copy.sh" || true)"
-    for expected in foo indented; do
+    for expected in foo indented nextline; do
         if ! grep -qx "$expected" <<<"$dups"; then
             printf 'the duplicate-function check missed %s (found: %s)\n' \
                 "$expected" "$dups"
             return 1
         fi
     done
-    if grep -qx unique <<<"$dups"; then
-        echo 'the duplicate-function check reported a single definition'
-        return 1
-    fi
+    for unexpected in unique heredoc_helper; do
+        if grep -qx "$unexpected" <<<"$dups"; then
+            printf 'the duplicate-function check reported %s\n' "$unexpected"
+            return 1
+        fi
+    done
     return "$rc"
 }
 
@@ -236,7 +290,9 @@ for f in scripts/*; do
     head -n1 "$f" | grep -q '^#!.*sh' || continue
     shell_scripts+=("$f")
 done
-for f in ${shell_scripts[@]+"${shell_scripts[@]}"}; do
+# BUILD-358: the empty-safe expansion is quoted as a whole, so a script path
+# with a space or glob character cannot be word-split or pathname-expanded.
+for f in "${shell_scripts[@]+"${shell_scripts[@]}"}"; do
     check "bash -n $f" bash -n "$f"
 done
 
@@ -314,6 +370,41 @@ check_dev_linker_fixture() {
         printf 'dev-linker did not refuse a dangling config symlink:\n%s\n' "$out"
         return 1
     }
+    # BUILD-337: a repeated identical flag is accepted; only differing modes
+    # conflict, and the shared diagnostic names both flags.
+    local err_file="$tmp/dev-linker-stderr.txt"
+    out="$(env DEV_LINKER_BIN_DIR="$tmp/linker/bin" bash "$repo/scripts/dev-linker" --check --check 2>"$err_file")" || {
+        printf 'dev-linker refused a repeated identical flag:\n%s\n' "$out"
+        return 1
+    }
+    if [ -s "$err_file" ]; then
+        printf 'dev-linker --check --check wrote to stderr:\n%s\n' "$(cat "$err_file")"
+        return 1
+    fi
+    local repo2="$tmp/dev-linker-repo-repeat"
+    rm -rf "$repo2"
+    mkdir -p "$repo2/scripts"
+    cp scripts/dev-linker "$repo2/scripts/"
+    out="$(env DEV_LINKER_BIN_DIR="$tmp/linker/bin" bash "$repo2/scripts/dev-linker" --write --write 2>"$err_file")" || {
+        printf 'dev-linker refused a repeated --write:\n%s\n' "$out"
+        return 1
+    }
+    if [ -s "$err_file" ]; then
+        printf 'dev-linker --write --write wrote to stderr:\n%s\n' "$(cat "$err_file")"
+        return 1
+    fi
+    grep -q 'fuse-ld=mold' "$repo2/.cargo/config.toml" || {
+        echo 'dev-linker --write --write did not write the linker config'
+        return 1
+    }
+    if out="$(env DEV_LINKER_BIN_DIR="$tmp/linker/bin" bash "$repo/scripts/dev-linker" --write --check 2>&1)"; then
+        echo 'dev-linker accepted conflicting modes in the other order'
+        return 1
+    fi
+    grep -q 'mutually exclusive' <<<"$out" || {
+        printf 'dev-linker did not explain the conflicting modes:\n%s\n' "$out"
+        return 1
+    }
     out="$(cd "$repo/scripts" && bash ./dev-linker --help)" || return 1
     grep -q '^Usage: scripts/dev-linker \[--check | --write \[--force\]\]' <<<"$out" || {
         printf 'dev-linker --help from scripts/ lost its header:\n%s\n' "$out"
@@ -331,12 +422,233 @@ for f in scripts/*; do
         *) head -n1 "$f" | grep -q '^#!.*python' && python_scripts+=("$f") ;;
     esac
 done
-for f in ${python_scripts[@]+"${python_scripts[@]}"}; do
+for f in "${python_scripts[@]+"${python_scripts[@]}"}"; do
     check "compile $f" python3 -c \
         'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
         "$f" "$tmp/$(basename "$f").pyc"
 done
 check "ocr-triage help" ./scripts/ocr-triage --help
+
+# BUILD-193: ocr-triage checkpoints each completed batch beside the output
+# (temp file + atomic replace, partial list in input order), and --resume
+# processes only the items missing from an existing checkpoint. A stub
+# OpenAI-compatible endpoint answers locally - no real model calls.
+ocr_triage_resume_phases() {
+    local base=$1 port=$2 out rc log ids
+    local -a tri idq
+    tri=(
+        --input "$base/input.json" --instructions "$base/instructions.txt"
+        --id-key id --batch 2 --base-url "http://127.0.0.1:$port/v1"
+        --config "$base/cfg.json" --provider stub --model stub --timeout 10
+    )
+    idq=(python3 -c \
+        'import json,sys; print(",".join(x["id"] for x in json.load(open(sys.argv[1]))))')
+    printf '[{"id":"a","text":"finding 1"},{"id":"b","text":"finding 2"},{"id":"c","text":"finding 3"}]\n' \
+        >"$base/input.json"
+    printf 'Classify each finding. Return a JSON array of {id, verdict}.\n' \
+        >"$base/instructions.txt"
+    printf '{}\n' >"$base/cfg.json"
+    printf '"c"' >"$base/fail.txt"
+    : >"$base/stub.log"
+
+    # Phase 1: the batch-2 failure leaves the completed batch-1 checkpoint.
+    out="$base/out.json"
+    rc=0
+    ./scripts/ocr-triage "${tri[@]}" --output "$out" \
+        >"$base/phase1.log" 2>&1 || rc=$?
+    log="$(cat "$base/phase1.log")"
+    if [ "$rc" -eq 0 ] || ! grep -q 'batch 2 failed' <<<"$log" \
+        || ! grep -q -- '--resume' <<<"$log"; then
+        printf 'the batch-2 failure did not name the batch and the resume hint (rc=%s):\n%s\n' \
+            "$rc" "$log"
+        return 1
+    fi
+    [ -f "$out" ] || {
+        printf 'the batch-1 checkpoint was never written:\n%s\n' "$log"
+        return 1
+    }
+    ids="$("${idq[@]}" "$out")"
+    [ "$ids" = "a,b" ] || {
+        printf 'the checkpoint holds %s, want a,b\n' "$ids"
+        return 1
+    }
+    if find "$base" -maxdepth 1 -name '.ocr-triage-*' | grep -q .; then
+        printf 'the checkpoint left temp files beside the output:\n%s\n' \
+            "$(find "$base" -maxdepth 1 -name '.ocr-triage-*')"
+        return 1
+    fi
+
+    # Phase 2: --resume sends only the missing item and merges in order.
+    rm -f "$base/fail.txt"
+    : >"$base/stub.log"
+    rc=0
+    ./scripts/ocr-triage "${tri[@]}" --output "$out" --resume \
+        >"$base/phase2.log" 2>&1 || rc=$?
+    log="$(cat "$base/phase2.log")"
+    if [ "$rc" -ne 0 ] || ! grep -q 'already complete' <<<"$log"; then
+        printf 'the resumed run did not complete (rc=%s):\n%s\n' "$rc" "$log"
+        return 1
+    fi
+    if grep -q '"a"' "$base/stub.log" || grep -q '"b"' "$base/stub.log"; then
+        printf 'the resumed run re-sent completed items:\n%s\n' \
+            "$(cat "$base/stub.log")"
+        return 1
+    fi
+    grep -q '"c"' "$base/stub.log" || {
+        printf 'the resumed run never sent the pending item:\n%s\n' \
+            "$(cat "$base/stub.log")"
+        return 1
+    }
+    ids="$("${idq[@]}" "$out")"
+    [ "$ids" = "a,b,c" ] || {
+        printf 'the resumed output holds %s, want a,b,c\n' "$ids"
+        return 1
+    }
+
+    # Phase 3: the checkpoint's id contract holds on resume.
+    printf '[{"id":"zz","verdict":"ok"}]\n' >"$base/bad.json"
+    rc=0
+    ./scripts/ocr-triage "${tri[@]}" --output "$base/bad.json" --resume \
+        >"$base/phase3.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'zz' "$base/phase3.log"; then
+        printf 'a foreign checkpoint id did not die with exit 2 (rc=%s):\n%s\n' \
+            "$rc" "$(cat "$base/phase3.log")"
+        return 1
+    fi
+    rc=0
+    ./scripts/ocr-triage "${tri[@]}" --output "$base/missing.json" --resume \
+        >"$base/phase3b.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'no existing output' "$base/phase3b.log"; then
+        printf 'a missing checkpoint did not die with exit 2 (rc=%s):\n%s\n' \
+            "$rc" "$(cat "$base/phase3b.log")"
+        return 1
+    fi
+
+    # Phase 4: --resume --dry-run reports the pending plan, no requests.
+    printf '[{"id":"a","verdict":"ok"},{"id":"b","verdict":"ok"}]\n' \
+        >"$base/partial.json"
+    : >"$base/stub.log"
+    rc=0
+    ./scripts/ocr-triage "${tri[@]}" --output "$base/partial.json" \
+        --resume --dry-run >"$base/phase4.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q '1 items in 1 batch' "$base/phase4.log"; then
+        printf 'the dry-run plan is wrong (rc=%s):\n%s\n' \
+            "$rc" "$(cat "$base/phase4.log")"
+        return 1
+    fi
+    if [ -s "$base/stub.log" ]; then
+        printf 'the dry-run made HTTP requests:\n%s\n' "$(cat "$base/stub.log")"
+        return 1
+    fi
+
+    # Phase 5: a plain run still overwrites from scratch.
+    rc=0
+    ./scripts/ocr-triage "${tri[@]}" --output "$out" \
+        >"$base/phase5.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'the plain run failed (rc=%s):\n%s\n' \
+            "$rc" "$(cat "$base/phase5.log")"
+        return 1
+    fi
+    ids="$("${idq[@]}" "$out")"
+    [ "$ids" = "a,b,c" ] || {
+        printf 'the plain run holds %s, want a,b,c\n' "$ids"
+        return 1
+    }
+}
+
+check_ocr_triage_resume_fixture() {
+    local base="$tmp/ocr-triage-resume" stub_pid port waited=0 rc
+    rm -rf "$base"
+    mkdir -p "$base"
+    cat >"$base/stub.py" <<'PY'
+#!/usr/bin/env python3
+"""Stub OpenAI-compatible endpoint: when the fail-file exists, its content
+is a prompt substring that gets HTTP 500; every request's item ids land in
+the log file; the bound port is written to the port file."""
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+FAIL_FILE, LOG_FILE, PORT_FILE = sys.argv[1], sys.argv[2], sys.argv[3]
+
+
+def extract_items(prompt):
+    marker = "Input items (JSON array):\n"
+    start = prompt.find(marker)
+    if start < 0:
+        return None
+    rest = prompt[start + len(marker):]
+    end = rest.find("\n\nReturn ONLY")
+    if end < 0:
+        end = len(rest)
+    try:
+        return json.loads(rest[:end])
+    except json.JSONDecodeError:
+        return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(length))
+        prompt = body["messages"][0]["content"]
+        items = extract_items(prompt)
+        ids = [str(it.get("id")) for it in items] if items else []
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ids) + "\n")
+        fail = ""
+        if os.path.exists(FAIL_FILE):
+            with open(FAIL_FILE, encoding="utf-8") as f:
+                fail = f.read()
+        if fail and fail in prompt:
+            payload = json.dumps({"error": "stub: injected failure"}).encode()
+            self.send_response(500)
+        else:
+            results = [{"id": it.get("id"), "verdict": "ok"} for it in (items or [])]
+            payload = json.dumps(
+                {"choices": [{"message": {"content": json.dumps(results)}}]}
+            ).encode()
+            self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):
+        pass
+
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+with open(PORT_FILE, "w", encoding="utf-8") as f:
+    f.write(str(server.server_port))
+server.serve_forever()
+PY
+    python3 "$base/stub.py" "$base/fail.txt" "$base/stub.log" "$base/port.txt" \
+        >"$base/stub.out" 2>&1 &
+    stub_pid=$!
+    while [ "$waited" -lt 50 ]; do
+        if [ -s "$base/port.txt" ]; then
+            break
+        fi
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    if [ ! -s "$base/port.txt" ]; then
+        kill "$stub_pid" 2>/dev/null || true
+        wait "$stub_pid" 2>/dev/null || true
+        printf 'the stub endpoint never came up:\n%s\n' "$(cat "$base/stub.out")"
+        return 1
+    fi
+    port="$(cat "$base/port.txt")"
+    ocr_triage_resume_phases "$base" "$port"
+    rc=$?
+    kill "$stub_pid" 2>/dev/null || true
+    wait "$stub_pid" 2>/dev/null || true
+    return "$rc"
+}
+check "ocr-triage resume fixture" check_ocr_triage_resume_fixture
 
 # The release gates and the cost date are contracts. The preflight's asset
 # check is fixture-driven; `--date` must ignore the caller's local clock (a
@@ -344,6 +656,119 @@ check "ocr-triage help" ./scripts/ocr-triage --help
 # the defect BUILD-155 fixed). Pick a zone whose local date differs right now,
 # so a UTC-ignoring regression fails on any host.
 check "release-preflight selftest" ./scripts/release-preflight --selftest
+
+# BUILD-332: the timeout FAIL line carries the gate's partial stdout/stderr
+# (bounded), so a hung gate is diagnosable instead of a bare timeout message.
+check_release_preflight_timeout_fixture() {
+    python3 - "$PWD/scripts/release-preflight" <<'PY'
+import importlib.machinery
+import importlib.util
+import sys
+
+loader = importlib.machinery.SourceFileLoader("rp_timeout", sys.argv[1])
+spec = importlib.util.spec_from_loader("rp_timeout", loader)
+rp = importlib.util.module_from_spec(spec)
+loader.exec_module(rp)
+
+gate = (
+    "import sys, time\n"
+    "print('partial one', flush=True)\n"
+    "print('partial two', file=sys.stderr, flush=True)\n"
+    "time.sleep(30)\n"
+)
+ok, output = rp.run([sys.executable, "-c", gate], timeout=1.0)
+if ok:
+    raise SystemExit("a timed-out gate reported success")
+for needle in ("timed out after 1s", "partial one", "partial two"):
+    count = output.count(needle)
+    if count != 1:
+        raise SystemExit(f"{needle!r} appears {count} time(s) in:\n{output}")
+PY
+}
+check "release-preflight timeout output fixture" check_release_preflight_timeout_fixture
+
+# A live process; a zombie awaiting reaping counts as dead (the container
+# has no init reaper).
+preflight_signal_alive() {
+    local st
+    st="$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')"
+    [ -n "$st" ] && [ "${st#Z}" = "$st" ]
+}
+
+# BUILD-332: SIGTERM/SIGINT to the preflight shell takes the live gate's
+# whole process group down and exits 143/130 - no detached grandchildren.
+check_release_preflight_signal_fixture() {
+    local base="$tmp/release-preflight-signal" pidfile signame signum expect rc i
+    local gate_pid child_pid
+    rm -rf "$base"
+    mkdir -p "$base"
+    for signame in SIGTERM SIGINT; do
+        case "$signame" in
+            SIGTERM) signum=15; expect=143 ;;
+            *) signum=2; expect=130 ;;
+        esac
+        pidfile="$base/pids-$signame.txt"
+        : >"$pidfile"
+        python3 - "$PWD" "$pidfile" "$signum" <<'PY'
+import importlib.machinery
+import importlib.util
+import os
+import signal
+import sys
+import threading
+import time
+
+repo, pidfile, signum = sys.argv[1], sys.argv[2], int(sys.argv[3])
+loader = importlib.machinery.SourceFileLoader(
+    "rp_signal", os.path.join(repo, "scripts/release-preflight"))
+spec = importlib.util.spec_from_loader("rp_signal", loader)
+rp = importlib.util.module_from_spec(spec)
+loader.exec_module(rp)
+signal.signal(signal.SIGTERM, rp._on_signal)
+signal.signal(signal.SIGINT, rp._on_signal)
+gate = (
+    "import os, subprocess, sys, time\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+    "open(sys.argv[1], 'w').write('%d %d\\n' % (os.getpid(), child.pid))\n"
+    "time.sleep(600)\n"
+)
+
+
+def send():
+    while os.path.getsize(pidfile) == 0:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    os.kill(os.getpid(), signum)
+
+
+threading.Thread(target=send, daemon=True).start()
+rp.run([sys.executable, "-c", gate, pidfile], timeout=120)
+print("RUN RETURNED - the handler never fired", file=sys.stderr)
+sys.exit(99)
+PY
+        rc=$?
+        if [ "$rc" -eq 99 ]; then
+            echo "the preflight signal handler never fired"
+            return 1
+        fi
+        if ! read -r gate_pid child_pid <"$pidfile" || [ -z "$gate_pid" ] || [ -z "$child_pid" ]; then
+            printf 'the gate never reported its pids for %s (rc=%s)\n' "$signame" "$rc"
+            return 1
+        fi
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            preflight_signal_alive "$gate_pid" || preflight_signal_alive "$child_pid" || break
+            sleep 0.2
+        done
+        if [ "$rc" -ne "$expect" ] || preflight_signal_alive "$gate_pid" || preflight_signal_alive "$child_pid"; then
+            printf 'the %s case failed: rc=%s (want %s), gate_alive=%s, child_alive=%s\n' \
+                "$signame" "$rc" "$expect" \
+                "$(preflight_signal_alive "$gate_pid" && echo yes || echo no)" \
+                "$(preflight_signal_alive "$child_pid" && echo yes || echo no)"
+            return 1
+        fi
+    done
+}
+check "release-preflight signal fixture" check_release_preflight_signal_fixture
 utc_date="$(date -u +%F)"
 skew_tz=""
 for candidate in Etc/GMT+12 Etc/GMT-14; do
@@ -365,6 +790,22 @@ fi
 # embedded content.
 check "bundle-sbom self-test" ./scripts/bundle-sbom --self-test
 
+# BUILD-360: --note is consumed like --crates - a missing text is a usage
+# refusal, and a valued --note reaches stage validation (the stage error,
+# not the usage error).
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom stage 1.0 "$tmp/sbom-note.spdx.json" --note 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q -- '--note needs text' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom --note without text (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --note x 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q 'no such stage directory' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom --note did not reach stage validation (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+
 # A folder of release archives when this machine has one, otherwise an empty
 # temp root: the plan must parse and exit 0 either way.
 root="${GPTY_RELEASES:-/mnt/App/gPTY}"
@@ -382,15 +823,21 @@ check_backfill_fixture() {
     local releases="$tmp/backfill/releases"
     local pkg="$tmp/backfill/pkg"
     local out order rc=0
-    mkdir -p "$releases" "$pkg/gpty-v0.9.9-linux-x86_64" "$pkg/unexpected-name" \
+    mkdir -p "$releases" "$pkg/gpty-v0.9.9-linux-x86_64" \
+        "$pkg/gpty-v0.10.0-linux-x86_64" "$pkg/unexpected-name" \
         "$pkg/other-v9.9.9-linux-x86_64" "$pkg/nopck-inner"
     : >"$pkg/gpty-v0.9.9-linux-x86_64/gpty-gui"
     : >"$pkg/gpty-v0.9.9-linux-x86_64/gpty-gui.pck"
     chmod +x "$pkg/gpty-v0.9.9-linux-x86_64/gpty-gui"
     tar -czf "$releases/gpty-v0.9.9-linux-x86_64.tar.gz" \
         -C "$pkg" gpty-v0.9.9-linux-x86_64
-    : >"$pkg/unexpected-name/gpty-gui.pck"
+    : >"$pkg/gpty-v0.10.0-linux-x86_64/gpty-gui.pck"
     tar -czf "$releases/gpty-v0.10.0-linux-x86_64.tar.gz" \
+        -C "$pkg" gpty-v0.10.0-linux-x86_64
+    # BUILD-335: a .pck whose directory is not version-shaped can no longer
+    # stand in for the release directory - the archive is skipped.
+    : >"$pkg/unexpected-name/gpty-gui.pck"
+    tar -czf "$releases/gpty-v0.13.0-linux-x86_64.tar.gz" \
         -C "$pkg" unexpected-name
     : >"$pkg/other-v9.9.9-linux-x86_64/other.pck"
     tar -czf "$releases/other-v9.9.9-linux-x86_64.tar.gz" \
@@ -435,7 +882,10 @@ check_backfill_fixture() {
         echo "missing the canonical archive extraction"; printf '%s\n' "$out"; return 1
     }
     grep -q 'extracting gpty-v0.10.0-linux-x86_64.tar.gz' <<<"$out" || {
-        echo "missing the fallback archive extraction"; printf '%s\n' "$out"; return 1
+        echo "missing the 0.10.0 archive extraction"; printf '%s\n' "$out"; return 1
+    }
+    grep -q 'gpty-v0.13.0-linux-x86_64.tar.gz has its .pck outside a version-shaped directory - skipping it' <<<"$out" || {
+        echo "missing the non-version-shaped .pck refusal"; printf '%s\n' "$out"; return 1
     }
     grep -q 'gpty-v0.11.0-linux-x86_64.tar.gz has no .pck inside - skipping it' <<<"$out" || {
         echo "missing the no-pck archive refusal"; printf '%s\n' "$out"; return 1
@@ -683,10 +1133,25 @@ SH
         return 1
     }
 
-    bot_check() {
-        STUB_CURL_MODE="$1" env PATH="$bin:$PATH" HOME="$base/home" \
+    # BUILD-355/357: one helper for every bot-token case - the stub PATH,
+    # HOME and test key live in one place, and the inherited GPTY_BOT_APP_ID
+    # / GPTY_BOT_REPO are cleared so a maintainer environment cannot steer
+    # the app id or repo the fixture asserts on.
+    bot_run() {
+        local -a envs=()
+        while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+            envs+=("$1")
+            shift
+        done
+        if [ "$#" -gt 0 ]; then shift; fi
+        env -u GPTY_BOT_APP_ID -u GPTY_BOT_REPO "${envs[@]+"${envs[@]}"}" \
+            PATH="$bin:$PATH" HOME="$base/home" \
             GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-            bash scripts/bot-token --check 2>&1
+            bash scripts/bot-token "$@" 2>&1
+    }
+
+    bot_check() {
+        bot_run "STUB_CURL_MODE=$1" -- --check
     }
 
     rc=0
@@ -756,9 +1221,7 @@ SH
     # and HTTP status or transport diagnostic; only a 401/403-style failure is
     # reported as an HTTP error, never as an unrelated installation result.
     rc=0
-    out="$(STUB_APP_MODE=http-error env PATH="$bin:$PATH" HOME="$base/home" \
-        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token --check 2>&1)" || rc=$?
+    out="$(bot_run STUB_APP_MODE=http-error -- --check)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'app lookup returned HTTP 500' <<<"$out"; then
         printf 'an app lookup 500 was not reported with its status (rc=%s):\n%s\n' "$rc" "$out"
         return 1
@@ -768,59 +1231,45 @@ SH
         return 1
     fi
     rc=0
-    out="$(STUB_APP_MODE=network-error env PATH="$bin:$PATH" HOME="$base/home" \
-        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token --check 2>&1)" || rc=$?
+    out="$(bot_run STUB_APP_MODE=network-error -- --check)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'app lookup failed: curl: (7)' <<<"$out"; then
         printf 'an app lookup transport failure was not named (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
     rc=0
-    out="$(STUB_TOKEN_MODE=network-error env PATH="$bin:$PATH" HOME="$base/home" \
-        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token 2>&1)" || rc=$?
+    out="$(bot_run STUB_TOKEN_MODE=network-error STUB_CURL_MODE=ok --)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'token mint failed: curl: (7)' <<<"$out"; then
         printf 'a token mint transport failure was not named (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
     rc=0
-    out="$(STUB_TOKEN_MODE=http-error env PATH="$bin:$PATH" HOME="$base/home" \
-        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token 2>&1)" || rc=$?
+    out="$(bot_run STUB_TOKEN_MODE=http-error STUB_CURL_MODE=ok --)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'token mint returned HTTP 500' <<<"$out"; then
         printf 'a token mint 500 was not reported with its status (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
     rc=0
-    out="$(STUB_TOKEN_MODE=ok env PATH="$bin:$PATH" HOME="$base/home" \
-        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token 2>&1)" || rc=$?
+    out="$(bot_run STUB_TOKEN_MODE=ok STUB_CURL_MODE=ok --)" || rc=$?
     if [ "$rc" -ne 0 ] || [ "$out" != "ghs_test_token" ]; then
         printf 'a successful token mint did not print the token (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
     rc=0
-    out="$(STUB_TOKEN_MODE=missing env PATH="$bin:$PATH" HOME="$base/home" \
-        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token 2>&1)" || rc=$?
+    out="$(bot_run STUB_TOKEN_MODE=missing STUB_CURL_MODE=ok --)" || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token' <<<"$out"; then
         printf 'a 200 without a token was not reported (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
     rc=0
-    out="$(STUB_TOKEN_MODE=created env PATH="$bin:$PATH" HOME="$base/home" \
-        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token 2>&1)" || rc=$?
+    out="$(bot_run STUB_TOKEN_MODE=created STUB_CURL_MODE=ok --)" || rc=$?
     if [ "$rc" -ne 0 ] || [ "$out" != "ghs_created_token" ]; then
         printf 'a 201 token mint was not accepted (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
     rc=0
-    out="$(STUB_TOKEN_MODE=bad-json env PATH="$bin:$PATH" HOME="$base/home" \
-        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token 2>&1)" || rc=$?
-    if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token: ' <<<"$out"; then
-        printf 'a malformed token response did not report jq detail (rc=%s):\n%s\n' "$rc" "$out"
+    out="$(bot_run STUB_TOKEN_MODE=bad-json STUB_CURL_MODE=ok --)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token (HTTP 200)' <<<"$out"; then
+        printf 'a malformed token response did not report the status and jq detail (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
     if grep -q 'not json' <<<"$out"; then
@@ -835,10 +1284,7 @@ SH
     : >"$argv_log"
     : >"$cfg_log"
     rc=0
-    out="$(STUB_CURL_MODE=ok CURL_ARGV_LOG="$argv_log" CURL_CONFIG_LOG="$cfg_log" \
-        env PATH="$bin:$PATH" HOME="$base/home" \
-        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
-        bash scripts/bot-token --check 2>&1)" || rc=$?
+    out="$(bot_run STUB_CURL_MODE=ok CURL_ARGV_LOG="$argv_log" CURL_CONFIG_LOG="$cfg_log" -- --check)" || rc=$?
     if [ "$rc" -ne 0 ]; then
         printf 'the config-header bot-token run failed (rc=%s):\n%s\n' "$rc" "$out"
         return 1
@@ -876,7 +1322,8 @@ exit 1
 SH
     chmod +x "$base/statbin/stat"
     rc=0
-    out="$(STUB_CURL_MODE=ok env PATH="$base/statbin:$bin:$PATH" HOME="$base/home" \
+    out="$(STUB_CURL_MODE=ok env -u GPTY_BOT_APP_ID -u GPTY_BOT_REPO \
+        PATH="$base/statbin:$bin:$PATH" HOME="$base/home" \
         GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
         bash scripts/bot-token --check 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ] || ! grep -q 'could not read the mode' <<<"$out"; then
@@ -1420,7 +1867,11 @@ SH
     chmod +x "$base/bin/busctl" "$base/bin/fake-app" "$base/bin/hang-app" "$base/bin/fake-cli"
     cat > "$mod/exceptions.py" <<'PY'
 class DBusException(Exception):
-    pass
+    def get_dbus_name(self):
+        # The dbus-python accessor the probe classifies exceptions by; the
+        # fake raises with a "name: detail" string.
+        text = str(self.args[0]) if self.args else ""
+        return text.split(":", 1)[0]
 PY
     cat > "$mod/__init__.py" <<'PY'
 from .exceptions import DBusException
@@ -1898,6 +2349,22 @@ check_accessibility_probe_findings_fixture() {
 }
 check "accessibility-probe findings fixture" check_accessibility_probe_findings_fixture
 
+# BUILD-327 edit guard: the inline python walker between the <<'PY' heredoc
+# boundaries still compiles, so a python edit or a moved heredoc boundary
+# cannot strand it. The full probe needs a display and a live at-spi bus and
+# is deliberately not part of ci-check.
+check_accessibility_probe_walker_fixture() {
+    local walker="$tmp/accessibility-walker.py"
+    awk '/<<'"'"'PY'"'"'$/{f=1;next} /^PY$/{f=0} f' scripts/accessibility-probe >"$walker"
+    [ -s "$walker" ] || {
+        echo "the accessibility-probe walker heredoc extracted empty"
+        return 1
+    }
+    python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
+        "$walker" "$tmp/accessibility-walker.pyc"
+}
+check "accessibility-probe walker compile fixture" check_accessibility_probe_walker_fixture
+
 # bundle-media's macos-zip rebuild is artifact-safe (BUILD-293): the rebuild
 # used to delete the export archive first and zip from a subshell that had
 # cd'd into the work tree - a relative path wrote the archive inside the work
@@ -2105,7 +2572,7 @@ SH
 # macos-libs refuses a bundle with no GDExtension beside the arm64 prefix
 # (BUILD-302): the safety loops used to skip silently when both globs missed.
 check_bundle_media_extension_fixture() {
-    local base="$tmp/bundle-ext" repo arm x86 out log
+    local base="$tmp/bundle-ext" repo arm x86 out log lib
     rm -rf "$base"
     make_bundle_media_macos_stubs "$base"
     repo="$base/repo"
@@ -2115,6 +2582,11 @@ check_bundle_media_extension_fixture() {
     mkdir -p "$arm/lib" "$x86/lib"
     echo lib > "$arm/lib/libavcodec.63.63.100.dylib"
     echo lib > "$x86/lib/libavcodec.63.63.100.dylib"
+    # BUILD-325: macos_libs guards the complete five-library set per slice.
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        echo lib > "$arm/lib/$lib.dylib"
+        echo lib > "$x86/lib/$lib.dylib"
+    done
     log="$base/run.log"
     if PATH="$base/bin:$PATH" "$repo/scripts/bundle-media" macos-libs "$out" "$arm" "$x86" >"$log" 2>&1; then
         echo "macos-libs accepted a bundle with no GDExtension library"
@@ -2136,7 +2608,7 @@ check "bundle-media extension fixture" check_bundle_media_extension_fixture
 # propagates install_name_tool failures (BUILD-303): the old pipeline ran the
 # rewrite in a subshell and parsed only the first whitespace field.
 check_bundle_media_deps_fixture() {
-    local base="$tmp/bundle-deps" repo arm x86 out log install_log
+    local base="$tmp/bundle-deps" repo arm x86 out log install_log lib
     rm -rf "$base"
     make_bundle_media_macos_stubs "$base"
     repo="$base/repo"
@@ -2146,6 +2618,11 @@ check_bundle_media_deps_fixture() {
     mkdir -p "$arm/lib" "$x86/lib" "$base/artifacts/arm"
     echo lib > "$arm/lib/libavcodec.63.63.100.dylib"
     echo lib > "$x86/lib/libavcodec.63.63.100.dylib"
+    # BUILD-325: macos_libs guards the complete five-library set per slice.
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        echo lib > "$arm/lib/$lib.dylib"
+        echo lib > "$x86/lib/$lib.dylib"
+    done
     echo ext > "$base/artifacts/arm/libgpty_gdext.macos.arm64.dylib"
     log="$base/run.log"
     install_log="$base/install.log"
@@ -2207,13 +2684,19 @@ check "bundle-media deps fixture" check_bundle_media_deps_fixture
 # BUILD-241: the Linux path verifies the FFmpeg globs matched, and the ldd
 # validation loop fails when no stubbed GDExtension library is present.
 check_bundle_media_linux_fixture() {
-    local base="$tmp/bundle-linux" repo prefix dest log
+    local base="$tmp/bundle-linux" repo prefix dest log lib
     rm -rf "$base"
     repo="$base/repo"
     prefix="$base/ffmpeg"
     dest="$base/stage"
     mkdir -p "$repo/scripts" "$prefix/lib" "$dest"
     cp scripts/bundle-media "$repo/scripts/bundle-media"
+    # BUILD-325: the complete five-library set is the guard - one library of
+    # a family is not a runtime. Versioned names and the SONAME symlink ride
+    # along for the copy assertions.
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        echo lib > "$prefix/lib/$lib.so"
+    done
     echo lib > "$prefix/lib/libavcodec.so.63.63.100"
     ln -s libavcodec.so.63.63.100 "$prefix/lib/libavcodec.so.63"
     echo lib > "$prefix/lib/libswscale.so.9.9.100"
@@ -2229,18 +2712,62 @@ check_bundle_media_linux_fixture() {
         echo "bundle-media linux did not copy the FFmpeg libraries and symlink"
         return 1
     }
-    # No FFmpeg libraries under lib/: a meaningful refusal, not a raw cp error.
+    # An empty lib/: the refusal names every missing library, not just
+    # "no libav* files" (BUILD-325).
     rm -rf "$prefix/lib"/*
     if "$repo/scripts/bundle-media" linux "$dest" "$prefix" >"$log" 2>&1; then
         echo "bundle-media linux accepted an empty lib directory"
         return 1
     fi
-    grep -q 'no libav\*\.so\* libraries' "$log" || {
-        printf 'the empty-lib refusal did not name the missing libraries:\n%s\n' "$(cat "$log")"
+    for lib in libavcodec.so libavformat.so libavutil.so libswresample.so libswscale.so; do
+        grep -q -- "$lib" "$log" || {
+            printf 'the empty-lib refusal did not name %s:\n%s\n' "$lib" "$(cat "$log")"
+            return 1
+        }
+    done
+    # One missing from the five: the refusal names it.
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        echo lib > "$prefix/lib/$lib.so"
+    done
+    rm -f "$prefix/lib/libswscale.so"
+    if "$repo/scripts/bundle-media" linux "$dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media linux accepted a prefix missing libswscale.so"
+        return 1
+    fi
+    grep -q -- 'libswscale.so' "$log" || {
+        printf 'the missing-lib refusal did not name libswscale.so:\n%s\n' "$(cat "$log")"
         return 1
     }
-    echo lib > "$prefix/lib/libavcodec.so.63.63.100"
-    echo lib > "$prefix/lib/libswscale.so.9.9.100"
+    # A dangling symlink fails the -f test even though the old -L guard
+    # accepted it and bundled the broken link (BUILD-325).
+    echo lib > "$prefix/lib/libswscale.so"
+    rm -f "$prefix/lib/libavcodec.so"
+    ln -s /nonexistent "$prefix/lib/libavcodec.so"
+    if "$repo/scripts/bundle-media" linux "$dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media linux accepted a dangling libavcodec.so symlink"
+        return 1
+    fi
+    grep -q -- 'libavcodec.so' "$log" || {
+        printf 'the dangling-symlink refusal did not name libavcodec.so:\n%s\n' "$(cat "$log")"
+        return 1
+    }
+    # A dangling *versioned* link is skipped by the copy loop (-e, not -L)
+    # instead of landing in the bundle as a broken one.
+    rm -f "$prefix/lib/libavcodec.so" "$prefix/lib/libavcodec.so.63"
+    echo lib > "$prefix/lib/libavcodec.so"
+    ln -s /nonexistent "$prefix/lib/libavcodec.so.63"
+    local dangling_dest="$base/dangling"
+    mkdir -p "$dangling_dest"
+    echo ext > "$dangling_dest/libgpty_gdext.linux.x86_64.so"
+    if ! "$repo/scripts/bundle-media" linux "$dangling_dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media linux refused a dangling versioned symlink"
+        tail -4 "$log"
+        return 1
+    fi
+    if [ -e "$dangling_dest/libavcodec.so.63" ] || [ -L "$dangling_dest/libavcodec.so.63" ]; then
+        echo "bundle-media linux copied a dangling versioned symlink"
+        return 1
+    fi
     local empty_dest="$base/noext"
     mkdir -p "$empty_dest"
     if "$repo/scripts/bundle-media" linux "$empty_dest" "$prefix" >"$log" 2>&1; then
@@ -2253,6 +2780,56 @@ check_bundle_media_linux_fixture() {
     }
 }
 check "bundle-media linux fixture" check_bundle_media_linux_fixture
+
+# BUILD-325: the Windows guard requires all five runtime DLL families as
+# regular files plus a license - an unlicensed prefix is not a runtime.
+check_bundle_media_windows_guard_fixture() {
+    local base="$tmp/bundle-windows" repo prefix dest log fam
+    rm -rf "$base"
+    repo="$base/repo"
+    prefix="$base/ffmpeg"
+    dest="$base/stage"
+    mkdir -p "$repo/scripts" "$prefix/bin" "$prefix/licenses" "$dest"
+    cp scripts/bundle-media "$repo/scripts/bundle-media"
+    for fam in avcodec-61 avformat-61 avutil-59 swresample-4 swscale-8; do
+        echo dll > "$prefix/bin/$fam.dll"
+    done
+    echo copyright > "$prefix/licenses/COPYING"
+    log="$base/run.log"
+    if ! "$repo/scripts/bundle-media" windows "$dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media windows failed a complete FFmpeg prefix"
+        tail -4 "$log"
+        return 1
+    fi
+    grep -q 'FFmpeg DLLs placed' "$log" || {
+        echo "the windows run did not report placing the DLLs"
+        return 1
+    }
+    [ -f "$dest/avcodec-61.dll" ] && [ -f "$dest/swscale-8.dll" ] || {
+        echo "bundle-media windows did not copy the runtime DLLs"
+        return 1
+    }
+    rm -f "$prefix/bin/swscale-8.dll"
+    if "$repo/scripts/bundle-media" windows "$dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media windows accepted a prefix missing swscale-8.dll"
+        return 1
+    fi
+    grep -q -- 'no swscale-\*\.dll runtime DLL' "$log" || {
+        printf 'the missing-DLL refusal did not name swscale:\n%s\n' "$(cat "$log")"
+        return 1
+    }
+    echo dll > "$prefix/bin/swscale-8.dll"
+    rm -f "$prefix/licenses/COPYING"
+    if "$repo/scripts/bundle-media" windows "$dest" "$prefix" >"$log" 2>&1; then
+        echo "bundle-media windows accepted an unlicensed prefix"
+        return 1
+    fi
+    grep -q -- 'no license files' "$log" || {
+        printf 'the unlicensed refusal did not name the licenses:\n%s\n' "$(cat "$log")"
+        return 1
+    }
+}
+check "bundle-media windows guard fixture" check_bundle_media_windows_guard_fixture
 
 # BUILD-247: check-macos-minos prefers LC_BUILD_VERSION over
 # LC_VERSION_MIN_MACOSX when a slice carries both, and a truncated fat header
@@ -2323,11 +2900,11 @@ check "check-macos-minos fixture" check_macos_minos_fixture
 # trips - a detail line over the 768-byte cap and a screenshot page nothing
 # links. DOCS_ROOT points the gate at the copy, the same seam the roadmap's
 # ROADMAP_ROOT gives its selftest.
-check_docs_evidence_fixture() {
-    local base="$tmp/docs-fixture" out rd_errors
-    local pass="$base/pass" long="$base/long" nolink="$base/nolink"
-    local titleonly="$base/titleonly" unknown="$base/unknown"
-    rm -rf "$base"
+# Builds the minimal passing docs tree shared by the docs-check fixtures:
+# the root pages, one roadmap chain page with an open TEST-1 row, its detail
+# page, the screenshot page, and the changelog and agents support pages.
+make_docs_pass_tree() {
+    local pass=$1
     mkdir -p "$pass/docs/content/docs/roadmap/details" \
         "$pass/docs/content/docs/roadmap/screenshots" \
         "$pass/docs/content/docs/changelog" "$pass/docs/content/docs/agents" \
@@ -2401,6 +2978,14 @@ EOF
         >"$pass/docs/content/docs/agents/guide.md"
     git -C "$pass" init -q
     git -C "$pass" add -A
+}
+
+check_docs_evidence_fixture() {
+    local base="$tmp/docs-fixture" out rd_errors
+    local pass="$base/pass" long="$base/long" nolink="$base/nolink"
+    local titleonly="$base/titleonly" unknown="$base/unknown"
+    rm -rf "$base"
+    make_docs_pass_tree "$pass"
 
     if ! out="$(env DOCS_ROOT="$pass" ./scripts/docs-check 2>&1)"; then
         printf 'the fixture tree does not pass docs-check:\n%s\n' "$out"
@@ -2752,6 +3337,77 @@ EOF
     }
 }
 check "docs-check evidence fixture" check_docs_evidence_fixture
+
+# BUILD-356/347/364: a fenced Commits: example is prose, not row metadata;
+# a closed row's misplaced Commits: line reports placement, not the count;
+# the shared heading rules are importable with the multiline regex contract;
+# list_dir hands out a copy on both cache paths.
+check_docs_rules_fixture() {
+    local base="$tmp/docs-rules" out rc
+    rm -rf "$base"
+    make_docs_pass_tree "$base/fence"
+    cat >>"$base/fence/docs/content/docs/roadmap/details/test.md" <<'EOF'
+
+An example inside a fence is not this row's record:
+
+```text
+Commits: deadbeef1234
+```
+EOF
+    if ! out="$(env DOCS_ROOT="$base/fence" ./scripts/docs-check 2>&1)"; then
+        printf 'a fenced Commits example was read as row metadata:\n%s\n' "$out"
+        return 1
+    fi
+    make_docs_pass_tree "$base/misplaced"
+    sed 's/| ⬜ | \[TEST-1\]/| ✅ | [TEST-1]/' \
+        "$base/misplaced/docs/content/docs/roadmap/v0.0.md" \
+        >"$base/misplaced/v0.0.md.new"
+    mv "$base/misplaced/v0.0.md.new" \
+        "$base/misplaced/docs/content/docs/roadmap/v0.0.md"
+    printf '\nCommits: abc1234\n\nTrailing prose stays body text.\n' \
+        >>"$base/misplaced/docs/content/docs/roadmap/details/test.md"
+    rc=0
+    out="$(env DOCS_ROOT="$base/misplaced" ./scripts/docs-check 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q "a closed row's \`Commits:\` line must be its last line" <<<"$out" \
+        || grep -q 'needs exactly one' <<<"$out"; then
+        printf 'the misplaced-Commits diagnostic is wrong (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    # The module contract: list_dir copies on both cache paths, the heading
+    # rules are importable, and HEADING_RE is multiline.
+    if ! python3 - <<'PY'
+import importlib.machinery
+import importlib.util
+import re
+import sys
+
+sys.path.insert(0, "scripts")
+sys.argv = ["docs-check"]
+loader = importlib.machinery.SourceFileLoader("docs_check", "scripts/docs-check")
+spec = importlib.util.spec_from_file_location(
+    "docs_check", "scripts/docs-check", loader=loader)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod._DIR_CACHE.pop("crates", None)
+first = mod.list_dir("crates")
+first.append("MUTATED")
+assert "MUTATED" not in mod.list_dir("crates"), \
+    "list_dir cache corrupted by a caller mutation"
+import docs_rules
+assert docs_rules.heading_anchors(
+    "## Hello World\n\n## Dup\n## Dup-1\n## Dup\n") == {
+    "hello-world": "Hello World", "dup": "Dup",
+    "dup-1": "Dup-1", "dup-2": "Dup"}
+assert docs_rules.HEADING_RE.flags & re.M
+assert len(list(docs_rules.HEADING_RE.finditer("intro\n## Heading\n"))) == 1
+PY
+    then
+        echo "the docs_rules module contract failed"
+        return 1
+    fi
+}
+check "docs-check rules fixture" check_docs_rules_fixture
+
 check "fixture git environment" check_fixture_git_env
 
 # BUILD-170: a staged docs path rebuilds both bundles into the index; a
@@ -2763,7 +3419,8 @@ check_docs_stamp_fixture() {
     rm -rf "$repo"
     mkdir -p "$repo/scripts" "$repo/docs/content/docs" "$repo/docs/content/wiki" \
         "$repo/godot/scenes" "$repo/nohooks"
-    cp scripts/docs-stamp scripts/ci-classes.env scripts/build-docs scripts/build-wiki "$repo/scripts/"
+    cp scripts/docs-stamp scripts/ci-classes.env scripts/build-docs scripts/build-wiki \
+        scripts/docs_rules.py "$repo/scripts/"
     printf '# Root\n\n[A doc](docs/content/docs/a.md)\n' >"$repo/README.md"
     printf '# A\n\nbefore\n' >"$repo/docs/content/docs/a.md"
     printf '# N\n\nnote\n' >"$repo/docs/content/wiki/n.md"
@@ -2800,7 +3457,8 @@ check_docs_stamp_hardening_fixture() {
     rm -rf "$repo"
     mkdir -p "$repo/scripts" "$repo/docs/content/docs" "$repo/docs/content/wiki" \
         "$repo/nohooks"
-    cp scripts/docs-stamp scripts/ci-classes.env scripts/build-docs scripts/build-wiki "$repo/scripts/"
+    cp scripts/docs-stamp scripts/ci-classes.env scripts/build-docs scripts/build-wiki \
+        scripts/docs_rules.py "$repo/scripts/"
     printf '# Root\n\n[A doc](docs/content/docs/a.md)\n' >"$repo/README.md"
     printf '# A\n\nbefore\n' >"$repo/docs/content/docs/a.md"
     printf '# Extra\n\nunlinked\n' >"$repo/docs/content/docs/extra.md"
@@ -2877,6 +3535,46 @@ PY
     }
 }
 check "docs-stamp hardening fixture" check_docs_stamp_hardening_fixture
+
+# BUILD-343: embedded assets (crates/*/skills markdown compiled into shipped
+# artifacts) run the code gates; staging one must not trigger a docs bundle
+# rebuild, and the embedded pattern stays markdown-only.
+check_docs_stamp_embedded_fixture() {
+    local repo="$tmp/docs-stamp-embedded" out
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-cli/skills/gpty"
+    cp scripts/docs-stamp scripts/ci-classes.env "$repo/scripts/"
+    printf '# Skill\n' >"$repo/crates/gpty-cli/skills/gpty/SKILL.md"
+    git -C "$repo" init -q
+    git -C "$repo" add crates/gpty-cli/skills/gpty/SKILL.md
+    out="$("$repo/scripts/docs-stamp" 2>&1)" || {
+        printf 'docs-stamp rebuilt bundles for a staged embedded asset:\n%s\n' "$out"
+        return 1
+    }
+    [ -z "$out" ] || {
+        printf 'docs-stamp spoke about a staged embedded asset:\n%s\n' "$out"
+        return 1
+    }
+    bash -c '
+        set -u
+        . "$1"
+        is_embedded_asset crates/gpty-cli/skills/gpty/notes.txt && exit 1
+        is_embedded_asset crates/gpty-cli/skills/gpty/SKILL.md || exit 1
+        is_embedded_asset crates/gpty-cli/skills/deep/dir/x.md || exit 1
+    ' _ scripts/ci-classes.env || {
+        echo "the embedded-asset pattern stopped matching markdown only"
+        return 1
+    }
+    out="$(printf 'crates/gpty-cli/skills/gpty/SKILL.md\n' | ./scripts/classify-changes | head -1)" || {
+        echo "classify-changes failed on an embedded asset"
+        return 1
+    }
+    [ "$out" = 'rust=true' ] || {
+        printf 'embedded markdown did not class as code: %s\n' "$out"
+        return 1
+    }
+}
+check "docs-stamp embedded asset fixture" check_docs_stamp_embedded_fixture
 
 # BUILD-240: build-wiki refuses symlinks, enforces MAX_DEPTH loudly, and caps
 # the encoded bundle it actually writes rather than the raw note text.
@@ -2955,6 +3653,7 @@ check_build_docs_fixture() {
     repo="$base/happy"
     mkdir -p "$repo/scripts" "$repo/docs"
     cp scripts/build-docs "$repo/scripts/build-docs"
+    cp scripts/docs_rules.py "$repo/scripts/docs_rules.py"
     cat >"$repo/README.md" <<'MD'
 <div align="center">
 
@@ -3036,6 +3735,7 @@ PY
     repo="$base/empty"
     mkdir -p "$repo/scripts"
     cp scripts/build-docs "$repo/scripts/build-docs"
+    cp scripts/docs_rules.py "$repo/scripts/docs_rules.py"
     printf '<div align="center">\n\n</div>\n' >"$repo/README.md"
     rc=0
     out="$(cd "$repo" && python3 scripts/build-docs 2>&1)" || rc=$?
@@ -3050,6 +3750,7 @@ PY
     repo="$base/oversize"
     mkdir -p "$repo/scripts"
     cp scripts/build-docs "$repo/scripts/build-docs"
+    cp scripts/docs_rules.py "$repo/scripts/docs_rules.py"
     python3 - "$repo/README.md" <<'PY'
 import sys
 with open(sys.argv[1], "wb") as handle:
@@ -3071,6 +3772,7 @@ PY
     repo="$base/symlink"
     mkdir -p "$repo/scripts" "$repo/docs"
     cp scripts/build-docs "$repo/scripts/build-docs"
+    cp scripts/docs_rules.py "$repo/scripts/docs_rules.py"
     printf '# Root\n\n[escape](docs/escape.md)\n' >"$repo/README.md"
     printf '# Outside\n\nSECRET_OUTSIDE\n' >"$base/outside.md"
     ln -s "$base/outside.md" "$repo/docs/escape.md"
@@ -3091,6 +3793,7 @@ PY
     repo="$base/dir-readme"
     mkdir -p "$repo/scripts" "$repo/README.md"
     cp scripts/build-docs "$repo/scripts/build-docs"
+    cp scripts/docs_rules.py "$repo/scripts/docs_rules.py"
     rc=0
     out="$(cd "$repo" && python3 scripts/build-docs 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || { echo "a directory named README.md passed"; return 1; }
@@ -3105,6 +3808,7 @@ PY
     repo="$base/check-dir"
     mkdir -p "$repo/scripts" "$repo/godot/docs.json"
     cp scripts/build-docs "$repo/scripts/build-docs"
+    cp scripts/docs_rules.py "$repo/scripts/docs_rules.py"
     printf '# Root\n' >"$repo/README.md"
     rc=0
     out="$(cd "$repo" && python3 scripts/build-docs --check 2>&1)" || rc=$?
@@ -3122,6 +3826,7 @@ PY
     repo="$base/verify"
     mkdir -p "$repo/scripts"
     cp scripts/build-docs "$repo/scripts/build-docs"
+    cp scripts/docs_rules.py "$repo/scripts/docs_rules.py"
     printf '# Root\n\nHello.\n' >"$repo/README.md"
     python3 - "$repo/scripts/build-docs" <<'PY'
 import contextlib
@@ -3132,6 +3837,9 @@ import os
 import sys
 
 script = sys.argv[1]
+# build-docs imports its sibling docs_rules; a loader exec does not put the
+# script's directory on sys.path the way running it as a script would.
+sys.path.insert(0, os.path.dirname(script))
 loader = importlib.machinery.SourceFileLoader("build_docs_verify", script)
 spec = importlib.util.spec_from_loader("build_docs_verify", loader)
 mod = importlib.util.module_from_spec(spec)
@@ -3432,6 +4140,93 @@ PY
 }
 check "check-conflict-markers fixture" check_conflict_markers_fixture
 
+# BUILD-194: every tracked *.gd outside godot/addons/ must ship its tracked
+# .gd.uid sidecar, and an orphan sidecar fails. The fixture stages the pairs
+# and orphans by hand; the self-test and the real tree run too.
+check_uid_pairs_fixture() {
+    local d="$tmp/uid-pairs" out rc=0
+    rm -rf "$d"
+    mkdir -p "$d/godot/scenes" "$d/scripts"
+    cp scripts/check-uid-pairs "$d/scripts/check-uid-pairs"
+    chmod +x "$d/scripts/check-uid-pairs"
+    git -C "$d" init -q
+    printf 'extends Node\n' >"$d/godot/scenes/solo.gd"
+    git -C "$d" add godot/scenes/solo.gd
+    rc=0
+    out="$("$d/scripts/check-uid-pairs" --root "$d" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'godot/scenes/solo.gd' <<<"$out" \
+        || ! grep -q -- '--import' <<<"$out"; then
+        printf 'a staged script without its sidecar did not fail by name (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    printf 'uid://fixture\n' >"$d/godot/scenes/solo.gd.uid"
+    git -C "$d" add godot/scenes/solo.gd.uid
+    "$d/scripts/check-uid-pairs" --root "$d" >/dev/null || {
+        echo "a staged script/sidecar pair was refused"
+        return 1
+    }
+    git -C "$d" rm -q --cached godot/scenes/solo.gd
+    rm -f "$d/godot/scenes/solo.gd"
+    rc=0
+    out="$("$d/scripts/check-uid-pairs" --root "$d" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'godot/scenes/solo.gd.uid' <<<"$out"; then
+        printf 'an orphan sidecar did not fail by name (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    git -C "$d" rm -q --cached godot/scenes/solo.gd.uid
+    rm -f "$d/godot/scenes/solo.gd.uid"
+    mkdir -p "$d/godot/addons/v"
+    printf 'extends Node\n' >"$d/godot/addons/v/a.gd"
+    git -C "$d" add godot/addons/v/a.gd
+    "$d/scripts/check-uid-pairs" --root "$d" >/dev/null || {
+        echo "a vendored addons script was required to carry a sidecar"
+        return 1
+    }
+    ./scripts/check-uid-pairs --self-test >/dev/null || {
+        echo "check-uid-pairs --self-test failed"
+        return 1
+    }
+    ./scripts/check-uid-pairs 2>&1 | grep -q 'GDScript files ship a .gd.uid' || {
+        echo "check-uid-pairs failed on the real tree"
+        return 1
+    }
+}
+check "uid pairs fixture" check_uid_pairs_fixture
+
+# BUILD-321: a tracked file that is absent from the work tree carries no
+# markers and is skipped; a present-but-unreadable file still fails.
+check_conflict_markers_deleted_fixture() {
+    local repo="$tmp/conflict-markers-deleted" out rc=0
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts"
+    cp scripts/check-conflict-markers "$repo/scripts/check-conflict-markers"
+    git -C "$repo" init -q
+    printf 'clean\n' >"$repo/gone.gd"
+    git -C "$repo" add gone.gd
+    rm "$repo/gone.gd"
+    out="$("$repo/scripts/check-conflict-markers" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || grep -q 'gone.gd' <<<"$out"; then
+        printf 'a work-tree-deleted tracked file was not skipped (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    if [ "$(id -u)" = 0 ]; then
+        return 0
+    fi
+    printf 'x\n' >"$repo/locked.gd"
+    git -C "$repo" add locked.gd
+    chmod 000 "$repo/locked.gd"
+    rc=0
+    out="$("$repo/scripts/check-conflict-markers" 2>&1)" || rc=$?
+    chmod 644 "$repo/locked.gd"
+    if [ "$rc" -ne 1 ] || ! grep -q 'locked.gd' <<<"$out"; then
+        printf 'a present-but-unreadable file did not fail (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+check "check-conflict-markers deleted-file fixture" check_conflict_markers_deleted_fixture
+
 # The PR tool's pure decision functions: the workflow split, the W==HEAD
 # refusal and the land refusals. No gh, no network.
 check "pr selftest" ./scripts/pr selftest
@@ -3520,7 +4315,7 @@ PY
         return 1
     fi
     python3 "$root/scripts/render-cost-chart" --require-current --check >/dev/null 2>&1 || {
-        printf '--require-current did not read the [package] version\n'
+        printf -- '--require-current did not read the [package] version\n'
         return 1
     }
 
@@ -3615,6 +4410,66 @@ PY
     return 0
 }
 check "render-cost-chart sweep fixture" check_render_cost_chart_sweep_fixture
+
+# BUILD-333: --check and --record are mutually exclusive at parse time, and
+# record/check read failures are clean diagnostics, not tracebacks. Integral
+# float deltas render through the %+d path instead of crashing it.
+check_render_cost_chart_cli_fixture() {
+    local root="$tmp/render-cost-chart-cli" out rc=0
+    rm -rf "$root"
+    mkdir -p "$root/scripts" "$root/docs/data" "$root/docs/static/images/cost-history.svg"
+    cp scripts/render-cost-chart "$root/scripts/"
+    printf '{"series":{"cold":{"label":"Cold","panel":"cold"}},"releases":[{"version":"0.1.0","values":{"cold":100}}]}\n' \
+        >"$root/docs/data/cost-history.json"
+    out="$(python3 "$root/scripts/render-cost-chart" --check --record somefile 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'mutually exclusive' <<<"$out"; then
+        printf -- '--check --record was not refused at parse time (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(python3 "$root/scripts/render-cost-chart" --record "$root/docs/data" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'cannot read the measurement from' <<<"$out" \
+        || grep -q 'Traceback' <<<"$out"; then
+        printf -- '--record on a directory was not a clean diagnostic (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(python3 "$root/scripts/render-cost-chart" --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'cannot read docs/static/images/cost-history.svg' <<<"$out" \
+        || grep -q 'Traceback' <<<"$out"; then
+        printf -- '--check on an unwritable SVG path was not a clean diagnostic (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    python3 - "$PWD/scripts/render-cost-chart" <<'PY'
+import importlib.machinery
+import importlib.util
+import sys
+
+loader = importlib.machinery.SourceFileLoader("rcc_cli", sys.argv[1])
+spec = importlib.util.spec_from_loader("rcc_cli", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+ledger = {
+    "series": {"cold": {"label": "Cold", "panel": "cold"}},
+    "releases": [
+        {"version": "0.1.0", "values": {"cold": 100.0}},
+        {"version": "0.2.0", "values": {"cold": 120.0}},
+    ],
+}
+svg = module.render(ledger)
+assert "(+20)" in svg, svg
+fractional = {
+    "series": {"cold": {"label": "Cold", "panel": "cold"}},
+    "releases": [
+        {"version": "0.1.0", "values": {"cold": 100.0}},
+        {"version": "0.2.0", "values": {"cold": 120.5}},
+    ],
+}
+svg = module.render(fractional)
+assert "(+20.5)" in svg, svg
+PY
+}
+check "render-cost-chart CLI fixture" check_render_cost_chart_cli_fixture
 
 # BUILD-179: the capture check's uniqueness leg on a stub comparator - two
 # state names staging the same frame must be reported as a duplicate pair.
@@ -3748,6 +4603,9 @@ STUB
     chmod +x "$base/repo/scripts/ui-capture"
     for d in first second perturbed unpinned; do
         printf 'stale\n' >"$base/work/$d/stale.png"
+        # BUILD-351: --keep only clears a run directory that carries the
+        # marker ui-capture-check writes into every directory it creates.
+        printf 'marker\n' >"$base/work/$d/.gpty-ui-capture-check"
     done
     printf 'stale\n' >"$base/work/settings-first.log"
     printf 'stale\n' >"$base/work/unpinned.log"
@@ -3758,7 +4616,7 @@ STUB
         return 1
     fi
     if find "$base/work" -name 'stale*' | grep -q .; then
-        printf '--keep kept stale outputs from an earlier run:\n%s\n' \
+        printf -- '--keep kept stale outputs from an earlier run:\n%s\n' \
             "$(find "$base/work" -name 'stale*')"
         return 1
     fi
@@ -3776,15 +4634,67 @@ STUB
         "$base/repo/scripts/ui-capture-check" --keep "$base/unrelated" settings 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ] || [ ! -f "$base/unrelated/notes.txt" ] \
         || [ ! -f "$base/unrelated/notes-first.log" ]; then
-        printf '--keep clobbered unrelated files in a non-run directory (rc=%s):\n%s\n' \
+        printf -- '--keep clobbered unrelated files in a non-run directory (rc=%s):\n%s\n' \
             "$rc" "$out"
         return 1
     fi
+    # BUILD-351: an unmarked run directory is never marked by a --keep run,
+    # so a second run must not clear its user entries either.
+    mkdir -p "$base/unrel/first"
+    printf 'keep\n' >"$base/unrel/first/user.txt"
+    printf 'keep\n' >"$base/unrel/user-first.log"
+    local i
+    for i in 1 2; do
+        rc=0
+        out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+            "$base/repo/scripts/ui-capture-check" --keep "$base/unrel" settings 2>&1)" || rc=$?
+        if [ "$rc" -ne 0 ] || ! grep -q 'ui-capture-check: PASS (1 states)' <<<"$out" \
+            || [ ! -f "$base/unrel/first/user.txt" ] \
+            || [ ! -f "$base/unrel/user-first.log" ]; then
+            printf -- '--keep run %s cleared an unmarked run directory (rc=%s):\n%s\n' \
+                "$i" "$rc" "$out"
+            return 1
+        fi
+    done
     rc=0
     out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
         "$base/repo/scripts/ui-capture-check" --keep "$base/repo" settings 2>&1)" || rc=$?
     if [ "$rc" -ne 2 ] || ! grep -q 'refusing --keep' <<<"$out"; then
-        printf '--keep at the repository root was not refused (rc=%s):\n%s\n' "$rc" "$out"
+        printf -- '--keep at the repository root was not refused (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    # BUILD-351: the repository-root refusal compares canonical paths, so a
+    # symlinked spelling of the repository is refused too.
+    ln -s "$base/repo" "$base/repo-link"
+    rc=0
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo-link/scripts/ui-capture-check" --keep "$base/repo" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'refusing --keep' <<<"$out"; then
+        printf -- '--keep through a symlinked repository path was not refused (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    # BUILD-362: shared roots are refused - $HOME, /tmp and $TMPDIR.
+    mkdir -p "$base/home"
+    rc=0
+    out="$(env DISPLAY=:0 HOME="$base/home" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/home" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'refusing --keep' <<<"$out"; then
+        printf -- '--keep at $HOME was not refused (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep /tmp settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'refusing --keep' <<<"$out"; then
+        printf -- '--keep at /tmp was not refused (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/tmp" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'refusing --keep' <<<"$out"; then
+        printf -- '--keep at $TMPDIR was not refused (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
     out="$(cd "$base/repo/scripts" && ./ui-capture-check --help 2>&1)" || {
@@ -3898,8 +4808,8 @@ check "ui-capture empty flags fixture" check_ui_capture_empty_flags_fixture
 
 # BUILD-289: state names are validated before any launch (a state is an output
 # path component), and the negative compile probe derives its typed project
-# class from ui_motion.gd instead of hard-coding UiMotion (a rename must not
-# turn the probe into an unrelated unknown-identifier refusal).
+# class from any godot/scenes source instead of hard-coding UiMotion (a rename
+# must not turn the probe into an unrelated unknown-identifier refusal).
 check_ui_capture_state_probe_fixture() {
     local base="$tmp/ui-capture-state-probe" out rc=0
     rm -rf "$base"
@@ -3963,6 +4873,58 @@ SH
     fi
 }
 check "ui-capture state and probe fixture" check_ui_capture_state_probe_fixture
+
+# BUILD-345: the negative probe's typed class is derived from any godot/scenes
+# source that couples to an autoload - a leaf class sorting first is skipped,
+# and a comment-only mention does not couple.
+check_ui_capture_probe_coupling_fixture() {
+    local base="$tmp/ui-capture-probe-coupling" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/repo/godot/scenes/ui" \
+        "$base/repo/godot/tests/bench" "$base/bin" "$base/tmp"
+    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cat >"$base/repo/godot/project.godot" <<'GODOT'
+[autoload]
+SettingsManager="*res://scenes/ui/settings_manager.gd"
+
+[rendering]
+anti_aliasing=2
+GODOT
+    printf 'class_name AaLeaf\n# SettingsManager\n' \
+        >"$base/repo/godot/scenes/ui/aa_leaf.gd"
+    printf 'class_name ZzCoupled\nvar _sm: SettingsManager\n' \
+        >"$base/repo/godot/scenes/ui/zz_coupled.gd"
+    cat >"$base/bin/godot" <<'SH'
+#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = --list ]; then
+        printf 'settings\n'
+        exit 0
+    fi
+done
+if [ -n "${PROBE_COPY_LOG:-}" ]; then
+    cat "${PROBE_REPO:?}/godot/tests/bench/.gate-probe.gd" >>"$PROBE_COPY_LOG" 2>/dev/null || true
+fi
+printf 'SCRIPT ERROR: Parse Error: typed project class refused\n'
+exit 0
+SH
+    chmod +x "$base/bin/godot"
+    : >"$base/probe.log"
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        PROBE_REPO="$base/repo" PROBE_COPY_LOG="$base/probe.log" \
+        "$base/repo/scripts/ui-capture" --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q 'negative probe refused' <<<"$out"; then
+        printf 'ui-capture --check failed against the coupling stub probe (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    grep -q 'var _probe: ZzCoupled$' "$base/probe.log" || {
+        printf 'the probe did not skip the uncoupled leaf class:\n%s\n' "$(cat "$base/probe.log")"
+        return 1
+    }
+}
+check "ui-capture probe coupling fixture" check_ui_capture_probe_coupling_fixture
 
 # BUILD-172: the approval must be POSTed as JSON with integer environment ids
 # (`gh run approve` exits 0 without approving) and read back as proof; a
@@ -4240,7 +5202,9 @@ check_release_watch_audit_fixture() {
                 echo "fixture tool missing: $tool (release-watch audit fixture)" >&2
                 return 1
             fi
-            echo "release-watch audit fixture skipped: fixture tool missing: $tool" >&2
+            # BUILD-355: stdout, not stderr - check carries captured output on
+            # the ok line, so a local skip is visible instead of swallowed.
+            echo "release-watch audit fixture skipped: fixture tool missing: $tool"
             return 0
         fi
     done
@@ -4472,6 +5436,140 @@ PY
 }
 check "release-watch audit fixture" check_release_watch_audit_fixture
 
+# BUILD-340: prepare_download_dir refuses group/other-writable directories,
+# creates fresh ones 0700, and keeps the symlink refusal.
+check_release_watch_dir_fixture() {
+    python3 - "$PWD/scripts/release-watch" "$tmp/release-watch-dir" <<'PY'
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+script, base = sys.argv[1], Path(sys.argv[2])
+if base.exists():
+    shutil.rmtree(base)
+base.mkdir(parents=True)
+loader = importlib.machinery.SourceFileLoader("rw_dir", script)
+spec = importlib.util.spec_from_loader("rw_dir", loader)
+rw = importlib.util.module_from_spec(spec)
+loader.exec_module(rw)
+
+fails = []
+loose = base / "loose"
+loose.mkdir()
+os.chmod(loose, 0o775)
+target, temporary, error = rw.prepare_download_dir(str(loose))
+if target is not None or "group- or other-writable" not in (error or ""):
+    fails.append(f"group-writable dir not refused: {error!r}")
+
+other = base / "other"
+other.mkdir()
+os.chmod(other, 0o777)
+target, temporary, error = rw.prepare_download_dir(str(other))
+if target is not None or "group- or other-writable" not in (error or ""):
+    fails.append(f"other-writable dir not refused: {error!r}")
+
+fresh = base / "fresh"
+target, temporary, error = rw.prepare_download_dir(str(fresh))
+if error is not None:
+    fails.append(f"fresh dir refused: {error}")
+else:
+    mode = stat.S_IMODE(os.stat(fresh).st_mode)
+    if mode != 0o700:
+        fails.append(f"fresh dir mode is {oct(mode)}, expected 0o700")
+
+ok_dir = base / "ok"
+ok_dir.mkdir()
+os.chmod(ok_dir, 0o755)
+target, temporary, error = rw.prepare_download_dir(str(ok_dir))
+if error is not None:
+    fails.append(f"0755 dir refused: {error}")
+
+link = base / "link"
+link.symlink_to(ok_dir)
+target, temporary, error = rw.prepare_download_dir(str(link))
+if target is not None or "symlink" not in (error or ""):
+    fails.append(f"symlink not refused: {error!r}")
+
+if fails:
+    raise SystemExit("FAIL: " + "; ".join(fails))
+PY
+}
+check "release-watch dir mode fixture" check_release_watch_dir_fixture
+
+# BUILD-341: an empty `row` is rejected like an empty id/statement/status,
+# and a non-UTF-8 catalogue surfaces as a RenderError, not a traceback.
+check_render_capabilities_validation_fixture() {
+    python3 - "$PWD/scripts" "$tmp/render-capabilities" <<'PY'
+import importlib.machinery
+import importlib.util
+import json
+import shutil
+import sys
+from pathlib import Path
+
+scripts = Path(sys.argv[1])
+base = Path(sys.argv[2])
+sys.path.insert(0, str(scripts))  # roadmap_lib
+loader = importlib.machinery.SourceFileLoader("rc_val", str(scripts / "render-capabilities"))
+spec = importlib.util.spec_from_loader("rc_val", loader)
+rc = importlib.util.module_from_spec(spec)
+loader.exec_module(rc)
+
+if base.exists():
+    shutil.rmtree(base)
+base.mkdir(parents=True)
+rc.DATA = base
+
+fails = []
+(base / "test.json").write_text(
+    json.dumps(
+        {
+            "area": "TEST",
+            "capabilities": [
+                {"id": "T-1", "statement": "s", "status": "done", "row": ""}
+            ],
+        }
+    ),
+    encoding="utf-8",
+)
+problems = rc.validate(rc.load(None))
+if not any("`row` must be a non-empty string" in p for p in problems):
+    fails.append(f"empty row not rejected: {problems}")
+(base / "test.json").write_text(
+    json.dumps(
+        {
+            "area": "TEST",
+            "capabilities": [
+                {"id": "T-1", "statement": "s", "status": "done", "row": "GUI-12"}
+            ],
+        }
+    ),
+    encoding="utf-8",
+)
+problems = rc.validate(rc.load(None))
+if problems:
+    fails.append(f"a valid row was rejected: {problems}")
+
+(base / "bad.json").write_bytes(b'{"area": "BAD", "capabilities": []}\xff\xfe')
+try:
+    rc.load(None)
+    fails.append("a non-UTF-8 catalogue did not raise")
+except rc.RenderError as exc:
+    if "not valid UTF-8" not in str(exc):
+        fails.append(f"RenderError message lacks UTF-8 detail: {exc}")
+except UnicodeDecodeError:
+    fails.append("UnicodeDecodeError escaped load() as a traceback")
+
+if fails:
+    raise SystemExit("FAIL: " + "; ".join(fails))
+PY
+}
+check "render-capabilities validation fixture" check_render_capabilities_validation_fixture
+
 # BUILD-285: front_matter skips colonless lines and strips only one quote pair.
 check_roadmap_lib_front_matter_fixture() {
     python3 - "$PWD/scripts/roadmap_lib.py" <<'PY' || return 1
@@ -4518,6 +5616,79 @@ PY
 }
 check "roadmap_lib commit_line fixture" check_roadmap_lib_commit_line_fixture
 
+# BUILD-334: the ledger tool's own gates ride this class too (the full gate
+# runs them under docs as well): selftest exercises every command on a
+# throwaway fixture, audit drains the real rev-list history. The two pure
+# members are pinned here: clean() drops the metadata line and the whitespace
+# tail together, and a rollback failure names the unrestored files.
+check "roadmap selftest" ./scripts/roadmap selftest
+check "roadmap audit" ./scripts/roadmap audit
+
+check_roadmap_clean_rollback_fixture() {
+    python3 - "$PWD/scripts/roadmap" "$tmp/roadmap-clean-rollback" <<'PY'
+import builtins
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv[1]).parent))  # roadmap_lib
+loader = importlib.machinery.SourceFileLoader("roadmap_mod", sys.argv[1])
+spec = importlib.util.spec_from_loader("roadmap_mod", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+sec = mod.Section("BUILD-1", "body text\nCommits: abc1234\n   \n\t\n")
+assert sec.clean() == "body text", repr(sec.clean())
+assert sec.commits() == ["abc1234"], sec.commits()
+
+base = Path(sys.argv[2])
+base.mkdir(parents=True)
+f1 = base / "one.md"
+f2 = base / "sub" / "two.md"
+f2.parent.mkdir()
+f1.write_bytes(b"old1")
+real_replace = os.replace
+real_open = builtins.open
+counter = {"replace": 0}
+
+
+def fake_replace(src, dst):
+    counter["replace"] += 1
+    if counter["replace"] == 1:
+        return real_replace(src, dst)
+    raise OSError("simulated replace failure")
+
+
+def fake_open(path, mode="r", *args, **kwargs):
+    if str(path) == str(f1) and "w" in mode:
+        raise OSError("simulated restore failure")
+    return real_open(path, mode, *args, **kwargs)
+
+
+os.replace = fake_replace
+builtins.open = fake_open
+err = io.StringIO()
+raised = None
+try:
+    with contextlib.redirect_stderr(err):
+        mod.write_files({str(f1): "new1", str(f2): "new2"})
+except BaseException as exc:
+    raised = exc
+finally:
+    os.replace = real_replace
+    builtins.open = real_open
+assert isinstance(raised, OSError), raised
+text = err.getvalue()
+assert "rollback failed for" in text and "half-updated" in text, text
+assert "one.md" in text, text
+PY
+}
+check "roadmap clean/rollback fixture" check_roadmap_clean_rollback_fixture
+
 # ── The tooling help contract ───────────────────────────────────────────
 # Every tooling/docs script answers --help with usage and rejects an unknown
 # option with exit 2. git-askpass-token is the exception: its argument is git's
@@ -4530,8 +5701,8 @@ help_exempt=(
     scripts/accessibility-probe scripts/build scripts/bundle-media scripts/bundle-sbom
     scripts/check-capabilities scripts/check-conflict-markers scripts/check-ffi-surface
     scripts/check-log-hygiene scripts/check-macos-minos scripts/check-test-guards
-    scripts/check-theme-tokens scripts/clean scripts/install-hooks
-    scripts/lint-workflows scripts/mcp-registry scripts/media-deps scripts/ocr-review
+    scripts/check-theme-tokens scripts/install-hooks
+    scripts/lint-workflows scripts/mcp-registry scripts/media-deps
     scripts/screenshot-gpty scripts/smoke_pane_api.py scripts/ui-sandbox
 )
 help_scripts=()
@@ -4546,23 +5717,34 @@ for f in scripts/*; do
 done
 # The help contract is the leading comment block, never the script body
 # (BUILD-314: install-cli's fixed blank-line slice printed set -euo pipefail).
+# BUILD-358: a degenerate usage() that prints nothing must fail too - the
+# output has to be non-empty with a non-blank first line - and the ok/FAIL
+# bookkeeping rides on check like every other fixture.
 check_help() {
-    local f=$1 out rc=0
+    local f=$1 out rc=0 first
     out="$("$f" --help 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ]; then
-        printf 'FAIL help %s (exited %s)\n%s\n' "$f" "$rc" "$out" >&2
-        fail=1
-    elif grep -q '^set -euo pipefail$' <<<"$out"; then
-        printf 'FAIL help %s (printed the script body)\n' "$f" >&2
-        fail=1
-    else
-        printf 'ok help %s\n' "$f"
+        printf 'exited %s\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if grep -q '^set -euo pipefail$' <<<"$out"; then
+        printf 'printed the script body\n'
+        return 1
+    fi
+    if [ -z "${out//[[:space:]]/}" ]; then
+        printf 'printed no usage text\n'
+        return 1
+    fi
+    first="$(head -n1 <<<"$out")"
+    if [ -z "${first//[[:space:]]/}" ]; then
+        printf 'the first help line is blank\n'
+        return 1
     fi
 }
-for f in ${help_scripts[@]+"${help_scripts[@]}"}; do
-    check_help "$f"
+for f in "${help_scripts[@]+"${help_scripts[@]}"}"; do
+    check "help $f" check_help "$f"
 done
-for f in ${help_scripts[@]+"${help_scripts[@]}"}; do
+for f in "${help_scripts[@]+"${help_scripts[@]}"}"; do
     [[ "$f" == scripts/git-askpass-token ]] && continue
     check_fails "unknown option $f" 2 "$f" --definitely-not-an-option
 done
@@ -4791,10 +5973,16 @@ check_ci_stamp() {
     touch .gate-stamp-dirty
     if CI_CHECK_STAMP="$stamp" ./scripts/ci-check --stamp-check >/dev/null 2>&1; then
         echo "a dirty tree was accepted"
-        rm -f .gate-stamp-dirty
+        # BUILD-358: stamp_dirty_left=1 means the marker could not be backed
+        # up - it belongs to the caller, so the fixture must not delete it.
+        if [ "$stamp_dirty_left" -eq 0 ]; then
+            rm -f .gate-stamp-dirty
+        fi
         return 1
     fi
-    rm -f .gate-stamp-dirty
+    if [ "$stamp_dirty_left" -eq 0 ]; then
+        rm -f .gate-stamp-dirty
+    fi
 }
 
 check_pre_push_refs() {
@@ -5846,6 +7034,55 @@ check_ci_summary() {
     }
     [ -d "$empty" ] || {
         echo "the unmarked empty directory was removed"
+        return 1
+    }
+    # BUILD-320: the legacy log-shape acceptance is the default directory's
+    # alone; any other directory of log-shaped files is refused and kept.
+    local logshape="$tmp/ci-logshape"
+    mkdir -p "$logshape"
+    : >"$logshape/step.log"
+    : >"$logshape/results"
+    if out="$(CI_CHECK_LOG_DIR="$logshape" ./scripts/ci-check --only docs --summary 2>&1)"; then
+        echo "a log-shaped non-default directory passed CI_CHECK_LOG_DIR validation"
+        return 1
+    fi
+    grep -q 'refusing to clear non-summary directory' <<<"$out" || {
+        printf 'the log-shape refusal did not explain itself:\n%s\n' "$out"
+        return 1
+    }
+    [ -f "$logshape/step.log" ] || {
+        echo "the summary cleared a log-shaped non-summary directory"
+        return 1
+    }
+    # BUILD-320: the shared-directory blocklist is checked on canonical
+    # spellings, so a non-canonical path that resolves onto an entry is
+    # refused by the blocklist, not by accident of ownership.
+    if out="$(CI_CHECK_LOG_DIR=/tmp/../tmp ./scripts/ci-check --only docs --summary 2>&1)"; then
+        echo "a non-canonical /tmp spelling passed CI_CHECK_LOG_DIR validation"
+        return 1
+    fi
+    case "$(uname -s)" in
+        Darwin*)
+            # macOS canonicalizes /tmp to /private/tmp, which the blocklist
+            # spells /tmp; the ownership check still refuses deterministically.
+            grep -q 'refusing a shared directory\|not owned by this user' <<<"$out" || {
+                printf 'the /tmp/../tmp refusal did not explain itself:\n%s\n' "$out"
+                return 1
+            }
+            ;;
+        *)
+            grep -q 'refusing a shared directory' <<<"$out" || {
+                printf 'the /tmp/../tmp refusal did not explain itself:\n%s\n' "$out"
+                return 1
+            }
+            ;;
+    esac
+    if out="$(CI_CHECK_LOG_DIR="$HOME/./" ./scripts/ci-check --only docs --summary 2>&1)"; then
+        echo "a non-canonical HOME spelling passed CI_CHECK_LOG_DIR validation"
+        return 1
+    fi
+    grep -q 'refusing a shared directory' <<<"$out" || {
+        printf 'the HOME/./ refusal did not explain itself:\n%s\n' "$out"
         return 1
     }
 }
@@ -7181,6 +8418,107 @@ PY
 }
 check "demo-compose validation fixture" check_demo_compose_validation_fixture
 
+# BUILD-323: the published timeline is untrusted input - a frame `file` that
+# escapes frames/ lexically or through a symlink is refused before any read.
+# The frame-read case rides the broken-pipe fixture's module pattern (a fake
+# encoder and an always-failing image) so the fixture needs no ffmpeg; the
+# validation path is identical to the CLI's.
+check_demo_compose_frame_fixture() {
+    python3 - "$PWD/scripts/demo-compose" "$tmp/demo-frame-escape" <<'PY'
+import importlib.machinery
+import importlib.util
+import io
+import json
+import sys
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+
+script = Path(sys.argv[1])
+work = Path(sys.argv[2])
+raw = work / "raw"
+(raw / "frames").mkdir(parents=True)
+outside = work / "outside.ppm"
+outside.write_bytes(b"fake")
+(raw / "frames" / "link").symlink_to(outside)
+
+loader = importlib.machinery.SourceFileLoader("demo_compose_frames", str(script))
+spec = importlib.util.spec_from_loader("demo_compose_frames", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+
+class FakeProc:
+    def __init__(self):
+        self.stdin = io.BytesIO()
+        self.terminated = False
+        self.waited = False
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return 0
+
+
+class MissingImage:
+    @staticmethod
+    def open(path):
+        raise OSError("no such file")
+
+
+mod.subprocess.Popen = lambda *args, **kwargs: FakeProc()
+mod.Image = MissingImage
+mod.load_font = lambda *args, **kwargs: object()
+
+cases = [
+    ("../evil.ppm", 2, "must not be absolute or contain '..'"),
+    ("/etc/hostname", 2, "must not be absolute or contain '..'"),
+    ("a/../../b.ppm", 2, "must not be absolute or contain '..'"),
+    ("link", 2, "resolves outside the frames directory"),
+    ("missing.ppm", 1, "cannot read frame"),
+]
+fails = []
+for name, want_rc, needle in cases:
+    (raw / "timeline.json").write_text(
+        json.dumps(
+            {
+                "width": 2,
+                "height": 2,
+                "fps": 1,
+                "frames": [{"t": 0, "file": name}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    err = io.StringIO()
+    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+        rc = mod.compose_video(
+            SimpleNamespace(
+                raw_dir=str(raw),
+                out_base=str(work / "out"),
+                gif_width=100,
+                gif_fps=10,
+                no_frame=True,
+            )
+        )
+    text = err.getvalue()
+    if rc != want_rc or needle not in text:
+        fails.append(f"{name}: rc={rc} want {want_rc}, text={text!r}")
+
+if fails:
+    raise SystemExit("FAIL: " + "; ".join(fails))
+PY
+}
+check "demo-compose frame escape fixture" check_demo_compose_frame_fixture
+
 # BUILD-204: --check hard-coded everything=True, so an explicitly passed
 # --since or --limit was silently ignored and the whole history was scanned.
 check_fix_forensics_check_range_fixture() {
@@ -7523,12 +8861,18 @@ check "gdscript-audit sweep fixture" check_gdscript_audit_sweep_fixture
 # the header comments (no `set -euo pipefail` leak).
 check_git_askpass_token_fixture() {
     local base="$tmp/askpass" out rc
+    # BUILD-357: pr push's maintainer leg exports GPTY_GIT_TOKEN_FILE into the
+    # pre-push hook environment, and git-askpass-token gives it precedence.
+    # Every invocation clears the inherited credential variables first, so a
+    # maintainer environment cannot leak into a bot-leg assertion.
+    local -a clear=(-u GPTY_GIT_TOKEN -u GPTY_BOT_TOKEN
+        -u GPTY_GIT_TOKEN_FILE -u GPTY_BOT_TOKEN_FILE)
     rm -rf "$base"
     mkdir -p "$base"
     printf 'maintainer-token\n' >"$base/git-token"
     printf 'bot-token\n' >"$base/bot-token"
     : >"$base/empty-token"
-    out="$(env GPTY_GIT_TOKEN_FILE="$base/git-token" GPTY_BOT_TOKEN=bot-env \
+    out="$(env "${clear[@]}" GPTY_GIT_TOKEN_FILE="$base/git-token" GPTY_BOT_TOKEN=bot-env \
         ./scripts/git-askpass-token 'Password: ')" || {
         printf 'git-askpass-token failed with a valid token file:\n%s\n' "$out"
         return 1
@@ -7537,7 +8881,7 @@ check_git_askpass_token_fixture() {
         printf 'git-askpass-token returned the wrong credential: %q\n' "$out"
         return 1
     }
-    out="$(env GPTY_BOT_TOKEN_FILE="$base/bot-token" GPTY_GIT_TOKEN=main-env \
+    out="$(env "${clear[@]}" GPTY_BOT_TOKEN_FILE="$base/bot-token" GPTY_GIT_TOKEN=main-env \
         ./scripts/git-askpass-token 'Password: ')" || {
         printf 'git-askpass-token failed with a valid bot token file:\n%s\n' "$out"
         return 1
@@ -7546,8 +8890,23 @@ check_git_askpass_token_fixture() {
         printf 'git-askpass-token returned the wrong bot credential: %q\n' "$out"
         return 1
     }
+    # BUILD-357 regression: an inherited GPTY_GIT_TOKEN_FILE (the maintainer
+    # leg's export) must not take precedence over the bot token file.
+    out="$(
+        GPTY_GIT_TOKEN_FILE="$base/git-token" \
+        env "${clear[@]}" \
+            GPTY_BOT_TOKEN_FILE="$base/bot-token" GPTY_GIT_TOKEN=main-env \
+            ./scripts/git-askpass-token 'Password: '
+    )" || {
+        printf 'the bot case failed under an inherited maintainer token file:\n%s\n' "$out"
+        return 1
+    }
+    [ "$out" = 'bot-token' ] || {
+        printf 'an inherited GPTY_GIT_TOKEN_FILE leaked into the bot case: %q\n' "$out"
+        return 1
+    }
     rc=0
-    out="$(env GPTY_GIT_TOKEN_FILE="$base/missing" GPTY_BOT_TOKEN=bot-env \
+    out="$(env "${clear[@]}" GPTY_GIT_TOKEN_FILE="$base/missing" GPTY_BOT_TOKEN=bot-env \
         ./scripts/git-askpass-token 'Password: ' 2>&1)" || rc=$?
     if [ "$rc" -eq 0 ] || ! grep -q 'GPTY_GIT_TOKEN_FILE' <<<"$out" \
         || grep -q 'bot-env' <<<"$out"; then
@@ -7555,7 +8914,7 @@ check_git_askpass_token_fixture() {
         return 1
     fi
     rc=0
-    out="$(env GPTY_GIT_TOKEN_FILE="$base/empty-token" GPTY_BOT_TOKEN=bot-env \
+    out="$(env "${clear[@]}" GPTY_GIT_TOKEN_FILE="$base/empty-token" GPTY_BOT_TOKEN=bot-env \
         ./scripts/git-askpass-token 'Password: ' 2>&1)" || rc=$?
     if [ "$rc" -eq 0 ] || ! grep -q 'GPTY_GIT_TOKEN_FILE' <<<"$out" \
         || grep -q 'bot-env' <<<"$out"; then
@@ -7563,7 +8922,7 @@ check_git_askpass_token_fixture() {
         return 1
     fi
     rc=0
-    out="$(env GPTY_BOT_TOKEN_FILE="$base/missing" GPTY_GIT_TOKEN=main-env \
+    out="$(env "${clear[@]}" GPTY_BOT_TOKEN_FILE="$base/missing" GPTY_GIT_TOKEN=main-env \
         ./scripts/git-askpass-token 'Password: ' 2>&1)" || rc=$?
     if [ "$rc" -eq 0 ] || ! grep -q 'GPTY_BOT_TOKEN_FILE' <<<"$out" \
         || grep -q 'main-env' <<<"$out"; then
@@ -7696,6 +9055,11 @@ SH
         printf 'gut-check did not flag a path selector matching another tree: rc=%s %s\n' "$rc" "$out"
         return 1
     fi
+    # BUILD-355 note: the signal_tree Windows branch (ps -W WINPID
+    # translation + taskkill) cannot be exercised here - this host has
+    # neither taskkill nor ps -W. Its acceptance is bash -n + code review +
+    # the awk-stub fixture (check_gut_check_winpid_fixture); the skip keeps
+    # this fixture from running a branch the host cannot provide.
     case "$(uname -s)" in
         MINGW* | MSYS* | CYGWIN*) return 0 ;;
     esac
@@ -7732,6 +9096,146 @@ SH
     done
 }
 check "gut-check fixture" check_gut_check_fixture
+
+# BUILD-186: the bench compile smoke judges both the exit status and Godot's
+# error markers (--check-only exits 0 even when a dependency fails to
+# compile), and stays out of repos without bench entry points.
+check_gut_check_bench_compile_fixture() {
+    local base="$tmp/gut-check-bench" out rc
+    local repo="$base/repo"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/godot/tests/unit" "$repo/godot/tests/integration" \
+        "$repo/godot/tests/bench"
+    cp scripts/gut-check "$repo/scripts/gut-check"
+    chmod +x "$repo/scripts/gut-check"
+    : >"$repo/godot/tests/unit/test_dup.gd"
+    : >"$repo/godot/tests/bench/broken_bench.gd"
+    # A fake-godot that reports a compile error and still exits 0: the
+    # measured 4.7.2 behaviour for a dependency that fails to compile.
+    cat >"$base/fake-godot-markers" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+    *--check-only*)
+        printf 'SCRIPT ERROR: Compile Error: Identifier not found: PaneCwdStore\n'
+        printf 'ERROR: Failed loading resource: res://tests/bench/broken_bench.gd.\n'
+        exit 0
+        ;;
+esac
+printf '* test_fake\n'
+printf -- '---- Run Summary ----\n'
+printf 'Scripts              1\n'
+printf 'Tests                1\n'
+printf -- '---- All tests passed! ----\n'
+SH
+    # A fake-godot that fails the check outright with no output.
+    cat >"$base/fake-godot-exit" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+    *--check-only*) exit 1 ;;
+esac
+printf '* test_fake\n'
+printf -- '---- Run Summary ----\n'
+printf 'Scripts              1\n'
+printf 'Tests                1\n'
+printf -- '---- All tests passed! ----\n'
+SH
+    # A clean bench: no markers, exit 0 - the smoke passes and the run
+    # proceeds to the GUT judgement.
+    cat >"$base/fake-godot-clean" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+    *--check-only*) exit 0 ;;
+esac
+printf '* test_fake\n'
+printf -- '---- Run Summary ----\n'
+printf 'Scripts              1\n'
+printf 'Tests                1\n'
+printf -- '---- All tests passed! ----\n'
+SH
+    chmod +x "$base/fake-godot-markers" "$base/fake-godot-exit" "$base/fake-godot-clean"
+
+    rc=0
+    out="$(env GODOT="$base/fake-godot-markers" "$repo/scripts/gut-check" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'tests/bench/broken_bench.gd' <<<"$out" \
+        || ! grep -q 'SCRIPT ERROR' <<<"$out"; then
+        printf 'the compile smoke passed a marker report at exit 0 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env GODOT="$base/fake-godot-exit" "$repo/scripts/gut-check" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'tests/bench/broken_bench.gd' <<<"$out"; then
+        printf 'the compile smoke passed a non-zero bench exit (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    out="$(env GODOT="$base/fake-godot-clean" "$repo/scripts/gut-check" -s test_dup.gd 2>&1)" || {
+        printf 'the compile smoke failed a clean bench:\n%s\n' "$out"
+        return 1
+    }
+    # A repo without bench entry points skips the smoke entirely: a fake
+    # godot that would fail --check-only must not be consulted.
+    rm -rf "$repo/godot/tests/bench"
+    cat >"$base/fake-godot-hostile" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+    *--check-only*)
+        printf 'SCRIPT ERROR: Compile Error: must not run here\n'
+        exit 1
+        ;;
+esac
+printf '* test_fake\n'
+printf -- '---- Run Summary ----\n'
+printf 'Scripts              1\n'
+printf 'Tests                1\n'
+printf -- '---- All tests passed! ----\n'
+SH
+    chmod +x "$base/fake-godot-hostile"
+    out="$(env GODOT="$base/fake-godot-hostile" "$repo/scripts/gut-check" -s test_dup.gd 2>&1)" || {
+        printf 'the compile smoke fired on a repo without benches:\n%s\n' "$out"
+        return 1
+    }
+}
+check "gut-check bench compile fixture" check_gut_check_bench_compile_fixture
+
+# BUILD-329: the signal_tree Windows branch translates the MSYS job PID to
+# the native WINPID via `ps -W` column 4; the translation is pinned here
+# with a stub table (the branch itself needs Windows to run).
+check_gut_check_winpid_fixture() {
+    local base="$tmp/gut-check-winpid" winpid
+    rm -rf "$base"
+    mkdir -p "$base/bin"
+    cat >"$base/bin/ps" <<'SH'
+#!/bin/sh
+# ps -W table shape: PID PPID PGID WINPID TTY UID COMMAND.
+[ "${1:-}" = "-W" ] || exit 0
+cat <<'PS'
+  PID   PPID   PGID   WINPID  TTY  UID COMMAND
+ 1234 5678 1234 9999     0  1000 bash
+ 4321 1234 4321 8888     0  1000 godot
+PS
+SH
+    chmod +x "$base/bin/ps"
+    # The translation exactly as gut-check's signal_tree runs it.
+    cat >"$base/translate.sh" <<'SH'
+#!/bin/sh
+ps -W 2>/dev/null | awk -v p="$1" '$1 == p { print $4; exit }'
+SH
+    chmod +x "$base/translate.sh"
+    winpid="$(env PATH="$base/bin:$PATH" "$base/translate.sh" 4321)"
+    [ "$winpid" = 8888 ] || {
+        printf 'the WINPID translation returned %q for PID 4321, want 8888\n' "$winpid"
+        return 1
+    }
+    winpid="$(env PATH="$base/bin:$PATH" "$base/translate.sh" 9999)"
+    [ -z "$winpid" ] || {
+        printf 'the WINPID translation returned %q for an absent PID, want empty\n' "$winpid"
+        return 1
+    }
+}
+check "gut-check winpid translation" check_gut_check_winpid_fixture
 
 # BUILD-207/208: the version becomes a path segment and comes from VERSION
 # metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.
@@ -8153,6 +9657,72 @@ PY
 }
 check "install-cli sweep fixture" check_install_cli_sweep_fixture
 
+# BUILD-352: the install_bundle reduction keeps both refusal paths honest -
+# a non-symlink current dies before anything is copied without --force, and
+# the FORCE branch replaces it and completes the install.
+check_install_cli_bundle_fixture() {
+    local base="$tmp/install-cli-bundle" out rc=0
+    local bundle="$base/bundle-gpty-v1.2.3-linux-x86_64"
+    rm -rf "$base"
+    mkdir -p "$bundle" "$base/root" "$base/bin"
+    printf '1.2.3\n' >"$bundle/VERSION"
+    cat >"$bundle/gpty" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+    version) echo "gpty 1.2.3"; exit 0 ;;
+    mcp)
+        IFS= read -r _line
+        echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}'
+        exit 0
+        ;;
+esac
+exit 0
+SH
+    cp "$bundle/gpty" "$bundle/gpty-gui"
+    chmod +x "$bundle/gpty" "$bundle/gpty-gui"
+    mkdir -p "$base/root/current"
+    out="$(env -i PATH="$base/bin:$PATH" HOME="$HOME" \
+        GPTY_INSTALL_ROOT="$base/root" GPTY_BIN_DIR="$base/bin" \
+        bash "$PWD/scripts/install-cli" "$bundle" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -qi 'current' <<<"$out" || ! grep -qi 'force' <<<"$out"; then
+        printf 'a non-symlink current was not refused before install (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if [ -d "$base/root/1.2.3" ]; then
+        echo "the refusal left a half-installed version directory"
+        return 1
+    fi
+    rc=0
+    out="$(env -i PATH="$base/bin:$PATH" HOME="$HOME" \
+        GPTY_INSTALL_ROOT="$base/root" GPTY_BIN_DIR="$base/bin" \
+        bash "$PWD/scripts/install-cli" --force "$bundle" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'the --force install failed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    [ -L "$base/root/current" ] || {
+        echo "the --force install did not point current at the version"
+        return 1
+    }
+    [ "$(readlink "$base/root/current")" = "1.2.3" ] || {
+        echo "current does not link to 1.2.3"
+        return 1
+    }
+    [ -e "$base/bin/gpty" ] || {
+        echo "the --force install did not link bin/gpty"
+        return 1
+    }
+    rc=0
+    out="$(env -i PATH="$base/bin:$PATH" HOME="$HOME" \
+        GPTY_INSTALL_ROOT="$base/root" GPTY_BIN_DIR="$base/bin" \
+        bash "$PWD/scripts/install-cli" "$bundle" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'the same-bundle re-install failed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+check "install-cli bundle fixture" check_install_cli_bundle_fixture
+
 # BUILD-269: install-godot records cache markers, re-points a stale alias,
 # validates config/URLs, retries transient downloads without a partial file,
 # and treats a partial templates directory as incomplete (re-unpacking
@@ -8464,6 +10034,151 @@ PY
 }
 check "install-godot sweep fixture" check_install_godot_sweep_fixture
 
+# BUILD-330: download() treats http.client.HTTPException subclasses as
+# retryable transport failures with a clean diagnostic, and a corrupt cached
+# macos.zip is named instead of raising a traceback.
+check_install_godot_transport_fixture() {
+    python3 - "$PWD/scripts/install-godot" "$tmp/install-godot-transport" <<'PY'
+import contextlib
+import hashlib
+import http.client
+import importlib.machinery
+import importlib.util
+import io
+import sys
+import urllib.error
+import zipfile
+from pathlib import Path
+
+script = Path(sys.argv[1])
+base = Path(sys.argv[2])
+base.mkdir(parents=True, exist_ok=True)
+loader = importlib.machinery.SourceFileLoader("install_godot_transport", str(script))
+spec = importlib.util.spec_from_loader("install_godot_transport", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+origin_urlopen = mod.urllib.request.urlopen
+origin_sleep = mod.time.sleep
+mod.time.sleep = lambda _: None
+
+
+def restore():
+    mod.urllib.request.urlopen = origin_urlopen
+    mod.time.sleep = origin_sleep
+
+
+def expect_exit(fn, code, needle, label):
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            fn()
+    except SystemExit as exc:
+        got = exc.code if isinstance(exc.code, int) else 1
+        if (code is not None and got != code) or needle not in err.getvalue():
+            raise SystemExit(
+                f"{label}: rc={got} want {code}, stderr={err.getvalue()!r}"
+            )
+        return
+    raise SystemExit(f"{label}: no SystemExit raised")
+
+
+# An HTTPException subclass is a retryable transport failure: three attempts,
+# then a clean diagnostic, and the partial download is removed.
+calls = {"n": 0}
+
+
+def flaky(request, timeout=None):
+    calls["n"] += 1
+    raise http.client.IncompleteRead(b"partial", 100)
+
+
+mod.urllib.request.urlopen = flaky
+partial = base / "partial.bin"
+try:
+    expect_exit(
+        lambda: mod.download("https://example.invalid/x", "0" * 128, partial),
+        1,
+        "download failed after 3 attempts",
+        "IncompleteRead retry",
+    )
+finally:
+    restore()
+if calls["n"] != 3:
+    raise SystemExit(f"IncompleteRead attempted {calls['n']} times, want 3")
+if partial.exists():
+    raise SystemExit("the partial download was not removed")
+if not issubclass(http.client.BadStatusLine, http.client.HTTPException):
+    raise SystemExit("BadStatusLine is not an HTTPException subclass")
+
+
+def not_found(request, timeout=None):
+    raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+
+mod.urllib.request.urlopen = not_found
+try:
+    expect_exit(
+        lambda: mod.download("https://example.invalid/x", "0" * 128, base / "nope.bin"),
+        None,
+        "HTTP 404",
+        "permanent HTTP error",
+    )
+finally:
+    restore()
+
+# A corrupt cached macos.zip is named, not a traceback.
+corrupt = base / "corrupt"
+corrupt.mkdir()
+(corrupt / "macos.zip").write_bytes(b"PK\x03\x04truncated-garbage-not-a-zip")
+expect_exit(
+    lambda: mod.unpack_macos_templates(corrupt),
+    1,
+    "macos.zip",
+    "corrupt cached zip",
+)
+
+# The normal paths still work.
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w") as zf:
+    zf.writestr("macos_template.app/Contents/MacOS/godot", b"#!/bin/sh\nexit 0\n")
+    zf.writestr("macos_template.app/Contents/INFO.plist", b"<plist/>")
+valid = base / "valid"
+valid.mkdir()
+(valid / "macos.zip").write_bytes(buf.getvalue())
+mod.unpack_macos_templates(valid)
+if not (valid / "macos_template.app/Contents/MacOS/godot").is_file():
+    raise SystemExit("a valid cached zip did not extract")
+
+payload = b"godot-bytes"
+
+
+class Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def good(request, timeout=None):
+    return Resp(payload)
+
+
+mod.urllib.request.urlopen = good
+try:
+    out_bin = base / "out.bin"
+    mod.download(
+        "https://example.invalid/x", hashlib.sha512(payload).hexdigest(), out_bin
+    )
+    if out_bin.read_bytes() != payload:
+        raise SystemExit("a good download wrote the wrong bytes")
+finally:
+    restore()
+PY
+}
+check "install-godot transport fixture" check_install_godot_transport_fixture
+
 # BUILD-270: install-hooks refuses a missing source hook before linking,
 # keeps an existing backup instead of overwriting it, and derives the verify
 # hint from the HOOKS array.
@@ -8638,6 +10353,55 @@ TOML
     }
     if grep -q 'set -euo pipefail' <<<"$out"; then
         printf 'install-rust --help leaked the script body:\n%s\n' "$out"
+        return 1
+    fi
+    # BUILD-331: the components parser is scoped to [toolchain], an array cut
+    # by a section header or left open at EOF dies loudly, and --target "" is
+    # rejected like --manifest-path "".
+    mkdir -p "$base/envsec" "$base/cut" "$base/eof"
+    printf '[toolchain]\nchannel = "1.77.0"\nprofile = "minimal"\n\n[env]\ncomponents = ["nope"]\n' \
+        >"$base/envsec/rust-toolchain.toml"
+    printf '[toolchain]\nchannel = "1.77.0"\ncomponents = ["rustfmt",\n[env]\nFOO = 1\n' \
+        >"$base/cut/rust-toolchain.toml"
+    printf '[toolchain]\nchannel = "1.77.0"\ncomponents = ["rustfmt", "clippy"\n' \
+        >"$base/eof/rust-toolchain.toml"
+    : >"$base/log"
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_INSTALLED="$base/installed5" \
+        RUSTUP_LIST="$base/list-ok" GITHUB_ENV="$base/env" \
+        ./scripts/install-rust --manifest-path "$base/envsec" 2>&1)" || {
+        printf 'install-rust failed an other-section components manifest:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'nope' "$base/log" && {
+        printf 'components from another section leaked into the install args:\n%s\n' \
+            "$(cat "$base/log")"
+        return 1
+    }
+    grep -q '^toolchain install 1.77.0 --profile minimal$' "$base/log" || {
+        printf 'install-rust missed the scoped install:\n%s\n' "$(cat "$base/log")"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_INSTALLED="$base/installed6" \
+        RUSTUP_LIST="$base/list-ok" GITHUB_ENV="$base/env" \
+        ./scripts/install-rust --manifest-path "$base/cut" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'malformed components array' <<<"$out"; then
+        printf 'install-rust accepted a section-cut components array: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LOG="$base/log" RUSTUP_INSTALLED="$base/installed7" \
+        RUSTUP_LIST="$base/list-ok" GITHUB_ENV="$base/env" \
+        ./scripts/install-rust --manifest-path "$base/eof" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'malformed components array' <<<"$out"; then
+        printf 'install-rust accepted an unclosed components array: rc=%s %s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env PATH="$base/bin:$PATH" RUSTUP_LIST="$base/list-ok" \
+        ./scripts/install-rust --manifest-path "$base/envsec" --target "" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q -- '--target needs a triple' <<<"$out"; then
+        printf 'install-rust accepted an empty --target: rc=%s %s\n' "$rc" "$out"
         return 1
     fi
     : >"$base/log"
@@ -8909,7 +10673,7 @@ check_media_deps_stale_prefix_fixture() {
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
         "$base/prefix/lib/pkgconfig" "$base/prefix/include"
     cp scripts/media-deps "$repo/scripts/media-deps"
-    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+    printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$repo/crates/gpty-media/components.txt"
     printf 'stale\n' > "$base/prefix/lib/libavcodec.so.63"
     printf 'stale header\n' > "$base/prefix/include/avcodec.h"
@@ -9010,7 +10774,7 @@ check_media_deps_windows_checks_fixture() {
         "$base/vcpkg/installed/x64-windows/bin" \
         "$base/vcpkg/installed/x64-windows/share/ffmpeg"
     cp scripts/media-deps "$repo/scripts/media-deps"
-    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+    printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$repo/crates/gpty-media/components.txt"
     cat > "$base/bin/uname" <<'SH'
 #!/bin/sh
@@ -9101,7 +10865,7 @@ check_media_deps_sweep_fixture() {
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
         "$base/macbin" "$base/nohash" "$base/winbin" "$base/win/vcpkg"
     cp scripts/media-deps "$repo/scripts/media-deps"
-    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+    printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$repo/crates/gpty-media/components.txt"
     printf 'fake tarball\n' > "$base/fake.tar"
     h="$(sha256sum "$base/fake.tar" | cut -d' ' -f1)"
@@ -9301,7 +11065,7 @@ case "$1" in
 esac
 SH
     chmod +x "$base/nohash/uname"
-    for tool in dirname sed head; do
+    for tool in dirname sed head tr; do
         ln -s "$(type -P "$tool")" "$base/nohash/$tool"
     done
     rm -f "$base/bin/curl-called"
@@ -9312,7 +11076,7 @@ SH
     chmod +x "$base/nohash/curl"
     mkdir -p "$base/nohash-repo/scripts" "$base/nohash-repo/crates/gpty-media"
     cp "$base/nohash/media-deps" "$base/nohash-repo/scripts/media-deps"
-    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+    printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$base/nohash-repo/crates/gpty-media/components.txt"
     rc=0
     out="$(env -u GITHUB_ENV -u GITHUB_PATH PATH="$base/nohash" \
@@ -9369,10 +11133,12 @@ SH
     # reaching FFmpeg's --enable-* flags; a CRLF components file itself parses
     # cleanly with no carriage return in the configure arguments.
     for spec in \
-        'duplicate|components.txt defines decoders more than once|decoders = h264\ndecoders = hevc\ndemuxers = matroska\nparsers = h264' \
-        'continuation|unexpected line|decoders = h264\n  hevc\ndemuxers = matroska\nparsers = h264' \
-        'empty|has an empty decoders value|decoders =\ndemuxers = matroska\nparsers = h264' \
-        'crlf-empty|has an empty demuxers value|decoders = h264\r\ndemuxers =\r\nparsers = h264'; do
+        'duplicate|components.txt defines decoders more than once|decoders=h264\ndecoders=hevc\ndemuxers=matroska\nparsers=h264' \
+        'continuation|unexpected line|decoders=h264\n  hevc\ndemuxers=matroska\nparsers=h264' \
+        'empty|has an empty decoders value|decoders=\ndemuxers=matroska\nparsers=h264' \
+        'crlf-empty|has an empty demuxers value|decoders=h264\r\ndemuxers=\r\nparsers=h264' \
+        'space-key|unexpected line|decoders = h264\ndemuxers=matroska\nparsers=h264' \
+        'inline-comment|inline comment|decoders=h264 # x\ndemuxers=matroska\nparsers=h264'; do
         IFS='|' read -r name want body <<<"$spec"
         printf '%b\n' "$body" > "$repo/crates/gpty-media/components.txt"
         rc=0
@@ -9385,7 +11151,7 @@ SH
             return 1
         fi
     done
-    printf 'decoders = h264\r\ndemuxers = matroska\r\nparsers = h264\r\n' \
+    printf 'decoders=h264\r\ndemuxers=matroska\r\nparsers=h264\r\n' \
         > "$repo/crates/gpty-media/components.txt"
     out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
         GPTY_MEDIA_PREFIX="$base/prefix-crlf" PATH="$base/bin:$PATH" \
@@ -9405,16 +11171,113 @@ SH
 }
 check "media-deps sweep fixture" check_media_deps_sweep_fixture
 
+# BUILD-346/354/359: the components.txt grammar mirrors build_recipe.rs -
+# strict key=value (no space before =), whole-line comments only, values
+# split on commas with each element trimmed; whitespace and inline comments
+# never reach the --enable-* flags.
+check_media_deps_components_grammar_fixture() {
+    local base="$tmp/media-deps-grammar" out rc name want body conf h
+    local repo="$base/repo"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'fake tarball\n' > "$base/fake.tar"
+    h="$(sha256sum "$base/fake.tar" | cut -d' ' -f1)"
+    sed "s/^SHA256=.*/SHA256=\"$h\"/" "$repo/scripts/media-deps" > "$base/media-deps.tmp"
+    mv "$base/media-deps.tmp" "$repo/scripts/media-deps"
+    cat > "$base/bin/curl" <<'SH'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) cp "$FAKE_TARBALL" "$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+SH
+    cat > "$base/bin/nasm" <<'SH'
+#!/bin/sh
+exit 0
+SH
+    cat > "$base/bin/tar" <<'SH'
+#!/bin/sh
+d="$4/ffmpeg-9.0.2"
+mkdir -p "$d"
+cat > "$d/configure" <<'EOS'
+#!/bin/sh
+prefix=""
+for arg in "$@"; do
+    case "$arg" in --prefix=*) prefix=${arg#--prefix=} ;; esac
+done
+printf '%s\n' "$prefix" > .prefix
+if [ -n "${CONFIGURE_LOG:-}" ]; then printf '%s\n' "$*" >> "$CONFIGURE_LOG"; fi
+printf 'lgpl\n' > COPYING.LGPLv2.1
+printf 'lgpl\n' > COPYING.LGPLv3
+EOS
+chmod +x "$d/configure"
+SH
+    cat > "$base/bin/make" <<'SH'
+#!/bin/sh
+if [ "$1" = "install" ]; then
+    prefix=$(cat .prefix)
+    mkdir -p "$prefix/lib"
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        printf 'fresh\n' > "$prefix/lib/$lib.so"
+    done
+fi
+exit 0
+SH
+    chmod +x "$base/bin/curl" "$base/bin/nasm" "$base/bin/tar" "$base/bin/make"
+
+    for spec in \
+        'space-key|unexpected line|decoders = h264\ndemuxers=matroska\nparsers=h264' \
+        'inline-comment|inline comment|decoders=h264 # note\ndemuxers=matroska\nparsers=h264' \
+        'double-comma|empty element|decoders=h264,,hevc\ndemuxers=matroska\nparsers=h264' \
+        'trailing-comma|empty element|decoders=h264,\ndemuxers=matroska\nparsers=h264' \
+        'trimmed-elements|--enable-decoder=h264,aac|decoders=h264 , aac \ndemuxers=matroska\nparsers=h264' \
+        'trailing-tab|--enable-decoder=h264|decoders=h264 \t\ndemuxers=matroska\nparsers=h264'; do
+        IFS='|' read -r name want body <<<"$spec"
+        printf '%b\n' "$body" > "$repo/crates/gpty-media/components.txt"
+        rc=0
+        conf="$base/conf-$name.log"
+        out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+            GPTY_MEDIA_PREFIX="$base/prefix-$name" PATH="$base/bin:$PATH" \
+            CONFIGURE_LOG="$conf" \
+            "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        case "$name" in
+            trimmed-elements | trailing-tab)
+                if [ "$rc" -ne 0 ]; then
+                    printf 'components (%s) failed media-deps (rc=%s):\n%s\n' \
+                        "$name" "$rc" "$out"
+                    return 1
+                fi
+                if ! grep -qF -- "$want" "$conf" 2>/dev/null; then
+                    printf 'components (%s) did not reach the configure flags:\n%s\n' \
+                        "$name" "$(cat "$conf" 2>/dev/null)"
+                    return 1
+                fi
+                ;;
+            *)
+                if [ "$rc" -eq 0 ] || ! grep -qF -- "$want" <<<"$out"; then
+                    printf 'components (%s) was not refused clearly (rc=%s):\n%s\n' \
+                        "$name" "$rc" "$out"
+                    return 1
+                fi
+                ;;
+        esac
+    done
+}
+check "media-deps components grammar fixture" check_media_deps_components_grammar_fixture
+
 # BUILD-339: SIGTERM during the FFmpeg download removes the per-PID partial
 # tarball and releases the build lock instead of leaving both behind.
 check_media_deps_interrupt_fixture() {
     local base="$tmp/media-deps-interrupt" repo rc=0
     repo="$base/repo"
-    local pid waited=0
+    local pid stub_pid deadline detected=0
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" "$base/prefix"
     cp scripts/media-deps "$repo/scripts/media-deps"
-    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+    printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$repo/crates/gpty-media/components.txt"
     cat > "$base/bin/curl" <<'SH'
 #!/bin/sh
@@ -9426,6 +11289,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$part" ] || exit 9
+# BUILD-355: record the stub's own pid so the fixture can kill this
+# grandchild after media-deps is gone - killing only media-deps would
+# leave the stalled stub sleeping for up to 30 seconds.
+[ -n "${CURL_STUB_PIDFILE:-}" ] && printf '%s\n' "$$" >"$CURL_STUB_PIDFILE"
 trap 'exit 143' TERM INT
 printf 'partial download\n' >"$part"
 i=0
@@ -9436,25 +11303,41 @@ done
 SH
     chmod +x "$base/bin/curl"
     env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix" \
+        CURL_STUB_PIDFILE="$base/curl-stub.pid" \
         PATH="$base/bin:$PATH" "$BASH" "$repo/scripts/media-deps" \
         >"$base/run.out" 2>&1 &
     pid=$!
-    while [ "$waited" -lt 50 ]; do
+    # BUILD-355: wall-clock deadline instead of a fixed iteration count -
+    # the check interval can stretch under load, and a fixed 50x0.1s count
+    # turns that into a flaky miss (and a hard 5s cap on slow hosts).
+    deadline=$(( $(date +%s) + 30 ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
         if find "$repo/dist/ffmpeg/src" -name '*.part.*' 2>/dev/null | grep -q .; then
+            detected=1
             break
         fi
         sleep 0.1
-        waited=$((waited + 1))
     done
-    if ! find "$repo/dist/ffmpeg/src" -name '*.part.*' 2>/dev/null | grep -q .; then
+    if [ "$detected" -ne 1 ]; then
         kill -KILL "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
+        if [ -s "$base/curl-stub.pid" ]; then
+            stub_pid="$(cat "$base/curl-stub.pid")"
+            kill -TERM "$stub_pid" 2>/dev/null || true
+        fi
         printf 'the interrupt fixture never saw a partial download:\n%s\n' \
             "$(cat "$base/run.out" 2>/dev/null)"
         return 1
     fi
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" || rc=$?
+    # BUILD-355: the stalled stub is not this shell's child (media-deps
+    # was its parent); kill it through the pidfile so no sleep outlives
+    # the fixture. Its TERM trap exits within the current sleep 1.
+    if [ -s "$base/curl-stub.pid" ]; then
+        stub_pid="$(cat "$base/curl-stub.pid")"
+        kill -TERM "$stub_pid" 2>/dev/null || true
+    fi
     if [ "$rc" -ne 143 ]; then
         printf 'an interrupted media-deps exited %s, expected 143:\n%s\n' \
             "$rc" "$(cat "$base/run.out" 2>/dev/null)"
@@ -9471,6 +11354,126 @@ SH
     fi
 }
 check "media-deps interrupt fixture" check_media_deps_interrupt_fixture
+
+# BUILD-308: the Windows branch pins the vcpkg checkout to VCPKG_BASELINE
+# when its ffmpeg port no longer carries the pinned VERSION, dies up front
+# when no baseline is set, and dies loudly when the baseline cannot be
+# fetched. Synthetic vcpkg: origin carries the baseline tag (ffmpeg 9.0.2)
+# and a newer master (ffmpeg 9.1), mirroring the runner image after the
+# port moved on. The stub vcpkg is untracked, so `git checkout` never
+# overwrites it; it installs whatever version the checkout's port json
+# carries.
+check_media_deps_vcpkg_baseline_fixture() {
+    local base="$tmp/media-deps-vcpkg" out rc port_v
+    local seed="$base/seed" repo="$base/repo"
+    rm -rf "$base"
+    mkdir -p "$base"
+    git init -q --bare "$base/origin.git"
+    git -C "$base/origin.git" symbolic-ref HEAD refs/heads/master
+    git init -q "$seed"
+    git -C "$seed" config user.email fixture@example.invalid
+    git -C "$seed" config user.name fixture
+    mkdir -p "$seed/ports/ffmpeg"
+    printf '{"name":"ffmpeg","version":"9.0.2"}\n' > "$seed/ports/ffmpeg/vcpkg.json"
+    git -C "$seed" add -A && git -C "$seed" commit -qm baseline
+    git -C "$seed" tag 2026.10.16
+    printf '{"name":"ffmpeg","version":"9.1"}\n' > "$seed/ports/ffmpeg/vcpkg.json"
+    git -C "$seed" commit -qam port-bump
+    git -C "$seed" branch -M master
+    git -C "$seed" push -q "$base/origin.git" \
+        master:master 2026.10.16:refs/tags/2026.10.16
+    git clone -q "$base/origin.git" "$base/vcpkgroot"
+    cat > "$base/vcpkgroot/vcpkg" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+: > "$root/vcpkg-invoked"
+v="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$root/ports/ffmpeg/vcpkg.json")"
+mkdir -p "$root/installed/vcpkg" "$root/installed/x64-windows/bin" \
+    "$root/installed/x64-windows/share/ffmpeg"
+printf 'Package: ffmpeg\nVersion: %s\nPort-Version: 3\n\n' "$v" \
+    > "$root/installed/vcpkg/status"
+for f in avcodec-61 avformat-61 avutil-59 swresample-4 swscale-8; do
+    : > "$root/installed/x64-windows/bin/$f.dll"
+done
+: > "$root/installed/x64-windows/share/ffmpeg/copyright"
+STUB
+    chmod +x "$base/vcpkgroot/vcpkg"
+    mkdir -p "$base/stubbin"
+    cat > "$base/stubbin/uname" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-s" ]; then
+    echo MINGW64_NT-10.0
+else
+    exec /usr/bin/uname "$@"
+fi
+STUB
+    chmod +x "$base/stubbin/uname"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
+        > "$repo/crates/gpty-media/components.txt"
+
+    # A: port moved on, no baseline set -> die up front, vcpkg never runs.
+    git -C "$base/vcpkgroot" checkout -q master
+    rm -f "$base/vcpkgroot/vcpkg-invoked"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH -u VCPKG_BASELINE \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixA" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -qF 'expected 9.0.2' <<<"$out" \
+        || [ -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+        printf 'no-baseline case did not die with the expected version (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    # B: baseline set but unfetchable -> die loudly.
+    git -C "$base/vcpkgroot" checkout -q master
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixB" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        VCPKG_BASELINE=not-a-real-tag \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] \
+        || ! grep -qF 'cannot fetch vcpkg baseline not-a-real-tag' <<<"$out"; then
+        printf 'unfetchable-baseline case did not die naming it (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    # C: baseline set and fetchable -> pin, install 9.0.2, complete the prefix.
+    git -C "$base/vcpkgroot" checkout -q master
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixC" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -qF 'Pinning vcpkg to 2026.10.16' <<<"$out"; then
+        printf 'baseline-pin case did not pin and complete (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    port_v="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' \
+        "$base/vcpkgroot/ports/ffmpeg/vcpkg.json")"
+    [ "$port_v" = 9.0.2 ] || {
+        printf 'baseline pin: checkout did not move (port json says %s)\n' "$port_v"
+        return 1
+    }
+    [ -e "$base/vcpkgroot/vcpkg-invoked" ] || {
+        echo 'baseline pin: vcpkg never ran'
+        return 1
+    }
+    [ -f "$base/prefixC/bin/avcodec-61.dll" ] || {
+        echo 'baseline pin: the prefix has no runtime DLLs'
+        return 1
+    }
+}
+check "media-deps vcpkg baseline fixture" check_media_deps_vcpkg_baseline_fixture
 
 # BUILD-215: the range GDScript mirror must base files on the three-dot diff's
 # merge-base, not the target tip when the target has advanced.
@@ -9565,6 +11568,15 @@ check_ocr_review_sweep_fixture() {
         printf 'ocr-review accepted --from without a value (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
+    # BUILD-328: a flag in value position is rejected, not consumed as the
+    # option's value.
+    rc=0
+    out="$(cd "$repo" && HOME="$home" "$here/scripts/ocr-review" \
+        --from main --to feature --model --strict 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q -- '--model requires a value' <<<"$out"; then
+        printf 'ocr-review consumed a flag as the model name (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
     cat > "$bin/ocr" <<'SH'
 #!/bin/sh
 out=""
@@ -9616,6 +11628,50 @@ SH
     )" || rc=$?
     if [ "$rc" -ne 0 ] || ! grep -q 'mirror head build failed (advisory; skipping GDScript pass)' <<<"$out"; then
         printf 'a mirror head-build failure was not advisory (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    # BUILD-328: the head-build error file lives outside the mirror work
+    # tree - a logging shim proves the head commit's staged set never
+    # carries it, the mirrored file still does, and the EXIT trap leaves
+    # no mirror or sibling error file behind under TMPDIR.
+    cat > "$shim/git" <<SH
+#!/bin/sh
+case " \$* " in
+    *" commit -qm head "*)
+        "$real_git" diff --cached --name-only >> "\$STAGED_LOG" 2>/dev/null || true
+        ;;
+esac
+exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    -u GIT_OBJECT_DIRECTORY "$real_git" "\$@"
+SH
+    chmod +x "$shim/git"
+    rm -rf "$base/tmp"
+    mkdir -p "$base/tmp"
+    : >"$base/staged.log"
+    rc=0
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" TMPDIR="$base/tmp" PATH="$shim:$bin:$PATH" \
+            STAGED_LOG="$base/staged.log" REAL_GIT="$real_git" \
+            "$here/scripts/ocr-review" --from main --to feature 2>&1
+    )" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'the logging-shim head-commit phase failed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    grep -q 'godot/scenes/foo\.py' "$base/staged.log" || {
+        printf 'the mirror head commit did not carry the mirrored file:\n%s\n' \
+            "$(cat "$base/staged.log")"
+        return 1
+    }
+    if grep -q 'head-build\.err' "$base/staged.log"; then
+        printf 'the head-build error file was staged into the mirror work tree:\n%s\n' \
+            "$(cat "$base/staged.log")"
+        return 1
+    fi
+    if find "$base/tmp" -name 'ocr-gd-*' 2>/dev/null | grep -q .; then
+        printf 'the mirror tree outlived the run:\n%s\n' \
+            "$(find "$base/tmp" -name 'ocr-gd-*')"
         return 1
     fi
 }
@@ -10850,7 +12906,7 @@ check "record-demo gif fixture" check_record_demo_gif_fixture
 # BUILD-233: a failed mktemp must fail the init instead of continuing with an
 # empty GPTY_SANDBOX and running chmod/mkdir against the wrong path.
 check_ui_sandbox_mktemp_failure_fixture() {
-    local base="$tmp/ui-sandbox-mktemp" log="$tmp/ui-sandbox-mktemp/calls.log" out
+    local base="$tmp/ui-sandbox-mktemp" log="$tmp/ui-sandbox-mktemp/calls.log" out sandbox_path
     rm -rf "$base"
     mkdir -p "$base/bin"
     cp scripts/ui-sandbox "$base/ui-sandbox"
@@ -10935,7 +12991,9 @@ SH
         return 1
     fi
     # BUILD-291: cleanup refuses a GPTY_SANDBOX that does not have the mktemp
-    # shape under TMPDIR (or looks like a sandbox without init's subdirectories).
+    # shape under TMPDIR. BUILD-350: a path that does carry the gpty-ui.*
+    # shape is ours even when its init subdirectories are missing, and gets
+    # removed with a diagnostic instead of being refused and leaked.
     mkdir -p "$base/outside/keep" "$base/validtmp" \
         "$base/fake-tmp/gpty-ui.fake/keep"
     printf 'sentinel\n' >"$base/outside/keep/file"
@@ -10957,11 +13015,12 @@ SH
         set -u
         . "$1"
         gpty_sandbox_cleanup
-        echo cleanup-refused
+        echo cleanup-done
     ' _ "$base/ui-sandbox" 2>&1)"
-    grep -q 'refusing to remove unexpected sandbox path' <<<"$out" \
-        && [ -f "$base/fake-tmp/gpty-ui.fake/keep/file" ] || {
-        printf 'cleanup removed a gpty-ui-shaped directory without init subdirectories:\n%s\n' "$out"
+    grep -q 'removing an incomplete sandbox' <<<"$out" \
+        && grep -q '^cleanup-done$' <<<"$out" \
+        && [ ! -e "$base/fake-tmp/gpty-ui.fake" ] || {
+        printf 'cleanup did not remove our own incomplete sandbox:\n%s\n' "$out"
         return 1
     }
     out="$(env TMPDIR="$base/validtmp/" bash -c '
@@ -11020,6 +13079,88 @@ SH
         printf 'cleanup did not remove the sandbox after TMPDIR changed:\n%s\n' "$out"
         return 1
     fi
+    # BUILD-350: init records GPTY_SANDBOX_ROOT in the saved-variable list so
+    # cleanup restores exactly what it found instead of unsetting it.
+    mkdir -p "$base/tmp-rec"
+    out="$(env GPTY_SANDBOX_ROOT=/pre/setter TMPDIR="$base/tmp-rec" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_init
+        gpty_sandbox_cleanup
+        printf "ROOT=%s\n" "${GPTY_SANDBOX_ROOT:-UNSET}"
+    ' _ "$base/ui-sandbox" 2>&1)" || {
+        printf 'a recorded-root sandbox lifecycle failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^ROOT=/pre/setter$' <<<"$out" || {
+        printf 'cleanup did not restore the recorded GPTY_SANDBOX_ROOT:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-350: a sandbox whose init subdirectories were pruned is still ours
+    # by shape - removed with a distinguishing note, not refused and leaked.
+    mkdir -p "$base/tmp-prune"
+    out="$(env TMPDIR="$base/tmp-prune" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_init
+        sandbox="$GPTY_SANDBOX"
+        rm -rf "$sandbox/cache"
+        gpty_sandbox_cleanup
+        printf "sandbox=%s\n" "$sandbox"
+        echo cleanup-done
+    ' _ "$base/ui-sandbox" 2>&1)" || {
+        printf 'a pruned-sandbox cleanup failed:\n%s\n' "$out"
+        return 1
+    }
+    sandbox_path="$(sed -n 's/^sandbox=//p' <<<"$out")"
+    if [ -z "$sandbox_path" ] || [ -e "$sandbox_path" ]; then
+        printf 'cleanup did not remove the pruned sandbox:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q 'removing an incomplete sandbox' <<<"$out" || {
+        printf 'the pruned sandbox was not reported as incomplete:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-350: an already-removed sandbox is silent - no refusal warning.
+    mkdir -p "$base/tmp-gone"
+    out="$(env TMPDIR="$base/tmp-gone" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_init
+        rm -rf "$GPTY_SANDBOX"
+        gpty_sandbox_cleanup
+        echo cleanup-ok
+    ' _ "$base/ui-sandbox" 2>&1)" || {
+        printf 'cleanup of an already-removed sandbox failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^cleanup-ok$' <<<"$out" || {
+        printf 'the already-removed sandbox cleanup did not finish:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'refusing\|unexpected\|incomplete' <<<"$out"; then
+        printf 'the already-removed sandbox produced a warning:\n%s\n' "$out"
+        return 1
+    fi
+    # BUILD-350: a sandbox under root / is ours by shape at both separator
+    # spellings; the probe paths never exist, so rm is a no-op and nothing
+    # warns.
+    local spelling
+    for spelling in /gpty-ui.probeX //gpty-ui.probeY; do
+        out="$(env GPTY_SANDBOX_ROOT=/ GPTY_SANDBOX="$spelling" bash -c '
+            set -u
+            . "$1"
+            gpty_sandbox_cleanup
+            echo DONE
+        ' _ "$base/ui-sandbox" 2>&1)" || {
+            printf 'cleanup of a root-level sandbox failed:\n%s\n' "$out"
+            return 1
+        }
+        if [ "$out" != "DONE" ]; then
+            printf 'the root-level sandbox %s produced output:\n%s\n' "$spelling" "$out"
+            return 1
+        fi
+    done
 }
 check "ui-sandbox mktemp failure fixture" check_ui_sandbox_mktemp_failure_fixture
 
@@ -11132,6 +13273,75 @@ STUB
     grep -q 'ss failed' <<<"$out" && grep -q 'skip (no detector)' <<<"$out" \
         && [ -e "$base/tmp/gpty.sock" ] || {
         printf 'a failing ss left sockets deletable:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-319: a listener path containing whitespace is reconstructed from
+    # the measured ss layout (path = fields 5..NF-3), not truncated at $5.
+    cat >"$bin/ss" <<STUB
+#!/bin/sh
+printf 'u_str LISTEN 0      1                            $base/tmp/gpty-ipc-42 sock.sock 3375482 * 0\n'
+STUB
+    chmod +x "$bin/ss"
+    : >"$base/tmp/gpty-ipc-42 sock.sock"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$base/tmp" \
+        "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)" || {
+        printf 'clean --dry-run failed with a whitespace-path stub ss:\n%s\n' "$out"
+        return 1
+    }
+    grep 'skip (live)' <<<"$out" | grep -qF "$base/tmp/gpty-ipc-42 sock.sock" || {
+        printf 'a whitespace-named live socket was not skipped whole:\n%s\n' "$out"
+        return 1
+    }
+    if grep 'would remove' <<<"$out" | grep -qF 'gpty-ipc-42'; then
+        printf 'a truncated whitespace listener path scheduled the live socket for removal:\n%s\n' \
+            "$out"
+        return 1
+    fi
+    # BUILD-319: lsof's exit 1 means "no matches" - a valid empty listener
+    # list, not a detection failure. The farm has no ss at all.
+    local lsof_bin="$tmp/clean-fixture/lsof-bin"
+    rm -rf "$lsof_bin"
+    mkdir -p "$lsof_bin" "$base/tmp-lsof"
+    local tool
+    for tool in dirname basename id awk sed rm grep; do
+        ln -s "$(type -P "$tool")" "$lsof_bin/$tool"
+    done
+    printf '#!/bin/sh\nexit 1\n' >"$lsof_bin/lsof"
+    chmod +x "$lsof_bin/lsof"
+    : >"$base/tmp-lsof/gpty.sock"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$lsof_bin" TMPDIR="$base/tmp-lsof" \
+        "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)" || {
+        printf 'clean --dry-run failed with an lsof-only host:\n%s\n' "$out"
+        return 1
+    }
+    grep 'would remove' <<<"$out" | grep -qF "$base/tmp-lsof/gpty.sock" || {
+        printf 'an lsof-only host with no matches did not clean its socket:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'skip (no detector)\|lsof failed' <<<"$out"; then
+        printf 'the rc=1 lsof was treated as a detection failure:\n%s\n' "$out"
+        return 1
+    fi
+    # BUILD-319: macOS reports listener paths under the /private alias; the
+    # normalization maps them onto the candidate spelling.
+    local alias_dir
+    alias_dir="$(mktemp -d /tmp/gpty-clean-alias.XXXXXX)"
+    cat >"$bin/ss" <<STUB
+#!/bin/sh
+printf 'u_dgr UNCONN 0      0                                 /private$alias_dir/gpty-$(id -u).sock 3375484 * 0\n'
+STUB
+    chmod +x "$bin/ss"
+    : >"$alias_dir/gpty-$(id -u).sock"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$alias_dir" \
+        "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)"
+    local clean_rc=$?
+    rm -rf "$alias_dir"
+    [ "$clean_rc" -eq 0 ] || {
+        printf 'clean --dry-run failed with an aliased-path stub ss:\n%s\n' "$out"
+        return 1
+    }
+    grep 'skip (live)' <<<"$out" | grep -qF "gpty-$(id -u).sock" || {
+        printf 'a /private-aliased live socket was not matched to its candidate:\n%s\n' "$out"
         return 1
     }
 }
