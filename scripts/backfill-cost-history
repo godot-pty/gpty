@@ -93,11 +93,24 @@ for root in "${ROOTS[@]}"; do
         fi
         dir="$TMPWORK/$version/$(basename "${archive%.tar.gz}")"
         if [[ ! -d "$dir" ]]; then
-            pck="$(find "$TMPWORK/$version" -name '*.pck' -print | LC_ALL=C sort | sed -n '1p')"
-            if [[ -n "$pck" ]]; then
-                dir="$(dirname "$pck")"
-            else
+            # The .pck's directory is the release directory only when its
+            # basename is version-shaped: measure-cost's resolve_release_dir
+            # reads the version out of that basename and refuses anything
+            # else, so a stray .pck directory can never be measured (BUILD-335).
+            pcks="$(find "$TMPWORK/$version" -name '*.pck' -print | LC_ALL=C sort)"
+            if [[ -z "$pcks" ]]; then
                 echo "backfill-cost-history: $(basename "$archive") has no .pck inside - skipping it" >&2
+                continue
+            fi
+            dir=""
+            while IFS= read -r pck; do
+                candidate="$(dirname "$pck")"
+                [[ -n "$(version_of "$candidate")" ]] || continue
+                dir="$candidate"
+                break
+            done <<<"$pcks"
+            if [[ -z "$dir" ]]; then
+                echo "backfill-cost-history: $(basename "$archive") has its .pck outside a version-shaped directory - skipping it" >&2
                 continue
             fi
         fi
