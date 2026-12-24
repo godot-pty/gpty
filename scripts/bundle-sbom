@@ -38,7 +38,9 @@ same paths, which `reuse lint` checks.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -143,10 +145,12 @@ CRATE_LINE = re.compile(
     r"^(?P<name>[A-Za-z0-9_-]+) v(?P<version>[^\s|]+)(?: \([^)]*\))?\|(?P<license>.*)$"
 )
 # `CARGO_TERM_COLOR=always` (set in the release workflow's env) wraps cargo
-# tree's duplicate `(*)` marker in SGR escapes even into a pipe, so the
-# marker and the licence text arrive coloured and `removesuffix(" (*)")`
-# cannot see it.
-ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+# tree's duplicate `(*)` marker in escapes even into a pipe, so the marker
+# and the licence text arrive coloured and `removesuffix(" (*)")` cannot see
+# it. Any CSI sequence is stripped, not only SGR: a leaked `\x1b[2K` or
+# `\x1b[?25l` would fail CRATE_LINE and turn the release into an
+# "unreadable crate inventory line" hard failure.
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 SPDX_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*(?:\+)?$")
 SPDX_OPERATORS = {"AND", "OR", "WITH"}
 
@@ -490,6 +494,28 @@ def build(
 def self_test() -> None:
     """Build a throwaway bundle and check the document it produces."""
     work = Path(tempfile.mkdtemp(prefix="gpty-sbom-"))
+
+    def stage_embedded(base: Path) -> None:
+        """The labelled embedded tree every stage of build() needs."""
+        for repo_path, filename in (
+            ("godot/fonts", "DejaVuSansMono.ttf"),
+            ("godot/assets/fonts", "Phosphor-Regular.ttf"),
+            ("godot/schemes", "vivid.json"),
+        ):
+            directory = base / "embedded" / repo_path
+            directory.mkdir(parents=True)
+            (directory / filename).write_bytes(b"asset\n")
+
+    def refusal(stage: Path, crates: Path | None = None, **kwargs) -> str:
+        """The diagnostic build() refuses a stage with; '' when it builds."""
+        error = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(error):
+                build(stage, "v0.0.0", crates, **kwargs)
+        except SystemExit:
+            return error.getvalue()
+        return ""
+
     try:
         (work / "payload" / "gpty-v0.0.0-linux-x86_64").mkdir(parents=True)
         (work / "payload" / "gpty-v0.0.0-linux-x86_64" / "gpty").write_bytes(b"ELF\n")
@@ -502,14 +528,7 @@ def self_test() -> None:
         (work / "payload" / "a-b" / "x").write_bytes(b"one\n")
         (work / "payload" / "a").mkdir()
         (work / "payload" / "a" / "b-x").write_bytes(b"two\n")
-        for repo_path, filename in (
-            ("godot/fonts", "DejaVuSansMono.ttf"),
-            ("godot/assets/fonts", "Phosphor-Regular.ttf"),
-            ("godot/schemes", "vivid.json"),
-        ):
-            directory = work / "embedded" / repo_path
-            directory.mkdir(parents=True)
-            (directory / filename).write_bytes(b"asset\n")
+        stage_embedded(work)
 
         document = build(work, "v0.0.0")
         names = {spec["name"] for spec in document["packages"]}
@@ -562,6 +581,9 @@ def self_test() -> None:
             # CARGO_TERM_COLOR=always, which the release workflow sets.
             "ansi-dup v1.2.0|MIT\n"
             "ansi-dup v1.2.0|MIT \x1b[33m\x1b[2m(*)\x1b[39m\x1b[22m\n"
+            # Any CSI sequence, not only SGR: an erase-line or cursor code
+            # leaked into the inventory must still parse (BUILD-365).
+            "\x1b[2Kansi-csi v0.9.0|MIT\x1b[?25l\n"
             "old-crate v0.2.0|Apache-2.0/MIT\n"
             "bitflags v1.3.2|MIT OR Apache-2.0\n"
             "bitflags v2.6.0|MIT OR Apache-2.0\n"
@@ -602,6 +624,8 @@ def self_test() -> None:
             fail("self-test: a WITH exception expression was rejected")
         if by_name["ansi-dup"]["licenseDeclared"] != "MIT":
             fail("self-test: a coloured duplicate marker broke the licence")
+        if by_name["ansi-csi"]["licenseDeclared"] != "MIT":
+            fail("self-test: a non-SGR CSI sequence broke the licence")
         # One crate can ship at two versions (bitflags does); a name-only SPDXID
         # would make the document invalid. Package and file ids share one space.
         ids = [spec["SPDXID"] for spec in with_crates["packages"]] + [
@@ -609,6 +633,22 @@ def self_test() -> None:
         ]
         if len(ids) != len(set(ids)):
             fail("self-test: two document elements share an SPDX id")
+        # The production default discovers the workspace's own crates from
+        # this checkout's crates/*/Cargo.toml; a build without the workspace
+        # kwarg exercises that route and its glob/name parsing (BUILD-326).
+        defaulted = work / "default-crates.txt"
+        defaulted.write_text(
+            "serde v1.0.0|MIT\n"
+            "gpty-core v0.0.0 (/repo/crates/gpty-core)|GPL-3.0-or-later\n",
+            encoding="utf-8",
+        )
+        default_names = {
+            spec["name"] for spec in build(work, "v0.0.0", defaulted)["packages"]
+        }
+        if "serde" not in default_names:
+            fail("self-test: the default workspace route lost a third-party crate")
+        if "gpty-core" in default_names:
+            fail("self-test: the default workspace route did not skip the workspace crate")
         conflict = work / "conflict-crates.txt"
         conflict.write_text(
             "dup v1.0.0|MIT\ndup v1.0.0|Apache-2.0\n", encoding="utf-8"
@@ -619,15 +659,18 @@ def self_test() -> None:
             pass
         else:
             fail("self-test: conflicting duplicate crate licences were accepted")
-        # A payload of only empty directories is not an extraction.
+        # A payload of only empty directories is not an extraction. The
+        # labelled embedded tree lets the refusal come from the payload-files
+        # check alone, and the diagnostic is pinned, so deleting that check
+        # cannot pass on some later failure (BUILD-326).
         empty = work / "empty-payload"
         (empty / "payload" / "only-dirs" / "nested").mkdir(parents=True)
-        try:
-            build(empty, "v0.0.0")
-        except SystemExit:
-            pass
-        else:
-            fail("self-test: a payload of only empty directories was accepted")
+        stage_embedded(empty)
+        if "has no files" not in refusal(empty):
+            fail(
+                "self-test: a payload of only empty directories was not "
+                "refused by the payload-files check"
+            )
 
         # An unlabelled embedded path must be refused, not published.
         (work / "embedded" / "godot" / "mystery").mkdir()
@@ -645,13 +688,13 @@ def self_test() -> None:
         (outside / "payload").mkdir(parents=True)
         (outside / "payload" / "x").write_bytes(b"x")
         (link_stage / "payload").mkdir(parents=True)
+        stage_embedded(link_stage)
         os.symlink(outside / "payload", link_stage / "payload" / "linked")
-        try:
-            build(link_stage, "v0.0.0")
-        except SystemExit:
-            pass
-        else:
-            fail("self-test: a symlinked payload directory was accepted")
+        if "symlinked directory in payload" not in refusal(link_stage):
+            fail(
+                "self-test: a symlinked payload directory was not refused by "
+                "the symlink check"
+            )
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("bundle-sbom: self-test passed")
