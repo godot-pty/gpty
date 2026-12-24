@@ -727,6 +727,12 @@ jobs:
           cp -a godot/fonts "$S/embedded/godot/fonts"
           cp -a godot/assets/fonts "$S/embedded/godot/assets/fonts"
           cp -a godot/schemes "$S/embedded/godot/schemes"
+          # A degraded build still serves the previous macOS zip: stamp the
+          # reduced scope into the SBOM so the document records it (BUILD-360).
+          note=()
+          if [ "$MACOS_INCLUDED" != "true" ]; then
+            note=(--note "macOS targets omitted: degraded build served the previous gpty-macos.zip")
+          fi
           ./scripts/bundle-sbom "$S" "$VERSION" "$D/gpty-${VERSION}.spdx.json" \
             --crates "$RUNNER_TEMP/crates.txt" ${note[@]+"${note[@]}"}
 
