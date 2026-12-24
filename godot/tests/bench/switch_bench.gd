@@ -73,6 +73,10 @@ var _workspace: Control = null
 var _settings: Node = null
 var _store: Node = null
 var _active := 0
+## Set by `_fail` and checked after every await in the run flow: `quit(1)` is
+## honoured at the next suspension point, so without the checks the synchronous
+## work in between - seeding, switching, measuring - would still run (BUILD-184).
+var _failed := false
 
 
 func _initialize() -> void:
@@ -88,7 +92,11 @@ func _initialize() -> void:
 		return
 
 	var reps := _reps()
+	if _failed:
+		return
 	var size := _window_size()
+	if _failed:
+		return
 	print("switch_bench: start sandbox=%s" % sandbox)
 	_settings = root.get_node("SettingsManager")
 	_store = root.get_node("WorkspaceStore")
@@ -106,15 +114,27 @@ func _initialize() -> void:
 	# runs when the app's a11y gate is open - a developer's session usually has
 	# no screen reader, so the bench would measure a switch with that work
 	# switched off. Force it on for the run and say so.
-	A11y.force_enabled = 1
+	#
+	# Loaded at runtime, not named `A11y`: a `-s` entry point compiles before
+	# the autoloads exist, and the static name compiles `accessibility.gd` ->
+	# `PaneBody` -> the `PaneCwdStore` autoload reference, failing the load with
+	# `Identifier not found: PaneCwdStore` (BUILD-186 - the same trap the
+	# untyped `tm` below documents). The loaded resource carries the same
+	# statics the in-app `A11y` calls do.
+	var a11y: GDScript = load("res://scenes/ui/accessibility.gd")
+	a11y.force_enabled = 1
 	_seed()
 	print("switch_bench: seeded (a11y forced on)")
 
 	_workspace = load("res://scenes/main.tscn").instantiate()
 	root.add_child(_workspace)
 	await _settle_window(size)
+	if _failed:
+		return
 	print("switch_bench: window %s" % root.size)
 	await _settle()
+	if _failed:
+		return
 
 	# Untyped on purpose: a `TerminalManager` annotation makes GDScript compile
 	# `terminal_manager.gd` (which names the autoloads) while a `-s` script is
@@ -134,6 +154,8 @@ func _initialize() -> void:
 		_workspace._chrome.apply_mode()
 		mode_us += Time.get_ticks_usec() - t
 	await process_frame
+	if _failed:
+		return
 	print("switch_bench: apply_mode_us=%.1f (per call, %d calls)" % [float(mode_us) / 20.0, 20])
 
 	# The first switch after launch is its own measurement, not a warm-up to
@@ -147,6 +169,8 @@ func _initialize() -> void:
 	# focus-time work a real switch pays - the publish of the screen it arrives
 	# at - was never there to measure.
 	await _switch(1, false)
+	if _failed:
+		return
 	var cold_sync_us := _last_sync_us
 	var cold_frame_us := _last_frame_us
 	var cold_first_sync_us := _last_first_sync_us
@@ -156,8 +180,14 @@ func _initialize() -> void:
 		% [cold_sync_us, cold_frame_us, _last_sync_frame, cold_first_sync_us,
 			cold_started, cold_panes, _last_chars])
 	await _settle_pane(1)
+	if _failed:
+		return
 	await _switch(0)
+	if _failed:
+		return
 	await _settle_pane(0)
+	if _failed:
+		return
 	print("switch_bench: warm-up done at workspace %d" % _active)
 
 	var forward: Array[int] = []
@@ -168,6 +198,8 @@ func _initialize() -> void:
 	var backward_sync: Array[int] = []
 	for rep in reps:
 		await _switch(1)
+		if _failed:
+			return
 		forward.append(_last_sync_us)
 		forward_frame.append(_last_frame_us)
 		forward_sync.append(_last_first_sync_us)
@@ -176,6 +208,8 @@ func _initialize() -> void:
 				maxf(_last_fetch_ms, 0.0) + maxf(_last_draw_ms, 0.0),
 				_last_chars, _last_fetch_ms, _last_draw_ms, _last_backoff_ms])
 		await _switch(0)
+		if _failed:
+			return
 		backward.append(_last_sync_us)
 		backward_frame.append(_last_frame_us)
 		backward_sync.append(_last_first_sync_us)
@@ -408,6 +442,7 @@ func _median(values: Array[int]) -> int:
 
 
 func _fail(message: String) -> void:
+	_failed = true
 	push_error("switch_bench: " + message)
 	print("switch_bench: FAIL " + message)
 	quit(1)
