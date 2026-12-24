@@ -192,7 +192,68 @@ def stale_assets(version: str, root: Path) -> list[str]:
     return offenders
 
 
+# The gate run() is waiting on, if any. The gate runs in its own session
+# (start_new_session), so a signal to the preflight shell never reaches it;
+# this reference lets the trapped signals take the gate's whole process
+# group down instead of leaving it detached (BUILD-332).
+_live_gate: subprocess.Popen | None = None
+
+# How long a signalled gate gets to exit on SIGTERM before SIGKILL.
+_GATE_GRACE_S = 2.0
+
+
+def _decode_stream(data: bytes | str | None) -> str:
+    """TimeoutExpired carries raw bytes even when the pipes were text-mode."""
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", "replace")
+    return str(data)
+
+
+def _kill_live_gate() -> None:
+    """TERM the live gate's process group, grace period, then KILL.
+
+    The gate is its own session leader, so killpg reaches every grandchild
+    it spawned. The handler runs on the main thread and exits right after,
+    so polling the gate here cannot race the abandoned wait.
+    """
+    gate = _live_gate
+    if gate is None:
+        return
+    if os.name != "posix":
+        try:
+            gate.kill()
+        except OSError:
+            pass
+        return
+    try:
+        os.killpg(gate.pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + _GATE_GRACE_S
+    while time.monotonic() < deadline:
+        if gate.poll() is not None:
+            break
+        time.sleep(0.05)
+    try:
+        os.killpg(gate.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _on_signal(signum: int, frame: object) -> None:
+    """Exit with the shell's convention (128+signum), gate group taken down.
+
+    os._exit keeps the handler deterministic; the buffered output of an
+    aborted run is dropped with it.
+    """
+    _kill_live_gate()
+    os._exit(128 + signum)
+
+
 def run(cmd: list[str], timeout: float | None = None) -> tuple[bool, str]:
+    global _live_gate
     if timeout is None:
         timeout = gate_timeout()
     try:
@@ -207,9 +268,10 @@ def run(cmd: list[str], timeout: float | None = None) -> tuple[bool, str]:
         )
     except OSError as exc:
         return False, f"cannot run {cmd[0]}: {exc}"
+    _live_gate = proc
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         if os.name == "posix":
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -224,10 +286,27 @@ def run(cmd: list[str], timeout: float | None = None) -> tuple[bool, str]:
             except OSError:
                 pass
         try:
-            proc.communicate(timeout=5)
+            drained = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
-            pass
-        return False, f"{cmd[0]} timed out after {timeout:g}s"
+            drained = None
+        # The FAIL line carries the gate's partial output like every other
+        # failure: TimeoutExpired's streams hold the bytes read at the
+        # timeout, and the post-kill drain re-delivers them, so prefer the
+        # exception and fall back to the drain only when it carried nothing
+        # (BUILD-332). Bounded so a chatty gate cannot swamp the line.
+        partial = _decode_stream(exc.stdout) or _decode_stream(
+            drained[0] if drained else None
+        )
+        partial += _decode_stream(exc.stderr) or _decode_stream(
+            drained[1] if drained else None
+        )
+        message = f"{cmd[0]} timed out after {timeout:g}s"
+        lines = tail(partial, 8)
+        if lines:
+            message += "\n" + "\n".join(lines)
+        return False, message
+    finally:
+        _live_gate = None
     output = ((stdout or "") + (stderr or "")).strip()
     return proc.returncode == 0, output
 
@@ -509,6 +588,11 @@ def selftest() -> int:
 
 
 def main(argv: list[str]) -> int:
+    # The gate runs in its own session, so Ctrl-C or SIGTERM to this shell
+    # would otherwise leave it running detached; trap both and take its
+    # process group down with the shell (BUILD-332).
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
     parser = argparse.ArgumentParser(
         prog="release-preflight",
         description="run the pre-tag release gates as one PASS/FAIL contract",
