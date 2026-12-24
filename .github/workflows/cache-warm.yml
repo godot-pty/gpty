@@ -111,6 +111,10 @@ jobs:
         shell: bash
         env:
           VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT || 'C:/vcpkg' }}
+          # Newest vcpkg release whose ports/ffmpeg still carries the pinned
+          # 9.0.2; media-deps pins the checkout to it when the image's port
+          # has moved on (BUILD-308).
+          VCPKG_BASELINE: 2026.10.16
         run: ./scripts/media-deps
 
       - name: Warm the Windows cache

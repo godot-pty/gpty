@@ -371,11 +371,29 @@ if [ "$PLATFORM" = "windows" ]; then
     step "FFmpeg $VERSION via vcpkg"
     [ -n "${VCPKG_ROOT:-}" ] || die "set VCPKG_ROOT (or use the Windows CI job) to build media deps"
     VCPKG_PREFIX="$VCPKG_ROOT/installed/x64-windows"
-    # The GitHub runner's vcpkg checkout is older than the current registry and
-    # cannot resolve a manifest `builtin-baseline` commit (its history has no
-    # versions/baseline.json for that commit). Use the checkout's baseline and
-    # enforce the FFmpeg version below; the port revision is packaging, not the
-    # compatibility or licensing contract.
+    # Classic mode (`vcpkg install ffmpeg:x64-windows`) has no `@version`
+    # selector, so the install builds whatever the checkout's ports tree
+    # carries. When the runner image moves the ffmpeg port past the pin (9.1
+    # after a 20-minute source build, BUILD-308), a cold cache installs the
+    # wrong version and the status guard below refuses it. Pin the checkout
+    # to VCPKG_BASELINE - the newest vcpkg release whose ports/ffmpeg still
+    # carries $VERSION - before installing. The CI workflows set it; a run
+    # without it dies with the expected version up front instead of building
+    # the wrong one for twenty minutes.
+    port_version=""
+    if [ -f "$VCPKG_ROOT/ports/ffmpeg/vcpkg.json" ]; then
+        port_version="$(jq -r '.version // .["version-string"] // empty' \
+            "$VCPKG_ROOT/ports/ffmpeg/vcpkg.json" 2>/dev/null || true)"
+    fi
+    if [ -n "$port_version" ] && [ "$port_version" != "$VERSION" ]; then
+        [ -n "${VCPKG_BASELINE:-}" ] \
+            || die "vcpkg's ffmpeg port is $port_version, expected $VERSION; set VCPKG_BASELINE to the vcpkg release tag whose ports/ffmpeg carries $VERSION"
+        step "Pinning vcpkg to $VCPKG_BASELINE (its ffmpeg port carries $port_version, not $VERSION)"
+        git -C "$VCPKG_ROOT" fetch --depth 1 origin "$VCPKG_BASELINE" \
+            || die "cannot fetch vcpkg baseline $VCPKG_BASELINE into $VCPKG_ROOT"
+        git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD \
+            || die "cannot check out vcpkg baseline $VCPKG_BASELINE in $VCPKG_ROOT"
+    fi
     "$VCPKG_ROOT/vcpkg" install ffmpeg:x64-windows
     status_file="$VCPKG_ROOT/installed/vcpkg/status"
     [ -f "$status_file" ] \
