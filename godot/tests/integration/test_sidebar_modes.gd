@@ -44,13 +44,13 @@ func _inside(rect: Rect2, host: Rect2, what: String) -> void:
 
 func test_the_two_modes_set_the_widths():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
-	await wait_frames(1)
+	await wait_seconds(0.2)
 	assert_almost_eq(_sidebar().offset_right, float(Sidebar.WIDTH), 0.5)
 	assert_almost_eq(_ws._sidebar_bg.size.x, float(Sidebar.WIDTH), 0.5)
 	assert_almost_eq(_ws._grid.offset_left, float(Sidebar.WIDTH), 0.5)
 
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
-	await wait_frames(1)
+	await wait_seconds(0.2)
 	assert_almost_eq(_sidebar().offset_right, float(Sidebar.ICONS_WIDTH), 0.5)
 	assert_almost_eq(_ws._sidebar_bg.size.x, float(Sidebar.ICONS_WIDTH), 0.5)
 	assert_almost_eq(_ws._grid.offset_left, float(Sidebar.ICONS_WIDTH), 0.5)
@@ -59,10 +59,10 @@ func test_a_mode_change_fades_the_shell():
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	_ws._cycle_sidebar_mode()
 	assert_eq(_sidebar().mode(), SettingsManager.SIDEBAR_ICONS)
-	assert_almost_eq(_ws._grid.offset_left, float(Sidebar.ICONS_WIDTH), 0.5,
-		"the width and the grid's reflow are written in the same call")
 	assert_lt(_ws._sidebar_bg.modulate.a, 1.0, "the shell fades in over the reflow")
 	await wait_seconds(0.2)
+	assert_almost_eq(_ws._grid.offset_left, float(Sidebar.ICONS_WIDTH), 0.5,
+		"the grid reaches the final width once the ramp settles")
 	assert_almost_eq(_ws._sidebar_bg.modulate.a, 1.0, 0.001)
 	SettingsManager.cfg_motion = UiMotion.OFF
 	_ws._cycle_sidebar_mode()
@@ -261,7 +261,7 @@ func test_click_outside_and_escape_close_the_flyout():
 
 func test_the_grid_rect_is_unchanged_while_the_flyout_is_open():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
-	await wait_frames(1)
+	await wait_seconds(0.2)
 	var grid_before: Rect2 = _ws._grid.get_global_rect()
 	var wrappers_before: Array[Rect2] = []
 	for tile in _ws._tm.tiles:

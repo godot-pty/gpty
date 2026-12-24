@@ -1524,14 +1524,20 @@ func test_sidebar_width_tween_coalesces_the_terminal_grid_resize():
 		fitted = pane._grid_for_size(pane.size)
 	var cols_before := pane.cols
 	assert_gt(cols_before, 0, "the grid settled at the expanded width")
-	# Toggle to icons: the width ramps over 120 ms; the grid holds its size
-	# mid-ramp because the debounce never elapses while the width moves each frame.
+	# Toggle to icons: the width ramps over 120 ms. Count grid applications across
+	# the ramp and the debounce settle: coalescing means the PTY grid applies the
+	# final width once, not once per intermediate width.
 	ws._sidebar.set_mode(SettingsManager.SIDEBAR_ICONS)
-	await get_tree().create_timer(0.06).timeout
-	assert_eq(pane.cols, cols_before, "the grid holds its size while the width ramps")
-	# After the ramp and the debounce, the grid applies the final width once.
-	await get_tree().create_timer(0.3).timeout
+	var changes := 0
+	var last := pane.cols
+	var deadline2 := Time.get_ticks_msec() + 500
+	while Time.get_ticks_msec() < deadline2:
+		await get_tree().process_frame
+		if pane.cols != last:
+			changes += 1
+			last = pane.cols
 	var final := pane._grid_for_size(pane.size)
 	assert_eq(Vector2i(pane.cols, pane.rows), final, "the grid settles to the final width")
+	assert_lte(changes, 1, "the grid resize coalesces to a single application")
 	assert_gt(final.x, cols_before, "the icons sidebar gives the grid more columns")
 	SettingsManager.cfg_motion = UiMotion.SUBTLE

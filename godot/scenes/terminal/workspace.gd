@@ -3068,7 +3068,7 @@ func _wire_sidebar_signals():
 			_close_sidebar_flyout(false)
 		if _settings_panel != null and _settings_panel.visible:
 			_settings_panel._sync_sidebar_mode_row())
-	_sidebar.resized.connect(_on_sidebar_resized)
+	_sidebar.width_ramped.connect(_on_sidebar_width_ramped)
 	_sidebar.request_flyout.connect(_open_sidebar_flyout)
 	_sidebar.request_profile.connect(_activate_profile)
 	_sidebar.request_profile_in_new_workspace.connect(_open_profile_in_new_workspace)
@@ -3101,14 +3101,15 @@ func _cycle_sidebar_mode():
 	if _sidebar:
 		_sidebar.cycle_mode()
 
-## The sidebar width ramps (GUI-194): keep the background rect and the grid on
-## the moving width. The terminal grid resize coalesces to the final value
-## through TerminalPane's debounce, so a per-frame reflow costs paint, not a PTY
-## resize per intermediate width.
-func _on_sidebar_resized() -> void:
-	if _sidebar_bg != null and _sidebar != null:
-		_sidebar_bg.offset_right = _sidebar.offset_right
-	_apply_layout(false)
+## The sidebar width ramps (GUI-194): keep the background rect, the grid and the
+## divider bands on the moving width. The terminal grid resize coalesces to the
+## final value through TerminalPane's debounce, so a per-frame reflow costs
+## paint, not a PTY resize per intermediate width. Scoped to the ramp signal so
+## a flyout resize never reflows the grid.
+func _on_sidebar_width_ramped(width: float) -> void:
+	if _sidebar_bg != null:
+		_sidebar_bg.offset_right = width
+	_apply_layout()
 
 func _on_sidebar_toggled():
 	# Sync background rect to sidebar's new width

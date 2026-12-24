@@ -1163,7 +1163,9 @@ func _process(delta):
 				_request_cursor_redraw()
 		else:
 			_cursor_visible = true
-			_cursor_alpha = 1.0
+			if _cursor_alpha != 1.0:
+				_cursor_alpha = 1.0
+				_request_cursor_redraw()
 
 	if _resize_pending:
 		_resize_timer += delta

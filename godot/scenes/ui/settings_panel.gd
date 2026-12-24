@@ -88,6 +88,7 @@ var _card: Panel = null
 ## The rail's scroll/box and one button per section, by id.
 var _rail_scroll: ScrollContainer = null
 var _rail_width_tween: Tween = null
+var _rail_width_initialized := false
 var _rail: VBoxContainer = null
 var _rail_mode_btn: Button = null
 var _rail_buttons := {}
@@ -230,12 +231,15 @@ func _apply_rail_mode() -> void:
 		_rail_width_tween.kill()
 	_rail_width_tween = null
 	var current := _rail_scroll.custom_minimum_size.x
-	if UiMotion.enabled() and current > 0.0 and absf(current - target) > 0.5:
-		_rail_width_tween = create_tween()
-		_rail_width_tween.tween_property(_rail_scroll, "custom_minimum_size:x", target,
-			UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0))
+	if UiMotion.enabled() and _rail_width_initialized and absf(current - target) > 0.5:
+		var rd := UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0)
+		_rail_width_tween = create_tween().set_parallel(true)
+		_rail_width_tween.tween_property(_rail_scroll, "custom_minimum_size:x", target, rd)
+		# The content column follows the moving rail width, not just the toggle.
+		_rail_width_tween.tween_method(_reflow_bands, 0.0, 1.0, rd)
 	else:
 		_rail_scroll.custom_minimum_size.x = target
+	_rail_width_initialized = true
 	for id in SETTINGS_SECTIONS:
 		var btn: Button = _rail_buttons.get(id)
 		if btn == null:
@@ -285,6 +289,11 @@ func _sync_rail_glyphs() -> void:
 		if glyph == null:
 			continue
 		glyph.theme_type_variation = UiTheme.ACCENT_LABEL if btn.button_pressed else &""
+
+## Re-apply the band width each frame of the rail ramp so the content column
+## tracks the moving rail (GUI-194).
+func _reflow_bands(_v: float) -> void:
+	_apply_band_available()
 
 ## Capture only: freeze the rail width ramp at `progress` (0-1).
 func pin_width_tween(progress: float) -> void:

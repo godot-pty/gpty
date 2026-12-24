@@ -171,6 +171,7 @@ static func dismiss(node: Control, duration_ms := DISMISS_MS,
 		record["to"] = 0.0
 		record["rgb"] = settled
 		record["rise"] = 0.0
+		record["base_y"] = node.position.y
 		record["tween"] = null
 		node.set_meta(ARRIVAL_META, record)
 		if finished.is_valid():

@@ -79,8 +79,11 @@ func test_motion_off_draws_the_empty_state_final():
 	SettingsManager.cfg_motion = UiMotion.OFF
 	var pane := _make_viewer()
 	var host := pane._empty as Control
-	assert_eq(host.modulate, Color.WHITE, "no fade is recorded at Off")
-	assert_false(host.has_meta(UiMotion.ARRIVAL_META), "and nothing is pending")
+	assert_eq(host.modulate, Color.WHITE, "Off draws the empty state final")
+	assert_true(host.has_meta(UiMotion.ARRIVAL_META), "the settled final frame is recorded")
+	var record: Dictionary = host.get_meta(UiMotion.ARRIVAL_META)
+	assert_almost_eq(float(record["to"]), 1.0, 0.001, "the record names the settled alpha")
+	assert_null(record["tween"], "no ramp is pending at Off")
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 
 func test_full_records_the_four_pixel_rise():
