@@ -284,15 +284,29 @@ func _ensure_graph() -> void:
 	_graph.show_graph(GRAPH_FIXTURE.duplicate(true))
 
 func _ensure_samples() -> void:
-	if _sample_a == null or not is_instance_valid(_sample_a):
+	# A close snap queue_frees the sample, and is_instance_valid stays true until
+	# the frame-end deletion pass: a same-frame replay must rebuild now, not style
+	# and tween a node already pending deletion (GUI-242).
+	if _sample_a == null or not is_instance_valid(_sample_a) or _sample_a.is_queued_for_deletion():
+		_drop_pending(_sample_a)
 		_sample_a = SettingsSample.new()
 		_sample_a.name = "SampleA"
 		_stage.add_child(_sample_a)
-	if _sample_b == null or not is_instance_valid(_sample_b):
+	if _sample_b == null or not is_instance_valid(_sample_b) or _sample_b.is_queued_for_deletion():
+		_drop_pending(_sample_b)
 		_sample_b = SettingsSample.new()
 		_sample_b.name = "SampleB"
 		_sample_b.visible = false
 		_stage.add_child(_sample_b)
+
+## Free a sample a close snap queued for deletion, synchronously: the replacement
+## must not collide with its name, and the doomed node never paints another frame.
+func _drop_pending(sample: SettingsSample) -> void:
+	if sample != null and is_instance_valid(sample) and sample.is_queued_for_deletion():
+		var parent := sample.get_parent()
+		if parent:
+			parent.remove_child(sample)
+		sample.free()
 
 func _ensure_strip() -> void:
 	if _strip != null and is_instance_valid(_strip):

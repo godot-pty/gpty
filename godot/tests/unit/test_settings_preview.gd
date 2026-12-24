@@ -56,6 +56,23 @@ func test_play_motion_runs_the_selected_registry_entry():
 		assert_true(sample.scale.x < 1.0 or sample.modulate.a < 1.0,
 			"the mid-Pop frame is scaled or faded")
 
+func test_close_then_create_in_one_frame_rebuilds_the_sample():
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	SettingsManager.cfg_pane_animation = {"close": "fade", "create": "fade"}
+	_preview.play_motion("close")
+	var doomed := _sample()
+	assert_false(doomed.is_queued_for_deletion(), "the close is still animating")
+	_preview.play_motion("create")
+	# finish_all snapped the close: the old sample is pending deletion, and the
+	# replay must rebuild it rather than tween a doomed node into a blank stage.
+	await get_tree().process_frame
+	var sample := _sample()
+	assert_true(is_instance_valid(sample), "the sample survives the same-frame replay")
+	assert_false(sample.is_queued_for_deletion(), "the rebuilt sample is not pending deletion")
+	assert_ne(sample, doomed, "the replay rebuilt the sample instead of reusing the freed one")
+	assert_eq(sample.get_parent(), _preview._stage, "the rebuilt sample is on the stage")
+	assert_gt(_preview._transitions.playing(), 0, "the create tween runs on the live sample")
+
 func test_a_property_edit_reaches_the_next_preview_without_a_save():
 	SettingsManager.cfg_motion = UiMotion.FULL
 	SettingsManager.cfg_pane_animation = {"create": "pop"}
