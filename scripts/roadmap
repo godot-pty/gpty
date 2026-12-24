@@ -80,6 +80,7 @@ def write_files(files):
                 os.replace(tmp, path)
                 replaced.append((path, original))
         except BaseException:
+            unrestored = []
             for path, original in reversed(replaced):
                 try:
                     if original is None:
@@ -88,7 +89,14 @@ def write_files(files):
                         with open(path, 'wb') as fh:
                             fh.write(original)
                 except OSError:
-                    pass
+                    unrestored.append(path)
+            if unrestored:
+                # The caller sees only the original failure; name the files
+                # the rollback could not put back so a half-updated ledger is
+                # never silent.
+                names = ', '.join(rel(path) for path in unrestored)
+                print(f'roadmap: rollback failed for {names}; '
+                      f'the ledger may be half-updated', file=sys.stderr)
             raise
     finally:
         for _path, tmp, _original in staged:
@@ -140,10 +148,13 @@ class Section:
         return roadmap_lib.commit_line(self.body)
 
     def clean(self):
+        # Mirror roadmap_lib.commit_line: trailing whitespace-only lines go
+        # first, or a body ending in `Commits: ...` plus blank lines would
+        # keep the metadata line as body text.
         lines = self.body.split('\n')
-        if lines and roadmap_lib.COMMIT_LINE.match(lines[-1]):
-            lines = lines[:-1]
         while lines and not lines[-1].strip():
+            lines.pop()
+        if lines and roadmap_lib.COMMIT_LINE.match(lines[-1]):
             lines.pop()
         return '\n'.join(lines)
 
@@ -905,8 +916,11 @@ def cmd_audit(args):
         if not args.hashes and git('rev-parse', '--is-shallow-repository').strip() == 'true':
             print('roadmap audit: shallow clone — commit hashes not checked')
         else:
-            # Stream rev-list and keep only the recorded prefixes, instead of
-            # materialising every commit in the repository.
+            # Keep only the recorded prefixes of the rev-list output. The
+            # pipes are drained with communicate(): reading stdout to EOF
+            # before stderr deadlocks once git fills the stderr pipe buffer,
+            # and an exception between the two reads must not leave the child
+            # or its pipes unclosed.
             needed = {}
             for _where, h in recorded:
                 needed.setdefault(len(h), set()).add(h)
@@ -918,8 +932,15 @@ def cmd_audit(args):
                     text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             except OSError as exc:
                 die(f'cannot run git: {exc}')
-            assert proc.stdout is not None and proc.stderr is not None
-            for line in proc.stdout:
+            try:
+                stdout, stderr = proc.communicate()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
+            if proc.returncode != 0:
+                die(f'git rev-list --all failed: {stderr.strip()}')
+            for line in stdout.splitlines():
                 commit = line.strip()
                 if not commit:
                     continue
@@ -927,10 +948,6 @@ def cmd_audit(args):
                 for n, prefixes in needed.items():
                     if commit[:n] in prefixes:
                         found.add(commit[:n])
-            stderr = proc.stderr.read()
-            rc = proc.wait()
-            if rc != 0:
-                die(f'git rev-list --all failed: {stderr.strip()}')
             if seen == 0:
                 print('roadmap audit: no git history — commit hashes not checked')
             else:
@@ -1005,8 +1022,6 @@ def cmd_audit(args):
 
 def cmd_selftest(args):
     """Exercise the mutation commands on a throwaway ledger fixture."""
-    import tempfile
-
     # A pre-commit hook exports GIT_DIR/GIT_INDEX_FILE/... for the commit it is
     # validating; a fixture repository must not inherit them, or the fixture's
     # git commands run against the caller's repository (and its hook). The same
