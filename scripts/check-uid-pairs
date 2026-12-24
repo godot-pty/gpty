@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Keep every tracked GDScript paired with its `.gd.uid` sidecar.
+
+Godot 4.4+ gives every script a `uid://` identifier kept in a generated
+`.gd.uid` sidecar next to it. The sidecar is created by
+`godot --headless --path godot --import`, not by the editor being typed in,
+so a commit can land the `.gd` and leave the sidecar Unrecorded - GUI-205
+did exactly that (BUILD-194): `test_workspace_switch_arrival.gd` reached
+the commit namespace alone and the commit needed an amend, and v0.8.8
+shipped one broken pair. A script whose sidecar never reaches the
+repository resolves to a fresh random UID on every checkout, and every
+`uid://` reference to it breaks.
+
+The rule was prose-only until now (`skill://commit` says `.uid` files MUST
+be committed, `skill://gpty-feature-wrap-up` says every new `.gd` pairs
+with its `.uid`). This is the mechanical control. It reads the git index -
+the content a commit would carry - and fails when
+
+  - a tracked `*.gd` outside `godot/addons/` has no tracked `.gd.uid`, or
+  - a tracked `.gd.uid` outside `godot/addons/` has no tracked `.gd` (an
+    orphan sidecar left by a rename or deletion).
+
+`godot/addons/` is exempt in both directions: it is vendored (GUT), its
+tree is replaced wholesale on updates, and a sidecar mismatch there is
+upstream's, not ours. Only `.gd`/`.gd.uid` pairs are considered; other
+resource sidecars (`.gdextension.uid`, `.gdshader.uid`, ...) are out of
+scope.
+
+Exit codes: 0 clean, 1 unpaired files found, 2 git or layout failure.
+Reads only; never writes. The repair is named by the failure output.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ADDONS = "godot/addons/"
+
+
+def tracked_files(root: Path) -> list[str]:
+    """The git index's paths, NUL-decoded."""
+    process = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached"],
+        capture_output=True,
+        check=False,
+    )
+    if process.returncode != 0:
+        detail = process.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(detail or f"git ls-files exited {process.returncode}")
+    return [os.fsdecode(p) for p in process.stdout.split(b"\0") if p]
+
+
+def pair_problems(tracked: list[str]) -> tuple[list[str], list[str]]:
+    """(scripts without a tracked sidecar, orphan sidecars), sorted."""
+    scripts = {p for p in tracked if p.endswith(".gd") and not p.startswith(ADDONS)}
+    sidecars = {
+        p for p in tracked if p.endswith(".gd.uid") and not p.startswith(ADDONS)
+    }
+    missing = sorted(p for p in scripts if p + ".uid" not in sidecars)
+    orphans = sorted(p for p in sidecars if p[: -len(".uid")] not in scripts)
+    return missing, orphans
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="check-uid-pairs",
+        description=__doc__.splitlines()[0],
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=ROOT,
+        help="repository root to scan (default: this checkout)",
+    )
+    parser.add_argument(
+        "--self-test", action="store_true", help="prove the scan itself"
+    )
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
+
+    root: Path = args.root
+    if not (root / "godot").is_dir():
+        print(
+            f"check-uid-pairs: {root}/godot is not a directory (wrong checkout layout?)",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        tracked = tracked_files(root)
+    except (OSError, RuntimeError) as error:
+        print(f"check-uid-pairs: git ls-files failed: {error}", file=sys.stderr)
+        return 2
+    missing, orphans = pair_problems(tracked)
+    if missing or orphans:
+        print("check-uid-pairs: every GDScript ships its .gd.uid sidecar")
+        for path in missing:
+            print(f"  {path}: no tracked {path}.uid")
+        for path in orphans:
+            print(f"  {path}: orphan sidecar (no tracked {path[: -len('.uid')]})")
+        print(
+            f"  {len(missing) + len(orphans)} problem(s): regenerate the missing sidecars with "
+            f"'godot --headless --path godot --import' and stage them with the script; "
+            f"stage an orphan's deletion with 'git rm'"
+        )
+        return 1
+    scripts = sum(1 for p in tracked if p.endswith(".gd") and not p.startswith(ADDONS))
+    print(f"check-uid-pairs: all {scripts} GDScript files ship a .gd.uid")
+    return 0
+
+
+def self_test() -> int:
+    failures = 0
+    checks = 0
+
+    def expect(name: str, got, want) -> None:
+        nonlocal failures, checks
+        checks += 1
+        if got != want:
+            print(f"  {name}: {got!r} != {want!r}")
+            failures += 1
+
+    expect(
+        "a paired script passes",
+        pair_problems(["godot/scenes/a.gd", "godot/scenes/a.gd.uid"]),
+        ([], []),
+    )
+    expect(
+        "a script without its sidecar is named",
+        pair_problems(["godot/scenes/a.gd"]),
+        (["godot/scenes/a.gd"], []),
+    )
+    expect(
+        "an orphan sidecar is named",
+        pair_problems(["godot/scenes/a.gd.uid"]),
+        ([], ["godot/scenes/a.gd.uid"]),
+    )
+    expect(
+        "vendored addons are exempt in both directions",
+        pair_problems(["godot/addons/gut/b.gd", "godot/addons/gut/c.gd.uid"]),
+        ([], []),
+    )
+    expect(
+        "other resource sidecars are out of scope",
+        pair_problems(
+            ["godot/gpty.gdextension.uid", "godot/shaders/effects/crt.gdshader.uid"]
+        ),
+        ([], []),
+    )
+    expect(
+        "findings are sorted and both kinds reported",
+        pair_problems(
+            [
+                "godot/scenes/b.gd",
+                "godot/scenes/a.gd",
+                "godot/scenes/a.gd.uid",
+                "godot/scenes/z.gd.uid",
+            ]
+        ),
+        (["godot/scenes/b.gd"], ["godot/scenes/z.gd.uid"]),
+    )
+
+    # End to end through git: the gate judges the index, which is the content
+    # a commit would carry (the GUI-205 shape: the .gd staged, the sidecar
+    # left Unrecorded).
+    with tempfile.TemporaryDirectory(prefix="check-uid-pairs-") as tmp:
+        root = Path(tmp)
+        scenes = root / "godot" / "scenes"
+        scenes.mkdir(parents=True)
+        git = ["git", "-C", str(root)]
+        subprocess.run(git + ["init", "-q"], check=True, capture_output=True)
+
+        def run_main() -> tuple[int, str]:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = main(["--root", str(root)])
+            return rc, out.getvalue()
+
+        (scenes / "solo.gd").write_text("extends Node\n", encoding="utf-8")
+        rc, _out = run_main()
+        expect("an untracked script is not judged", rc, 0)
+
+        subprocess.run(
+            git + ["add", "godot/scenes/solo.gd"], check=True, capture_output=True
+        )
+        rc, out = run_main()
+        expect(
+            "a staged script without its sidecar fails by name",
+            (rc, "godot/scenes/solo.gd" in out),
+            (1, True),
+        )
+
+        (scenes / "solo.gd.uid").write_text("uid://selftest\n", encoding="utf-8")
+        subprocess.run(
+            git + ["add", "godot/scenes/solo.gd.uid"], check=True, capture_output=True
+        )
+        rc, _out = run_main()
+        expect("a staged pair passes", rc, 0)
+
+        (scenes / "solo.gd").unlink()
+        subprocess.run(
+            git + ["rm", "-q", "--cached", "godot/scenes/solo.gd"],
+            check=True,
+            capture_output=True,
+        )
+        rc, out = run_main()
+        expect(
+            "an orphan sidecar fails end to end",
+            (rc, "godot/scenes/solo.gd.uid" in out),
+            (1, True),
+        )
+
+    if failures:
+        print(f"check-uid-pairs selftest: {failures} failure(s) in {checks} checks")
+        return 1
+    print(f"check-uid-pairs selftest: {checks} checks pass")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
