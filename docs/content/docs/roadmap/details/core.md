@@ -476,12 +476,19 @@ unobservable.
 
 **`gptyd` extraction spike** - move `WorkspaceEngine` + `IpcServer` + event socket into a standalone
 Rust daemon; the Godot app becomes a rendering client over the same JSON-RPC (Godot-headless mode is
-the interim only, not the destination). PTYs survive GUI close.
+the interim only, not the destination). PTYs survive GUI close. Per
+[ADR-0004](../../architecture/adr-0004.md), `gptyd` authenticates the `user-UI` client over a
+dedicated UI attach channel (daemon-paired inherited `socketpair` fd or non-env session credential
+outside `local-control` reach), never via a self-asserted role or `GPTY_SECRET` in env. Keep
+`gpty-events.sock` as a separate local listener with the same `probe_existing`/single-instance
+cleanup lifecycle as `gpty.sock` per [ADR-0002](../../architecture/adr-0002.md).
 
 ## CORE-27
 
 **Grid wire protocol** - `term_get_diff` / `term_input` over the socket, reusing `TermGrid`'s packed
-flat arrays as the wire format.
+flat arrays as the wire format, with slow-client drop-and-resync and minimum-of-attached-clients
+resize arbitration per [ADR-0002](../../architecture/adr-0002.md) (tracking only interactive
+attached viewports so headless/non-viewport subscribers never clamp terminal dimensions).
 
 ## CORE-28
 
@@ -535,13 +542,15 @@ header.
 
 **Core authority owns live workspace and pane state** - [ADR-0001](../../architecture/adr-0001.md)
 makes the Rust core the single authority for live workspace and pane state. Today the control
-surface queues 24 methods through GDScript and answers them on the Godot frame loop
+surface queues 23 methods through GDScript and answers them on the Godot frame loop
 (`crates/gpty-gdext/src/ipc.rs:45-109,279-341`;
-`godot/scenes/terminal/workspace.gd:3190-3206,3523-3558`), live process state sits in GDExtension
+`godot/scenes/terminal/workspace.gd:3203-3217,3536-3565`), live process state sits in GDExtension
 statics (`crates/gpty-gdext/src/lib.rs:67-80`), and PTY lifetime equals the Godot node lifetime
-(`crates/gpty-core/src/engine.rs:148-180`; `crates/gpty-core/src/pty.rs:441-466`). Fix: phase
-(i)-(ii) of ADR-0001 in-process first - define a core domain owning the pane/attachment/workspace
-registry and mutations with ordered change events; move control handlers, validation and policy from
+(`crates/gpty-core/src/engine.rs:148-180`; `crates/gpty-core/src/pty.rs:441-466`). Scheduled in
+v0.9.0 ahead of v0.10/v0.11 feature work: phase (i)-(ii) of ADR-0001 in-process first - define a
+core domain owning the pane/attachment/workspace registry and mutations with ordered change events
+(plus an owned `CoreService` lifecycle replacing the `LazyLock` statics and the non-terminal
+bridge / `cli_view` / `inspector` ownership boundary); move control handlers, validation and policy from
 GDScript behind the FFI; dialog flows become server-to-client requests with deadlines. Gate:
 existing Rust and GUT IPC/workspace tests pass and a control request completes without the Godot
 frame loop.
@@ -554,10 +563,13 @@ across the 17 `user://` JSON stores and SQLite history/vault. Today `BasePersist
 back to direct target writes after rename failure and parses unbounded JSON
 (`godot/scenes/autoloads/base_persistence_manager.gd:210-225,317-323,360-364`), schema/version
 handling is ad hoc per store, and the vault allowlist mirror only refreshes at load/write
-(`godot/scenes/autoloads/vault_registry.gd:86-96`). Fix: define the schema/migration layer and one
-Rust storage helper per ADR-0005; migrate existing files with a dual-read/upgrade path; add
-corruption, size and symlink fixtures plus migration tests. Depends on CORE-33 for ownership of
-session/domain state.
+(`godot/scenes/autoloads/vault_registry.gd:86-96`). Scheduled in v0.9.3 right beside SEC-64: define
+the schema/migration layer and one Rust storage helper per ADR-0005 with explicit per-bucket byte
+caps (256 KiB prefs, 512 KiB trust/security including `TrustedStore` plugin concept consent, 4 MiB
+workspaces/profiles/authored data) and a core-owned orphan sweep honoring `GUI-168` closed-workspace
+retention; migrate existing files with a dual-read/upgrade path; add corruption, size, and symlink
+fixtures plus migration tests. Depends on CORE-33 for ownership of session/domain state and builds
+on SEC-64's atomic/bounded IO primitive.
 
 ## CORE-35
 

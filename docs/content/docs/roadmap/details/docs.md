@@ -560,15 +560,15 @@ recordings and posts.
 
 **Enterprise compliance and deployment governance guide** - write
 `docs/content/docs/enterprise/governance.md` covering enterprise threat modeling, SOC2 and ISO 27001
-compliance controls (audit logging, least privilege, secret isolation), Group Policy / policy.json
-deployment templates, and air-gapped installation procedures.
+compliance controls (audit logging, least privilege, secret isolation), and air-gapped installation
+procedures (updating with Group Policy / `policy.json` templates when SEC-59 lands in v0.11.1).
 
 ## DOCS-37
 
 **The v0.9.7 changelog records the enterprise readiness release** - release-time: write
 `docs/content/docs/changelog/v0.9.7.md`, link it from `CHANGELOG.md`, and cover the immutable
-audit logging, administrative guardrails, headless token authentication, and air-gapped
-packaging.
+audit logging and air-gapped packaging (administrative guardrails and headless token authentication
+ride in v0.11.1).
 
 ## DOCS-38
 
@@ -579,8 +579,8 @@ grid wire protocol and attach/reattach.
 ## DOCS-39
 
 **The v0.11.1 changelog records the permission and validation work** - release-time: write
-`docs/content/docs/changelog/v0.11.1.md`, link it from `CHANGELOG.md`, and cover the caller
-permission and the Rust-side validation.
+`docs/content/docs/changelog/v0.11.1.md`, link it from `CHANGELOG.md`, and cover the Rust-side
+validation, caller permission model, administrative guardrails, and headless bearer-token auth.
 
 ## DOCS-40
 
