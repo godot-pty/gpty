@@ -265,21 +265,43 @@ cmd_guard_push() {
 }
 
 queue_state() {
-    local pr=$1 base=$2 owner=$3 name=$4
+    local pr=$1 base=$2 owner=$3 name=$4 rc=0 raw parsed
     [[ "$pr" =~ ^[1-9][0-9]*$ ]] || {
         printf 'pr: PR number must be a positive integer without leading zeros, got %q\n' "$pr" >&2
         return 2
     }
-    gh api graphql \
+    # BUILD-342: a gh auth/rate-limit/transport failure or a jq parse failure
+    # is not "no queue entry" - each stage's stderr is captured and reported
+    # bounded, and the function returns 3 so the wait loop can say the queue
+    # state is unknown instead of advising on a stale read.
+    raw=$(gh api graphql \
         -f query='query($owner: String!, $name: String!, $base: String!, $pr: Int!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $base) { entries(first: 50) { nodes { position state pullRequest { number } } } } } }' \
         -f owner="$owner" -f name="$name" -f base="$base" -F pr="$pr" \
-        2>/dev/null |
-        jq -r --argjson pr "$pr" '.data.repository.mergeQueue.entries.nodes[]? | select(.pullRequest.number == $pr) | .state' \
-            2>/dev/null || true
+        2>"$tmp/queue-gh.err") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'pr: queue lookup failed (gh exit %s): %s\n' "$rc" \
+            "$(head -c 400 "$tmp/queue-gh.err" | tr '\n' ' ')" >&2
+        return 3
+    fi
+    parsed=$(printf '%s' "$raw" | jq -r --argjson pr "$pr" \
+        '.data.repository.mergeQueue.entries.nodes[]? | select(.pullRequest.number == $pr) | .state' \
+        2>"$tmp/queue-jq.err") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'pr: queue lookup failed (jq exit %s): %s\n' "$rc" \
+            "$(head -c 400 "$tmp/queue-jq.err" | tr '\n' ' ')" >&2
+        return 3
+    fi
+    printf '%s\n' "$parsed"
 }
 
 merge_runs() {
     local pr=$1
+    # BUILD-342: the PR number is interpolated into the jq program below;
+    # validate before the interpolation, never after.
+    [[ "$pr" =~ ^[1-9][0-9]*$ ]] || {
+        printf 'pr: PR number must be a positive integer without leading zeros, got %q\n' "$pr" >&2
+        return 2
+    }
     gh run list --event merge_group --limit 50 \
         --json databaseId,workflowName,status,conclusion,headBranch,url \
         --jq ".[] | select(.headBranch | contains(\"pr-$pr-\")) | [.databaseId,.workflowName,.status,(.conclusion // \"\"),.url] | @tsv" \
@@ -294,16 +316,33 @@ wait_pr() {
             return 2
         }
     fi
+    # BUILD-342: the PR number reaches the merge-group jq filter and the queue
+    # query; refuse a caller-supplied non-numeric value up front instead of
+    # letting it break or inject the jq expression mid-loop.
+    [[ "$pr" =~ ^[1-9][0-9]*$ ]] || {
+        printf 'pr: PR number must be a positive integer without leading zeros, got %q\n' "$pr" >&2
+        return 2
+    }
     local owner name repo_fields
     repo_fields=$(gh repo view --json owner,name --jq '.owner.login + " " + .name') || return 2
     owner=${repo_fields%% *}
     name=${repo_fields#* }
 
-    local deadline=$((SECONDS + timeout)) last="" pr_json state queue line failed
+    local deadline=$((SECONDS + timeout)) last="" pr_json state queue line failed qrc qtext
     while :; do
         if ! pr_json=$(read_pr "$pr"); then
-            queue=$(queue_state "$pr" "$base" "$owner" "$name" || true)
-            printf 'pr: cannot read PR #%s after retries (queue=%s)\n' "$pr" "${queue:-none}" >&2
+            qrc=0
+            queue=$(queue_state "$pr" "$base" "$owner" "$name") || qrc=$?
+            if [ "$qrc" -eq 2 ]; then
+                return 2
+            fi
+            qtext=none
+            if [ "$qrc" -eq 3 ]; then
+                qtext=unknown
+            elif [ -n "$queue" ]; then
+                qtext=$queue
+            fi
+            printf 'pr: cannot read PR #%s after retries (queue=%s)\n' "$pr" "$qtext" >&2
             return 2
         fi
         state=$(printf '%s' "$pr_json" | jq -r .state)
@@ -338,8 +377,20 @@ wait_pr() {
             return 2
         fi
 
-        queue=$(queue_state "$pr" "$base" "$owner" "$name" || true)
-        line="state=$state queue=${queue:-none}"
+        qrc=0
+        queue=$(queue_state "$pr" "$base" "$owner" "$name") || qrc=$?
+        if [ "$qrc" -eq 2 ]; then
+            return 2
+        fi
+        # BUILD-342: rc 3 means the queue state is unknown, not empty - the
+        # line says so and the loop keeps waiting on the PR itself.
+        qtext=none
+        if [ "$qrc" -eq 3 ]; then
+            qtext=unknown
+        elif [ -n "$queue" ]; then
+            qtext=$queue
+        fi
+        line="state=$state queue=$qtext"
         if [ "$line" != "$last" ]; then
             printf 'pr: %s\n' "$line"
             last=$line
@@ -358,8 +409,10 @@ wait_pr() {
 
         if (( SECONDS >= deadline )); then
             printf 'pr: #%s did not merge within %ss (state=%s queue=%s)\n' \
-                "$pr" "$timeout" "$state" "${queue:-none}" >&2
-            if [ -z "$queue" ]; then
+                "$pr" "$timeout" "$state" "$qtext" >&2
+            if [ "$qtext" = unknown ]; then
+                printf 'pr: the final queue lookup failed - the queue state is unknown, not empty\n' >&2
+            elif [ "$qtext" = none ]; then
                 if [ "$(printf '%s' "$pr_json" | jq -r '.autoMergeRequest == null')" = "true" ]; then
                     printf "pr: no queue entry and no auto-merge - approve it, then 'scripts/pr land %s --approve'\n" "$pr" >&2
                 else
@@ -1304,6 +1357,27 @@ STUB
             grep -q 'PR number must be a positive integer' "$tmp/queue-bad.log" \
                 || die 'selftest: the bad PR refusal lost its message'
         done
+        # BUILD-342: a gh transport/auth failure is queue-state-unknown (rc 3)
+        # with a bounded diagnostic - never indistinguishable from no entry.
+        local gh_fail_stub="$tmp/gh-fail-stub" qrc_out qrc=0
+        mkdir -p "$gh_fail_stub"
+        cat >"$gh_fail_stub/gh" <<'STUB'
+#!/usr/bin/env bash
+echo 'gh: simulated auth failure' >&2
+exit 1
+STUB
+        chmod +x "$gh_fail_stub/gh"
+        qrc_out=$( ( export PATH="$gh_fail_stub:$PATH"; queue_state 91 main owner name ) 2>&1 ) || qrc=$?
+        [ "$qrc" -eq 3 ] || die "selftest: queue_state exited $qrc on a gh failure, want 3"
+        grep -q 'simulated auth failure' <<<"$qrc_out" \
+            || die 'selftest: the gh failure diagnostic was lost'
+        # BUILD-342: merge_runs interpolates the PR number into the jq
+        # program; a non-numeric argument is refused before gh runs.
+        if ( merge_runs 'pr-1-x' ) >"$tmp/merge-bad.log" 2>&1; then
+            die 'selftest: merge_runs accepted a non-numeric PR number'
+        fi
+        grep -q 'PR number must be a positive integer' "$tmp/merge-bad.log" \
+            || die 'selftest: the merge_runs bad-PR refusal lost its message'
 
         # BUILD-277: an empty jobs/required read and a malformed wedge window
         # yield a clean document or exit 2, never a raw jq --argjson error.
