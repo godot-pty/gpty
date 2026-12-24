@@ -41,7 +41,7 @@ A fix without a failing-before observation is a guess. Reproduce on a fresh buil
 | Touched | Gate |
 |---|---|
 | `crates/**` | `cargo fmt --all`, `cargo clippy --workspace -- -D warnings`, `cargo test -p <crate>`, then `cargo test --workspace` (ci-check runs it serial **and** parallel under an empty `TMPDIR` and fails on any leftover, so a test that writes a socket, store or scratch file needs a `tempfile::TempDir` guard — see `testing.md`) |
-| `godot/**` | new `class_name` → `godot --headless --path godot --import` first (GUT resolves global classes only from the importer's cache), then `./scripts/gut-check` |
+| `godot/**` | new `class_name` → `godot --headless --path godot --import` first (GUT resolves global classes only from the importer's cache), then `./scripts/gut-check` (it also compile-checks every `godot/tests/bench/*.gd` entry point); every new `.gd` ships its `.gd.uid` sidecar — `scripts/check-uid-pairs` fails a pair-less script in `ci-check` |
 | `#[func]` exports | `./scripts/check-ffi-surface` — a renamed export fails only at runtime, in whichever pane calls it, often only in a log line |
 | GDScript palette or widget colour | `./scripts/check-theme-tokens` — a class-body `UiPalette.active()` read or an `add_theme_color_override` pins the mode a widget was built under; `# theme-ok: <why>` is the reviewed exception |
 | GDScript interactive control | `./scripts/check-ui-widgets` (+ `--self-test`) — a raw `Button`/`OptionButton`/`CheckBox`/`CheckButton`/`LineEdit`/`SpinBox`/`TextEdit`/`ScrollContainer`/`ColorPickerButton` `.new()` under `godot/scenes/` fails: they are built by `UiWidgets`, which stamps `UiWidgets.META`; `# widgets-ok: <why>` is the reviewed exception |
