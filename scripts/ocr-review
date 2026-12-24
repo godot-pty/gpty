@@ -43,7 +43,7 @@ while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--staged) mode=staged; shift ;;
 		--from | --to | --commit | --provider | --model)
-			[[ $# -ge 2 && -n "$2" ]] || {
+			[[ $# -ge 2 && -n "$2" && "$2" != --* ]] || {
 				echo "ocr-review: $1 requires a value" >&2
 				exit 2
 			}
@@ -57,8 +57,13 @@ while [[ $# -gt 0 ]]; do
 			shift 2
 			;;
 		--strict) strict=1; shift ;;
-		--help | -h) sed -n '2,28p' "$0"; exit 0 ;;
-		*) passthrough+=("$1"); shift ;;
+		--help | -h) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; exit 0 ;;
+		*)
+			if [[ "$1" == -* ]]; then
+				echo "ocr-review: unknown option '$1' (see --help)" >&2
+				exit 2
+			fi
+			passthrough+=("$1"); shift ;;
 	esac
 done
 
@@ -205,6 +210,11 @@ fi
 if [[ ${#gd_files[@]} -gt 0 ]]; then
 	mirror="$(mktemp -d "${TMPDIR:-/tmp}/ocr-gd-XXXXXX")"
 	cleanup_paths+=("$mirror")
+	# The head-build error log lives beside the mirror, not inside its work
+	# tree: a file created there would be swept into the head commit by
+	# `git add -A`, and the redirect creates it even on the success path.
+	head_err="${mirror}.head-build.err"
+	cleanup_paths+=("$head_err")
 	mirror_base_show() {
 		if [[ "$mode" == staged ]]; then
 			git show "HEAD:$1" 2>/dev/null || true
@@ -237,16 +247,17 @@ if [[ ${#gd_files[@]} -gt 0 ]]; then
 			set -e
 			unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR
 			for f in "${gd_files[@]}"; do
+				mkdir -p "$mirror/$(dirname "${f%.gd}")"
 				mirror_head_show "$f" > "$mirror/${f%.gd}.py"
 			done
 			cd "$mirror"
 			git add -A
 			git -c user.name=ocr-review -c user.email=ocr-review@localhost commit -qm head --allow-empty
-		) >/dev/null 2>"$mirror/head-build.err"; then
+		) >/dev/null 2>"$head_err"; then
 			echo "ocr-review: mirror head build failed (advisory; skipping GDScript pass)" >&2
 			echo "ocr-review: mirror base ${mirror_base}" >&2
-			if [[ -s "$mirror/head-build.err" ]]; then
-				tail -n 3 "$mirror/head-build.err" >&2
+			if [[ -s "$head_err" ]]; then
+				tail -n 3 "$head_err" >&2
 			fi
 			gd_files=()
 		fi
