@@ -106,19 +106,25 @@ static func arrive(node: Control, duration_ms := ARRIVAL_MS, rise_px := 0.0,
 	var settled: Color = node.modulate
 	if previous.get("rgb") is Color:
 		settled = previous["rgb"]
+	elif settled.a <= 0.001:
+		# No recorded settled colour and zero alpha: the surface has no
+		# meaningful settled state; full opacity is the arrival contract's target.
+		settled = Color(settled.r, settled.g, settled.b, 1.0)
 	var duration := maxf(float(duration_ms), 0.0) / 1000.0
 	if duration <= 0.0 or not enabled() or not node.is_inside_tree():
 		node.modulate = settled
-		# Keep the settled colour (a later ramp reads it), but record the final
-		# frame so a settled surface is not mistaken for an interrupted ramp.
-		if not previous.is_empty():
-			previous["from"] = settled.a
-			previous["to"] = settled.a
-			previous["rgb"] = settled
-			previous["rise"] = 0.0
-			previous["base_y"] = node.position.y
-			previous["tween"] = null
-			node.set_meta(ARRIVAL_META, previous)
+		# Record the final frame even on a first instant arrive: a later ramp
+		# reads the settled colour from the record, never from a faded modulate.
+		var record := previous
+		if record.is_empty():
+			record = {"duration": 0.0, "delay": 0.0}
+		record["from"] = settled.a
+		record["to"] = settled.a
+		record["rgb"] = settled
+		record["rise"] = 0.0
+		record["base_y"] = node.position.y
+		record["tween"] = null
+		node.set_meta(ARRIVAL_META, record)
 		return null
 	var start := 0.0
 	if not previous.is_empty() \
@@ -148,19 +154,25 @@ static func dismiss(node: Control, duration_ms := DISMISS_MS,
 	var settled: Color = node.modulate
 	if previous.get("rgb") is Color:
 		settled = previous["rgb"]
+	elif settled.a <= 0.001:
+		# No recorded settled colour and zero alpha: the surface has no
+		# meaningful settled state; full opacity is the arrival contract's target.
+		settled = Color(settled.r, settled.g, settled.b, 1.0)
 	var duration := maxf(float(duration_ms), 0.0) / 1000.0
 	if duration <= 0.0 or not enabled() or not node.is_inside_tree():
 		node.modulate.a = 0.0
 		node.visible = false
-		# The settled colour must survive the instant hide: a later arrival
-		# restores it instead of restoring alpha 0.
-		if not previous.is_empty():
-			previous["from"] = 0.0
-			previous["to"] = 0.0
-			previous["rgb"] = settled
-			previous["rise"] = 0.0
-			previous["tween"] = null
-			node.set_meta(ARRIVAL_META, previous)
+		# The settled colour must survive the instant hide even on a first
+		# dismiss: a later arrival restores it instead of latching alpha 0.
+		var record := previous
+		if record.is_empty():
+			record = {"duration": 0.0, "delay": 0.0}
+		record["from"] = 0.0
+		record["to"] = 0.0
+		record["rgb"] = settled
+		record["rise"] = 0.0
+		record["tween"] = null
+		node.set_meta(ARRIVAL_META, record)
 		if finished.is_valid():
 			finished.call()
 		return null

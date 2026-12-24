@@ -1003,7 +1003,11 @@ func test_motion_off_inserts_the_workspace_row_final():
 	_sidebar.update_workspace_list(["A", "B"], 0)
 	var row: Control = _sidebar._workspace_list.get_child(
 		_sidebar._workspace_list.get_child_count() - 1)
-	assert_false(row.has_meta(UiMotion.ARRIVAL_META), "no ramp is recorded at Off")
+	assert_true(row.has_meta(UiMotion.ARRIVAL_META),
+		"Off records the settled final frame instead of running a ramp")
+	var record: Dictionary = row.get_meta(UiMotion.ARRIVAL_META)
+	assert_almost_eq(float(record["to"]), 1.0, 0.001, "the record names the settled alpha")
+	assert_null(record["tween"], "no ramp runs at Off")
 	assert_eq(row.modulate.a, 1.0, "Off draws the row final")
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 
