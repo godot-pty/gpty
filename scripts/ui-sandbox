@@ -58,19 +58,21 @@ gpty_sandbox_init() {
         return 1
     fi
     GPTY_SANDBOX="$sandbox"
-    GPTY_SANDBOX_ROOT="${TMPDIR:-/tmp}"
 
     GPTY_SANDBOX_SAVED=()
     local var
     for var in HOME XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME \
         XDG_RUNTIME_DIR GPTY_TEST_USER_DIR GPTY_SOCKET GPTY_SECRET BASH_ENV ENV \
-        PROMPT_COMMAND PS1 PS2 CDPATH HISTFILE; do
+        PROMPT_COMMAND PS1 PS2 CDPATH HISTFILE GPTY_SANDBOX_ROOT; do
         if eval "[ -n \"\${$var+x}\" ]"; then
             GPTY_SANDBOX_SAVED+=("$var=${!var}")
         else
             GPTY_SANDBOX_SAVED+=("$var")
         fi
     done
+    # Set after the save loop so cleanup puts back exactly what the caller
+    # had - the same contract every other variable here gets.
+    GPTY_SANDBOX_ROOT="${TMPDIR:-/tmp}"
 
     export HOME="$GPTY_SANDBOX/home"
     export XDG_DATA_HOME="$GPTY_SANDBOX/data"
@@ -88,42 +90,52 @@ gpty_sandbox_init() {
 }
 
 gpty_sandbox_cleanup() {
-    local sandbox="${GPTY_SANDBOX:-}" prefix rest d ok=false
+    local sandbox="${GPTY_SANDBOX:-}" prefix bare rest d complete
     if [[ -n "$sandbox" ]]; then
         # GPTY_SANDBOX is normally the mktemp -d path from init, but an
         # exported or overwritten variable must not turn cleanup into an
-        # arbitrary recursive delete. Accept only a single mktemp component
-        # (`gpty-ui.<suffix>`) under the root init recorded, a real directory
-        # (not a symlink), with the seven subdirectories init created. The
+        # arbitrary recursive delete. Ownership is the shape: a single mktemp
+        # component (`gpty-ui.<suffix>`) under the root init recorded - the
         # root is remembered at init so a TMPDIR change cannot strand a valid
-        # sandbox.
+        # sandbox. The mktemp template joins root and `gpty-ui.` with one `/`,
+        # so a root carrying a trailing slash doubles it in the path
+        # (`<root>//gpty-ui.X`) while a root without one does not
+        # (`<root>/gpty-ui.X`); match both spellings, and keep `/` a root of
+        # its own rather than stripping it to an empty prefix, so a sandbox
+        # directly under `/` is removed instead of refused and leaked.
+        # Completeness is not ownership: a sandbox whose subdirectories were
+        # pruned, or that is already gone, is still ours and safe to remove.
         prefix="${GPTY_SANDBOX_ROOT:-${TMPDIR:-/tmp}}"
         rest=""
         if [[ "$sandbox" == "$prefix"/gpty-ui.* ]]; then
             rest="${sandbox#"$prefix"/gpty-ui.}"
-        elif [[ "$prefix" == */ ]]; then
-            prefix="${prefix%/}"
-            if [[ -n "$prefix" && "$sandbox" == "$prefix"/gpty-ui.* ]]; then
-                rest="${sandbox#"$prefix"/gpty-ui.}"
+        else
+            bare="${prefix%/}"
+            if [[ "$sandbox" == "$bare"/gpty-ui.* ]]; then
+                rest="${sandbox#"$bare"/gpty-ui.}"
             fi
         fi
-        if [[ -n "$rest" && "$rest" != */* ]]; then
-            ok=true
-        fi
-        if [[ "$ok" == true && -d "$sandbox" && ! -L "$sandbox" ]]; then
-            for d in home data config state cache runtime user; do
-                if [[ ! -d "$sandbox/$d" || -L "$sandbox/$d" ]]; then
-                    ok=false
-                    break
-                fi
-            done
-        else
-            ok=false
-        fi
-        if [[ "$ok" == true ]]; then
-            rm -rf -- "$sandbox"
-        else
+        if [[ -z "$rest" || "$rest" == */* ]]; then
             echo "ui-sandbox: refusing to remove unexpected sandbox path '$sandbox'" >&2
+        elif [[ ! -e "$sandbox" && ! -L "$sandbox" ]]; then
+            # Already gone: nothing to remove, and nothing unexpected about
+            # it - a sandbox removed between init and cleanup is the normal
+            # case, not a warning.
+            :
+        elif [[ -L "$sandbox" || ! -d "$sandbox" ]]; then
+            echo "ui-sandbox: refusing to remove anything but a real directory at the sandbox path '$sandbox'" >&2
+        else
+            complete=true
+            for d in home data config state cache runtime user; do
+                [[ -d "$sandbox/$d" && ! -L "$sandbox/$d" ]] || { complete=false; break; }
+            done
+            if [[ "$complete" != true ]]; then
+                # Ours by shape, so safe to remove even pruned or tampered
+                # with: rm -rf unlinks a symlinked subdirectory instead of
+                # following it.
+                echo "ui-sandbox: removing an incomplete sandbox '$sandbox'" >&2
+            fi
+            rm -rf -- "$sandbox"
         fi
     fi
     local entry name
@@ -136,5 +148,8 @@ gpty_sandbox_cleanup() {
         fi
     done
     GPTY_SANDBOX_SAVED=()
-    unset GPTY_SANDBOX GPTY_SANDBOX_ROOT
+    # GPTY_SANDBOX_ROOT is restored (or unset) by the saved-variable loop
+    # above; only GPTY_SANDBOX - which init refuses to inherit - is cleared
+    # unconditionally here.
+    unset GPTY_SANDBOX
 }
