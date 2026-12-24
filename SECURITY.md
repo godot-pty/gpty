@@ -259,7 +259,12 @@ These are load-bearing guards. Reports that require removing one of them should 
   BEL. Measured 2026-10-30: `ESC ] 0 ;` followed by 256 MiB of payload held the grid flat at 6.2 MB,
   where it reached 267 MB before the guard. DCS, APC, PM and SOS payloads are read and discarded by
   `alacritty_terminal` and are not counted; the bound test feeds all five kinds, so a dependency
-  that starts buffering one of them fails the test instead of growing. On Windows the guard cannot
+  that starts buffering one of them fails the test instead of growing. The guard is also the
+  parser's panic boundary: `vte` 0.15.0's `parse_legacy_color` shifts without a bound on a `#`
+  colour spec with a channel longer than 15 hex digits (alacritty/vte#178, unfixed upstream), so
+  the guard rewrites an oversize legacy colour (OSC 4/10-12) to `#0` before `vte` sees it, and
+  `feed_parser` catches any remaining panic inside `Processor::advance` and resets the parser - a
+  parser bug cannot poison the pane grid's lock. On Windows the guard cannot
   see a pane's OSC: ConPTY's host parses the child's output before gPTY does and buffers an
   unterminated string itself (measured 2026-10-30 - a 92 KiB unterminated flood from a pane produced
   zero bytes at the grid, and the smoke now says so instead of asserting a bound it cannot reach),
