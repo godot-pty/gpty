@@ -20,8 +20,11 @@ more `=` at line start are a legal Markdown setext heading underline
 (`godot/addons/gut/LICENSE.md` has one). A conflict block always carries
 its `<<<<<<<` and `>>>>>>>` ends, so matching those two (plus the diff3
 base) catches every block without that false positive. Binary files (a NUL
-in the first 8 KiB) are skipped; files that cannot be read or are not
-valid UTF-8 are reported as problems rather than silently passing.
+in the first 8 KiB) are skipped; a path that is tracked but absent from
+the work tree - an unstaged delete - is skipped too, because a file that
+is not there carries no markers. Files that are present but cannot be
+read or are not valid UTF-8 are reported as problems rather than
+silently passing.
 
 A line that legitimately shows markers - a docs example inside a fence -
 says so as a leading comment token (or bare leading token) on the line
@@ -107,6 +110,11 @@ def main() -> int:
         rel = display(path)
         try:
             if path.is_symlink() or path.is_dir():
+                continue
+            if not path.exists():
+                # Tracked but absent from the work tree (an unstaged delete):
+                # a file that is not there carries no markers. Present but
+                # unreadable stays an error below.
                 continue
             with path.open("rb") as handle:
                 head = handle.read(8192)
