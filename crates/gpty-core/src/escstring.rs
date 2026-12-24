@@ -7,8 +7,23 @@
 //! memory at the speed it can write. Every consumer of the PTY byte stream —
 //! the terminal grid in [`crate::term`] and the plain-text line parser in
 //! [`crate::parser`] — puts this guard in front of its parser: bytes pass
-//! through unchanged, and a string that passes the budget is closed with a
-//! terminator so its payload stays finite and parsing resumes.
+//! through unchanged, a string that passes the budget is closed with a
+//! terminator so its payload stays finite and parsing resumes, and an
+//! oversize legacy colour spec is neutralized before `vte` dispatches it.
+//!
+//! # Oversize legacy colours, because `vte` panics on them
+//!
+//! `vte` 0.15.0's `parse_legacy_color` shifts without a bound: the three
+//! `#rrggbb` channels are each `len / 3` bytes, a 16-digit channel above
+//! `usize::MAX >> 4` overflows the `<< 4`, and any longer channel that still
+//! parses (leading zeros) shifts right by 64 or more. OSC 4 and OSC 10-12
+//! colour assignments reach it from `Perform::osc_dispatch`, so any program
+//! could panic the reader thread (and poison the pane grid's mutex). Upstream
+//! master is still unfixed (alacritty/vte#178, checked 2026-12-23), so the
+//! guard buffers each OSC string — bounded by the same budget — and rewrites
+//! a `#` colour spec whose channel exceeds [`MAX_LEGACY_COLOR_CHANNEL`] hex
+//! digits to `#0`, which `xparse_color` rejects like any other malformed
+//! spec. Everything else in the string keeps its bytes.
 //!
 //! # Only OSC is counted, because only OSC buffers
 //!
@@ -46,12 +61,23 @@ pub const MAX_ESCAPE_STRING_BYTES: usize = 64 * 1024;
 /// parser that has already left the string.
 const TERMINATOR: u8 = 0x07;
 
+/// Longest legacy `#rrggbb` colour channel (hex digits) `vte` 0.15.0 scales
+/// without overflowing: 15 digits is at most `usize::MAX >> 4`, so the `<< 4`
+/// fits, and its right shift `4 * (15 - 1) = 56` is under the word size.
+const MAX_LEGACY_COLOR_CHANNEL: usize = 15;
+
 /// Passes a PTY byte stream through unchanged while bounding any OSC string
-/// in it. See the module docs for why only OSC is counted.
+/// in it. See the module docs for why only OSC is counted and why oversize
+/// legacy colour specs are rewritten.
 #[derive(Debug, Default)]
 pub struct EscapeStringGuard {
     /// Payload bytes consumed by the OSC string currently open, if any.
     osc_len: Option<usize>,
+    /// Payload bytes of the OSC string currently open (from after the
+    /// introducer through its last payload byte). Buffered so a colour spec
+    /// can be rewritten before the string is emitted; bounded by the budget
+    /// plus one chunk, and reused across strings.
+    osc: Vec<u8>,
     /// The previous byte was an ESC: outside a string it may introduce an OSC
     /// (`ESC ]`), inside one it may start the string terminator (`ESC \`).
     pending_esc: bool,
@@ -63,8 +89,10 @@ impl EscapeStringGuard {
     }
 
     /// Feed `bytes` to `sink` in order, injecting [`TERMINATOR`] whenever the
-    /// open string passes `budget` payload bytes. Every byte of `bytes` reaches
-    /// `sink` exactly once; the only bytes added are terminators.
+    /// open string passes `budget` payload bytes and neutralising an oversize
+    /// legacy colour spec (see the module docs). Every byte of `bytes` reaches
+    /// `sink` exactly once in order; the only bytes added are terminators, and
+    /// the only bytes changed are the rewritten colour specs.
     pub fn feed(&mut self, bytes: &[u8], budget: usize, mut sink: impl FnMut(&[u8])) {
         let mut start = 0;
         for (i, &byte) in bytes.iter().enumerate() {
@@ -72,26 +100,42 @@ impl EscapeStringGuard {
                 self.osc_len = Some(len + 1);
                 match byte {
                     // BEL, CAN and SUB all terminate an OSC string in `vte`.
-                    0x07 | 0x18 | 0x1a => self.osc_len = None,
+                    0x07 | 0x18 | 0x1a => {
+                        self.flush_osc(&mut sink);
+                        sink(&[byte]);
+                        self.pending_esc = false;
+                        start = i + 1;
+                    }
                     // ESC ends the string (dispatching the payload so far) and
                     // starts a new sequence, whose introducer the next byte is.
                     0x1b => {
-                        self.osc_len = None;
+                        self.flush_osc(&mut sink);
                         self.pending_esc = true;
+                        start = i;
                     }
-                    _ => {}
+                    _ => {
+                        self.osc.push(byte);
+                        start = i + 1;
+                    }
                 }
                 if self.osc_len.is_some_and(|n| n > budget) {
-                    sink(&bytes[start..=i]);
+                    self.flush_osc(&mut sink);
                     sink(&[TERMINATOR]);
-                    self.osc_len = None;
                     self.pending_esc = false;
                     start = i + 1;
                 }
             } else if self.pending_esc {
                 self.pending_esc = false;
                 if byte == b']' {
+                    // Flush the introducer and buffer the payload from here.
+                    sink(&bytes[start..=i]);
+                    start = i + 1;
                     self.osc_len = Some(0);
+                    self.osc.clear();
+                } else if byte == 0x1b {
+                    // `ESC ESC ]` opens an OSC in `vte` too: the second ESC
+                    // starts a fresh escape sequence.
+                    self.pending_esc = true;
                 }
             } else if byte == 0x1b {
                 self.pending_esc = true;
@@ -101,6 +145,72 @@ impl EscapeStringGuard {
             sink(&bytes[start..]);
         }
     }
+
+    /// Emit the buffered OSC payload (sanitized) and close the string state.
+    /// The terminator byte, if any, is emitted by the caller after this.
+    fn flush_osc(&mut self, sink: &mut impl FnMut(&[u8])) {
+        sanitize_osc_payload(&mut self.osc);
+        sink(&self.osc);
+        self.osc.clear();
+        self.osc_len = None;
+    }
+}
+
+/// Whether a `#rrggbb` colour spec has a channel longer than
+/// [`MAX_LEGACY_COLOR_CHANNEL`], which would overflow `vte`'s
+/// `parse_legacy_color` shift. The three slices vte takes are `body[..item]`,
+/// `body[item..2*item]` and `body[2*item..]` with `item = body.len() / 3`;
+/// the third is the longest, so checking it covers all three.
+fn legacy_color_overflows(spec: &[u8]) -> bool {
+    let Some(body) = spec.strip_prefix(b"#") else {
+        return false;
+    };
+    body.len() - 2 * (body.len() / 3) > MAX_LEGACY_COLOR_CHANNEL
+}
+
+/// Rewrites every oversize legacy `#` colour spec in an OSC payload to `#0`,
+/// which `vte`'s `xparse_color` rejects like any other malformed spec
+/// (`unhandled`, no state change). Only OSC 4 (index, colour pairs) and
+/// OSC 10-12 (one colour per parameter) call `xparse_color`.
+fn sanitize_osc_payload(payload: &mut Vec<u8>) {
+    let bytes = payload.as_slice();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut from = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b';' {
+            ranges.push((from, i));
+            from = i + 1;
+        }
+    }
+    ranges.push((from, bytes.len()));
+
+    let code = &bytes[ranges[0].0..ranges[0].1];
+    let is_color_param = |n: usize| match code {
+        b"4" => n >= 2 && n.is_multiple_of(2),
+        b"10" | b"11" | b"12" => n >= 1,
+        _ => false,
+    };
+    let oversize = |n: usize| {
+        let (a, b) = ranges[n];
+        is_color_param(n) && legacy_color_overflows(&bytes[a..b])
+    };
+
+    if !(0..ranges.len()).any(oversize) {
+        return;
+    }
+
+    let mut out = Vec::with_capacity(payload.len());
+    for (n, &(a, b)) in ranges.iter().enumerate() {
+        if n > 0 {
+            out.push(b';');
+        }
+        if oversize(n) {
+            out.extend_from_slice(b"#0");
+        } else {
+            out.extend_from_slice(&bytes[a..b]);
+        }
+    }
+    *payload = out;
 }
 
 #[cfg(test)]
@@ -194,5 +304,47 @@ mod tests {
         let mut input = b"]".to_vec();
         input.extend(std::iter::repeat_n(b'x', 64));
         assert_eq!(run_chunked(&input, 8, 9), input);
+    }
+
+    /// vte 0.15.0 `parse_legacy_color` panics on a `#` colour channel longer
+    /// than 15 hex digits (alacritty/vte#178); the guard rewrites that spec
+    /// to `#0` (which vte rejects as malformed) and leaves the rest alone.
+    #[test]
+    fn oversize_legacy_colour_is_neutralized() {
+        let mut input = b"\x1b]10;#".to_vec();
+        input.extend(std::iter::repeat_n(b'0', 51));
+        input.push(0x07);
+        assert_eq!(run_chunked(&input, 64, 1), b"\x1b]10;#0\x07");
+
+        // 15 hex digits per channel is the longest safe spec and passes
+        // through untouched; one digit more is rewritten.
+        let mut safe = b"\x1b]10;#".to_vec();
+        safe.extend(std::iter::repeat_n(b'f', 45));
+        safe.push(0x07);
+        assert_eq!(run_chunked(&safe, 64, 3), safe);
+
+        let mut one_over = b"\x1b]10;#".to_vec();
+        one_over.extend(std::iter::repeat_n(b'f', 46));
+        one_over.push(0x07);
+        assert_eq!(run_chunked(&one_over, 64, 3), b"\x1b]10;#0\x07");
+    }
+
+    /// Only the colour parameters of OSC 4 and OSC 10-12 are rewritten;
+    /// other codes and other parameters in the same string keep their bytes.
+    #[test]
+    fn sanitized_osc_keeps_other_parameters() {
+        let mut input = b"\x1b]4;1;#ff0000;2;#".to_vec();
+        input.extend(std::iter::repeat_n(b'a', 48));
+        input.push(0x07);
+        assert_eq!(
+            run_chunked(&input, 64, 5),
+            b"\x1b]4;1;#ff0000;2;#0\x07".to_vec()
+        );
+
+        // A title (OSC 0) is not a colour OSC and passes through unchanged.
+        let mut title = b"\x1b]0;#".to_vec();
+        title.extend(std::iter::repeat_n(b'0', 51));
+        title.push(0x07);
+        assert_eq!(run_chunked(&title, 64, 7), title);
     }
 }

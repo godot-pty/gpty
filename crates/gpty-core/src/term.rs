@@ -279,6 +279,14 @@ impl TermGrid {
     /// without the generation bump. Every byte that reaches the processor goes
     /// through here, including the emulator-owned sequences below, so the
     /// guard cannot miss a path that grows parser state.
+    ///
+    /// A panic inside `Processor::advance` is contained here: the chunk is
+    /// dropped and the parser is reset to its ground state, so the grid stays
+    /// usable. (The unwind leaves vte's state machine wherever the panic
+    /// happened — stuck inside the OSC string it was dispatching — so a plain
+    /// catch would swallow every byte until the next terminator.) Without
+    /// this a panic poisons the grid `Mutex` the PTY feed holds (see
+    /// `engine::feed_grid`) and the pane dies permanently.
     fn feed_parser(&mut self, bytes: &[u8]) {
         let Self {
             strings,
@@ -287,7 +295,19 @@ impl TermGrid {
             ..
         } = self;
         strings.feed(bytes, MAX_ESCAPE_STRING_BYTES, |slice| {
-            processor.advance(term, slice)
+            // Defence in depth: vte 0.15.0 `parse_legacy_color` shifts
+            // without a bound (alacritty/vte#178, upstream master still
+            // unfixed on 2026-12-23). `EscapeStringGuard` already rewrites
+            // the oversize colour specs so this known panic never reaches
+            // the processor; this catches any other panic inside `advance`.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                processor.advance(term, slice)
+            }))
+            .is_err()
+            {
+                *processor = vte::ansi::Processor::new();
+                log::warn!("vte parser panicked while advancing; chunk dropped");
+            }
         });
     }
 
@@ -1140,6 +1160,26 @@ mod tests {
         let rows = g.renderable_rows();
         assert_eq!(rows[0][0].ch, 'h');
         assert_eq!(rows[0][4].ch, 'o');
+    }
+
+    /// vte 0.15.0 `parse_legacy_color` panics on these OSC 10 legacy color
+    /// specs (shift-right on 17-digit zero channels, shift-left on 16 `f`
+    /// digits). The grid must drop the chunk and stay usable.
+    #[test]
+    fn feed_survives_malformed_legacy_color() {
+        let mut g = TermGrid::new(5, 20);
+        let mut zeros = b"\x1b]10;#".to_vec();
+        zeros.extend(std::iter::repeat_n(b'0', 51));
+        zeros.push(0x07);
+        g.feed(&zeros);
+        let mut fs = b"\x1b]10;#".to_vec();
+        fs.extend(std::iter::repeat_n(b'f', 48));
+        fs.push(0x07);
+        g.feed(&fs);
+        g.feed(b"ok\r\n");
+        let rows = g.renderable_rows();
+        assert_eq!(rows[0][0].ch, 'o');
+        assert_eq!(rows[0][1].ch, 'k');
     }
 
     /// A program that opens an OSC and never closes it is cut at the budget:
