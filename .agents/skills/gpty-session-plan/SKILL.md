@@ -198,6 +198,10 @@ when a row edits a script whose fixtures `tooling-smoke` exercises, the batch th
 owns those fixtures lands in the same wave - else every commit attempt is rejected
 after minutes (measured 2026-12-24: sixteen wave-1 commits queued behind a wave-2
 fixture update).
+While a `tasks[]` batch runs, never emit a status-only turn: pair each completion's
+todo update and state probe with the next real call or `wait` (measured 2026-12-24:
+0.97 tool calls per request over 244 main requests at a 267k mean prompt - every
+solo bookkeeping round re-sends the whole context).
 
 
 ## 8. Acceptance for this skill
