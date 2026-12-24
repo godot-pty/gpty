@@ -56,6 +56,13 @@ func _run():
 	var size := _size_from_env()
 	var frames := _env_int("BENCH_FRAMES", 120)
 	var warmup := _env_int("BENCH_WARMUP", 20)
+	if frames == 0:
+		# `_measure` sorts the samples and reads the median: a zero-frame run
+		# would index an empty array instead of refusing (BUILD-191).
+		push_error("effect_bench: BENCH_FRAMES must be at least 1 (got '%s')"
+			% OS.get_environment("BENCH_FRAMES"))
+		quit(2)
+		return
 
 	_viewport = SubViewport.new()
 	_viewport.size = size
