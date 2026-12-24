@@ -167,7 +167,15 @@ LOG="$GPTY_SANDBOX/app.log"
 # --verbose is what makes the engine print its Accessibility: lines; the
 # driver's own "driver loaded" and "adapter created" are verbose output
 # (measured on the 4.7.2 export).
-"$BIN" --accessibility always --accessibility-driver accesskit --verbose >"$LOG" 2>&1 &
+# fd 9 (the probe lock) must not reach the app's process tree: bash cannot
+# set CLOEXEC on its own fd, and an inherited copy survives in any pane or
+# grandchild, holding the flock long after restore() has killed $APP_PID.
+# The subshell closes fd 9 before exec'ing the app, and the exec keeps $!
+# as the app's own PID.
+(
+    exec 9>&-
+    exec "$BIN" --accessibility always --accessibility-driver accesskit --verbose >"$LOG" 2>&1
+) &
 APP_PID=$!
 
 deadline=$(( SECONDS + PROBE_TIMEOUT ))
@@ -216,7 +224,8 @@ fi
 export A11Y_WALK_TIMEOUT="$remaining"
 export A11Y_CLI="$CLI"
 
-A11Y_PYTHON_OUT="$(python3 <<'PY'
+# The walk gets no copy of the lock fd either (see the app launch above).
+A11Y_PYTHON_OUT="$( exec 9>&- ; python3 <<'PY'
 import os
 import subprocess
 import sys
@@ -328,11 +337,19 @@ def probe_interfaces(dest, path):
     if role_probe:
         try:
             role = str(call(bus, dest, path, ACC, "GetRoleName"))
-        except DBusException:
-            # The 4.7.2 adapter implements no role method; one refusal means
-            # the rest of the tree will refuse too, so stop paying the
-            # roundtrip per node while still grading an engine that answers.
-            role_probe = False
+        except DBusException as error:
+            if error.get_dbus_name() == "org.freedesktop.DBus.Error.UnknownMethod":
+                # The 4.7.2 adapter implements no role method; one refusal
+                # means the rest of the tree will refuse too, so stop paying
+                # the roundtrip per node while still grading an engine that
+                # answers.
+                role_probe = False
+            else:
+                # Only an UnknownMethod refusal means the adapter lacks the
+                # method: a transient NoReply/timeout or a vanished node is a
+                # probe error. Surface it and keep the probe on rather than
+                # reporting every remaining node as role-less.
+                print("a11y-warn: GetRoleName on %s failed: %s" % (path, error), file=sys.stderr)
     return text, value, role
 
 
