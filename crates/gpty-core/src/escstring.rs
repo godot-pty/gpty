@@ -71,13 +71,13 @@ const MAX_LEGACY_COLOR_CHANNEL: usize = 15;
 /// legacy colour specs are rewritten.
 #[derive(Debug, Default)]
 pub struct EscapeStringGuard {
-    /// Payload bytes consumed by the OSC string currently open, if any.
-    osc_len: Option<usize>,
-    /// Payload bytes of the OSC string currently open (from after the
-    /// introducer through its last payload byte). Buffered so a colour spec
-    /// can be rewritten before the string is emitted; bounded by the budget
-    /// plus one chunk, and reused across strings.
-    osc: Vec<u8>,
+    /// The OSC string currently open, if any: its payload bytes (from after
+    /// the introducer through its last payload byte). `Some` *is* the open
+    /// state and the vec's length *is* the payload count, so the two facts
+    /// live in one place and cannot drift. Buffered so a colour spec can be
+    /// rewritten before the string is emitted; bounded by the budget plus
+    /// one chunk.
+    osc: Option<Vec<u8>>,
     /// The previous byte was an ESC: outside a string it may introduce an OSC
     /// (`ESC ]`), inside one it may start the string terminator (`ESC \`).
     pending_esc: bool,
@@ -96,8 +96,7 @@ impl EscapeStringGuard {
     pub fn feed(&mut self, bytes: &[u8], budget: usize, mut sink: impl FnMut(&[u8])) {
         let mut start = 0;
         for (i, &byte) in bytes.iter().enumerate() {
-            if let Some(len) = self.osc_len {
-                self.osc_len = Some(len + 1);
+            if self.osc.is_some() {
                 match byte {
                     // BEL, CAN and SUB all terminate an OSC string in `vte`.
                     0x07 | 0x18 | 0x1a => {
@@ -114,11 +113,13 @@ impl EscapeStringGuard {
                         start = i;
                     }
                     _ => {
-                        self.osc.push(byte);
+                        if let Some(osc) = self.osc.as_mut() {
+                            osc.push(byte);
+                        }
                         start = i + 1;
                     }
                 }
-                if self.osc_len.is_some_and(|n| n > budget) {
+                if self.osc.as_ref().is_some_and(|osc| osc.len() > budget) {
                     self.flush_osc(&mut sink);
                     sink(&[TERMINATOR]);
                     self.pending_esc = false;
@@ -130,8 +131,7 @@ impl EscapeStringGuard {
                     // Flush the introducer and buffer the payload from here.
                     sink(&bytes[start..=i]);
                     start = i + 1;
-                    self.osc_len = Some(0);
-                    self.osc.clear();
+                    self.osc = Some(Vec::new());
                 } else if byte == 0x1b {
                     // `ESC ESC ]` opens an OSC in `vte` too: the second ESC
                     // starts a fresh escape sequence.
@@ -149,10 +149,10 @@ impl EscapeStringGuard {
     /// Emit the buffered OSC payload (sanitized) and close the string state.
     /// The terminator byte, if any, is emitted by the caller after this.
     fn flush_osc(&mut self, sink: &mut impl FnMut(&[u8])) {
-        sanitize_osc_payload(&mut self.osc);
-        sink(&self.osc);
-        self.osc.clear();
-        self.osc_len = None;
+        if let Some(mut osc) = self.osc.take() {
+            sanitize_osc_payload(&mut osc);
+            sink(&osc);
+        }
     }
 }
 
