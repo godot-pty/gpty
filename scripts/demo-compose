@@ -432,6 +432,7 @@ def compose_video(args: argparse.Namespace) -> int:
                     return 2
     frame_times: list[float] = []
     frame_paths: list[Path] = []
+    frames_root = (raw_dir / "frames").resolve()
     for index, frame in enumerate(frames):
         if not isinstance(frame, dict) or "t" not in frame or "file" not in frame:
             print(f"demo-compose: timeline frame {index} needs 't' and 'file'", file=sys.stderr)
@@ -459,8 +460,26 @@ def compose_video(args: argparse.Namespace) -> int:
         if not isinstance(frame["file"], str) or not frame["file"]:
             print(f"demo-compose: timeline frame {index} has an invalid file", file=sys.stderr)
             return 2
+        # The timeline is published input: `file` must name something inside
+        # frames/. An absolute path or a `..` component escapes lexically, and
+        # a symlink inside frames/ can escape after the join, so the resolved
+        # path must stay contained before Image.open ever reads it.
+        name = frame["file"]
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            print(
+                f"demo-compose: timeline frame {index} file must not be absolute or contain '..': {name!r}",
+                file=sys.stderr,
+            )
+            return 2
+        frame_path = (frames_root / name).resolve()
+        if not frame_path.is_relative_to(frames_root):
+            print(
+                f"demo-compose: timeline frame {index} file resolves outside the frames directory: {name!r}",
+                file=sys.stderr,
+            )
+            return 2
         frame_times.append(frame_t)
-        frame_paths.append(raw_dir / "frames" / frame["file"])
+        frame_paths.append(frame_path)
 
     cap_font = load_font(20, bold=True)
     key_font = load_font(15, bold=True)
