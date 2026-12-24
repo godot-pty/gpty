@@ -6591,3 +6591,14 @@ clustered for a follow-up fix:
 - :565-566 [low/bug] `commits` is collected from the raw detail block, so an example `Commits: ...` line inside a fenced code block counts as metadata for open/closed rows; scan the code-stripped block like the screenshot check does.
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-357
+
+**`scripts/pr push`'s maintainer leg leaks `GPTY_GIT_TOKEN_FILE` into `tooling-smoke`** - reproduced
+2026-12-24 while pushing a workflow commit from dev (`scripts/pr push`, newest commit touching
+`.github/workflows/**`, pushed range classifying as code).
+
+- `scripts/pr` `push` runs the workflow-touching commit as `GIT_ASKPASS=scripts/git-askpass-token GPTY_GIT_TOKEN_FILE=$mt GPTY_BOT_TOKEN_FILE= git push https://…`. The pre-push hook runs `scripts/ci-check --stamped` inside that environment, and `scripts/tooling-smoke`'s `check_git_askpass_token_fixture` (`scripts/tooling-smoke:7524`) sets only `GPTY_BOT_TOKEN_FILE`/`GPTY_GIT_TOKEN` with `env VAR=…` — the inherited `GPTY_GIT_TOKEN_FILE` takes precedence in `scripts/git-askpass-token`, so the helper prints the maintainer token where the fixture expects `bot-token` and the full gate dies with "git-askpass-token returned the wrong bot credential".
+- Trigger conditions: `scripts/pr push` with a maintainer leg (newest workflow-touching commit not yet on the remote) AND a push range classifying `tooling` or `code` (the full gate runs tooling-smoke; the docs-only class does not, which is why the earlier `--fast`/docs runs passed).
+- Workaround used: push the workflow commit over HTTPS with a throwaway `GIT_ASKPASS` script that reads a 0600 token file directly (no `GPTY_*` exported, so the hook environment is clean), then push the remaining non-workflow commit with `scripts/pr push` (bot leg) or `--reclaim` for the last-pusher rule.
+- Fix: clear inherited credential variables (`env -u GPTY_GIT_TOKEN -u GPTY_BOT_TOKEN -u GPTY_GIT_TOKEN_FILE -u GPTY_BOT_TOKEN_FILE …`) in the askpass fixture (and audit sibling fixtures for the same assumption), with a regression case that sets `GPTY_GIT_TOKEN_FILE` in the outer environment and runs the fixture; additionally consider having `scripts/pr` namespace the maintenance token instead of reusing the helper's public variable.
