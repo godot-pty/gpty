@@ -163,6 +163,9 @@ mod tests {
 
     #[test]
     fn client_creation() {
+        // The constructor reads the environment; hold the shared lock so the
+        // read cannot race a concurrent set/remove (test_env module docs).
+        let _env = crate::test_env::lock();
         let client = IpcClient::new("/tmp/test.sock", Duration::from_secs(5));
         assert_eq!(client.socket_path, "/tmp/test.sock");
         assert_eq!(client.timeout, Duration::from_secs(5));
@@ -170,6 +173,9 @@ mod tests {
 
     #[test]
     fn client_default_socket() {
+        // The constructor reads the environment; hold the shared lock so the
+        // read cannot race a concurrent set/remove (test_env module docs).
+        let _env = crate::test_env::lock();
         let client = IpcClient::with_default_socket(Duration::from_secs(1));
         assert!(!client.socket_path.is_empty());
     }
@@ -216,7 +222,13 @@ mod tests {
 
             tokio::time::sleep(Duration::from_millis(200)).await;
 
-            let client = IpcClient::new(&server_path, Duration::from_secs(5));
+            // The constructor reads the environment; hold the shared lock
+            // (readers serialize against writers, test_env), scoped so the
+            // guard is not held across the await.
+            let client = {
+                let _env = crate::test_env::lock();
+                IpcClient::new(&server_path, Duration::from_secs(5))
+            };
             let resp = client
                 .call("greet", Some(serde_json::json!({"name": "gpty"})))
                 .await
@@ -266,7 +278,13 @@ mod tests {
 
             // Without the env var, a fresh client fails with UNAUTHORIZED.
             drop(secret);
-            let client = IpcClient::new(&server_path, Duration::from_secs(5));
+            // The constructor reads the environment; hold the shared lock
+            // (readers serialize against writers, test_env), scoped so the
+            // guard is not held across the await.
+            let client = {
+                let _env = crate::test_env::lock();
+                IpcClient::new(&server_path, Duration::from_secs(5))
+            };
             let resp = client.call("greet", None).await.unwrap();
             let err = resp.error.unwrap();
             assert_eq!(err.code, JsonRpcError::UNAUTHORIZED);
@@ -281,7 +299,13 @@ mod tests {
                 .to_str()
                 .expect("UTF-8")
                 .to_string();
-            let client = IpcClient::new(&socket_path, Duration::from_millis(100));
+            // The constructor reads the environment; hold the shared lock
+            // (readers serialize against writers, test_env), scoped so the
+            // guard is not held across the await.
+            let client = {
+                let _env = crate::test_env::lock();
+                IpcClient::new(&socket_path, Duration::from_millis(100))
+            };
             let result = client.call("version", None).await;
             assert!(result.is_err());
         }
