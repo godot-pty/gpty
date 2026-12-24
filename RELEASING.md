@@ -603,17 +603,22 @@ answering on the permanent URL. Remove one with
 A night that cannot acquire a macOS arm64 hosted runner does not fail the
 whole build: the shared build's `allow_missing_macos` input (nightly only; a
 tag release always requires every platform) lets `export` run for Linux and
-Windows when a macOS job (`build-macos` or `bundle-macos`) was cancelled or
-skipped. `export` reads every macOS job's own conclusion from the run's jobs
-API, because `needs.build-macos.result` reports a cancelled matrix leg as
-`abandoned` (or `success`), not `cancelled`; a real macOS build failure still
-fails the night. `publish` checksums and attests only the assets this run
-built, and the previous `gpty-macos.zip` stays on the release. The notes then
-carry the `nightly-macos-stale` marker, and the gate treats that marker as
-work to do even when `dev` has not moved, so macOS catches up on the first
-night a runner is free. The delete-asset rule above is for renames; this case
-deliberately keeps the previous macOS archive rather than letting its
-permanent URL 404.
+Windows when a macOS job (`build-macos` or `bundle-macos`) never acquired a
+runner. `export` reads every macOS job's own conclusion and step count from
+the run's jobs API, because `needs.build-macos.result` reports a cancelled
+matrix leg as `abandoned` (or `success`), not `cancelled`: only a zero-step
+`cancelled`/`abandoned`/`skipped` job degrades the night, while a job that
+ran and failed or was cancelled mid-run still fails it, as does a partial
+job list. `bundle-macos` records `complete=false` instead of failing when
+one arch artifact is missing, and export degrades on that output rather than
+letting `bundle-media` fail the night. `publish` checksums and attests only
+the assets this run built, and the previous `gpty-macos.zip` stays on the
+release. The notes then carry the `nightly-macos-stale` marker (saying "no
+macOS asset is published" when there is no earlier archive to keep), and the
+gate treats that marker as work to do even when `dev` has not moved, so
+macOS catches up on the first night a runner is free. The delete-asset rule
+above is for renames; this case deliberately keeps the previous macOS
+archive rather than letting its permanent URL 404.
 
 ```bash
 gh workflow run nightly.yml --ref main

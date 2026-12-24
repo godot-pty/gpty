@@ -288,7 +288,17 @@ jobs:
           printf 'Rolling development build of `dev`.\n\nBuilt commit: %s\nWorkflow run commit: %s\nBuilt: %s\n\nThe provenance attestation binds this workflow run (`main` head), not the built `dev` commit. Every asset is listed in `SHA256SUMS`, the SBOM is `gpty-nightly.spdx.json`, and the provenance bundle is `gpty-nightly.intoto.jsonl`. The archives are unsigned, so macOS 15+ quarantines a browser download - use `curl`.\n\n```bash\nsha256sum -c SHA256SUMS\ngh attestation verify <asset> --repo %s\n```\n' \
             "$SHA" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
           if [ "${{ steps.assets.outputs.macos }}" != "true" ]; then
-            printf '\n\n<!-- nightly-macos-stale -->\n**macOS:** this run could not acquire a macOS arm64 runner. `gpty-macos.zip` is the previous nightly'\''s build; it is not covered by this run'\''s `SHA256SUMS` or provenance attestation.\n' >> "$RUNNER_TEMP/notes.md"
+            # On the very first degraded night there is no earlier
+            # gpty-macos.zip; every later degraded night keeps the previous
+            # one on the release, so only then is "previous build" true.
+            has_macos="$(gh release view nightly --json assets \
+              --jq 'any(.assets[]; .name == "gpty-macos.zip")')"
+            if [ "$has_macos" = "true" ]; then
+              macos_note="**macOS:** this run could not acquire a macOS arm64 runner. `gpty-macos.zip` is the previous nightly's build; it is not covered by this run's `SHA256SUMS` or provenance attestation."
+            else
+              macos_note="**macOS:** this run could not acquire a macOS arm64 runner. No macOS asset is published; `SHA256SUMS` and the provenance attestation cover the Linux and Windows assets only."
+            fi
+            printf '\n\n<!-- nightly-macos-stale -->\n%s\n' "$macos_note" >> "$RUNNER_TEMP/notes.md"
           fi
           gh release edit nightly \
             --prerelease \

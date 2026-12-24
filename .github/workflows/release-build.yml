@@ -43,16 +43,19 @@ name: Release Build
 #   `.stamp` does the same for FFmpeg.
 #
 # The `allow_missing_macos` input is the nightly's degradation switch: when
-# a macOS job could not acquire a hosted runner - build-macos (either arch),
+# a macOS job could not acquire a hosted runner - a build-macos matrix leg,
 # or bundle-macos after both arches built - `export` still runs and ships
 # Linux and Windows, the macOS artifacts are left at the previous build, and
 # the nightly notes disclose that. `needs.build-macos.result` cannot tell
 # that case apart: a matrix leg cancelled before a runner was acquired
-# reports `abandoned` (or `success`), not `cancelled`, so export's first
-# step reads every macOS job's own conclusion from the API and lets only
-# cancelled/skipped legs degrade while a real build failure fails the run.
-# The input defaults to false, so a tag release still requires every
-# platform.
+# reports `abandoned` (or `success`), not `cancelled`. So `export`'s first
+# step reads every macOS job's own conclusion and step count from the API:
+# only a job that ran zero steps (cancelled/abandoned/skipped before any
+# runner took it) degrades the night; a job that ran and failed or was
+# cancelled fails the run, as does a partial job list. `bundle-macos`
+# reports `complete=false` instead of failing when one arch artifact is
+# absent, and export degrades only because of that output. The input
+# defaults to false, so a tag release still requires every platform.
 
 on:
   workflow_call:
@@ -326,6 +329,10 @@ jobs:
     if: ${{ !cancelled() && needs.build-macos.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 30
+    outputs:
+      # `true` only when both arch FFmpeg trees were present and bundled;
+      # export's macOS verdict excludes macOS on `false`.
+      complete: ${{ steps.archs.outputs.complete }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -333,18 +340,37 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
+      # A matrix leg cancelled before a runner took it can still leave
+      # `needs.build-macos.result` reading `success`, so this job can start
+      # with one arch - or no artifact at all. Do not fail on that: record
+      # complete=false so export degrades the nightly (nightly only) instead
+      # of the night failing on a missing bundle-media input.
       - name: Download macOS artifacts
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
 
+      - name: Confirm both macOS arch artifacts
+        id: archs
+        run: |
+          if [ -d artifacts/gpty-macos-arm64/ffmpeg ] \
+              && [ -d artifacts/gpty-macos-x86_64/ffmpeg ]; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::a macOS arch artifact is missing; leaving the universal FFmpeg bundle unbuilt"
+          fi
+
       - name: Build universal FFmpeg libraries
+        if: steps.archs.outputs.complete == 'true'
         run: |
           ./scripts/bundle-media macos-libs release/ffmpeg \
             artifacts/gpty-macos-arm64/ffmpeg \
             artifacts/gpty-macos-x86_64/ffmpeg
 
       - name: Upload universal FFmpeg
+        if: steps.archs.outputs.complete == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gpty-macos-ffmpeg
@@ -464,8 +490,9 @@ jobs:
     # allow_missing_macos may degrade. `needs.build-macos.result` cannot
     # decide that here: a matrix leg cancelled because no hosted runner was
     # acquired reports `abandoned` (or `success`) in `needs`, not `cancelled`.
-    # The first step below reads each macOS job's own conclusion from the API,
-    # sets MACOS_INCLUDED for the steps, and fails the run on a real failure.
+    # The first step below reads every macOS job's own conclusion and step
+    # count from the API, sets MACOS_INCLUDED for the steps, and fails the
+    # run on a real failure.
     if: >-
       ${{ !cancelled()
           && needs.build-linux.result == 'success'
@@ -478,35 +505,55 @@ jobs:
       contents: read
       actions: read
     steps:
-      # Judge every macOS job by its own conclusion, not by
+      # Judge every macOS job by its own conclusion and step count, not by
       # `needs.build-macos.result`: a matrix leg cancelled before a runner was
       # acquired reports `abandoned` there (or `success`), while a real build
-      # failure reports `failure`. Complete macOS builds keep MACOS_INCLUDED
-      # true; legs that only never acquired a runner let Linux and Windows
-      # ship with it false (nightly only); a failed leg fails the export and
-      # the run here instead of publishing around it.
+      # failure reports `failure`. Only a job that ran zero steps (cancelled,
+      # abandoned or skipped before any runner took it) degrades the night;
+      # a job that ran and failed or was cancelled fails the export and the
+      # run here instead of publishing around it. A bundle-macos run with an
+      # arch artifact missing succeeds with complete=false and degrades the
+      # same way. Complete macOS builds keep MACOS_INCLUDED true; a partial
+      # macOS picture never widens into a green export.
       - name: Verify the macOS legs
         id: macos
         env:
           GH_TOKEN: ${{ github.token }}
           ALLOW_MISSING_MACOS: ${{ inputs.allow_missing_macos }}
+          BUNDLE_COMPLETE: ${{ needs.bundle-macos.outputs.complete }}
         run: |
           set -euo pipefail
           jobs="$(gh api \
             "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
             --paginate \
-            --jq '.jobs[] | select(.name | test("build-macos|bundle-macos")) | "\(.conclusion // "pending")\t\(.name)"')"
+            --jq '.jobs[] | select(.name | test("build-macos|bundle-macos")) | "\(.conclusion // "pending")\t\(.steps | length)\t\(.name)"')"
           included=true
-          legs=0
+          build_legs=0
+          bundle_jobs=0
           failed=""
-          while IFS=$'\t' read -r conclusion name; do
+          while IFS=$'\t' read -r conclusion steps name; do
             [ -n "${name:-}" ] || continue
-            legs=$((legs + 1))
+            case "$name" in
+              *bundle-macos*) bundle_jobs=$((bundle_jobs + 1)) ;;
+              *build-macos*) build_legs=$((build_legs + 1)) ;;
+              *) continue ;;
+            esac
             case "$conclusion" in
-              success) ;;
-              # A leg cancelled before a runner was acquired, or a job skipped
-              # because the leg it needs never ran.
-              cancelled | skipped) included=false ;;
+              success)
+                if [[ "$name" == *bundle-macos* && "${BUNDLE_COMPLETE:-}" != "true" ]]; then
+                  included=false
+                fi
+                ;;
+              cancelled | abandoned | skipped)
+                # No steps: the job never acquired a runner (or was skipped
+                # because the job it needs never ran). Steps > 0: it ran and
+                # then stopped, which is a failure, not a missing runner.
+                if [ "$steps" -eq 0 ]; then
+                  included=false
+                else
+                  failed="$failed  $name: $conclusion after $steps step(s)"$'\n'
+                fi
+                ;;
               *) failed="$failed  $name: $conclusion"$'\n' ;;
             esac
           done <<<"$jobs"
@@ -515,8 +562,11 @@ jobs:
             printf '%s' "$failed" >&2
             exit 1
           fi
-          if [ "$legs" -eq 0 ]; then
-            echo "no build-macos or bundle-macos jobs found in run ${GITHUB_RUN_ID}" >&2
+          # The matrix always expands to two build-macos legs and one
+          # bundle-macos job for this workflow; a shorter list is an incomplete
+          # API answer and must not be read as "nothing ran".
+          if [ "$build_legs" -ne 2 ] || [ "$bundle_jobs" -ne 1 ]; then
+            echo "expected 2 build-macos legs and 1 bundle-macos job; found ${build_legs} and ${bundle_jobs}" >&2
             exit 1
           fi
           if [ "$included" != "true" ] && [ "$ALLOW_MISSING_MACOS" != "true" ]; then
@@ -524,7 +574,7 @@ jobs:
             exit 1
           fi
           echo "included=$included" >> "$GITHUB_OUTPUT"
-          echo "macOS legs checked: $legs job(s), MACOS_INCLUDED=$included"
+          echo "macOS jobs checked: ${build_legs} build leg(s) + ${bundle_jobs} bundle job, MACOS_INCLUDED=$included"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
