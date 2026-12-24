@@ -37,6 +37,14 @@ name: Nightly
 #   That force-move needs the `tag` ruleset to exclude `nightly` from its
 #   `~ALL` match; the ruleset's `update` rule answers 422 otherwise, and
 #   scripts/check-github-settings pins the exclusion.
+# - A night that cannot acquire a macOS arm64 runner still ships. The build call
+#   passes `allow_missing_macos`, so a cancelled/skipped macOS leg leaves
+#   `export` running for Linux and Windows; `publish` attests and checksums only
+#   what this run built and keeps the previous `gpty-macos.zip` in place, with
+#   the notes disclosing it and carrying the `nightly-macos-stale` marker. The
+#   gate rebuilds on that marker even when `dev` has not moved, so macOS
+#   catches up as soon as a runner is free. A macOS build *failure* still fails
+#   the night, as does a missing dist artifact.
 #
 # This is also the writer of the release caches a tag only restores:
 # `release-build.yml` gates every save on `github.ref == 'refs/heads/main'`, and a
@@ -111,13 +119,18 @@ jobs:
           version="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/gpty-cli/Cargo.toml | head -1)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build_version=${version#v}-nightly.$(date -u +%Y%m%d)+g${head::7}" >> "$GITHUB_OUTPUT"
-          current="$(gh release view nightly --json targetCommitish --jq .targetCommitish 2>/dev/null || true)"
-          if [ "$current" = "$head" ]; then
+          # A degraded night moves the tag but leaves the macOS asset stale; the
+          # stale marker in the body makes the next quiet day rebuild so macOS
+          # catches up when a runner is free.
+          release_json="$(gh release view nightly --json targetCommitish,body 2>/dev/null || true)"
+          current="$(printf '%s' "$release_json" | jq -r '.targetCommitish // ""')"
+          stale="$(printf '%s' "$release_json" | jq -r '.body // ""' | grep -c 'nightly-macos-stale' || true)"
+          if [ "$current" = "$head" ] && [ "$stale" = "0" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "nightly already targets $head; nothing to build"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
-            echo "nightly targets '${current:-nothing}'; building $head as ${version#v}-nightly"
+            echo "nightly targets '${current:-nothing}' (stale-macos markers: $stale); building $head as ${version#v}-nightly"
           fi
 
   # ── Build and export, from the definition the tag path shares ────────
@@ -137,11 +150,17 @@ jobs:
       version: ${{ needs.gate.outputs.version }}
       build_version: ${{ needs.gate.outputs.build_version }}
       artifact_retention_days: 1
+      allow_missing_macos: true
 
   # ── Attest and publish (write token + OIDC; no project code) ─────────
   publish:
     needs: [gate, build]
-    if: needs.gate.outputs.skip != 'true'
+    # Deliberately no implicit success() on the called workflow: the caller job's
+    # conclusion is unreliable when a leg inside it is cancelled for lack of a
+    # runner (the degradation path). The real gate is the dist artifact: a run
+    # whose export never produced it fails at the download step below and leaves
+    # the previous nightly untouched.
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # No checkout: every `gh release` call resolves its repository from this,
@@ -162,24 +181,44 @@ jobs:
           name: gpty-release-dist
           path: dist
 
+      # Whether this run could not address the macOS arm64 failure
+      # (allow_missing_macos) is decided by what was actually exported, not by
+      # workflow outputs. Everything below that names gpty-macos.zip is gated
+      # on it.
+      - name: Detect the macOS asset
+        id: assets
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -f "dist/gpty-${VERSION}-macos.zip" ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::no macOS arm64 runner was acquired; publishing Linux and Windows, macOS asset stays at the previous nightly"
+          fi
+
       # The stable names are the whole point: a URL that survives the night.
       # The checksum file lists names, so a rename invalidates it and it is
       # rebuilt here rather than edited.
       - name: Give the assets their permanent names
         env:
           VERSION: ${{ needs.gate.outputs.version }}
+          MACOS: ${{ steps.assets.outputs.macos }}
         run: |
           set -euo pipefail
           cd dist
           mv "gpty-${VERSION}-linux-x86_64.tar.gz" gpty-linux-x86_64.tar.gz
           mv "gpty-${VERSION}-windows-x86_64.zip" gpty-windows-x86_64.zip
-          mv "gpty-${VERSION}-macos.zip" gpty-macos.zip
           mv "gpty-${VERSION}.spdx.json" gpty-nightly.spdx.json
+          files="gpty-linux-x86_64.tar.gz gpty-windows-x86_64.zip"
+          if [ "$MACOS" = "true" ]; then
+            mv "gpty-${VERSION}-macos.zip" gpty-macos.zip
+            files="$files gpty-macos.zip"
+          fi
+          files="$files gpty-nightly.spdx.json"
           rm -f SHA256SUMS
-          sha256sum gpty-linux-x86_64.tar.gz \
-                    gpty-windows-x86_64.zip \
-                    gpty-macos.zip \
-                    gpty-nightly.spdx.json > SHA256SUMS
+          sha256sum $files > SHA256SUMS
           cat SHA256SUMS
 
       # Scorecard scores the five most recent releases and a prerelease counts,
@@ -190,12 +229,9 @@ jobs:
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/gpty-linux-x86_64.tar.gz
-            dist/gpty-windows-x86_64.zip
-            dist/gpty-macos.zip
-            dist/gpty-nightly.spdx.json
-            dist/SHA256SUMS
+          # Exactly what shipped this run: on a degraded night that is the two
+          # archives without gpty-macos.zip (which the stale disclosure covers).
+          subject-path: dist/*
 
       - name: Stage the attestation bundle
         run: |
@@ -208,9 +244,8 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            dist/gpty-linux-x86_64.tar.gz
-            dist/gpty-windows-x86_64.zip
-            dist/gpty-macos.zip
+            dist/gpty-*.tar.gz
+            dist/gpty-*.zip
           sbom-path: dist/gpty-nightly.spdx.json
 
       # A first night creates the release; every later night only replaces its
@@ -226,6 +261,9 @@ jobs:
             exit 0
           fi
           notes="$(printf 'Rolling development build of `dev`.\n\nBuilt commit: %s\nWorkflow run commit: %s' "$SHA" "$GITHUB_SHA")"
+          if [ "${{ steps.assets.outputs.macos }}" != "true" ]; then
+            notes="$notes$(printf '\n\n<!-- nightly-macos-stale -->\n**macOS:** this run could not acquire a macOS arm64 runner. No macOS asset is published; `SHA256SUMS` and the provenance attestation cover the Linux and Windows assets only.')"
+          fi
           gh release create nightly \
             --prerelease \
             --latest=false \
@@ -249,6 +287,9 @@ jobs:
             -f sha="$SHA" -F force=true
           printf 'Rolling development build of `dev`.\n\nBuilt commit: %s\nWorkflow run commit: %s\nBuilt: %s\n\nThe provenance attestation binds this workflow run (`main` head), not the built `dev` commit. Every asset is listed in `SHA256SUMS`, the SBOM is `gpty-nightly.spdx.json`, and the provenance bundle is `gpty-nightly.intoto.jsonl`. The archives are unsigned, so macOS 15+ quarantines a browser download - use `curl`.\n\n```bash\nsha256sum -c SHA256SUMS\ngh attestation verify <asset> --repo %s\n```\n' \
             "$SHA" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%MZ)" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+          if [ "${{ steps.assets.outputs.macos }}" != "true" ]; then
+            printf '\n\n<!-- nightly-macos-stale -->\n**macOS:** this run could not acquire a macOS arm64 runner. `gpty-macos.zip` is the previous nightly'\''s build; it is not covered by this run'\''s `SHA256SUMS` or provenance attestation.\n' >> "$RUNNER_TEMP/notes.md"
+          fi
           gh release edit nightly \
             --prerelease \
             --latest=false \

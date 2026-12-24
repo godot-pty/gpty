@@ -41,6 +41,13 @@ name: Release Build
 #   macOS arches each other's artifacts). Cargo's fingerprints decide what is
 #   rebuilt, so a stale entry costs time, never correctness - `media-deps`'s
 #   `.stamp` does the same for FFmpeg.
+#
+# The `allow_missing_macos` input is the nightly's degradation switch: when
+# the macOS arm64 leg is cancelled or skipped (a hosted runner could not be
+# acquired), `export` still runs and ships Linux and Windows, the macOS
+# artifacts are left at the previous build, and the nightly notes disclose
+# that. It defaults to false, so a tag release still requires every platform;
+# a macOS build failure (not a missing runner) fails the run either way.
 
 on:
   workflow_call:
@@ -66,6 +73,12 @@ on:
         required: false
         type: string
         default: ""
+      allow_missing_macos:
+        description: Publish Linux and Windows when no macOS runner could be
+          acquired (nightly only; a tag release always requires all platforms)
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version:
@@ -89,6 +102,12 @@ on:
         required: false
         type: string
         default: ""
+      allow_missing_macos:
+        description: Publish Linux and Windows when no macOS runner could be
+          acquired (nightly only; a tag release always requires all platforms)
+        required: false
+        type: boolean
+        default: false
 
 # Read-only: no write token and no OIDC identity is present while project code
 # runs. `actions: read` is the export job's same-run artifact download; a
@@ -202,6 +221,9 @@ jobs:
 
   build-macos:
     strategy:
+      # On the nightly path a missing arm64 runner cancels only that leg; let
+      # the surviving arch finish rather than fail-fast cancelling it too.
+      fail-fast: ${{ !inputs.allow_missing_macos }}
       matrix:
         target:
           - runner: macos-15
@@ -296,6 +318,7 @@ jobs:
   # export job can inject pre-signed libraries without touching a signature.
   bundle-macos:
     needs: build-macos
+    if: ${{ !cancelled() && needs.build-macos.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -431,8 +454,23 @@ jobs:
   # ── Export standalone apps (read-only) ───────────────────────────────
   export:
     needs: [build-linux, build-macos, build-windows, bundle-macos]
+    # Degrade only on the nightly (allow_missing_macos) when the macOS leg was
+    # cancelled or skipped - a runner was unavailable, never a build failure.
+    # The tag path requires bundle-macos to have produced the universal FFmpeg.
+    if: >-
+      ${{ !cancelled()
+          && needs.build-linux.result == 'success'
+          && needs.build-windows.result == 'success'
+          && (needs.bundle-macos.result == 'success'
+              || (inputs.allow_missing_macos
+                  && (needs.build-macos.result == 'cancelled'
+                      || needs.build-macos.result == 'skipped'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Resolved once from whether bundle-macos produced the universal FFmpeg;
+    # every macOS-dependent step below is gated on this.
+    env:
+      MACOS_INCLUDED: ${{ needs.bundle-macos.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -474,8 +512,11 @@ jobs:
           find gdext-artifacts -type f \( -name 'libgpty_gdext*' -o -name 'gpty_gdext*' \) | while read -r f; do
             cp "$f" godot/bin/
           done
-          for f in libgpty_gdext.linux.x86_64.so libgpty_gdext.macos.arm64.dylib \
-            libgpty_gdext.macos.x86_64.dylib gpty_gdext.windows.x86_64.dll; do
+          required="libgpty_gdext.linux.x86_64.so gpty_gdext.windows.x86_64.dll"
+          if [ "$MACOS_INCLUDED" = "true" ]; then
+            required="$required libgpty_gdext.macos.arm64.dylib libgpty_gdext.macos.x86_64.dylib"
+          fi
+          for f in $required; do
             test -s "godot/bin/$f" || { echo "missing godot/bin/$f" >&2; exit 1; }
           done
           ls -la godot/bin/
@@ -513,6 +554,7 @@ jobs:
           cd "$GITHUB_WORKSPACE/dist" && zip -r "gpty-${VERSION}-windows-x86_64.zip" "gpty-${VERSION}-windows-x86_64"
 
       - name: Export macOS
+        if: env.MACOS_INCLUDED == 'true'
         run: |
           ./scripts/export-check "macOS export" -- godot --headless --path godot --export-release "macOS" "$GITHUB_WORKSPACE/dist/gpty-${VERSION}-macos.zip"
           # zip would happily create the archive itself, which would ship a
@@ -540,17 +582,20 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/crates.txt"
           : > "$out"
-          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc \
-              aarch64-apple-darwin x86_64-apple-darwin; do
+          targets="x86_64-unknown-linux-gnu x86_64-pc-windows-msvc"
+          if [ "$MACOS_INCLUDED" = "true" ]; then
+            targets="$targets aarch64-apple-darwin x86_64-apple-darwin"
+          fi
+          for target in $targets; do
             for pkg in gpty gpty-gdext; do
               cargo tree --locked -p "$pkg" -e normal,build --target "$target" \
                 --prefix none --format '{p}|{l}' >> "$out"
             done
           done
           sort -u -o "$out" "$out"
-          echo "crate inventory: $(wc -l < "$out") lines across 4 targets"
+          echo "crate inventory: $(wc -l < "$out") lines across $(echo $targets | wc -w) targets"
 
-      # The SBOM is the bill of materials of what the three downloads contain,
+      # The SBOM is the bill of materials of what the downloads contain,
       # so the payloads are extracted and the assets the export compiles into
       # `gpty-gui.pck` are staged beside them under their repository paths. The
       # generator names and licenses each component from the table REUSE.toml
@@ -565,7 +610,9 @@ jobs:
           mkdir -p "$S/payload" "$S/embedded/godot/assets"
           tar -xzf "$D/gpty-${VERSION}-linux-x86_64.tar.gz" -C "$S/payload"
           unzip -q "$D/gpty-${VERSION}-windows-x86_64.zip" -d "$S/payload"
-          unzip -q "$D/gpty-${VERSION}-macos.zip" -d "$S/payload/macos"
+          if [ "$MACOS_INCLUDED" = "true" ]; then
+            unzip -q "$D/gpty-${VERSION}-macos.zip" -d "$S/payload/macos"
+          fi
           cp -a godot/fonts "$S/embedded/godot/fonts"
           cp -a godot/assets/fonts "$S/embedded/godot/assets/fonts"
           cp -a godot/schemes "$S/embedded/godot/schemes"
@@ -583,10 +630,12 @@ jobs:
       - name: Generate SHA256 checksums
         run: |
           cd "$GITHUB_WORKSPACE/dist"
-          sha256sum "gpty-${VERSION}-linux-x86_64.tar.gz" \
-                    "gpty-${VERSION}-windows-x86_64.zip" \
-                    "gpty-${VERSION}-macos.zip" \
-                    "gpty-${VERSION}.spdx.json" > SHA256SUMS
+          files="gpty-${VERSION}-linux-x86_64.tar.gz gpty-${VERSION}-windows-x86_64.zip"
+          if [ "$MACOS_INCLUDED" = "true" ]; then
+            files="$files gpty-${VERSION}-macos.zip"
+          fi
+          files="$files gpty-${VERSION}.spdx.json"
+          sha256sum $files > SHA256SUMS
           cat SHA256SUMS
 
       - name: Upload release files
