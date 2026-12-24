@@ -306,23 +306,46 @@ esac
 WORK=""
 if [[ -n "$KEEP" ]]; then
     WORK="$KEEP"
-    if [[ "$WORK" == / || "$WORK" == "$ROOT" ]]; then
-        echo "ui-capture-check: refusing --keep at $WORK (pass a dedicated run directory)" >&2
-        exit 2
-    fi
+    # The shared roots and the repository itself are not run directories:
+    # the per-run cleanup below clears generic names (first/, *-first.log,
+    # ...) that an unrelated directory may legitimately hold, so --keep must
+    # name a directory dedicated to the run. Mirrors ci-check's
+    # validate_summary_dir blocklist. Both sides are canonical: KEEP arrives
+    # through realpath -m and every entry is resolved the same way, so a
+    # symlinked spelling (macOS /tmp, a repository reached through a
+    # symlinked path) cannot slip past.
+    tmp_root="$(realpath -m -- "${TMPDIR:-/tmp}")"
+    case "$WORK" in
+        / | "$(realpath -m -- /tmp)" | "$tmp_root" \
+            | "$(realpath -m -- "${HOME:-/}")" | "$(realpath -m -- "$ROOT")")
+            echo "ui-capture-check: refusing --keep at $WORK (pass a dedicated run directory)" >&2
+            exit 2
+            ;;
+    esac
     mkdir -p "$WORK"
     # --keep reuses a caller-supplied directory, so it has neither mktemp's
-    # fresh path nor the cleanup trap. Clear this script's own per-run outputs
-    # only when at least one previous-run directory is present, so a mistyped
-    # --keep pointing at an unrelated directory leaves its files alone; stale
-    # frames/logs from an earlier invocation cannot satisfy a comparison for
-    # a capture that failed now.
-    if [[ -d "$WORK/first" || -d "$WORK/second" || -d "$WORK/perturbed" \
-        || -d "$WORK/unpinned" ]]; then
-        rm -rf -- "$WORK/first" "$WORK/second" "$WORK/perturbed" "$WORK/unpinned"
-        rm -f -- "$WORK"/*-first.log "$WORK"/*-second.log "$WORK"/*-perturbed.log \
-            "$WORK/unpinned.log"
-    fi
+    # fresh path nor the cleanup trap. Ownership is decided by a marker this
+    # script writes into every run directory it creates: only a marked
+    # directory is a previous run of this script, and only a marked run's
+    # directories and logs are cleared. An unrelated directory that happens
+    # to hold a `first/` keeps its entries - its run directories are never
+    # marked, so a later run never clears them either. Stale frames from a
+    # marked earlier run still cannot satisfy a comparison for a capture
+    # that failed now.
+    RUN_MARKER=".gpty-ui-capture-check"
+    for run_dir in first second perturbed unpinned; do
+        if [[ -f "$WORK/$run_dir/$RUN_MARKER" ]]; then
+            rm -rf -- "$WORK/$run_dir"
+            case "$run_dir" in
+                unpinned) rm -f -- "$WORK/unpinned.log" ;;
+                *) rm -f -- "$WORK"/*-"$run_dir".log ;;
+            esac
+        fi
+        if [[ ! -e "$WORK/$run_dir" ]]; then
+            mkdir -p "$WORK/$run_dir"
+            : >"$WORK/$run_dir/$RUN_MARKER"
+        fi
+    done
 else
     WORK="$(mktemp -d)"
     trap 'rm -rf "$WORK"' EXIT
