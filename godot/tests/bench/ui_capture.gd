@@ -247,6 +247,13 @@ const STATES := {
 			"settings": {"type": "terminal", "attachment_id": "capture-scrollback",
 				"shell_args": ["-c", "seq 1 300; sleep 600"]}},
 	]},
+	# Audio-only media's waveform (GUI-204): the scope is pinned to a fixed peak
+	# frame and the pane paused at zero, so the shot never depends on a decode.
+	"media-audio": {"size": Vector2i(1280, 760), "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60,
+			"settings": {"type": "media", "attachment_id": "capture-media-audio",
+				"file_path": AUDIO_FIXTURE}}],
+		"audio_scope": true},
 	# The scrollbar column: the Terminal tab's content is taller than the card,
 	# so its ScrollContainer must show a real bar with a thumb inside a track
 	# (row *Every scrollable surface has a 0 px scrollbar*). The 150 %
@@ -937,6 +944,9 @@ const UNTRUSTED_TILE := {
 ## state cannot compute a path and `TextRead` refuses a `res://` scheme, so a
 ## tile names this token and `_seed_workspace` substitutes the written path.
 const VIEWER_FIXTURE := "@viewer-fixture"
+## A committed audio fixture (the media crate's flac) for the audio-only media
+## state; resolved to an absolute path the media backend accepts.
+const AUDIO_FIXTURE := "@audio-fixture"
 ## How long a signature must stay unchanged before the state counts as settled.
 const SETTLE_MS := 250
 ## Upper bound on waiting for a state to settle, so a stuck pane fails the run
@@ -1058,6 +1068,9 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	_pin_focus_sweep(state)
 	_pin_backdrops(state)
 	_pin_effects(state)
+	if _failed:
+		return
+	await _pin_audio_scope(state)
 	if _failed:
 		return
 	_pin_preview(state)
@@ -1211,6 +1224,31 @@ func _pin_effects(state: Dictionary) -> void:
 		if cue is Dictionary and body.has_method("pin_effect_cue"):
 			body.pin_effect_cue(str(cue.get("shape", "")), str(cue.get("tone", "")))
 
+## The audio waveform is pinned, never decoded for the shot: the media pane is
+## paused at zero (so the transport and time label are still) and the scope holds
+## a fixed peak frame (GUI-204).
+func _pin_audio_scope(state: Dictionary) -> void:
+	if not state.get("audio_scope", false):
+		return
+	for tile in _workspace._tm.tiles:
+		var body = _workspace._tm._find_body(tile.wrapper)
+		if body == null or not body.has_method("pin_audio_scope"):
+			continue
+		# Pause first so a short fixture cannot finish mid-shot; the backend still
+		# reports its duration while paused, so the time label settles to 0:00 / len.
+		if not body._paused:
+			body._toggle_pause()
+		for _i in 300:
+			if body._duration_us > 0:
+				break
+			await _wait_frames(1)
+		body._seek_to(0)
+		await _wait_frames(2)
+		var peaks := PackedFloat32Array()
+		peaks.resize(96)
+		for b in 96:
+			peaks[b] = 0.25 + 0.6 * absf(sin(float(b) * 0.35))
+		body.pin_audio_scope(peaks)
 
 ## Feed synthetic agent envelopes into the first Reasoning pane through its
 ## real `receive_agent_event` API, wait wall time for the coalesced Markdown
@@ -1494,6 +1532,10 @@ func _resolve_seed_tiles(tiles: Array) -> Array:
 		var tile_settings: Dictionary = copy.get("settings", {})
 		if str(tile_settings.get("file_path", "")) == VIEWER_FIXTURE:
 			tile_settings["file_path"] = _write_viewer_fixture()
+			copy["settings"] = tile_settings
+		if str(tile_settings.get("file_path", "")) == AUDIO_FIXTURE:
+			tile_settings["file_path"] = ProjectSettings.globalize_path("res://").path_join(
+				"../crates/gpty-media/tests/fixtures/flac.flac").simplify_path()
 			copy["settings"] = tile_settings
 		resolved.append(copy)
 	return resolved

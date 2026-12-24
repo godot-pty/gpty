@@ -59,6 +59,7 @@ var muted := false
 var _placeholder: CenterContainer
 var _placeholder_title: Label
 var _placeholder_hint: Label
+var _scope: AudioScope
 var _status: Label
 var _kind := ""
 
@@ -133,6 +134,14 @@ func _build_ui():
 	_placeholder.name = "Placeholder"
 	_placeholder_title = empty["title"] as Label
 	_placeholder_hint = empty["hint"] as Label
+	# The waveform sits below the placeholder's title/hint and shows only for
+	# audio-only files; video, idle and error hide it (GUI-204).
+	_scope = AudioScope.new()
+	_scope.name = "AudioScope"
+	_scope.custom_minimum_size = Vector2(200, 48)
+	_scope.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scope.visible = false
+	_placeholder.get_node("EmptyBox").add_child(_scope)
 
 	_transport = HBoxContainer.new()
 	_transport.name = "Transport"
@@ -340,6 +349,7 @@ func _toggle_pause() -> void:
 		_paused_at_us = Time.get_ticks_usec()
 		if _audio_playing:
 			_audio.stream_paused = true
+		_scope.set_playing(false)
 		_play_button.text = "Play"
 		_status.visible = true
 		_status.text = "Paused"
@@ -348,6 +358,7 @@ func _toggle_pause() -> void:
 			_audio.stream_paused = false
 		elif _clock_start_us >= 0:
 			_clock_start_us += Time.get_ticks_usec() - _paused_at_us
+		_scope.set_playing(true)
 		_play_button.text = "Pause"
 		_status.text = "Playing %s" % MediaFiles.display_name(file_path)
 
@@ -387,6 +398,7 @@ func _reset_after_seek() -> void:
 	_audio_playing = false
 	_audio_started = false
 	_audio_start_pts_us = 0
+	_scope.clear()
 
 func _on_loop_toggled(toggled_on: bool) -> void:
 	loop_enabled = toggled_on
@@ -511,6 +523,8 @@ func _feed_audio() -> void:
 			available = _audio_playback.get_frames_available()
 		if frames > available:
 			break
+		if _kind == MediaFiles.AUDIO:
+			_scope.push_peaks(AudioScope.peaks(data, channels, AudioScope.BARS_MAX))
 		var buffer := PackedVector2Array()
 		buffer.resize(frames)
 		if channels >= 2:
@@ -538,6 +552,8 @@ func _start_audio(chunk: Dictionary) -> bool:
 		return false
 	_audio_playing = true
 	_audio_started = true
+	if _kind == MediaFiles.AUDIO:
+		_scope.set_playing(true)
 	_audio_start_pts_us = int(chunk.get("pts_us", 0))
 	if _paused:
 		_audio.stream_paused = true
@@ -573,6 +589,10 @@ func _stop_backend():
 	_seeking = false
 	if _transport != null:
 		_transport.visible = false
+	if _scope != null:
+		_scope.set_playing(false)
+		_scope.clear()
+		_scope.visible = false
 
 func _show_idle():
 	_stop_backend()
@@ -587,6 +607,14 @@ func _show_audio_placeholder(path: String):
 	_placeholder.visible = true
 	_placeholder_title.text = MediaFiles.display_name(path)
 	_placeholder_hint.text = "Audio"
+	_scope.visible = true
+	_scope.set_playing(true)
+
+## Capture only: freeze the waveform on `p` (the harness never decodes for a shot).
+func pin_audio_scope(p: PackedFloat32Array) -> void:
+	if _scope != null:
+		_scope.visible = true
+		_scope.pin_peaks(p)
 
 func _show_error(message: String):
 	# A pane showing an error is not showing a file; the viewer's rule.
