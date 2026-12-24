@@ -59,6 +59,8 @@ def load(area: str | None) -> list[dict]:
     for path in sorted(DATA.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+        except UnicodeDecodeError as exc:
+            raise RenderError(f"{path.name}: not valid UTF-8: {exc}") from None
         except json.JSONDecodeError as exc:
             raise RenderError(f"{path.name}: invalid JSON: {exc}") from None
         if not isinstance(data, dict):
@@ -115,7 +117,9 @@ def validate(areas: list[dict]) -> list[str]:
                         f"{rwhere}: id 'index' would collide with the area index note"
                     )
             row = record.get("row")
-            if isinstance(row, str) and row and not SAFE_COMPONENT.fullmatch(row):
+            if isinstance(row, str) and not row:
+                problems.append(f"{rwhere}: `row` must be a non-empty string")
+            elif isinstance(row, str) and not SAFE_COMPONENT.fullmatch(row):
                 problems.append(f"{rwhere}: row {row!r} is not a safe path component")
             for key in ("id", "statement", "status"):
                 if not isinstance(record.get(key), str) or not record.get(key):
