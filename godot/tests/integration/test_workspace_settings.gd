@@ -1500,3 +1500,38 @@ func test_the_unfocused_cap_clips_and_replaces_the_frame_cap():
 	SettingsManager.cfg_max_fps = original_max
 	SettingsManager.cfg_unfocused_fps = original_unfocused
 	Engine.max_fps = original_fps
+
+func test_sidebar_width_tween_coalesces_the_terminal_grid_resize():
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	MockAutoloads.set_store(WorkspaceStore.FILE, {
+		"active": 0, "workspaces": [{"name": "W", "layout": []}],
+	})
+	var ws = WorkspaceScript.new()
+	_ws = ws
+	add_child(ws)
+	ws.size = Vector2(1200, 800)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var body = ws._spawn_pane("terminal")
+	assert_true(body is TerminalPane)
+	var pane := body as TerminalPane
+	# Settle the grid at the expanded sidebar's width.
+	var deadline := Time.get_ticks_msec() + 3000
+	var fitted := pane._grid_for_size(pane.size)
+	while Time.get_ticks_msec() < deadline \
+			and (pane.cols != fitted.x or pane.rows != fitted.y):
+		await get_tree().process_frame
+		fitted = pane._grid_for_size(pane.size)
+	var cols_before := pane.cols
+	assert_gt(cols_before, 0, "the grid settled at the expanded width")
+	# Toggle to icons: the width ramps over 120 ms; the grid holds its size
+	# mid-ramp because the debounce never elapses while the width moves each frame.
+	ws._sidebar.set_mode(SettingsManager.SIDEBAR_ICONS)
+	await get_tree().create_timer(0.06).timeout
+	assert_eq(pane.cols, cols_before, "the grid holds its size while the width ramps")
+	# After the ramp and the debounce, the grid applies the final width once.
+	await get_tree().create_timer(0.3).timeout
+	var final := pane._grid_for_size(pane.size)
+	assert_eq(Vector2i(pane.cols, pane.rows), final, "the grid settles to the final width")
+	assert_gt(final.x, cols_before, "the icons sidebar gives the grid more columns")
+	SettingsManager.cfg_motion = UiMotion.SUBTLE

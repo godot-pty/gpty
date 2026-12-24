@@ -48,6 +48,7 @@ var _rail_list: VBoxContainer = null
 var _rail_mode_btn: Button = null
 ## The current position (`SettingsManager.SIDEBAR_*`).
 var _mode := SettingsManager.SIDEBAR_EXPANDED
+var _width_tween: Tween = null
 ## The four flyout targets by id and their original parent/index, so taking a
 ## section for the flyout and releasing it restores the column's order.
 var _section_nodes := {}
@@ -1074,12 +1075,33 @@ func _apply_mode() -> void:
 	if _icon_rail != null:
 		_icon_rail.visible = _mode == SettingsManager.SIDEBAR_ICONS
 	var width := width_for(_mode)
-	offset_right = width
-	if bg != null:
-		# The ground is anchored top/bottom, so its width is the right offset;
-		# assigning `size` on a non-equal opposite-anchor node is overridden.
-		bg.offset_right = width
+	# The width ramps over the arrival language instead of snapping the whole
+	# grid on one frame (GUI-194); the first layout (no prior width) snaps. The
+	# terminal grid resize coalesces to the final width through TerminalPane's
+	# debounce, which a per-frame tween never lets elapse mid-ramp.
+	if _width_tween != null and _width_tween.is_valid():
+		_width_tween.kill()
+	_width_tween = null
+	if UiMotion.enabled() and offset_right > 0.0 and absf(offset_right - width) > 0.5:
+		var d := UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0)
+		_width_tween = create_tween().set_parallel(true)
+		_width_tween.tween_property(self, "offset_right", width, d)
+		if bg != null:
+			_width_tween.tween_property(bg, "offset_right", width, d)
+	else:
+		offset_right = width
+		if bg != null:
+			# The ground is anchored top/bottom, so its width is the right offset;
+			# assigning `size` on a non-equal opposite-anchor node is overridden.
+			bg.offset_right = width
 	_sync_mode_controls()
+
+## Capture only: freeze the width ramp at `progress` (0-1).
+func pin_width_tween(progress: float) -> void:
+	if _width_tween != null and _width_tween.is_valid():
+		_width_tween.pause()
+		_width_tween.custom_step(
+			UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0) * clampf(progress, 0.0, 1.0))
 
 func _sync_mode_controls() -> void:
 	var expanded := _mode == SettingsManager.SIDEBAR_EXPANDED

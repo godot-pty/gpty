@@ -315,6 +315,11 @@ const STATES := {
 	# column*).
 	"settings-rail-icons": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "System", "settings": {"cfg_settings_rail": 1}},
+	# The Settings rail mid-width-ramp at 50 % (GUI-194): the rail folds from
+	# text to icons over the arrival language, pinned so the shot is the curve.
+	"settings-rail-width": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "settings", "tab": "System",
+		"settings": {"cfg_motion": 2}, "rail_width": 0.5},
 	# The top of Appearance: the three atmosphere presets, the app link-map
 	# theme row and the appearance mode (GUI-196; the Aurora preset was retired).
 	"settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
@@ -1094,6 +1099,9 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	_pin_preview(state)
 	if _failed:
 		return
+	_pin_width_tween(state)
+	if _failed:
+		return
 	_pin_chrome(state)
 	if _failed:
 		return
@@ -1356,6 +1364,18 @@ func _stage_inspector_state(state: Dictionary) -> bool:
 			return false
 		body.pin_arrival_at(body._display, float(state["inspector_arrival"]))
 	return true
+
+## The Settings rail mid-width-ramp (GUI-194): toggle the rail so the width
+## tween starts, then freeze it at the state's fraction.
+func _pin_width_tween(state: Dictionary) -> void:
+	if not state.has("rail_width"):
+		return
+	var panel = _workspace._settings_panel
+	if panel == null:
+		_fail("the rail-width state needs the Settings card open")
+		return
+	panel._toggle_rail_mode()
+	panel.pin_width_tween(float(state["rail_width"]))
 
 ## Freeze the Settings sample and/or the sidebar host for a reproducible state.
 ## A preview pin without an open Settings card is a state-table mistake, not a

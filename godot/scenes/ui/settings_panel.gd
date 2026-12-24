@@ -87,6 +87,7 @@ const ATMOSPHERE_PRESETS := [
 var _card: Panel = null
 ## The rail's scroll/box and one button per section, by id.
 var _rail_scroll: ScrollContainer = null
+var _rail_width_tween: Tween = null
 var _rail: VBoxContainer = null
 var _rail_mode_btn: Button = null
 var _rail_buttons := {}
@@ -222,7 +223,19 @@ func _apply_rail_mode() -> void:
 	if _rail_scroll == null or _rail_mode_btn == null:
 		return
 	var icons := SettingsManager.cfg_settings_rail == SettingsManager.SETTINGS_RAIL_ICONS
-	_rail_scroll.custom_minimum_size.x = RAIL_ICONS_WIDTH if icons else _rail_text_width()
+	var target := RAIL_ICONS_WIDTH if icons else _rail_text_width()
+	# The rail width ramps over the arrival language instead of snapping the
+	# content column on one frame (GUI-194); the first layout snaps.
+	if _rail_width_tween != null and _rail_width_tween.is_valid():
+		_rail_width_tween.kill()
+	_rail_width_tween = null
+	var current := _rail_scroll.custom_minimum_size.x
+	if UiMotion.enabled() and current > 0.0 and absf(current - target) > 0.5:
+		_rail_width_tween = create_tween()
+		_rail_width_tween.tween_property(_rail_scroll, "custom_minimum_size:x", target,
+			UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0))
+	else:
+		_rail_scroll.custom_minimum_size.x = target
 	for id in SETTINGS_SECTIONS:
 		var btn: Button = _rail_buttons.get(id)
 		if btn == null:
@@ -272,6 +285,13 @@ func _sync_rail_glyphs() -> void:
 		if glyph == null:
 			continue
 		glyph.theme_type_variation = UiTheme.ACCENT_LABEL if btn.button_pressed else &""
+
+## Capture only: freeze the rail width ramp at `progress` (0-1).
+func pin_width_tween(progress: float) -> void:
+	if _rail_width_tween != null and _rail_width_tween.is_valid():
+		_rail_width_tween.pause()
+		_rail_width_tween.custom_step(
+			UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0) * clampf(progress, 0.0, 1.0))
 
 func _toggle_rail_mode() -> void:
 	var next := (SettingsManager.SETTINGS_RAIL_ICONS
