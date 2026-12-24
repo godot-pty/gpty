@@ -198,8 +198,11 @@ The 2026-12-24 v0.8.10/v0.8.11 sweep landed 18 more `Cause: silent-failure` fix 
 one session (BUILD-184/185/186/188/189, 193, 319, 321, 325, 328, 330, 331, 333, 335, 348/349, 350,
 353, 355/357/358, 360, 363 and the session review fix `f9e17c4`): unguarded `load()`/settle results
 in the bench scripts, swallowed script exit codes and truncated parsers in the installers and
-gates, stale-directory cleanup that missed its own state. Scope and mechanism are unchanged - the
-shell-script check this row asks for is the control.
+gates, stale-directory cleanup that missed its own state. Scope and mechanism are unchanged - the shell-script check this row asks for is the control.
+
+Release-range measurement (v0.8.9..HEAD, 2026-12-24 defect review): 67 of 269 fixes
+(24.9%) declare silent-failure, and the hotspots are the tooling scripts
+(`scripts/tooling-smoke`, 22 fixes) - the cluster this row scopes to.
 
 ## PROJECT-15
 
@@ -225,3 +228,116 @@ registered so `ci-check --only tooling` runs it, or (b) a `check-untrusted-input
 limited to `scripts/` (canonical comparison, writable-ancestor absence) with the `...-ok:` marker -
 choose by running the probe against the six closed members and proving it red-before and
 green-after. The Rust/GDScript surface keeps its targeted seam tests; the row scopes them out.
+
+Release-range measurement (v0.8.9..HEAD, 2026-12-24 defect review): 43 of 269 fixes
+(16.0%) declare untrusted-input, all but a handful in the shell/python tooling this
+row scopes to.
+
+## PROJECT-16
+
+**The stale-state defect class has no mechanical control** - `docs/content/docs/agents/defect-classes.md`
+pairs every class with the control that catches it, and stale-state ("a cache, counter or flag not
+invalidated when its subject changed") is prose-only
+(`docs/content/docs/agents/pitfalls.md#stale-state`). Measured 2026-12-24 (v0.8.9..HEAD defect
+review): 18 declared members, 13 in the release range, well past the review loop's third-member
+threshold. Two clusters: tooling caches/stamps whose key outlived its input - b59330c/db5d556 (vcpkg
+cache keyed by pinned version), 45ab609 (media-deps stamps), 8e402d9 (install-godot caches/aliases),
+b35a2b8 (ui-capture-check --keep outputs), 780a6e6 (compile-probe class derivation), 6711f0b
+(merged-PR status reported UNKNOWN); and GDScript visual state not invalidated when its subject
+changed - 7fc4173/32ccd4c (aura repaint on badge change/hidden), 0ea0122 (particle pools frozen on
+pin), 324e5c9 (orbital repaint), 7ab2c9b (Reasoning re-wrap on narrow), 5ac8b21 (palette replace),
+8e5e644 (screen-move follow), 7b3c3df (aura pin edge).
+
+Fix direction: a repo-wide stale-state lint is undecidable and would be a false-positive machine;
+scope to the decidable cluster, the PROJECT-14/15 shape. The tooling cache/stamp members share one
+invariant - a stamp or cache key must be derived from every input it claims to represent - testable
+as a seam test that changes an input, recomputes the key and asserts invalidation (the grid-caps
+seam pattern, `the_grid_caps_are_declared_once` in crates/gpty-gdext/src/lib.rs). The GDScript
+members are surface bugs whose control is a targeted test at the state-change seam (visibility,
+badge change), not a generic gate; the row scopes them out rather than chase them.
+
+Acceptance: run the candidate check against the closed tooling members and prove
+red-before/green-after, then ship in the house shape - a docstring naming stale-state as the defect
+it was born from, a `stale-ok: <why>` marker for reviewed exceptions, registration in
+`scripts/ci-check`, and a `scripts/tooling-smoke` fixture - or record the measured decline in this
+section.
+
+## PROJECT-17
+
+**The race defect class has no mechanical control** - `docs/content/docs/agents/defect-classes.md`
+pairs every class with the control that catches it, and race ("code that assumes an ordering or an
+instant the platform does not guarantee") is prose-only
+(`docs/content/docs/agents/pitfalls.md#race`, `docs/content/docs/agents/testing.md`). Measured
+2026-12-24 (v0.8.9..HEAD defect review): 12 declared members, 9 in the release range. Clusters:
+tooling lock ownership - a4731b6/88bbc0f/b52741b (accessibility-probe lock bounded, matched, polled
+instead of slept), 241d18f (measure-cost/media-deps lock ownership), 93090ba (roadmap rev-list drain
+and ledger rollback); settle-before-report - c745391 (approve proves the settlement before
+reporting), 797e31a (workspace restart waits on the predecessor pid), 6abe460 (wiki drag handoff
+asserted at its seam, not through a live rebuild); host-independent timing - e08a654 (GUT timing
+assertions and audit selftest), e24e83f (nightly scheduled from main's current head).
+
+Fix direction: the decidable slice is the tooling lockfiles - every acquisition must carry owner
+identity and reject a stale or foreign lock, probeable with a stale-lock/foreign-owner fixture in
+`scripts/tooling-smoke` (the interrupt-fixture pattern, 3735b47). The GDScript async members are
+seam tests at the ordering boundary; 6abe460 is the model - assert at the seam, not through a live
+rebuild - and the row scopes them to targeted tests rather than a generic detector. A repo-wide race
+detector is not the goal.
+
+Acceptance: run the candidate lock probe against the closed lock members and prove
+red-before/green-after, then ship in the house shape - docstring naming race, a `race-ok: <why>`
+marker for reviewed exceptions, registration in `scripts/ci-check`, a `scripts/tooling-smoke`
+fixture - or record the measured decline in this section.
+
+## PROJECT-18
+
+**The lifecycle defect class has no mechanical control** - `docs/content/docs/agents/defect-classes.md`
+pairs every class with the control that catches it, and lifecycle ("something created but never
+released, finalized or reaped") is prose-only (`docs/content/docs/agents/pitfalls.md#lifecycle`).
+Measured 2026-12-24 (v0.8.9..HEAD defect review): 17 declared members, 15 in the release range, and
+the cluster is tooling cleanup on failure and signal paths: f05c194 (media-deps partial downloads on
+signal), 8501a4b (install-cli extraction temp directory), b4c64e2/7a3827a (record-demo sandbox on
+every failure path), 239eb24 (demo-compose encoder reaped on every failure path), aa3e86c/f10214f
+(accessibility-probe cleanup on INT/TERM, fd 9 closed), 0d3cf48 (screenshot-gpty teardown), 6de2292
+(dev-linker temp files), 84358b5 (staged library cleaned on early exit), e28fff6/513d55d (artifact
+install rollback interrupt-safe), 47dd215 (preflight gate's process group killed on signal). The
+GDScript member is 5eb7b6f (orbital graph disconnects its settings signal when it leaves the tree).
+
+Fix direction: the decidable invariant is that every tooling script creating a temp directory or
+spawning a child cleans up on every exit path including INT/TERM. Candidate control, the
+PROJECT-14/15 shape: a derived `scripts/tooling-smoke` contract (the help-contract pattern,
+scripts/tooling-smoke:5694) requiring an interrupt/cleanup fixture for every such script, or a
+static trap-registration check over `scripts/` with a `lifecycle-ok: <why>` marker for reviewed
+exceptions; the interrupt fixture already exists (3735b47: wall-clock deadline, stub child reaped).
+The GDScript signal-disconnect member is a targeted teardown test, scoped out of the generic check.
+
+Acceptance: prove the candidate red-before/green-after against the closed members, ship in the house
+shape (docstring naming lifecycle, marker convention, `scripts/ci-check` registration,
+`scripts/tooling-smoke` fixture), or record the measured decline in this section.
+
+## PROJECT-19
+
+**The wrong-constant defect class has no mechanical control** - `docs/content/docs/agents/defect-classes.md`
+pairs every class with the control that catches it, and wrong-constant ("a protocol, geometry or
+format constant or arithmetic that is wrong") is prose-only
+(`docs/content/docs/agents/pitfalls.md#wrong-constant`). Measured 2026-12-24 (v0.8.9..HEAD defect
+review): 14 declared members, 11 in the release range. Clusters: arithmetic - 5a4ee95 (draw_bench
+sync cost divided by the damage-sync count), 6daaf8a/4bb5a0d (cost-chart panels scaled from the
+ledger, headroom), 98bd5b4 (measure-cost die diagnostics); identity/format - 14ccbbe/7bb1819
+(bundle-sbom crate package ids and unique SPDX ids), c76332b (2xx token mints), dfd9b2a (only failed
+merge-group conclusions fatal); geometry - 0a20368 (pane frame borders drawn whole), 29dfaa9 (edge
+sweep inset, pinned bursts inside the pane), a06b25d (palette/Settings cards sized to content),
+b2ab52f (three-across grids re-base to two at the compact floor), b8c6bf0 (weather fields
+scattered).
+
+Fix direction: no generic gate - a constant is only wrong against its derivation, and a repo-wide
+lint would be a false-positive machine. The arithmetic members are unit-testable at the function
+seam against an independent recomputation (the grid-caps seam pattern,
+`the_grid_caps_are_declared_once` in crates/gpty-gdext/src/lib.rs); the geometry members need
+surface capture assertions (the `scripts/ui-capture --audit-focus` precedent for input-ownership).
+This row asks for the measurement first: which members a seam-test convention would have caught,
+then one rule in `docs/content/docs/agents/testing.md` with a named seam test per arithmetic member
+- never a fourth prose bullet - or the measured decline.
+
+Acceptance: the convention lands as a testing.md rule with the seam tests it names, registered so
+editing them runs them, or this section records why no shared invariant exists and what targeted
+tests cover the members instead.

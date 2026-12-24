@@ -6868,3 +6868,32 @@ which has no `__main__` guard: importing runs the whole scan (subprocess `git` c
 `sys.exit`). Guard docs-check's main body or run it as a subprocess in the fixture.
 
 The 33 low findings remain in the same report; fold whichever are cheap into this row.
+
+## BUILD-367
+
+**Eleven tooling scripts still sit outside the help/exit-2 contract** - measured in the 2026-12-24
+defect review (v0.8.9..HEAD, 269 fixes, 60.3% of 446 commits): `scripts/tooling-smoke`'s derived
+help contract exempts 18 scripts (`help_exempt`, scripts/tooling-smoke:5701). Probing the exempt
+check scripts with `--definitely-not-an-option` on 2026-12-24: `scripts/check-capabilities`,
+`scripts/check-conflict-markers`, `scripts/check-ffi-surface`, `scripts/check-test-guards` and
+`scripts/check-theme-tokens` ignore it, run the default check and exit 0 - a typo'd CI invocation
+passes silently; `scripts/check-log-hygiene` and `scripts/check-macos-minos` exit 2 on an unknown
+option but answer `--help` with exit 2. The mechanism is the BUILD-349 one (91689e7): an invocation
+error that reaches neither the user nor the gate.
+
+Fix direction: the seven check scripts adopt the house Python pattern
+(`scripts/audit-probes.py:884`: `print(__doc__)` for `-h`/`--help`, exit 2 with a named message for
+unknown arguments, existing flags like `--selftest` preserved) and leave `help_exempt`; the derived
+contract then asserts them. Eleven remain: `scripts/accessibility-probe`, `scripts/build`,
+`scripts/bundle-media`, `scripts/bundle-sbom`, `scripts/install-hooks`, `scripts/lint-workflows`,
+`scripts/mcp-registry`, `scripts/media-deps`, `scripts/screenshot-gpty`,
+`scripts/smoke_pane_api.py`, `scripts/ui-sandbox`. Each either adopts the contract and leaves the
+list, or is classified in it as a sourced library/harness with a one-line reason. Read the argument
+parsing of the side-effectful scripts (build, bundle-media, bundle-sbom, media-deps,
+screenshot-gpty, ui-sandbox, accessibility-probe) before probing them - never a junk-argument
+invocation that does work.
+
+Acceptance: `help_exempt` holds only classified exceptions, and the derived contract asserts every
+adopted script's `--help` (exit 0, non-empty usage, non-blank first line) and unknown-option exit 2.
+The derivation already forces every new shebang script to be checked or classified, so the list can
+only shrink; the gate is `./scripts/tooling-smoke` (the `tooling` step of `scripts/ci-check`).
