@@ -6602,3 +6602,93 @@ Each member: mechanism verified against the cited code; consequence inferred unl
 - Trigger conditions: `scripts/pr push` with a maintainer leg (newest workflow-touching commit not yet on the remote) AND a push range classifying `tooling` or `code` (the full gate runs tooling-smoke; the docs-only class does not, which is why the earlier `--fast`/docs runs passed).
 - Workaround used: push the workflow commit over HTTPS with a throwaway `GIT_ASKPASS` script that reads a 0600 token file directly (no `GPTY_*` exported, so the hook environment is clean), then push the remaining non-workflow commit with `scripts/pr push` (bot leg) or `--reclaim` for the last-pusher rule.
 - Fix: clear inherited credential variables (`env -u GPTY_GIT_TOKEN -u GPTY_BOT_TOKEN -u GPTY_GIT_TOKEN_FILE -u GPTY_BOT_TOKEN_FILE …`) in the askpass fixture (and audit sibling fixtures for the same assumption), with a regression case that sets `GPTY_GIT_TOKEN_FILE` in the outer environment and runs the fixture; additionally consider having `scripts/pr` namespace the maintenance token instead of reusing the helper's public variable.
+
+## BUILD-358
+
+**`scripts/tooling-smoke`: 6 confirmed review findings (3 medium, 3 low)** - confirmed findings from
+the 2026-12-23 merge-scope OCR scan (`TEMP/ocr-review-dev-20261223-222458.json`, open-code-review
+v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code), clustered for a
+follow-up fix:
+
+- :239 [medium/bug] `for f in ${shell_scripts[@]+"${shell_scripts[@]}"}` is unquoted, so the expansion word-splits and pathname-expands; a script path with a space or glob character breaks the loop. Quote the empty-safe form as `"${arr[@]+"${arr[@]}"}"`.
+- :334 [medium/bug] `python_scripts` uses the same unquoted expansion as :239.
+- :4565 [medium/bug] the second `help_scripts` loop (the unknown-option `check_fails`) uses the same unquoted expansion as :239.
+- :4562 [low/maintainability] the first `help_scripts` loop uses the same unquoted expansion as :239.
+- :4555 [low/test] `check_help` asserts exit 0 and the absence of `set -euo pipefail` but never that a usage header was printed, so a `usage()` that degenerates to empty output passes the whole help contract; it also re-implements the `ok`/`FAIL` bookkeeping instead of routing through `check`.
+- :45 [low/bug] `stamp_dirty_left=1` is meant to leave a caller's un-backupable `.gate-stamp-dirty` alone, but `check_ci_stamp` runs `rm -f .gate-stamp-dirty` mid-run, so the fixture deletes the marker anyway and cleanup's guard only stops a re-create.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-359
+
+**`scripts/media-deps`: 2 confirmed review findings (1 medium, 1 low)** - confirmed findings from
+the 2026-12-23 merge-scope OCR scan (`TEMP/ocr-review-dev-20261223-222458.json`, open-code-review
+v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code), clustered for a
+follow-up fix:
+
+- :63 [medium/bug] `validate_components` and `component()` accept `key [space] = value`, while `crates/gpty-media/tests/build_recipe.rs:19` parses the same file with `line.strip_prefix(&format!("{name}="))`; a `components.txt` written with spaces around `=` passes the script and panics the Rust recipe test ("components.txt has no decoders= line"). Make the accepted grammar identical on both sides.
+- :64 [low/maintainability] `validate_components` skips only whole-line `#` comments and passes the captured value verbatim, so an inline comment (`decoders=h264 # ...`) survives into the configure flags (trailing whitespace is BUILD-354); reject or strip it in the parser.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-360
+
+**`.github/workflows` nightly: 2 confirmed low review findings (0 medium, 2 low)** - confirmed
+findings from the 2026-12-23 merge-scope OCR scan (`TEMP/ocr-review-dev-20261223-222458.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanisms verified against the cited code),
+clustered for a follow-up fix:
+
+- :.github/workflows/nightly.yml:234 [low/security] `Attest build provenance` passes `subject-path: dist/*`, which binds whatever the downloaded `gpty-release-dist` artifact holds rather than the enumerated shipped set; a file later added to `dist/` would be attested without a `SHA256SUMS` entry. Enumerate the shipped paths per `steps.assets.outputs.macos`.
+- :.github/workflows/release-build.yml:670 [low/documentation] On the degraded path the SBOM lists only the Linux and Windows targets while the nightly release still serves the previous `gpty-macos.zip`, and nothing in the SBOM records the omitted macOS targets; stamp the reduced scope into the document.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-361
+
+**`crates/gpty-core/src/escstring.rs`: `osc_len` duplicates the `osc` payload length (0 medium, 1 low)** - confirmed
+finding from the 2026-12-23 merge-scope OCR scan (`TEMP/ocr-review-dev-20261223-222458.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against the cited code):
+
+- :76 [low/maintainability] `osc_len: Option<usize>` and `osc: Vec<u8>` encode the same fact (a string is open plus how many payload bytes it holds); every exit path has to keep both in sync, and `term::feed_parser`'s out-of-band parser reset makes a divergence easy to introduce. Model open state and payload as one `osc: Option<Vec<u8>>`.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-362
+
+**`scripts/ui-capture-check` `--keep` accepts `$HOME` and shared temp roots** - confirmed finding
+from the 2026-12-23 merge-scope OCR scan (`TEMP/ocr-review-dev-20261223-222458.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against the cited code):
+
+- :309 [low/security] the repo-root refusal only checks `/` and `$ROOT`; `--keep ~` or `--keep /tmp` passes, and the previous-run cleanup then runs `rm -rf` on the generic per-run names (`first`, `second`, `perturbed`, `unpinned`, `*-first.log`, ...) an unrelated directory may hold. Refuse `$HOME` and shared temp roots, or at least warn when `--keep` names a shared directory.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-363
+
+**`scripts/bot-token`: `chmod` is missing from the prerequisite list (0 medium, 1 low)** - confirmed
+finding from the 2026-12-23 merge-scope OCR scan (`TEMP/ocr-review-dev-20261223-222458.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against the cited code):
+
+- :38 [low/maintainability] `chmod` is used by the config-header code (`chmod 600 "$AUTH_CONFIG"`) but the prerequisite loop gates only `tr`, `rm`, `dirname` and `stat`; add it so the exit-3 contract covers every external command the script invokes.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-364
+
+**`scripts/docs-check`: `HEADING_RE` carries no `re.M` while the name invites whole-text use** - confirmed
+finding from the 2026-12-23 merge-scope OCR scan (`TEMP/ocr-review-dev-20261223-222458.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against the cited code):
+
+- :230 [low/maintainability] `HEADING_RE` is only `HEADING_RE.match(line)`d line by line and carries no `re.M`; the name mirrors `roadmap_lib.SECTION_RE` (used whole-text), so a future `finditer(text)` would silently match only line 1. Rename it or add `re.M`.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+## BUILD-365
+
+**`scripts/bundle-sbom`: the ANSI strip matches only SGR sequences (0 medium, 1 low)** - confirmed
+finding from the 2026-12-23 merge-scope OCR scan (`TEMP/ocr-review-dev-20261223-222458.json`,
+open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against the cited code):
+
+- :145 [low/maintainability] `ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")` strips SGR only; any other CSI sequence leaked into the cargo tree inventory (`\x1b[2K`, `\x1b[?25l`) survives, makes `CRATE_LINE` fail, and turns the release into a hard "unreadable crate inventory line" failure. Match any CSI terminator.
+
+Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
