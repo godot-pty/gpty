@@ -955,6 +955,11 @@ var _store: Node = null
 ## The graph view a state pinned for its photo; cleared right after the image
 ## read so no run leaves the capture pin latched (GUI-222).
 var _pinned_graph: Control = null
+## Set by `_fail` and checked after every staging call and await in `_run`:
+## `quit(2)` is honoured at the next suspension point, so without the checks
+## the synchronous work in between - further pins, perturbation, the capture -
+## would still run (BUILD-185).
+var _failed := false
 
 
 func _initialize() -> void:
@@ -1023,6 +1028,8 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	_workspace = load("res://scenes/main.tscn").instantiate()
 	root.add_child(_workspace)
 	await _settle_window(size)
+	if _failed:
+		return
 	# The scale the window actually got. `ui-scale-125-800x500` exists to prove
 	# the cap, and only a number can say which scale the image shows.
 	print("ui_capture: window=%dx%d ui_scale requested=%d%% applied=%d%%" % [
@@ -1037,26 +1044,47 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 		if not bodies.is_empty():
 			_workspace.activate_pane(bodies[0])
 	await _settle()
+	if _failed:
+		return
 	if not await _apply_state(state_name, state):
+		return
+	# `_apply_state` reports its own failures by returning false, but `_click`'s
+	# null-control guard fails without telling it - the flag is the only record
+	# that the run is already dead.
+	if _failed:
 		return
 	_pin_empty_guide(state)
 	_pin_arrivals(state)
 	_pin_focus_sweep(state)
 	_pin_backdrops(state)
 	_pin_effects(state)
+	if _failed:
+		return
 	_pin_preview(state)
+	if _failed:
+		return
 	_pin_chrome(state)
+	if _failed:
+		return
 	_pin_carets()
 
 	if args.get("perturb", "") == state_name:
 		_perturb(state_name)
+		if _failed:
+			return
 
 	await _wait_toasts()
+	if _failed:
+		return
 	await _settle()
+	if _failed:
+		return
 	_workspace._status_bar.freeze_readouts()
 	# Freeze last, then settle again: the pinned readout must not be the last
 	# thing to change the pixels.
 	await _settle()
+	if _failed:
+		return
 	# A hover is the subject of `resize-hover`: parking the pointer would erase
 	# exactly the state being captured.
 	if not state.get("keep_pointer", false):
@@ -1093,6 +1121,8 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 
 	if args.get("hold", false):
 		_write_ready(str(args.get("ready", "")), state_name, size)
+		if _failed:
+			return
 		print("ui_capture: ready state=%s size=%dx%d" % [state_name, size.x, size.y])
 		while true:
 			await process_frame
@@ -1100,6 +1130,8 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 
 	if args.get("unpinned_arrival", false):
 		_start_unpinned_arrival()
+		if _failed:
+			return
 
 	# A settings surface is not done staging until every visible label draws
 	# its text (GUI-229): the sliver class passed the pixel-repeat gate for a
@@ -2889,5 +2921,6 @@ func _parse_args(raw: PackedStringArray) -> Dictionary:
 	return out
 
 func _fail(message: String) -> void:
+	_failed = true
 	printerr("ui_capture: " + message)
 	quit(2)
