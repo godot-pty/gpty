@@ -44,10 +44,11 @@ name: Release Build
 #
 # The `allow_missing_macos` input is the nightly's degradation switch: when
 # the macOS arm64 leg is cancelled or skipped (a hosted runner could not be
-# acquired), `export` still runs and ships Linux and Windows, the macOS
-# artifacts are left at the previous build, and the nightly notes disclose
-# that. It defaults to false, so a tag release still requires every platform;
-# a macOS build failure (not a missing runner) fails the run either way.
+# acquired) - build-macos itself, or bundle-macos after both arches built -
+# `export` still runs and ships Linux and Windows, the macOS artifacts are
+# left at the previous build, and the nightly notes disclose that. It
+# defaults to false, so a tag release still requires every platform; a macOS
+# build failure (not a missing runner) fails the run either way.
 
 on:
   workflow_call:
@@ -454,9 +455,11 @@ jobs:
   # ── Export standalone apps (read-only) ───────────────────────────────
   export:
     needs: [build-linux, build-macos, build-windows, bundle-macos]
-    # Degrade only on the nightly (allow_missing_macos) when the macOS leg was
+    # Degrade only on the nightly (allow_missing_macos) when a macOS job was
     # cancelled or skipped - a runner was unavailable, never a build failure.
-    # The tag path requires bundle-macos to have produced the universal FFmpeg.
+    # build-macos can be the one starved of an arm64 runner, or both arches
+    # can build and bundle-macos (also macos-15/arm64) be starved afterwards;
+    # the tag path requires bundle-macos to have produced the universal FFmpeg.
     if: >-
       ${{ !cancelled()
           && needs.build-linux.result == 'success'
@@ -464,7 +467,10 @@ jobs:
           && (needs.bundle-macos.result == 'success'
               || (inputs.allow_missing_macos
                   && (needs.build-macos.result == 'cancelled'
-                      || needs.build-macos.result == 'skipped'))) }}
+                      || needs.build-macos.result == 'skipped'
+                      || (needs.build-macos.result == 'success'
+                          && (needs.bundle-macos.result == 'cancelled'
+                              || needs.bundle-macos.result == 'skipped'))))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Resolved once from whether bundle-macos produced the universal FFmpeg;
