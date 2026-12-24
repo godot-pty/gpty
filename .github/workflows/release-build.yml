@@ -43,12 +43,16 @@ name: Release Build
 #   `.stamp` does the same for FFmpeg.
 #
 # The `allow_missing_macos` input is the nightly's degradation switch: when
-# the macOS arm64 leg is cancelled or skipped (a hosted runner could not be
-# acquired) - build-macos itself, or bundle-macos after both arches built -
-# `export` still runs and ships Linux and Windows, the macOS artifacts are
-# left at the previous build, and the nightly notes disclose that. It
-# defaults to false, so a tag release still requires every platform; a macOS
-# build failure (not a missing runner) fails the run either way.
+# a macOS job could not acquire a hosted runner - build-macos (either arch),
+# or bundle-macos after both arches built - `export` still runs and ships
+# Linux and Windows, the macOS artifacts are left at the previous build, and
+# the nightly notes disclose that. `needs.build-macos.result` cannot tell
+# that case apart: a matrix leg cancelled before a runner was acquired
+# reports `abandoned` (or `success`), not `cancelled`, so export's first
+# step reads every macOS job's own conclusion from the API and lets only
+# cancelled/skipped legs degrade while a real build failure fails the run.
+# The input defaults to false, so a tag release still requires every
+# platform.
 
 on:
   workflow_call:
@@ -455,32 +459,73 @@ jobs:
   # ── Export standalone apps (read-only) ───────────────────────────────
   export:
     needs: [build-linux, build-macos, build-windows, bundle-macos]
-    # Degrade only on the nightly (allow_missing_macos) when a macOS job was
-    # cancelled or skipped - a runner was unavailable, never a build failure.
-    # build-macos can be the one starved of an arm64 runner, or both arches
-    # can build and bundle-macos (also macos-15/arm64) be starved afterwards;
-    # the tag path requires bundle-macos to have produced the universal FFmpeg.
+    # Run when Linux and Windows succeeded and macOS is either complete
+    # (bundle-macos produced the universal FFmpeg) or the nightly's
+    # allow_missing_macos may degrade. `needs.build-macos.result` cannot
+    # decide that here: a matrix leg cancelled because no hosted runner was
+    # acquired reports `abandoned` (or `success`) in `needs`, not `cancelled`.
+    # The first step below reads each macOS job's own conclusion from the API,
+    # sets MACOS_INCLUDED for the steps, and fails the run on a real failure.
     if: >-
       ${{ !cancelled()
           && needs.build-linux.result == 'success'
           && needs.build-windows.result == 'success'
           && (needs.bundle-macos.result == 'success'
-              || (inputs.allow_missing_macos
-                  && (needs.build-macos.result == 'cancelled'
-                      || needs.build-macos.result == 'skipped'
-                      || (needs.build-macos.result == 'success'
-                          && (needs.bundle-macos.result == 'cancelled'
-                              || needs.bundle-macos.result == 'skipped'))))) }}
+              || inputs.allow_missing_macos) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    # Resolved once from whether bundle-macos produced the universal FFmpeg;
-    # every macOS-dependent step below is gated on this.
-    env:
-      MACOS_INCLUDED: ${{ needs.bundle-macos.result == 'success' }}
     permissions:
       contents: read
       actions: read
     steps:
+      # Judge every macOS job by its own conclusion, not by
+      # `needs.build-macos.result`: a matrix leg cancelled before a runner was
+      # acquired reports `abandoned` there (or `success`), while a real build
+      # failure reports `failure`. Complete macOS builds keep MACOS_INCLUDED
+      # true; legs that only never acquired a runner let Linux and Windows
+      # ship with it false (nightly only); a failed leg fails the export and
+      # the run here instead of publishing around it.
+      - name: Verify the macOS legs
+        id: macos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_MISSING_MACOS: ${{ inputs.allow_missing_macos }}
+        run: |
+          set -euo pipefail
+          jobs="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+            --paginate \
+            --jq '.jobs[] | select(.name | test("build-macos|bundle-macos")) | "\(.conclusion // "pending")\t\(.name)"')"
+          included=true
+          legs=0
+          failed=""
+          while IFS=$'\t' read -r conclusion name; do
+            [ -n "${name:-}" ] || continue
+            legs=$((legs + 1))
+            case "$conclusion" in
+              success) ;;
+              # A leg cancelled before a runner was acquired, or a job skipped
+              # because the leg it needs never ran.
+              cancelled | skipped) included=false ;;
+              *) failed="$failed  $name: $conclusion"$'\n' ;;
+            esac
+          done <<<"$jobs"
+          if [ -n "$failed" ]; then
+            echo "a macOS job failed - this is not a missing runner:" >&2
+            printf '%s' "$failed" >&2
+            exit 1
+          fi
+          if [ "$legs" -eq 0 ]; then
+            echo "no build-macos or bundle-macos jobs found in run ${GITHUB_RUN_ID}" >&2
+            exit 1
+          fi
+          if [ "$included" != "true" ] && [ "$ALLOW_MISSING_MACOS" != "true" ]; then
+            echo "a macOS job did not run and allow_missing_macos is off" >&2
+            exit 1
+          fi
+          echo "included=$included" >> "$GITHUB_OUTPUT"
+          echo "macOS legs checked: $legs job(s), MACOS_INCLUDED=$included"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -513,6 +558,8 @@ jobs:
           path: gdext-artifacts
 
       - name: Stage GDExtension binaries into godot/bin/
+        env:
+          MACOS_INCLUDED: ${{ steps.macos.outputs.included }}
         run: |
           mkdir -p godot/bin
           find gdext-artifacts -type f \( -name 'libgpty_gdext*' -o -name 'gpty_gdext*' \) | while read -r f; do
@@ -560,7 +607,7 @@ jobs:
           cd "$GITHUB_WORKSPACE/dist" && zip -r "gpty-${VERSION}-windows-x86_64.zip" "gpty-${VERSION}-windows-x86_64"
 
       - name: Export macOS
-        if: env.MACOS_INCLUDED == 'true'
+        if: steps.macos.outputs.included == 'true'
         run: |
           ./scripts/export-check "macOS export" -- godot --headless --path godot --export-release "macOS" "$GITHUB_WORKSPACE/dist/gpty-${VERSION}-macos.zip"
           # zip would happily create the archive itself, which would ship a
@@ -584,6 +631,8 @@ jobs:
         run: ./scripts/install-rust
 
       - name: Collect the crate inventory
+        env:
+          MACOS_INCLUDED: ${{ steps.macos.outputs.included }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/crates.txt"
@@ -609,6 +658,8 @@ jobs:
       # label for - a scanner produces no components at all for a bundle of
       # prebuilt binaries, which is why this is generated rather than scanned.
       - name: Generate the SBOM
+        env:
+          MACOS_INCLUDED: ${{ steps.macos.outputs.included }}
         run: |
           set -euo pipefail
           D="$GITHUB_WORKSPACE/dist"
@@ -634,6 +685,8 @@ jobs:
       # checked against its own line, and a missing artifact fails the job
       # instead of shipping a short list.
       - name: Generate SHA256 checksums
+        env:
+          MACOS_INCLUDED: ${{ steps.macos.outputs.included }}
         run: |
           cd "$GITHUB_WORKSPACE/dist"
           files="gpty-${VERSION}-linux-x86_64.tar.gz gpty-${VERSION}-windows-x86_64.zip"
