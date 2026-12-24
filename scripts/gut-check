@@ -34,12 +34,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-GODOT="${GODOT:-$(command -v godot || true)}"
-if [[ -z "$GODOT" ]]; then
-    echo "gut-check: godot not found on PATH (set GODOT=<path>)" >&2
-    exit 1
-fi
-
 usage() {
     cat <<'EOF'
 Usage: scripts/gut-check [options] [script_filter]
@@ -142,6 +136,14 @@ for var in GUT_TIMEOUT GUT_STALL_TIMEOUT; do
         exit 1
     fi
 done
+
+# Checked after the argument parser so `--help` and unknown options work
+# without godot (the tooling-smoke help contract runs on hosts with no editor).
+GODOT="${GODOT:-$(command -v godot || true)}"
+if [[ -z "$GODOT" ]]; then
+    echo "gut-check: godot not found on PATH (set GODOT=<path>)" >&2
+    exit 1
+fi
 
 PROJECT_ROOT="$(cd "$ROOT/godot" && pwd -P)"
 if (( ${#CUSTOM_DIRS[@]} > 0 )); then
