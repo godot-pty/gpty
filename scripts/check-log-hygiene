@@ -221,11 +221,6 @@ def strip_comments(source: str) -> str:
     return lex_views(source)[0]
 
 
-def comments_only(source: str) -> str:
-    """A same-line-count copy keeping comment text and blanking code/strings."""
-    return lex_views(source)[1]
-
-
 def balanced_call(source: str, open_paren: int) -> tuple[str, int]:
     """The macro's argument text and the index just past its closing paren."""
     depth = 0
@@ -270,14 +265,25 @@ def formatted_names(args: str) -> set[str]:
     return names
 
 
-def has_allow_marker(comment_lines: list[str], line_no: int) -> bool:
-    """The marker on the call's line or in the contiguous comment block above."""
+def has_allow_marker(
+    comment_lines: list[str], code_lines: list[str], line_no: int
+) -> bool:
+    """The marker on the call's line or in the contiguous comment block above.
+
+    Contiguous means comment-only: the walk ends at any line carrying code -
+    even one with a trailing comment - and at a blank line, so one marker
+    cannot waive later calls across code.
+    """
     if line_no - 1 >= len(comment_lines):
         return False
     if ALLOW in comment_lines[line_no - 1]:
         return True
     index = line_no - 2
-    while index >= 0 and comment_lines[index].strip():
+    while (
+        index >= 0
+        and comment_lines[index].strip()
+        and not code_lines[index].strip()
+    ):
         if ALLOW in comment_lines[index]:
             return True
         index -= 1
@@ -288,9 +294,11 @@ def violations_text(raw: str) -> list[tuple[int, str, list[str]]]:
     source, comment_text = lex_views(raw)
     # The allow marker is a comment; read comment-only lines so a string
     # literal containing the marker text does not waive a real leak, and only
-    # on the call's own line or the contiguous comment block above it. Split
-    # on "\n" exactly like the newline offsets used for line_no.
+    # on the call's own line or the contiguous comment block above it. The
+    # code view ends that block at any line carrying code. Split on "\n"
+    # exactly like the newline offsets used for line_no.
     comment_lines = comment_text.split("\n")
+    code_lines = source.split("\n")
     newlines = [m.start() for m in re.finditer("\n", source)]
     found: list[tuple[int, str, list[str]]] = []
     for match in LOG_CALL.finditer(source):
@@ -299,7 +307,7 @@ def violations_text(raw: str) -> list[tuple[int, str, list[str]]]:
         if not hits:
             continue
         line_no = bisect.bisect_left(newlines, match.start()) + 1
-        if has_allow_marker(comment_lines, line_no):
+        if has_allow_marker(comment_lines, code_lines, line_no):
             continue
         call = " ".join(args.split())
         found.append((line_no, call, hits))
@@ -386,6 +394,13 @@ def selftest() -> int:
     expect(
         "marker separated by blank line",
         flagged('// log-ok: safe\n\nlog::warn!("{}", text);'),
+        [["text"]],
+    )
+    expect(
+        "marker does not waive across a code line with a trailing comment",
+        flagged(
+            '// log-ok: safe\nlet x = compute(); // trailing\nlog::warn!("{}", text);'
+        ),
         [["text"]],
     )
     expect(
