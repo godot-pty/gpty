@@ -603,13 +603,17 @@ answering on the permanent URL. Remove one with
 A night that cannot acquire a macOS arm64 hosted runner does not fail the
 whole build: the shared build's `allow_missing_macos` input (nightly only; a
 tag release always requires every platform) lets `export` run for Linux and
-Windows when the macOS leg was cancelled or skipped, `publish` checksums and
-attests only the assets this run built, and the previous `gpty-macos.zip` stays
-on the release. The notes then carry the `nightly-macos-stale` marker, and the
-gate treats that marker as work to do even when `dev` has not moved, so macOS
-catches up on the first night a runner is free. The delete-asset rule above is
-for renames; this case deliberately keeps the previous macOS archive rather
-than letting its permanent URL 404.
+Windows when a macOS job (`build-macos` or `bundle-macos`) was cancelled or
+skipped. `export` reads every macOS job's own conclusion from the run's jobs
+API, because `needs.build-macos.result` reports a cancelled matrix leg as
+`abandoned` (or `success`), not `cancelled`; a real macOS build failure still
+fails the night. `publish` checksums and attests only the assets this run
+built, and the previous `gpty-macos.zip` stays on the release. The notes then
+carry the `nightly-macos-stale` marker, and the gate treats that marker as
+work to do even when `dev` has not moved, so macOS catches up on the first
+night a runner is free. The delete-asset rule above is for renames; this case
+deliberately keeps the previous macOS archive rather than letting its
+permanent URL 404.
 
 ```bash
 gh workflow run nightly.yml --ref main
