@@ -28,6 +28,12 @@
 # a count that does not add up) and a run it judged red are two verdicts, said
 # separately - "not trustworthy" is reserved for the first.
 #
+# Before the suite runs, every `godot/tests/bench/*.gd` entry point is
+# compile-checked: the benches are `-s` SceneTree scripts that compile before
+# the project's autoloads exist, and no script or workflow runs them, so a
+# static autoload reference in one is a compile error no other gate surfaces
+# (BUILD-186 - `switch_bench.gd` sat broken unseen).
+#
 # Requires godot on PATH; GODOT=<path> overrides.
 set -euo pipefail
 
@@ -142,6 +148,30 @@ done
 GODOT="${GODOT:-$(command -v godot || true)}"
 if [[ -z "$GODOT" ]]; then
     echo "gut-check: godot not found on PATH (set GODOT=<path>)" >&2
+    exit 1
+fi
+
+# The bench entry points compile under `-s` before the GUT run. Measured on
+# 4.7.2: `--check-only` exits 0 even when a dependency fails to compile (only
+# a direct parse error exits non-zero), so the output is judged for Godot's
+# error markers as well as the status (BUILD-186).
+BENCH_COMPILE_FAILED=0
+if [[ -d godot/tests/bench ]]; then
+    shopt -s nullglob
+    for bench_path in godot/tests/bench/*.gd; do
+        bench_name="${bench_path#godot/}"
+        bench_rc=0
+        bench_out="$("$GODOT" --headless --path godot --check-only -s "res://$bench_name" 2>&1)" || bench_rc=$?
+        if (( bench_rc != 0 )) || grep -qE 'SCRIPT ERROR|Parse Error|Failed to load script' <<<"$bench_out"; then
+            echo "gut-check: bench $bench_name failed to compile (exit $bench_rc)" >&2
+            grep -E 'SCRIPT ERROR|Parse Error|Failed to load script' <<<"$bench_out" | head -4 >&2 || true
+            BENCH_COMPILE_FAILED=1
+        fi
+    done
+    shopt -u nullglob
+fi
+if (( BENCH_COMPILE_FAILED )); then
+    echo "gut-check: bench entry points must compile under -s; fix the named script(s)" >&2
     exit 1
 fi
 
@@ -268,13 +298,22 @@ unset GPTY_SECRET
 GUT_PID=""
 TAIL_PID=""
 signal_tree() {
-    local sig="$1" root="$2" kid
+    local sig="$1" root="$2" kid winpid
     if [[ "$IS_WINDOWS" == "1" ]]; then
-        if command -v taskkill >/dev/null 2>&1; then
+        # `$root` is the MSYS job PID from `$!`; `taskkill //PID` expects the
+        # native Windows PID, which `ps -W` reports in its WINPID column (4).
+        # Passing the MSYS PID made taskkill fail and `|| true` swallowed it,
+        # so only the MSYS `kill` below ever reached the root and the tree-kill
+        # that reaps the pane children never ran (BUILD-329). An empty
+        # translation falls back to the MSYS `kill` alone.
+        winpid="$(ps -W 2>/dev/null | awk -v p="$root" '$1 == p { print $4; exit }' || true)"
+        if [[ -n "$winpid" ]] && command -v taskkill >/dev/null 2>&1; then
             if [[ "$sig" == "KILL" ]]; then
-                taskkill //PID "$root" //T //F >/dev/null 2>&1 || true
+                taskkill //PID "$winpid" //T //F >/dev/null 2>&1 \
+                    || echo "gut-check: taskkill //PID $winpid //T //F failed" >&2
             else
-                taskkill //PID "$root" //T >/dev/null 2>&1 || true
+                taskkill //PID "$winpid" //T >/dev/null 2>&1 \
+                    || echo "gut-check: taskkill //PID $winpid //T failed" >&2
             fi
         fi
     else
