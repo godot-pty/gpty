@@ -173,6 +173,11 @@ fn legacy_color_overflows(spec: &[u8]) -> bool {
 /// (`unhandled`, no state change). Only OSC 4 (index, colour pairs) and
 /// OSC 10-12 (one colour per parameter) call `xparse_color`.
 fn sanitize_osc_payload(payload: &mut Vec<u8>) {
+    // The rewrite only ever applies to a `#` colour spec; every other OSC
+    // string (titles, hyperlinks, clipboard) skips the range table entirely.
+    if !payload.contains(&b'#') {
+        return;
+    }
     let bytes = payload.as_slice();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut from = 0;

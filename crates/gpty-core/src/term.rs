@@ -1162,9 +1162,11 @@ mod tests {
         assert_eq!(rows[0][4].ch, 'o');
     }
 
-    /// vte 0.15.0 `parse_legacy_color` panics on these OSC 10 legacy color
+    /// vte 0.15.0 `parse_legacy_color` panics on these OSC 10 legacy colour
     /// specs (shift-right on 17-digit zero channels, shift-left on 16 `f`
-    /// digits). The grid must drop the chunk and stay usable.
+    /// digits). `EscapeStringGuard` rewrites both to `#0` before vte sees
+    /// them, so the chunk is not dropped and the grid stays usable; the
+    /// exact rewrite is pinned by `escstring`'s own test.
     #[test]
     fn feed_survives_malformed_legacy_color() {
         let mut g = TermGrid::new(5, 20);
