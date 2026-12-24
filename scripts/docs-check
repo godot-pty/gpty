@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+from urllib.parse import unquote
 
 import roadmap_lib
 
@@ -59,6 +60,7 @@ def rel(path):
 
 
 _READ_CACHE = {}
+_DIR_CACHE = {}
 _UNREADABLE_FILES = set()
 _UNREADABLE_DIRS = set()
 
@@ -79,12 +81,17 @@ def read(path):
 
 
 def list_dir(path):
+    cached = _DIR_CACHE.get(path)
+    if cached is not None:
+        return list(cached)
     try:
-        return sorted(os.listdir(os.path.join(ROOT, path)))
+        entries = sorted(os.listdir(os.path.join(ROOT, path)))
     except OSError as error:
         bad(path, f'cannot list directory: {error}')
         _UNREADABLE_DIRS.add(path)
-        return []
+        entries = []
+    _DIR_CACHE[path] = entries
+    return entries
 
 
 def markdown_files():
@@ -108,11 +115,100 @@ def slug(heading):
     return h.replace(' ', '-')
 
 
+FENCE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
+
+
+def code_spans(line):
+    """CommonMark code-span ranges on one line (mirrors build-docs)."""
+    runs = []
+    index = 0
+    length = len(line)
+    while index < length:
+        if line[index] != '`':
+            index += 1
+            continue
+        run_end = index
+        while run_end < length and line[run_end] == '`':
+            run_end += 1
+        runs.append((index, run_end))
+        index = run_end
+    next_by_length = {}
+    next_same = [None] * len(runs)
+    for run_index in range(len(runs) - 1, -1, -1):
+        run_len = runs[run_index][1] - runs[run_index][0]
+        next_same[run_index] = next_by_length.get(run_len)
+        next_by_length[run_len] = run_index
+    spans = []
+    run_index = 0
+    while run_index < len(runs):
+        close_index = next_same[run_index]
+        if close_index is None:
+            run_index += 1
+            continue
+        spans.append((runs[run_index][0], runs[close_index][1]))
+        run_index = close_index + 1
+    return spans
+
+
+def fence_open(line):
+    """The `(char, length)` of a fence this line opens, or None."""
+    match = FENCE.match(line)
+    if not match:
+        return None
+    run = match.group(1)
+    if run[0] == '`' and '`' in line[match.end():]:
+        return None
+    return (run[0], len(run))
+
+
+def lines_of(text):
+    """`(line, coded)` pairs; mirrors build-docs's fence/inline rules."""
+    fence = None
+    for line in text.split('\n'):
+        if fence is not None:
+            trimmed = line.strip()
+            if len(trimmed) >= fence[1] and trimmed == fence[0] * len(trimmed):
+                fence = None
+            yield line, True
+            continue
+        opened = fence_open(line)
+        if opened is not None:
+            fence = opened
+            yield line, True
+            continue
+        yield line, code_spans(line)
+
+
+def unclosed_fence(text):
+    fence = None
+    for line in text.split('\n'):
+        if fence is not None:
+            trimmed = line.strip()
+            if len(trimmed) >= fence[1] and trimmed == fence[0] * len(trimmed):
+                fence = None
+            continue
+        opened = fence_open(line)
+        if opened is not None:
+            fence = opened
+    return fence is not None
+
+
 def strip_code(text):
-    text = re.sub(r'```.*?```', '', text, flags=re.S)
-    # Balanced backtick runs on a line: ``a | b`` is one span, not two empty
-    # single-backtick matches around the content.
-    return re.sub(r'(`+)(?:(?!\1)[^\n])*?\1', '', text)
+    out = []
+    for line, coded in lines_of(text):
+        if coded is True:
+            out.append('')
+            continue
+        if coded:
+            parts = []
+            last = 0
+            for start, end in coded:
+                parts.append(line[last:start])
+                last = end
+            parts.append(line[last:])
+            line = ''.join(parts)
+        out.append(line)
+    return '\n'.join(out)
 
 
 _STRIPPED = {}
@@ -121,28 +217,51 @@ _STRIPPED = {}
 def stripped(path):
     text = _STRIPPED.get(path)
     if text is None:
-        text = strip_code(read(path))
+        raw = read(path)
+        if path not in _UNREADABLE_FILES and unclosed_fence(raw):
+            bad(path, 'unclosed code fence (the rest of the file is treated as code)')
+        text = strip_code(raw)
         _STRIPPED[path] = text
     return text
 
 
-HEADING_RE = re.compile(r'^[ \t]{0,3}(?:>[ \t]*)*#{1,6}[ \t]+(.+)$', re.M)
+# Same ATX rule as build-docs: a heading is `^#{1,6} (.+)$` on a line outside
+# fenced code, with no indented/blockquote prefix and no closing-hash strip.
+HEADING_RE = re.compile(r'^#{1,6} (.+)$')
 
 
-def heading_anchors(stripped_text):
+def heading_anchors(text):
     anchors = set()
-    counts = {}
-    for m in HEADING_RE.finditer(stripped_text):
-        raw = re.sub(r'[ \t]+#+[ \t]*$', '', m.group(1)).strip()
+    used = set()
+    seen = {}
+    for line, coded in lines_of(text):
+        if coded is True:
+            continue
+        m = HEADING_RE.match(line)
+        if not m:
+            continue
+        raw = m.group(1).strip()
         base = slug(raw)
-        n = counts.get(base, 0)
-        counts[base] = n + 1
-        anchors.add(base if n == 0 else f'{base}-{n}')
+        # Keep the duplicate-suffix rule in step with build-docs: a heading
+        # that already owns a suffixed slug keeps it and the duplicate takes
+        # the next free suffix (Dup, Dup-1, Dup -> dup, dup-1, dup-2).
+        candidate = base
+        suffix = seen.get(base, 0)
+        while candidate in used:
+            suffix += 1
+            candidate = f'{base}-{suffix}'
+        seen[base] = suffix
+        used.add(candidate)
+        anchors.add(candidate)
     return anchors
 
 
 FILES = markdown_files()
-ANCHORS = {f: heading_anchors(stripped(f)) for f in FILES if f not in _UNREADABLE_FILES}
+ANCHORS = {}
+for _f in FILES:
+    _text = read(_f)
+    if _f not in _UNREADABLE_FILES:
+        ANCHORS[_f] = heading_anchors(_text)
 _EXTRA_ANCHORS = {}
 
 
@@ -154,7 +273,11 @@ def anchors_of(path):
     if path not in _EXTRA_ANCHORS:
         if not os.path.isfile(os.path.join(ROOT, path)):
             return None
-        _EXTRA_ANCHORS[path] = heading_anchors(stripped(path))
+        text = read(path)
+        if path in _UNREADABLE_FILES:
+            _EXTRA_ANCHORS[path] = None
+        else:
+            _EXTRA_ANCHORS[path] = heading_anchors(text)
     return _EXTRA_ANCHORS[path]
 
 # ── links and anchors ────────────────────────────────────────────────────
@@ -191,7 +314,7 @@ for f in FILES:
             if anchors is None and target.endswith('.md'):
                 anchors = anchors_of(target)
             if anchors is not None and target not in _UNREADABLE_FILES \
-                and slug(frag) not in anchors and frag not in anchors:
+                and unquote(frag) not in anchors:
                 bad(f, f'link to missing anchor: {url}')
     for m in img_re.finditer(text):
         url = m.group(1) or m.group(2)
@@ -231,9 +354,12 @@ for root_md, folder, fields in (
     ('AGENTS.md', 'agents', ('title', 'weight')),
 ):
     d = f'docs/content/docs/{folder}'
-    if d in _UNREADABLE_DIRS or root_md in _UNREADABLE_FILES:
+    if root_md in _UNREADABLE_FILES:
         continue
-    pages = sorted(p for p in list_dir(d) if p.endswith('.md') and p != '_index.md')
+    entries = list_dir(d)
+    if d in _UNREADABLE_DIRS:
+        continue
+    pages = sorted(p for p in entries if p.endswith('.md') and p != '_index.md')
     linked = set(re.findall(r'\]\(' + re.escape(d) + r'/([^)#]+\.md)', read(root_md)))
     for p in pages:
         if p not in linked:
@@ -352,8 +478,9 @@ index_titles = {}
 index_status = {}
 seen_titles = {}
 rd = 'docs/content/docs/roadmap'
+rd_entries = list_dir(rd)
 rd_readable = rd not in _UNREADABLE_DIRS
-for p in (list_dir(rd) if rd_readable else []):
+for p in rd_entries:
     if not p.endswith('.md') or p == '_index.md':
         continue
     for n, line in enumerate(read(f'{rd}/{p}').split('\n'), 1):
@@ -435,11 +562,12 @@ else:
             check_citation(at, block)
             if '![' in strip_code(block):
                 bad(at, 'screenshot in a row detail (list it under the chain page\'s Screenshots)')
-            commit_line = roadmap_lib.commit_line(block)
-            commits = [commit_line] if commit_line is not None else []
+            commits = [line for line in block.split('\n')
+                       if roadmap_lib.COMMIT_LINE.match(line)]
+            trailing_commit = roadmap_lib.commit_line(block)
             status = index_status[rid]
             if status == '✅':
-                if len(commits) != 1:
+                if len(commits) != 1 or trailing_commit is None:
                     bad(at, 'a closed row needs exactly one `Commits:` line')
                 elif not roadmap_lib.COMMIT_RE.match(commits[0]):
                     bad(at, f'bad Commits line: {commits[0][:80]}')
@@ -463,7 +591,7 @@ if details_ok:
 # A capture is release-level evidence and often covers rows from several
 # areas, so it lives on its own page per chain; a queue page stays a list of
 # one-line index rows.
-for p in (list_dir(rd) if rd_readable else []):
+for p in rd_entries:
     if p.endswith('.md') and p != '_index.md' and f'{rd}/{p}' not in _UNREADABLE_FILES:
         if re.search(r'(?m)^## Screenshots$', read(f'{rd}/{p}')):
             bad(f'{rd}/{p}',

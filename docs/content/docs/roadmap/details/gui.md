@@ -3885,14 +3885,16 @@ Commits: caaae24
 
 **Decompose workspace.gd into focused subsystems to stop regression churn** - measured in
 `defect-classes.md`: 78 of 401 bug fixes (19.5%) touched `godot/scenes/terminal/workspace.gd` (3,954
-lines), making it the single largest defect hotspot in the repository. It currently combines window
-management, layout geometry, divider dragging, IPC polling and dispatch, security trust dialogs,
-agent event routing, command palette and settings navigation. Fix: extract cohesive coordinators
-into dedicated scripts: (1) `WorkspaceLayoutCoordinator` for tile tiling, resizing and divider drag;
-(2) `WorkspaceTrustGate` for profile consent, plan keys and trust dialogs; (3) `WorkspaceIpcBridge`
-for IPC request drain, held answers and `paneWait` polling. Tests: existing integration and unit
-suites pass unchanged (`test_ipc_dispatch_contract.gd`, `test_workspace_settings.gd`,
-`test_overlay_focus.gd`).
+lines at baseline; 4,499 at `8834b31`), making it the single largest defect hotspot in the
+repository. It currently combines window management, layout geometry, divider dragging, IPC polling
+and dispatch, security trust dialogs, agent event routing, command palette and settings navigation.
+Fix: extract cohesive coordinators into dedicated scripts: (1) `WorkspaceLayoutCoordinator` for
+tile tiling, resizing and divider drag; (2) `WorkspaceTrustGate` for profile consent, plan keys and
+trust dialogs; (3) `WorkspaceIpcBridge` for IPC request drain, held answers and `paneWait` polling.
+Gate: existing integration and unit suites pass unchanged (`test_ipc_dispatch_contract.gd`,
+`test_workspace_settings.gd`, `test_overlay_focus.gd`), and land a `workspace.gd` line-count /
+new-`func` ratchet check in `scripts/ci-check` (via its dedicated gate PR) so extracted modules
+cannot grow back into the hub.
 
 ## GUI-158
 
@@ -4075,19 +4077,20 @@ before the rail.
 ## GUI-167
 
 **Project workspaces: a workspace bound to a directory and a profile** - gPTY's own take on opening
-a project, and the feature that gives the daemon a daily-use story. `gpty open <dir>` (and `gpty .`)
+a project. `gpty open <dir>` (and `gpty .`)
 creates or focuses a workspace named for the folder, spawns its profile's panes with that directory
-as cwd, and persists the binding in `WorkspaceStore`; with the v0.11.0 daemon the workspace also
-survives GUI close and reattaches. The cwd is user-originated (the command line or the file picker),
-never a profile or plugin field. It goes to the running GUI through the single-instance IPC path as
-a new `workspaceOpen` method; like `pluginInstall` it is routed but not an MCP tool by default,
-since an agent opening a workspace in a chosen directory is a spawn surface (decide explicitly at
-pickup). Depends on the v0.9.2 cwd item; layout restore works without the daemon, survival across
-GUI close needs it. **Workspace directory editing landed 2026-10-21:** each workspace row has a
-folder button that picks an absolute directory (the file picker; `Use default` clears it), the cwd
-persists in `workspaces.json`, and every terminal spawned or restored in that workspace starts there
-- so the same lazygit plugin profile can be activated into different repositories. That is this
-item's file-picker half; `gpty open` and the profile binding remain.
+as cwd, and persists the binding in `WorkspaceStore`; surviving GUI close and reattaching live
+PTYs belongs to `CORE-28` in v0.11.0, not this v0.8.11 row. The cwd is user-originated (the command
+line or the file picker), never a profile or plugin field. It goes to the running GUI through the
+single-instance IPC path as a new `workspaceOpen` method; like `pluginInstall` it is routed but not
+an MCP tool by default, since an agent opening a workspace in a chosen directory is a spawn surface
+(decide explicitly at pickup). Depends on the v0.9.2 cwd item for restored per-pane cwds; layout
+restore works without the daemon, while survival across GUI close waits for `CORE-28`. **Workspace
+directory editing landed 2026-10-21:** each workspace row has a folder button that picks an
+absolute directory (the file picker; `Use default` clears it), the cwd persists in `workspaces.json`,
+and every terminal spawned or restored in that workspace starts there - so the same lazygit plugin
+profile can be activated into different repositories. That is this item's file-picker half;
+`gpty open` and the profile binding remain.
 
 ## GUI-168
 

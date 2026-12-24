@@ -773,9 +773,12 @@ makes the ids it needs undiscoverable.
 ## IPC-41
 
 **Rust-side IPC param validation** - deserialize and validate IPC request params in Rust
-(`gpty-ipc`) before dispatch. Promoted from Future: the daemon refactor is the natural home (Rust
-owns the request path end-to-end), and validating the pre-daemon GUI queue would be throwaway work.
-GDScript handlers remain untyped.
+(`gpty-ipc`) before dispatch, and enforce the standardized deferred-request cancellation hook
+(`ADR-0003`: client disconnect or deadline expiry drops the `oneshot` / cancellation token and
+aborts pending `paneWait`, `pluginInstall`, and `paneView --graph` work cleanly without mutating
+stores). Promoted from Future: the daemon refactor is the natural home (Rust owns the request path
+end-to-end), and validating the pre-daemon GUI queue would be throwaway work. GDScript handlers
+remain untyped.
 
 ## IPC-42
 
@@ -817,14 +820,16 @@ is processed later), or something outside the client entirely.
 ## IPC-45
 
 **Control surface has one machine-readable method manifest** - [ADR-0003](../../architecture/adr-0003.md)
-requires one manifest for every control method (params/result schema, capability class, handler
-location, timeout/deferred contract, CLI/MCP availability, stability). Today registration is split
-between a hard-coded `gdscript_methods` array in `crates/gpty-gdext/src/ipc.rs:279-341`, GDScript
-dispatch in `godot/scenes/terminal/ipc_handlers.gd` (111 handler keys), and clap-derived CLI/MCP
-lists (`crates/gpty-cli/src/commands/schema.rs:46-160`;
-`crates/gpty-cli/src/commands/mcp.rs:232-310`). Phase 1: add the manifest and a contract gate
-proving the Rust registrations, GDScript handlers and MCP/CLI lists agree; no behavior change. Later
-phases move validation to Rust (IPC-41) and enforce capability classes (ADR-0004).
+requires one manifest for every control method (params/result schema, capability tier, handler
+location, timeout/deferred/cancellation contract, CLI/MCP availability, stability). Today
+registration is split between 4 native handlers and a hard-coded 23-method `gdscript_methods` array
+in `crates/gpty-gdext/src/ipc.rs:279-341`, GDScript dispatch in
+`godot/scenes/terminal/ipc_handlers.gd` (23 dispatched methods: 3 special branches plus 20 `match`
+arms), and clap-derived CLI/MCP lists (`crates/gpty-cli/src/commands/schema.rs:46-160`;
+`crates/gpty-cli/src/commands/mcp.rs:232-310`). Phase 1: add the manifest and a structural parity gate keeping `clap`-derived CLI/MCP schemas
+(`schema.rs`/`wire.rs`), Rust registrations, and GDScript handlers in sync (no `build.rs` codegen,
+and replacing the brittle string scraper in `mcp.rs`); later phases move validation and
+standardized deferred cancellation to Rust (IPC-41) and enforce capability tiers (ADR-0004).
 
 ## IPC-46
 

@@ -91,13 +91,13 @@ cleanup() {
 trap cleanup EXIT
 
 # Finding files for the selected change set (deletions excluded).
-if [[ "$mode" == commit ]]; then
-	diff_files() { git show --name-only --format= --diff-filter=d "$target"; }
-elif [[ "$mode" == staged ]]; then
-	diff_files() { git diff --cached --name-only --diff-filter=d; }
-else
-	diff_files() { git diff --name-only --diff-filter=d "$target...$head_ref"; }
-fi
+diff_files() {
+	case "$mode" in
+		commit) git show --name-only --format= --diff-filter=d "$target" ;;
+		staged) git diff --cached --name-only --diff-filter=d ;;
+		*) git diff --name-only --diff-filter=d "$target...$head_ref" ;;
+	esac
+}
 
 if [[ "$mode" == staged && -z "$(diff_files)" ]]; then
 	echo "ocr-review: no staged changes to review"

@@ -29,8 +29,24 @@ esac
 
 fail=0
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/gpty-tooling.XXXXXX")"
-cleanup() { rm -rf "$tmp"; rm -f .gate-stamp-dirty; }
+stamp_dirty_saved=""
+stamp_dirty_left=0
+cleanup() {
+    if [ -n "$stamp_dirty_saved" ] && [ -e "$stamp_dirty_saved" ]; then
+        cp -p "$stamp_dirty_saved" .gate-stamp-dirty
+    elif [ "$stamp_dirty_left" -eq 0 ]; then
+        rm -f .gate-stamp-dirty
+    fi
+    rm -rf "$tmp"
+}
 trap cleanup EXIT
+if [ -e .gate-stamp-dirty ]; then
+    stamp_dirty_saved="$tmp/gate-stamp-dirty.saved"
+    if ! cp -p .gate-stamp-dirty "$stamp_dirty_saved" 2>/dev/null; then
+        stamp_dirty_saved=""
+        stamp_dirty_left=1
+    fi
+fi
 
 check() {
     local name=$1
@@ -105,27 +121,50 @@ check "tooling check_fails contract" check_check_fails_contract
 # its .git/config and index) and a copied gate reads the wrong index. A `git`
 # shim first on PATH strips them for every call the smoke makes, so a new
 # fixture cannot forget the rule (testing.md, BUILD-148).
-real_git="$(command -v git)"
+git_shim() {
+    local real_git="$1" dest="$2" quoted
+    quoted="'$(printf '%s' "$real_git" | sed "s/'/'\\\\''/g")'"
+    {
+        echo '#!/bin/sh'
+        printf 'exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \\\n'
+        printf '    -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY %s "$@"\n' "$quoted"
+    } >"$dest"
+    chmod +x "$dest"
+}
+if ! real_git="$(command -v git)"; then
+    echo "tooling-smoke: git not found on PATH (the fixtures run git)" >&2
+    exit 1
+fi
 mkdir -p "$tmp/bin"
-{
-    echo '#!/bin/sh'
-    printf 'exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \\\n'
-    printf '    -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY %s "$@"\n' "'$real_git'"
-} >"$tmp/bin/git"
-chmod +x "$tmp/bin/git"
+git_shim "$real_git" "$tmp/bin/git"
 PATH="$tmp/bin:$PATH"
 export PATH
 
 # The shim is the rule, not a convention: a fixture command must ignore a
 # caller's index. Without the shim this status fails on the empty index.
 check_fixture_git_env() {
-    local repo="$tmp/shim-repo" out
+    local repo="$tmp/shim-repo" out qdir="$tmp/git's" qshim="$tmp/git-quote-shim"
+    local qtab="$tmp/git"$'\t'"dir" qtabshim="$tmp/git-tab-shim"
     mkdir -p "$repo"
     git -C "$repo" init -q
     : >"$tmp/shim-empty-index"
     if ! out="$(env GIT_INDEX_FILE="$tmp/shim-empty-index" \
         git -C "$repo" status --porcelain 2>&1)"; then
         printf 'a caller git index reached a fixture command:\n%s\n' "$out"
+        return 1
+    fi
+    mkdir -p "$qdir"
+    ln -s "$real_git" "$qdir/git"
+    git_shim "$qdir/git" "$qshim"
+    if ! out="$("$qshim" --version 2>&1)"; then
+        printf 'the git shim broke on a path with a single quote:\n%s\n' "$out"
+        return 1
+    fi
+    mkdir -p "$qtab"
+    ln -s "$real_git" "$qtab/git"
+    git_shim "$qtab/git" "$qtabshim"
+    if ! out="$("$qtabshim" --version 2>&1)"; then
+        printf 'the git shim broke on a path with a tab:\n%s\n' "$out"
         return 1
     fi
 }
@@ -135,7 +174,21 @@ check_fixture_git_env() {
 # other gate looks for one. The pattern is a top-level definition, the house
 # style for every function in scripts/.
 dup_function_names() {
-    grep -oE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$1" | sed 's/()$//' | sort | uniq -d
+    awk '
+        /^[[:space:]]*function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]*\(\))?[[:space:]]*\{/ {
+            sub(/^[[:space:]]*function[[:space:]]+/, "")
+            name = $0
+            sub(/[^A-Za-z0-9_].*$/, "", name)
+            print name
+            next
+        }
+        /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/ {
+            sub(/^[[:space:]]+/, "")
+            name = $0
+            sub(/[^A-Za-z0-9_].*$/, "", name)
+            print name
+        }
+    ' "$1" | sort | uniq -d
 }
 
 check_shell_function_dups() {
@@ -151,10 +204,22 @@ check_shell_function_dups() {
         done <<<"$dups"
         rc=1
     done
-    cp scripts/export-check "$tmp/dup-copy.sh"
-    cat scripts/export-check >>"$tmp/dup-copy.sh"
-    if [ -z "$(dup_function_names "$tmp/dup-copy.sh" || true)" ]; then
-        echo 'the duplicate-function check missed a two-copy script'
+    {
+        printf '%s\n' '#!/bin/sh'
+        printf '%s\n' 'foo() { :; }' 'function foo { :; }'
+        printf '%s\n' '  indented() { :; }' '  indented() { :; }'
+        printf '%s\n' 'unique() { :; }'
+    } >"$tmp/dup-copy.sh"
+    dups="$(dup_function_names "$tmp/dup-copy.sh" || true)"
+    for expected in foo indented; do
+        if ! grep -qx "$expected" <<<"$dups"; then
+            printf 'the duplicate-function check missed %s (found: %s)\n' \
+                "$expected" "$dups"
+            return 1
+        fi
+    done
+    if grep -qx unique <<<"$dups"; then
+        echo 'the duplicate-function check reported a single definition'
         return 1
     fi
     return "$rc"
@@ -162,15 +227,16 @@ check_shell_function_dups() {
 
 check "shell duplicate functions" check_shell_function_dups
 
-# bash -n for the shells; ci-check and this file are included so a syntax
-# error in the gate itself fails the gate.
-for f in scripts/ci-check scripts/ci-changes scripts/classify-changes scripts/codeql-gate \
-    scripts/ci-gate \
-    scripts/measure-cost scripts/backfill-cost-history \
-    scripts/install-cli scripts/check-secrets scripts/bot-token scripts/pr \
-    scripts/git-askpass-token scripts/install-rust scripts/tooling-smoke \
-    scripts/dev-linker scripts/export-check scripts/build scripts/bundle-media scripts/screenshot-gpty \
-    scripts/docs-stamp scripts/record-demo scripts/ocr-review; do
+# bash -n for every shell script; ci-check and this file are included so a
+# syntax error in the gate itself fails the gate, and a new script is covered
+# without editing an inventory.
+shell_scripts=()
+for f in scripts/*; do
+    [ -f "$f" ] || continue
+    head -n1 "$f" | grep -q '^#!.*sh' || continue
+    shell_scripts+=("$f")
+done
+for f in ${shell_scripts[@]+"${shell_scripts[@]}"}; do
     check "bash -n $f" bash -n "$f"
 done
 
@@ -256,11 +322,16 @@ check_dev_linker_fixture() {
 }
 check "dev-linker fixture" check_dev_linker_fixture
 
-# A compile for the Python tools (no imports executed).
-for f in scripts/render-cost-chart scripts/fix-forensics scripts/check-github-settings \
-    scripts/install-godot scripts/release-prepare scripts/release-preflight \
-    scripts/release-watch scripts/roadmap_lib.py scripts/bundle-sbom \
-    scripts/demo-compose scripts/ocr-triage; do
+# A compile for every Python tool (no imports executed).
+python_scripts=()
+for f in scripts/*; do
+    [ -f "$f" ] || continue
+    case "$f" in
+        *.py) python_scripts+=("$f") ;;
+        *) head -n1 "$f" | grep -q '^#!.*python' && python_scripts+=("$f") ;;
+    esac
+done
+for f in ${python_scripts[@]+"${python_scripts[@]}"}; do
     check "compile $f" python3 -c \
         'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
         "$f" "$tmp/$(basename "$f").pyc"
@@ -388,7 +459,7 @@ check_backfill_fixture() {
         return 1
     }
     order="$(grep 'would measure v' <<<"$out" \
-        | sed 's/would measure v\([0-9.]*\).*/\1/' | paste -sd, -)"
+        | sed 's/would measure v\([0-9.]*\).*/\1/' | tr '\n' ',' | sed 's/,$//')"
     [ "$order" = "0.9.9,0.10.0" ] || {
         echo "version sort is '$order', expected 0.9.9,0.10.0"; printf '%s\n' "$out"; return 1
     }
@@ -480,18 +551,40 @@ check_bot_token_fixture() {
 set -euo pipefail
 out=""
 url=""
+cfg=""
+argv="$*"
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) out=$2; shift 2 ;;
         -w) shift 2 ;;
         -H|-X) shift 2 ;;
+        --config) cfg=$2; shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;
     esac
 done
+if [ -n "${CURL_ARGV_LOG:-}" ]; then printf '%s\n' "$argv" >>"$CURL_ARGV_LOG"; fi
+if [ -n "${CURL_CONFIG_LOG:-}" ] && [ -n "$cfg" ]; then cat "$cfg" >>"$CURL_CONFIG_LOG"; fi
 case "$url" in
     */app)
-        printf '{"name":"gpty-bot","slug":"gpty-bot"}\n'
+        case "${STUB_APP_MODE:-ok}" in
+            ok)
+                printf '{"name":"gpty-bot","slug":"gpty-bot"}\n' >"$out"
+                printf '200'
+                ;;
+            http-error)
+                printf '{"message":"Internal Server Error"}\n' >"$out"
+                printf '500'
+                ;;
+            network-error)
+                echo "curl: (7) Failed to connect" >&2
+                exit 7
+                ;;
+            *)
+                echo "stub curl: unknown app mode $STUB_APP_MODE" >&2
+                exit 99
+                ;;
+        esac
         ;;
     */installation)
         case "${STUB_CURL_MODE:?}" in
@@ -517,6 +610,38 @@ case "$url" in
                 ;;
             *)
                 echo "stub curl: unknown mode $STUB_CURL_MODE" >&2
+                exit 99
+                ;;
+        esac
+        ;;
+    */access_tokens)
+        case "${STUB_TOKEN_MODE:-ok}" in
+            ok)
+                printf '{"token":"ghs_test_token"}\n' >"$out"
+                printf '200'
+                ;;
+            created)
+                printf '{"token":"ghs_created_token"}\n' >"$out"
+                printf '201'
+                ;;
+            http-error)
+                printf '{"message":"Internal Server Error"}\n' >"$out"
+                printf '500'
+                ;;
+            network-error)
+                echo "curl: (7) Failed to connect" >&2
+                exit 7
+                ;;
+            missing)
+                printf '{"token":null}\n' >"$out"
+                printf '200'
+                ;;
+            bad-json)
+                printf 'not json\n' >"$out"
+                printf '200'
+                ;;
+            *)
+                echo "stub curl: unknown token mode $STUB_TOKEN_MODE" >&2
                 exit 99
                 ;;
         esac
@@ -626,6 +751,138 @@ SH
         printf 'the malformed 200 was not reported:\n%s\n' "$out"
         return 1
     }
+
+    # BUILD-315: app lookup and token mint failures name the failing endpoint
+    # and HTTP status or transport diagnostic; only a 401/403-style failure is
+    # reported as an HTTP error, never as an unrelated installation result.
+    rc=0
+    out="$(STUB_APP_MODE=http-error env PATH="$bin:$PATH" HOME="$base/home" \
+        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'app lookup returned HTTP 500' <<<"$out"; then
+        printf 'an app lookup 500 was not reported with its status (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if grep -q 'app id or private key is wrong' <<<"$out"; then
+        echo 'an app lookup 500 was still blamed on credentials'
+        return 1
+    fi
+    rc=0
+    out="$(STUB_APP_MODE=network-error env PATH="$bin:$PATH" HOME="$base/home" \
+        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'app lookup failed: curl: (7)' <<<"$out"; then
+        printf 'an app lookup transport failure was not named (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=network-error env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'token mint failed: curl: (7)' <<<"$out"; then
+        printf 'a token mint transport failure was not named (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=http-error env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'token mint returned HTTP 500' <<<"$out"; then
+        printf 'a token mint 500 was not reported with its status (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=ok env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ "$out" != "ghs_test_token" ]; then
+        printf 'a successful token mint did not print the token (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=missing env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token' <<<"$out"; then
+        printf 'a 200 without a token was not reported (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=created env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ "$out" != "ghs_created_token" ]; then
+        printf 'a 201 token mint was not accepted (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(STUB_TOKEN_MODE=bad-json env PATH="$bin:$PATH" HOME="$base/home" \
+        STUB_CURL_MODE=ok GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'could not mint an installation token: ' <<<"$out"; then
+        printf 'a malformed token response did not report jq detail (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if grep -q 'not json' <<<"$out"; then
+        echo 'a malformed token response dumped the response body'
+        return 1
+    fi
+
+    # BUILD-336: the Authorization header travels through a 0600 curl config,
+    # never curl's argv; stat is a required prerequisite and an unreadable
+    # mode warns instead of silently passing the permission check.
+    local argv_log="$base/curl-argv.log" cfg_log="$base/curl-config.log"
+    : >"$argv_log"
+    : >"$cfg_log"
+    rc=0
+    out="$(STUB_CURL_MODE=ok CURL_ARGV_LOG="$argv_log" CURL_CONFIG_LOG="$cfg_log" \
+        env PATH="$bin:$PATH" HOME="$base/home" \
+        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'the config-header bot-token run failed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    grep -q '^header = "Authorization: Bearer ' "$cfg_log" \
+        && grep -q '^header = "Accept: application/vnd.github+json"' "$cfg_log" || {
+        printf 'the curl config did not carry the Authorization/Accept headers:\n%s\n' \
+            "$(cat "$cfg_log")"
+        return 1
+    }
+    if grep -qE 'Authorization|Bearer' "$argv_log"; then
+        printf 'the bot JWT reached curl argv:\n%s\n' "$(cat "$argv_log")"
+        return 1
+    fi
+    mkdir -p "$base/nostatbin"
+    local tool target_bin
+    for tool in curl jq openssl date mktemp tr awk rm dirname; do
+        if ! target_bin="$(type -P "$tool")"; then
+            printf 'bot-token fixture prerequisite is missing from PATH: %s\n' "$tool" >&2
+            return 1
+        fi
+        ln -sf "$target_bin" "$base/nostatbin/$tool"
+    done
+    rc=0
+    out="$(env -i PATH="$base/nostatbin" HOME="$base/home" \
+        "$(command -v bash)" "$PWD/scripts/bot-token" --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 3 ] || ! grep -q 'missing required tool: stat' <<<"$out"; then
+        printf 'a missing stat prerequisite did not exit 3 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    mkdir -p "$base/statbin"
+    cat >"$base/statbin/stat" <<'SH'
+#!/bin/sh
+exit 1
+SH
+    chmod +x "$base/statbin/stat"
+    rc=0
+    out="$(STUB_CURL_MODE=ok env PATH="$base/statbin:$bin:$PATH" HOME="$base/home" \
+        GPTY_BOT_PRIVATE_KEY="-----BEGIN TEST KEY-----" \
+        bash scripts/bot-token --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q 'could not read the mode' <<<"$out"; then
+        printf 'an unreadable key mode did not warn (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
 }
 check "bot-token fixture" check_bot_token_fixture
 
@@ -645,6 +902,17 @@ check_tooling_usage_error_fixture() {
         printf 'render-cost-chart --require exited %s:\n%s\n' "$rc" "$out"
         return 1
     }
+    rc=0
+    out="$(./scripts/install-cli --help 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && grep -q '^  scripts/install-cli <bundle-dir' <<<"$out" \
+        || {
+        printf 'install-cli --help lost its usage header (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    if grep -q '^set -euo pipefail$' <<<"$out"; then
+        echo 'install-cli --help printed the script body'
+        return 1
+    fi
     rc=0
     out="$(./scripts/install-cli --keep 0 2>&1)" || rc=$?
     [ "$rc" -eq 2 ] && grep -q 'positive count' <<<"$out" || {
@@ -2056,7 +2324,7 @@ check "check-macos-minos fixture" check_macos_minos_fixture
 # links. DOCS_ROOT points the gate at the copy, the same seam the roadmap's
 # ROADMAP_ROOT gives its selftest.
 check_docs_evidence_fixture() {
-    local base="$tmp/docs-fixture" out
+    local base="$tmp/docs-fixture" out rd_errors
     local pass="$base/pass" long="$base/long" nolink="$base/nolink"
     local titleonly="$base/titleonly" unknown="$base/unknown"
     rm -rf "$base"
@@ -2107,9 +2375,9 @@ Every TEST row.
 
 **First fixture row** - first body.
 
-Commits: prose-only mention.
+Prose mentions Commits: in a sentence, not as metadata.
 
-Trailing prose keeps that line out of the metadata position.
+Trailing prose stays body text.
 EOF
     cat >"$pass/docs/content/docs/roadmap/screenshots/v0.0.md" <<'EOF'
 ---
@@ -2273,25 +2541,24 @@ EOF
         return 1
     }
 
-    # BUILD-261: indented/quoted/duplicate headings, skipped-file anchors,
-    # double-backtick code spans, image titles/angle/paren targets, and the
-    # explicit dropped-row Commits rule.
+    # BUILD-261/324: ATX headings mirror build-docs (`^#{1,6} (.+)$`, closing
+    # hashes kept in the slug), duplicate collision suffixes, skipped-file
+    # anchors, double-backtick code spans, image titles/angle/paren targets,
+    # and the explicit dropped-row Commits rule.
     cp -r "$pass" "$base/anchors"
     mkdir -p "$base/anchors/TEMP"
     printf '# Notes\n\n## Hidden Target\n' >"$base/anchors/TEMP/notes.md"
     cat >"$base/anchors/extra.md" <<'EOF'
 # Extra
 
-   ## Step Three
-
-> ## Quoted Heading
+## Title ##
 
 ## Dup
 ## Dup
 ## Dup
 
-Self: [step](#step-three), [quoted](#quoted-heading), [dup](#dup),
-[dup1](#dup-1), [dup2](#dup-2), [hidden](TEMP/notes.md#hidden-target).
+Self: [title](#title-), [dup](#dup), [dup1](#dup-1), [dup2](#dup-2),
+[hidden](TEMP/notes.md#hidden-target).
 Inline code ``[missing](absent.md)`` is ignored.
 ![one](docs/static/images/issue-1.png "title")
 ![two](<docs/static/images/issue-2.png>)
@@ -2302,7 +2569,7 @@ EOF
     : >"$base/anchors/docs/static/images/issue-3(1).png"
     printf "\n[extra](extra.md 'Extra Title')\n" >>"$base/anchors/README.md"
     if ! out="$(env DOCS_ROOT="$base/anchors" ./scripts/docs-check 2>&1)"; then
-        printf 'indented/duplicate anchors, skipped-file anchors, double-backtick spans or titled images failed docs-check:\n%s\n' "$out"
+        printf 'closing-hash/duplicate anchors, skipped-file anchors, double-backtick spans or titled images failed docs-check:\n%s\n' "$out"
         return 1
     fi
     cp -r "$base/anchors" "$base/anchorsbad"
@@ -2313,6 +2580,61 @@ EOF
     fi
     grep -q 'link to missing anchor: TEMP/notes.md#missing-anchor' <<<"$out" || {
         printf 'the skipped-file anchor diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-324: an indented or blockquoted heading is not an ATX heading to
+    # build-docs, so docs-check must not accept a link to it.
+    cp -r "$base/anchors" "$base/anchors-indented"
+    cat >>"$base/anchors-indented/extra.md" <<'EOF'
+
+   ## Indented Heading
+
+> ## Quoted Heading
+
+[bad-indented](#indented-heading) and [bad-quoted](#quoted-heading).
+EOF
+    if out="$(env DOCS_ROOT="$base/anchors-indented" ./scripts/docs-check 2>&1)"; then
+        echo "indented or quoted headings were accepted as anchors"
+        return 1
+    fi
+    grep -q 'link to missing anchor: #indented-heading' <<<"$out" \
+        && grep -q 'link to missing anchor: #quoted-heading' <<<"$out" || {
+        printf 'the non-ATX heading anchors were not reported missing:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-324: a run of N backticks closes only at the same-length run.
+    # An unmatched single backtick before a live link must not hide it.
+    cp -r "$pass" "$base/backticks"
+    cat >"$base/backticks/extra.md" <<'EOF'
+# Extra
+
+Unclosed `[missing](absent.md)```
+EOF
+    printf '\n[extra](extra.md)\n' >>"$base/backticks/README.md"
+    if out="$(env DOCS_ROOT="$base/backticks" ./scripts/docs-check 2>&1)"; then
+        echo "an unmatched backtick hid a live link from docs-check"
+        return 1
+    fi
+    grep -q 'link to missing file: absent.md' <<<"$out" || {
+        printf 'the unmatched-backtick link diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-324: an unclosed fence must be reported instead of silently
+    # treating the rest of the file as code.
+    cp -r "$pass" "$base/unclosed"
+    cat >"$base/unclosed/extra.md" <<'EOF'
+# Extra
+
+```
+[missing](absent.md)
+EOF
+    printf '\n[extra](extra.md)\n' >>"$base/unclosed/README.md"
+    if out="$(env DOCS_ROOT="$base/unclosed" ./scripts/docs-check 2>&1)"; then
+        echo "an unclosed code fence passed docs-check"
+        return 1
+    fi
+    grep -q 'unclosed code fence' <<<"$out" || {
+        printf 'the unclosed-fence diagnostic is missing:\n%s\n' "$out"
         return 1
     }
     cp -r "$pass" "$base/dropped"
@@ -2337,6 +2659,97 @@ EOF
         echo "a valid dropped row failed docs-check"
         return 1
     fi
+    # BUILD-324: a mid-block Commits line on an open row and two Commits lines
+    # on a closed row are both refusals, not just the trailing line.
+    cp -r "$pass" "$base/midblock"
+    printf '\nCommits: abc1234\n\nMore body after it.\n' \
+        >>"$base/midblock/docs/content/docs/roadmap/details/test.md"
+    if out="$(env DOCS_ROOT="$base/midblock" ./scripts/docs-check 2>&1)"; then
+        echo "an open row with a mid-block Commits line passed docs-check"
+        return 1
+    fi
+    grep -q 'an open row must not carry' <<<"$out" || {
+        printf 'the mid-block Commits diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    cp -r "$pass" "$base/twocommits"
+    sed 's/| ⬜ | \[TEST-1\]/| ✅ | [TEST-1]/' \
+        "$pass/docs/content/docs/roadmap/v0.0.md" \
+        >"$base/twocommits/docs/content/docs/roadmap/v0.0.md"
+    printf '\nCommits: abc1234\nCommits: def5678\n' \
+        >>"$base/twocommits/docs/content/docs/roadmap/details/test.md"
+    if out="$(env DOCS_ROOT="$base/twocommits" ./scripts/docs-check 2>&1)"; then
+        echo "a closed row with two Commits lines passed docs-check"
+        return 1
+    fi
+    grep -q 'a closed row needs exactly one' <<<"$out" || {
+        printf 'the duplicate-Commits diagnostic is missing:\n%s\n' "$out"
+        return 1
+    }
+    # BUILD-316: links decode percent-encoded fragments, and the duplicate
+    # suffix rule mirrors build-docs's collision map (a heading that already
+    # owns a suffixed slug keeps it; the duplicate moves to the next free).
+    cp -r "$pass" "$base/fragments"
+    cat >"$base/fragments/extra.md" <<'EOF'
+# Extra
+
+## Hello World
+
+## Dup
+## Dup-1
+## Dup
+
+Links: [encoded](#hello%2Dworld), [dup](#dup), [dup-1](#dup-1), [dup-2](#dup-2).
+EOF
+    printf '\n[extra](extra.md)\n' >>"$base/fragments/README.md"
+    if ! out="$(env DOCS_ROOT="$base/fragments" ./scripts/docs-check 2>&1)"; then
+        printf 'percent-decoded or collision anchors failed docs-check:\n%s\n' "$out"
+        return 1
+    fi
+    # BUILD-324: an unreadable roadmap directory is reported by one list_dir
+    # call, not both roadmap loops; a missing split-page directory reports its
+    # list failure without spurious links-missing-page errors; an unreadable
+    # markdown file is excluded from the anchor map without a traceback.
+    cp -r "$pass" "$base/noroadmapdir"
+    rm -rf "$base/noroadmapdir/docs/content/docs/roadmap"
+    if out="$(env DOCS_ROOT="$base/noroadmapdir" ./scripts/docs-check 2>&1)"; then
+        echo "a tree without the roadmap directory passed docs-check"
+        return 1
+    fi
+    rd_errors="$(grep -c '^docs/content/docs/roadmap: cannot list directory:' <<<"$out" || true)"
+    [ "$rd_errors" -eq 1 ] || {
+        printf 'the unreadable roadmap directory was reported %s times:\n%s\n' \
+            "$rd_errors" "$out"
+        return 1
+    }
+    if grep -q 'links missing page' <<<"$out"; then
+        printf 'an unreadable roadmap directory produced spurious link errors:\n%s\n' "$out"
+        return 1
+    fi
+    cp -r "$pass" "$base/noagents"
+    rm -rf "$base/noagents/docs/content/docs/agents"
+    if out="$(env DOCS_ROOT="$base/noagents" ./scripts/docs-check 2>&1)"; then
+        echo "a tree without the agents directory passed docs-check"
+        return 1
+    fi
+    grep -q '^docs/content/docs/agents: cannot list directory:' <<<"$out" || {
+        printf 'the missing agents directory was not reported:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'links missing page' <<<"$out"; then
+        printf 'a missing agents directory produced spurious link errors:\n%s\n' "$out"
+        return 1
+    fi
+    cp -r "$pass" "$base/badutf"
+    printf '\377\n' >"$base/badutf/bad.md"
+    if out="$(env DOCS_ROOT="$base/badutf" ./scripts/docs-check 2>&1)"; then
+        echo "an unreadable markdown file passed docs-check"
+        return 1
+    fi
+    grep -q 'bad.md: cannot read' <<<"$out" && ! grep -q 'Traceback' <<<"$out" || {
+        printf 'an unreadable markdown file was not reported cleanly:\n%s\n' "$out"
+        return 1
+    }
 }
 check "docs-check evidence fixture" check_docs_evidence_fixture
 check "fixture git environment" check_fixture_git_env
@@ -3293,6 +3706,104 @@ STUB
 }
 check "ui-capture-check empty array fixture" check_ui_capture_check_empty_arrays_fixture
 
+# BUILD-290: --keep reuses a caller-supplied directory, so a run must clear
+# its own previous outputs before capturing; and --help prints the leading
+# comment block from BASH_SOURCE rather than a fixed physical line range.
+check_ui_capture_check_keep_fixture() {
+    local base="$tmp/ui-capture-check-keep" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/tmp" "$base/work/first" \
+        "$base/work/second" "$base/work/perturbed" "$base/work/unpinned"
+    cp scripts/ui-capture-check "$base/repo/scripts/ui-capture-check"
+    cat >"$base/repo/scripts/ui-capture" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == --compare ]]; then
+    cmp -s "$2" "$3"
+    exit $?
+fi
+for arg in "$@"; do
+    if [[ "$arg" == --unpinned-arrival ]]; then
+        echo "stub: arrival is still running" >&2
+        exit 1
+    fi
+done
+state="$1"
+out="$2"
+shift 2
+perturbed=0
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --perturb ]]; then
+        perturbed=1
+    fi
+    shift
+done
+mkdir -p "$out"
+if [[ $perturbed -eq 1 ]]; then
+    printf 'perturbed-%s\n' "$state" >"$out/$state.png"
+else
+    printf 'frame-%s\n' "$state" >"$out/$state.png"
+fi
+STUB
+    chmod +x "$base/repo/scripts/ui-capture"
+    for d in first second perturbed unpinned; do
+        printf 'stale\n' >"$base/work/$d/stale.png"
+    done
+    printf 'stale\n' >"$base/work/settings-first.log"
+    printf 'stale\n' >"$base/work/unpinned.log"
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/work" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q 'ui-capture-check: PASS (1 states)' <<<"$out"; then
+        printf 'a --keep run failed against the stub capture (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if find "$base/work" -name 'stale*' | grep -q .; then
+        printf '--keep kept stale outputs from an earlier run:\n%s\n' \
+            "$(find "$base/work" -name 'stale*')"
+        return 1
+    fi
+    [ ! -e "$base/work/first/stale.png" ] && [ -f "$base/work/first/settings.png" ] || {
+        echo "--keep did not clear first/ before writing the new frame"
+        return 1
+    }
+    # A directory that does not look like a prior run keeps its files, and
+    # the repository root is refused outright as a --keep target.
+    mkdir -p "$base/unrelated"
+    printf 'keep\n' >"$base/unrelated/notes.txt"
+    printf 'keep\n' >"$base/unrelated/notes-first.log"
+    rc=0
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/unrelated" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -f "$base/unrelated/notes.txt" ] \
+        || [ ! -f "$base/unrelated/notes-first.log" ]; then
+        printf '--keep clobbered unrelated files in a non-run directory (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/repo" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'refusing --keep' <<<"$out"; then
+        printf '--keep at the repository root was not refused (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    out="$(cd "$base/repo/scripts" && ./ui-capture-check --help 2>&1)" || {
+        printf 'ui-capture-check --help failed from a relative invocation:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^Prove the UI capture harness is deterministic' <<<"$out" \
+        && grep -q '^Usage: scripts/ui-capture-check \[--keep <dir>\]' <<<"$out" \
+        || {
+        printf 'ui-capture-check --help lost its header or usage:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q '^set -euo pipefail$' <<<"$out"; then
+        echo 'ui-capture-check --help printed the script body'
+        return 1
+    fi
+}
+check "ui-capture-check keep/help fixture" check_ui_capture_check_keep_fixture
+
 # BUILD-230: when the determinism leg leaves no baseline frame, the perturbed
 # leg must report the missing baseline/perturbed pair instead of blaming a
 # pixel difference (fixed in 4b9d176; pinned here).
@@ -3384,6 +3895,74 @@ SH
     fi
 }
 check "ui-capture empty flags fixture" check_ui_capture_empty_flags_fixture
+
+# BUILD-289: state names are validated before any launch (a state is an output
+# path component), and the negative compile probe derives its typed project
+# class from ui_motion.gd instead of hard-coding UiMotion (a rename must not
+# turn the probe into an unrelated unknown-identifier refusal).
+check_ui_capture_state_probe_fixture() {
+    local base="$tmp/ui-capture-state-probe" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/repo/godot/scenes/ui" \
+        "$base/repo/godot/tests/bench" "$base/bin" "$base/tmp"
+    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    printf 'class_name RenamedMotion\n' \
+        >"$base/repo/godot/scenes/ui/ui_motion.gd"
+    cat >"$base/bin/godot" <<'SH'
+#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = --list ]; then
+        printf 'settings\n'
+        exit 0
+    fi
+done
+if [ -n "${PROBE_COPY_LOG:-}" ]; then
+    cat "${PROBE_REPO:?}/godot/tests/bench/.gate-probe.gd" >>"$PROBE_COPY_LOG" 2>/dev/null || true
+fi
+printf 'SCRIPT ERROR: Parse Error: typed project class refused\n'
+exit 0
+SH
+    chmod +x "$base/bin/godot"
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" '../escape' "$base/out" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'invalid state name' <<<"$out"; then
+        printf 'a path-like state was not refused with exit 2 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" --audit-focus 'Bad_State' 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'invalid state name' <<<"$out"; then
+        printf 'an uppercase audit state was not refused with exit 2 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    : >"$base/probe.log"
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        PROBE_REPO="$base/repo" PROBE_COPY_LOG="$base/probe.log" \
+        "$base/repo/scripts/ui-capture" --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -q 'negative probe refused' <<<"$out"; then
+        printf 'ui-capture --check failed against the stub probe (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    grep -q 'var _probe: RenamedMotion$' "$base/probe.log" || {
+        printf 'the probe did not derive its class from ui_motion.gd:\n%s\n' "$(cat "$base/probe.log")"
+        return 1
+    }
+    rm -f "$base/repo/godot/scenes/ui/ui_motion.gd"
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" --check 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'cannot derive a class_name' <<<"$out"; then
+        printf 'a missing probe class source did not fail loudly (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        echo 'ui-capture left a sandbox behind after the probe fixture'
+        return 1
+    fi
+}
+check "ui-capture state and probe fixture" check_ui_capture_state_probe_fixture
 
 # BUILD-172: the approval must be POSTed as JSON with integer environment ids
 # (`gh run approve` exits 0 without approving) and read back as proof; a
@@ -3654,6 +4233,17 @@ check_release_watch_audit_fixture() {
     local root="$tmp/release-watch-audit"
     local assets="$root/assets"
     local bin="$root/bin" out
+    local tool
+    for tool in zip unzip sha256sum; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+                echo "fixture tool missing: $tool (release-watch audit fixture)" >&2
+                return 1
+            fi
+            echo "release-watch audit fixture skipped: fixture tool missing: $tool" >&2
+            return 0
+        fi
+    done
     rm -rf "$root"
     mkdir -p "$assets/linux/gpty-v9.9.9-linux-x86_64" \
         "$assets/win/gpty-v9.9.9-windows-x86_64" \
@@ -3907,25 +4497,72 @@ PY
 }
 check "roadmap_lib front_matter fixture" check_roadmap_lib_front_matter_fixture
 
+# BUILD-344: commit_line ignores trailing blank/whitespace-only lines, and
+# still refuses a Commits line followed by prose.
+check_roadmap_lib_commit_line_fixture() {
+    python3 - "$PWD/scripts/roadmap_lib.py" <<'PY' || return 1
+import importlib.machinery
+import importlib.util
+import sys
+
+loader = importlib.machinery.SourceFileLoader("roadmap_lib", sys.argv[1])
+spec = importlib.util.spec_from_loader("roadmap_lib", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+assert module.commit_line("Body.\n\nCommits: abc1234\n") == "Commits: abc1234"
+assert module.commit_line("Body.\n\nCommits: abc1234\n   \n") == "Commits: abc1234"
+assert module.commit_line("Body.\n\nCommits: abc1234\n\n\t \n") == "Commits: abc1234"
+assert module.commit_line("Commits: abc1234\n\nAfter.\n") is None
+assert module.commit_line("") is None
+PY
+}
+check "roadmap_lib commit_line fixture" check_roadmap_lib_commit_line_fixture
+
 # ── The tooling help contract ───────────────────────────────────────────
 # Every tooling/docs script answers --help with usage and rejects an unknown
 # option with exit 2. git-askpass-token is the exception: its argument is git's
 # prompt, so only --help is special.
-help_scripts=(
-    scripts/measure-cost scripts/render-cost-chart scripts/backfill-cost-history
-    scripts/fix-forensics scripts/install-cli scripts/check-secrets scripts/bot-token
-    scripts/pr scripts/git-askpass-token scripts/check-github-settings scripts/install-rust
-    scripts/install-godot scripts/release-prepare scripts/dev-linker scripts/export-check
-    scripts/build-wiki scripts/build-docs scripts/docs-check scripts/ui-capture
-    scripts/ui-capture-check scripts/ci-check scripts/ci-changes scripts/tooling-smoke
-    scripts/classify-changes scripts/codeql-gate scripts/ci-gate \
-    scripts/docs-stamp scripts/record-demo scripts/demo-compose \
-    scripts/release-watch
+# Every shebang script answers the contract unless it is listed here as a
+# sourced library/harness or a tool that has not adopted --help yet. A new
+# script is therefore checked (or must be classified here) instead of slipping
+# past a hard-coded inventory.
+help_exempt=(
+    scripts/accessibility-probe scripts/build scripts/bundle-media scripts/bundle-sbom
+    scripts/check-capabilities scripts/check-conflict-markers scripts/check-ffi-surface
+    scripts/check-log-hygiene scripts/check-macos-minos scripts/check-test-guards
+    scripts/check-theme-tokens scripts/clean scripts/install-hooks
+    scripts/lint-workflows scripts/mcp-registry scripts/media-deps scripts/ocr-review
+    scripts/screenshot-gpty scripts/smoke_pane_api.py scripts/ui-sandbox
 )
-for f in "${help_scripts[@]}"; do
-    check "help $f" "$f" --help
+help_scripts=()
+help_exempt_list=" ${help_exempt[*]+"${help_exempt[*]}"} "
+for f in scripts/*; do
+    [ -f "$f" ] || continue
+    head -n1 "$f" | grep -qE '^#!.*(sh|python)' || continue
+    case "$help_exempt_list" in
+        *" $f "*) continue ;;
+    esac
+    help_scripts+=("$f")
 done
-for f in "${help_scripts[@]}"; do
+# The help contract is the leading comment block, never the script body
+# (BUILD-314: install-cli's fixed blank-line slice printed set -euo pipefail).
+check_help() {
+    local f=$1 out rc=0
+    out="$("$f" --help 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'FAIL help %s (exited %s)\n%s\n' "$f" "$rc" "$out" >&2
+        fail=1
+    elif grep -q '^set -euo pipefail$' <<<"$out"; then
+        printf 'FAIL help %s (printed the script body)\n' "$f" >&2
+        fail=1
+    else
+        printf 'ok help %s\n' "$f"
+    fi
+}
+for f in ${help_scripts[@]+"${help_scripts[@]}"}; do
+    check_help "$f"
+done
+for f in ${help_scripts[@]+"${help_scripts[@]}"}; do
     [[ "$f" == scripts/git-askpass-token ]] && continue
     check_fails "unknown option $f" 2 "$f" --definitely-not-an-option
 done
@@ -7162,7 +7799,7 @@ check_install_cli_integrity_fixture() {
     mkdir -p "$src" "$base/archive" "$base/badsign" "$base/good" "$base/bin3" \
         "$base/dir/bundle" "$base/bin4" "$base/explicit" "$base/bin5" \
         "$base/withsums" "$base/bin6" "$base/noentry" "$base/malformed" \
-        "$base/missing" "$base/mismatch"
+        "$base/missing" "$base/mismatch" "$base/tmp"
     printf '1.2.3\n' > "$src/VERSION"
     cat > "$src/gpty" <<'SH'
 #!/bin/sh
@@ -7285,7 +7922,7 @@ SH
     ( cd "$base/good" && sha256sum gpty-v1.2.3-linux-x86_64.tar.gz > SHA256SUMS )
     : > "$base/exec3.log"
     rc=0
-    out="$(env GPTY_INSTALL_ROOT="$base/root3" GPTY_BIN_DIR="$base/bin3" \
+    out="$(env TMPDIR="$base/tmp" GPTY_INSTALL_ROOT="$base/root3" GPTY_BIN_DIR="$base/bin3" \
         EXEC_LOG="$base/exec3.log" PATH="$base/bin3:$PATH" \
         ./scripts/install-cli "$base/good/gpty-v1.2.3-linux-x86_64.tar.gz" 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -7298,6 +7935,11 @@ SH
         echo "the verified archive did not produce the 1.2.3 link"
         return 1
     }
+    if find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-install.*' | grep -q .; then
+        echo "install-cli leaked its archive extraction temp directory"
+        find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-install.*'
+        return 1
+    fi
 
     # --sha256 accepts an explicit digest without a checksum file.
     cp "$base/archive/gpty-v1.2.3-linux-x86_64.tar.gz" "$base/explicit/"
@@ -7417,6 +8059,10 @@ SH
         echo 'install-cli changed the real current directory without --force'
         return 1
     }
+    if [ -e "$base/root2/1.2.3" ]; then
+        echo 'install-cli left the new version directory behind when refusing current'
+        return 1
+    fi
     out="$(env GPTY_INSTALL_ROOT="$base/root2" GPTY_BIN_DIR="$base/bin2" \
         PATH="$base/bin2:$PATH" ./scripts/install-cli --force "$src" 2>&1)" || {
         printf 'install-cli --force did not replace a real current directory:\n%s\n' "$out"
@@ -7426,6 +8072,19 @@ SH
         echo 'install-cli --force did not restore the current symlink'
         return 1
     }
+    mkdir -p "$base/root8" "$base/bin8"
+    printf 'keep\n' >"$base/bin8/gpty"
+    rc=0
+    out="$(env GPTY_INSTALL_ROOT="$base/root8" GPTY_BIN_DIR="$base/bin8" \
+        PATH="$base/bin8:$PATH" ./scripts/install-cli "$src" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'regular file' <<<"$out"; then
+        printf 'install-cli accepted a regular BIN/gpty (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    if [ "$(cat "$base/bin8/gpty")" != "keep" ] || [ -e "$base/root8/1.2.3" ]; then
+        echo 'install-cli mutated BIN or the install root before refusing a regular BIN file'
+        return 1
+    fi
     cp "$src/gpty" "$base/multi/a/gpty"
     cp "$src/gpty" "$base/multi/b/gpty"
     rc=0
@@ -8437,7 +9096,7 @@ check "media-deps Windows checks fixture" check_media_deps_windows_checks_fixtur
 check_media_deps_sweep_fixture() {
     local base="$tmp/media-deps-sweep" out rc
     local repo="$base/repo"
-    local h p1 p2 r1 r2 dead
+    local h p1 p2 r1 r2 dead spec name want body
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
         "$base/macbin" "$base/nohash" "$base/winbin" "$base/win/vcpkg"
@@ -8704,8 +9363,114 @@ SH
         printf 'a vcpkg status record without Version was not diagnosed (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     fi
+
+    # BUILD-318: a duplicated key, a continuation line, an empty per-key value
+    # and a CRLF-only value are refused with their own diagnostic instead of
+    # reaching FFmpeg's --enable-* flags; a CRLF components file itself parses
+    # cleanly with no carriage return in the configure arguments.
+    for spec in \
+        'duplicate|components.txt defines decoders more than once|decoders = h264\ndecoders = hevc\ndemuxers = matroska\nparsers = h264' \
+        'continuation|unexpected line|decoders = h264\n  hevc\ndemuxers = matroska\nparsers = h264' \
+        'empty|has an empty decoders value|decoders =\ndemuxers = matroska\nparsers = h264' \
+        'crlf-empty|has an empty demuxers value|decoders = h264\r\ndemuxers =\r\nparsers = h264'; do
+        IFS='|' read -r name want body <<<"$spec"
+        printf '%b\n' "$body" > "$repo/crates/gpty-media/components.txt"
+        rc=0
+        out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+            GPTY_MEDIA_PREFIX="$base/prefix-bad-$name" PATH="$base/bin:$PATH" \
+            "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q "$want" <<<"$out"; then
+            printf 'malformed components (%s) was not refused clearly (rc=%s):\n%s\n' \
+                "$name" "$rc" "$out"
+            return 1
+        fi
+    done
+    printf 'decoders = h264\r\ndemuxers = matroska\r\nparsers = h264\r\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH FAKE_TARBALL="$base/fake.tar" \
+        GPTY_MEDIA_PREFIX="$base/prefix-crlf" PATH="$base/bin:$PATH" \
+        CONFIGURE_LOG="$base/conf-crlf.log" MAKE_LOG="$base/make-crlf.log" \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || {
+        printf 'a CRLF components.txt failed media-deps:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q $'\r' "$base/conf-crlf.log" \
+        || ! grep -q -- '--enable-decoder=h264' "$base/conf-crlf.log" \
+        || ! grep -q -- '--enable-demuxer=matroska' "$base/conf-crlf.log" \
+        || ! grep -q -- '--enable-parser=h264' "$base/conf-crlf.log"; then
+        printf 'CRLF components.txt leaked or lost a configure value:\n%s\n' \
+            "$(cat "$base/conf-crlf.log" 2>/dev/null)"
+        return 1
+    fi
 }
 check "media-deps sweep fixture" check_media_deps_sweep_fixture
+
+# BUILD-339: SIGTERM during the FFmpeg download removes the per-PID partial
+# tarball and releases the build lock instead of leaving both behind.
+check_media_deps_interrupt_fixture() {
+    local base="$tmp/media-deps-interrupt" repo rc=0
+    repo="$base/repo"
+    local pid waited=0
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" "$base/prefix"
+    cp scripts/media-deps "$repo/scripts/media-deps"
+    printf 'decoders = h264\ndemuxers = matroska\nparsers = h264\n' \
+        > "$repo/crates/gpty-media/components.txt"
+    cat > "$base/bin/curl" <<'SH'
+#!/bin/sh
+part=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) part=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+[ -n "$part" ] || exit 9
+trap 'exit 143' TERM INT
+printf 'partial download\n' >"$part"
+i=0
+while [ "$i" -lt 30 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+SH
+    chmod +x "$base/bin/curl"
+    env -u GITHUB_ENV -u GITHUB_PATH GPTY_MEDIA_PREFIX="$base/prefix" \
+        PATH="$base/bin:$PATH" "$BASH" "$repo/scripts/media-deps" \
+        >"$base/run.out" 2>&1 &
+    pid=$!
+    while [ "$waited" -lt 50 ]; do
+        if find "$repo/dist/ffmpeg/src" -name '*.part.*' 2>/dev/null | grep -q .; then
+            break
+        fi
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    if ! find "$repo/dist/ffmpeg/src" -name '*.part.*' 2>/dev/null | grep -q .; then
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        printf 'the interrupt fixture never saw a partial download:\n%s\n' \
+            "$(cat "$base/run.out" 2>/dev/null)"
+        return 1
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" || rc=$?
+    if [ "$rc" -ne 143 ]; then
+        printf 'an interrupted media-deps exited %s, expected 143:\n%s\n' \
+            "$rc" "$(cat "$base/run.out" 2>/dev/null)"
+        return 1
+    fi
+    if find "$repo/dist/ffmpeg/src" -name '*.part.*' | grep -q .; then
+        printf 'an interrupted download left a partial tarball:\n%s\n' \
+            "$(find "$repo/dist/ffmpeg/src" -name '*.part.*')"
+        return 1
+    fi
+    if [ -e "$repo/dist/ffmpeg/.lock" ]; then
+        echo 'an interrupted media-deps left its lock behind'
+        return 1
+    fi
+}
+check "media-deps interrupt fixture" check_media_deps_interrupt_fixture
 
 # BUILD-215: the range GDScript mirror must base files on the three-dot diff's
 # merge-base, not the target tip when the target has advanced.
@@ -10167,6 +10932,92 @@ SH
     }
     if find "$base/tmp" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
         echo "a failed chmod leaked its sandbox directory"
+        return 1
+    fi
+    # BUILD-291: cleanup refuses a GPTY_SANDBOX that does not have the mktemp
+    # shape under TMPDIR (or looks like a sandbox without init's subdirectories).
+    mkdir -p "$base/outside/keep" "$base/validtmp" \
+        "$base/fake-tmp/gpty-ui.fake/keep"
+    printf 'sentinel\n' >"$base/outside/keep/file"
+    printf 'sentinel\n' >"$base/fake-tmp/gpty-ui.fake/keep/file"
+    out="$(env GPTY_SANDBOX="$base/outside" TMPDIR="$base/validtmp" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_cleanup
+        echo cleanup-refused
+    ' _ "$base/ui-sandbox" 2>&1)"
+    grep -q '^cleanup-refused$' <<<"$out" \
+        && grep -q 'refusing to remove unexpected sandbox path' <<<"$out" \
+        && [ -f "$base/outside/keep/file" ] || {
+        printf 'cleanup did not refuse an arbitrary GPTY_SANDBOX:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env GPTY_SANDBOX="$base/fake-tmp/gpty-ui.fake" TMPDIR="$base/fake-tmp" \
+        bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_cleanup
+        echo cleanup-refused
+    ' _ "$base/ui-sandbox" 2>&1)"
+    grep -q 'refusing to remove unexpected sandbox path' <<<"$out" \
+        && [ -f "$base/fake-tmp/gpty-ui.fake/keep/file" ] || {
+        printf 'cleanup removed a gpty-ui-shaped directory without init subdirectories:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env TMPDIR="$base/validtmp/" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_init
+        printf "sandbox=%s\n" "$GPTY_SANDBOX"
+        gpty_sandbox_cleanup
+        echo cleanup-ok
+    ' _ "$base/ui-sandbox" 2>&1)" || {
+        printf 'a trailing-slash TMPDIR sandbox lifecycle failed:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^cleanup-ok$' <<<"$out" || {
+        printf 'a trailing-slash TMPDIR cleanup did not finish:\n%s\n' "$out"
+        return 1
+    }
+    if find "$base/validtmp" -mindepth 1 -maxdepth 1 -name 'gpty-ui.*' | grep -q .; then
+        echo 'a trailing-slash TMPDIR cleanup left its sandbox behind'
+        return 1
+    fi
+    # A path that stays inside the TMPDIR prefix through `..` is still not a
+    # mktemp sandbox; refuse it even if the target has init's subdirectories.
+    mkdir -p "$base/trap/gpty-ui.abc" \
+        "$base/trap/outside"/{home,data,config,state,cache,runtime,user}
+    printf 'sentinel\n' >"$base/trap/outside/keep"
+    out="$(env TMPDIR="$base/trap" \
+        GPTY_SANDBOX="$base/trap/gpty-ui.abc/../outside" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_cleanup
+        echo cleanup-refused
+    ' _ "$base/ui-sandbox" 2>&1)"
+    grep -q 'refusing to remove unexpected sandbox path' <<<"$out" \
+        && [ -f "$base/trap/outside/keep" ] || {
+        printf 'cleanup removed a sandbox path with a traversal component:\n%s\n' "$out"
+        return 1
+    }
+    # Changing TMPDIR between init and cleanup does not strand the sandbox:
+    # cleanup validates against the root recorded by init.
+    mkdir -p "$base/root-before" "$base/root-after"
+    out="$(env TMPDIR="$base/root-before" bash -c '
+        set -u
+        . "$1"
+        gpty_sandbox_init
+        sandbox="$GPTY_SANDBOX"
+        export TMPDIR="$2"
+        gpty_sandbox_cleanup
+        printf "sandbox=%s\n" "$sandbox"
+    ' _ "$base/ui-sandbox" "$base/root-after" 2>&1)" || {
+        printf 'cleanup failed after TMPDIR changed between init and cleanup:\n%s\n' "$out"
+        return 1
+    }
+    sandbox_path="$(sed -n 's/^sandbox=//p' <<<"$out")"
+    if [ -z "$sandbox_path" ] || [ -e "$sandbox_path" ]; then
+        printf 'cleanup did not remove the sandbox after TMPDIR changed:\n%s\n' "$out"
         return 1
     fi
 }

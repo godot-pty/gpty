@@ -1148,7 +1148,8 @@ the opt-out.
 ## SEC-57
 
 **A workspace can be marked sensitive: nothing from it is persisted and the socket cannot see it** - design,
-resting on the v0.11.1 permission item and on `HistoryStore`. Root shells, production SSH sessions
+enforced at the single target resolver and carried forward into Rust core by `CORE-33` and
+`SEC-60`, plus `HistoryStore`. Root shells, production SSH sessions
 and password-manager CLIs produce output that today lands in the plaintext history database
 (SECURITY.md: scrollback is plaintext in `user://`), and every pane's programs can reach the control
 surface; the only advice gPTY can give now is "do not mix them". This makes "root things in one
@@ -1227,10 +1228,9 @@ today's authority. On Linux prefer **cgroup membership** to the parent walk: run
 own cgroup scope (`systemd-run --user --scope`, or a delegated subtree) and classify the peer by
 `/proc/<pid>/cgroup`, which survives a process reparenting to init or to a `systemd --user`
 subreaper; keep the parent walk as the fallback where no scope can be created; (2) *tier every
-method* - an explicit table next to the method registry puts each IPC method in observe
-(`list-panes`, `pane-status`, the pane's own state declaration), read (`pane-read`, `pane-wait`, the
-vault verbs) or control (`inject`, `pane-run`, `broadcast`, `new-pane`, `kill-pane`, layout and
-concept changes, plugin install), and a test fails when a registered method has no tier, so a new
+method* - the [ADR-0003](../../architecture/adr-0003.md) method manifest assigns every IPC method
+to the unified capability tiers (`observe`, `read`, `pane-control`, `program-exec`, `config/trust`,
+`admin/shutdown`), and a test fails when a registered method has no tier, so a new
 verb cannot ship unclassified; (3) *a user-owned grant* - a pane client gets observe by default and
 needs a grant for the higher tiers, stored in a user-owned store keyed by attachment id (the
 `PaneEnvStore` pattern: a file, profile or plugin can never grant it), shown on the pane's row and
@@ -1293,8 +1293,10 @@ read. Without such a mechanism this stays a documented limitation rather than a 
 observability events. Fix per [ADR-0004](../../architecture/adr-0004.md): require caller
 authorization on subscribe/poll; scope a pane-child subscription to its own pane (or an explicitly
 granted scope); keep the privileged control client's all-pane fan-out; keep existing bounded queues,
-idle release and sequence guard. Update the OMP event client extension and security docs; add tests
-for unauthenticated refusal and cross-pane isolation.
+idle release and sequence guard, and preserve `gpty-events.sock`'s separate local listener and
+single-instance bind/cleanup lifecycle (`probe_existing`/`serve`, per
+[ADR-0002](../../architecture/adr-0002.md)). Update the OMP event client extension and security
+docs; add tests for unauthenticated refusal and cross-pane isolation.
 
 ## SEC-64
 

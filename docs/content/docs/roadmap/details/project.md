@@ -104,15 +104,16 @@ reports and can be re-run by hand.
 
 ## PROJECT-9
 
-**Dual-licensing framework and commercial proprietary exception** - the project is currently
-licensed under GPL-3.0-or-later with Section 7 additional permissions (`LICENSE-EXCEPTIONS.md`);
-enterprise adoption is blocked by corporate legal policies that forbid copyleft terms on developer
-workstations and internal plugin ecosystems. Structure a dual-licensing model: the community edition
-remains GPL-3.0-or-later, while a commercial enterprise license provides proprietary exemptions for
-internal extensions, closed plugins, and proprietary deployment. Update `LICENSE-EXCEPTIONS.md` and
-`README.md` with explicit commercial exception text and licensing contact guidance; add an automated
-license header and SPDX tag validation test in CI to ensure third-party embedded components remain
-compliant across both editions.
+**Commercial offering framework (external plugins, services, and licensing compliance)** - per
+[ADR-0007](../../architecture/adr-0007.md), gPTY accepts DCO-only contributions (`PROJECT-4`) with
+no CLA, so retroactive proprietary relicensing of historical GPL-3.0-or-later core commits is out of
+scope. Structure any v1.0 commercial offering around clean GPL-compatible boundaries: core remains
+pure GPL-3.0-or-later (with the existing Section 7 permissions in `LICENSE-EXCEPTIONS.md`), while
+enterprise value ships through external plugins/adapters (whose permissive/commercial plugin boundary
+is already separate), support/SLAs, managed deployment/air-gapped packaging, or standalone
+permissively/commercially licensed companion modules. Update `README.md` and `LICENSE-EXCEPTIONS.md`
+with commercial support/licensing guidance and keep `reuse lint` / SPDX validation green across all
+shipped bundles.
 
 ## PROJECT-10
 

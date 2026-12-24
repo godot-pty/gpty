@@ -1383,3 +1383,13 @@ change; update the test only if the pinned behavior is no longer the contract, d
 commit body. A `fix` commit carries a `Cause:` trailer.
 
 Acceptance: `./scripts/gut-check test_wiki_pane.gd` green on 4.8 and on 4.7.2.
+
+## WIKI-61
+
+**Decompose `wiki_pane.gd` and `vault_graph_3d.gd` into model and view modules** - measured in
+[ADR-0006](../../architecture/adr-0006.md) at `8834b31`: `godot/scenes/panes/wiki_pane.gd` is 2,266
+lines (41 commits since 2026-09-01) and `godot/scenes/ui/vault_graph_3d.gd` is 2,211 lines,
+combining vault/note/editor state, graph layout workers, `SubViewport` rendering, and input/UI
+wiring in two monoliths ahead of v0.12.1 Markdown authoring. Fix: extract note/editor model and
+graph/layout controllers into dedicated testable scripts behind `WikiPane` and `VaultGraph3D` view
+drivers. Gate: existing `test_wiki_pane.gd` and `test_vault_graph_3d.gd` suites pass unchanged.

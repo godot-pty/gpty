@@ -44,6 +44,7 @@ INSTALLED_VERSION=""
 CHECKSUM_FILE=""
 CHECKSUM_HEX=""
 ARCHIVE_HINT=""
+RESOLVED_BUNDLE=""
 VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 BUNDLE_NAME_RE='^gpty-v?([0-9]+\.[0-9]+\.[0-9]+)(-.*)?$'
 
@@ -60,7 +61,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-    sed -n '2,/^$/p' "$0" | sed -e 's/^#//' -e 's/^ //'
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
 }
 
 # Split PATH into one directory per line, in order, duplicates dropped.
@@ -195,7 +196,7 @@ resolve_bundle() {
         verify_tar_members "$p"
         ARCHIVE_HINT=$(basename -- "$p")
         TMP_EXTRACT=$(mktemp -d "${TMPDIR:-/tmp}/gpty-install.XXXXXX")
-        # stderr: this function's stdout is captured as the bundle path.
+        # Diagnostics on stderr; RESOLVED_BUNDLE carries the path, not stdout.
         printf '  extract %s\n' "$p" >&2
         tar -xzf "$p" -C "$TMP_EXTRACT"
         p=$TMP_EXTRACT
@@ -216,7 +217,12 @@ resolve_bundle() {
         fi
         p=$(dirname -- "${found_list[0]}")
     fi
-    real "$p"
+    RESOLVED_BUNDLE="$(real "$p")"
+}
+
+# A non-symlink `current` is refused unless --force replaces it.
+refuse_non_symlink_current() {
+    die "$ROOT/current is not a symlink; remove it or pass --force to replace it"
 }
 
 # True when two bundle directories hold the same file set and contents.
@@ -246,6 +252,20 @@ install_bundle() {
         || die "cannot read a version from $src (expected a VERSION file or gpty-vX.Y.Z-* directory; refusing to execute the bundle binary)"
     dst=$ROOT/$ver
 
+    # Validate the target link before copying or executing anything: refusing a
+    # non-symlink `current` after the new version is installed leaves a
+    # half-installed version directory behind while current and BIN stay put.
+    if [[ -e $ROOT/current && ! -L $ROOT/current ]] && ((!FORCE)); then
+        refuse_non_symlink_current
+    fi
+    local b
+    for b in gpty gpty-gui; do
+        [[ -f $src/$b ]] || continue
+        if [[ -e $BIN/$b && ! -L $BIN/$b ]] && ((!FORCE)); then
+            die "$BIN/$b is a regular file (a cargo-installed CLI?); pass --force to replace it"
+        fi
+    done
+
     if [[ -d $dst && $(real "$src") != "$(real "$dst")" ]]; then
         if bundles_match "$src" "$dst"; then
             note "  ok      $ver is already installed"
@@ -273,12 +293,9 @@ install_bundle() {
     fi
 
     if [[ -e $ROOT/current && ! -L $ROOT/current ]]; then
-        if ((FORCE)); then
-            note "  replace $ROOT/current (not a symlink)"
-            rm -rf -- "$ROOT/current"
-        else
-            die "$ROOT/current is not a symlink; remove it or pass --force to replace it"
-        fi
+        ((FORCE)) || refuse_non_symlink_current
+        note "  replace $ROOT/current (not a symlink)"
+        rm -rf -- "$ROOT/current"
     fi
     ln -sfn -- "$ver" "$ROOT/current"
     note "  current $ver"
@@ -286,9 +303,6 @@ install_bundle() {
     mkdir -p -- "$BIN"
     for b in gpty gpty-gui; do
         [[ -f $dst/$b ]] || continue
-        if [[ -e $BIN/$b && ! -L $BIN/$b ]] && ((!FORCE)); then
-            die "$BIN/$b is a regular file (a cargo-installed CLI?); pass --force to replace it"
-        fi
         ln -sfn -- "$ROOT/current/$b" "$BIN/$b"
         note "  link    $BIN/$b"
     done
@@ -441,7 +455,8 @@ esac
 [[ -n $BUNDLE ]] || { usage; usage_error "no release bundle given"; }
 
 note "installing into $ROOT"
-install_bundle "$(resolve_bundle "$BUNDLE")"
+resolve_bundle "$BUNDLE"
+install_bundle "$RESOLVED_BUNDLE"
 prune_versions "$KEEP" "$INSTALLED_VERSION"
 note ""
 if check; then

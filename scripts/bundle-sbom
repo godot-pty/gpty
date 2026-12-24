@@ -138,6 +138,11 @@ def embedded_component(relative: str) -> str | None:
 CRATE_LINE = re.compile(
     r"^(?P<name>[A-Za-z0-9_-]+) v(?P<version>[^\s|]+)(?: \([^)]*\))?\|(?P<license>.*)$"
 )
+# `CARGO_TERM_COLOR=always` (set in the release workflow's env) wraps cargo
+# tree's duplicate `(*)` marker in SGR escapes even into a pipe, so the
+# marker and the licence text arrive coloured and `removesuffix(" (*)")`
+# cannot see it.
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 SPDX_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*(?:\+)?$")
 SPDX_OPERATORS = {"AND", "OR", "WITH"}
 
@@ -257,7 +262,7 @@ def crate_packages(path: Path, workspace: set[str] | None = None) -> list[dict]:
         workspace = workspace_crate_names()
     seen: dict[tuple[str, str], str] = {}
     for raw in lines:
-        line = raw.strip().removesuffix(" (*)")
+        line = ANSI_ESCAPE.sub("", raw).strip().removesuffix(" (*)")
         if not line:
             continue
         match = CRATE_LINE.match(line)
@@ -536,6 +541,10 @@ def self_test() -> None:
         inventory.write_text(
             "serde v1.0.0|MIT OR Apache-2.0\n"
             "serde v1.0.0|MIT OR Apache-2.0 (*)\n"
+            # cargo tree colourises the duplicate marker under
+            # CARGO_TERM_COLOR=always, which the release workflow sets.
+            "ansi-dup v1.2.0|MIT\n"
+            "ansi-dup v1.2.0|MIT \x1b[33m\x1b[2m(*)\x1b[39m\x1b[22m\n"
             "old-crate v0.2.0|Apache-2.0/MIT\n"
             "bitflags v1.3.2|MIT OR Apache-2.0\n"
             "bitflags v2.6.0|MIT OR Apache-2.0\n"
@@ -574,6 +583,8 @@ def self_test() -> None:
             fail("self-test: a parenthesised licence expression was rejected")
         if by_name["with-exc"]["licenseDeclared"] != "GPL-2.0+ WITH Classpath-exception-2.0":
             fail("self-test: a WITH exception expression was rejected")
+        if by_name["ansi-dup"]["licenseDeclared"] != "MIT":
+            fail("self-test: a coloured duplicate marker broke the licence")
         # One crate can ship at two versions (bitflags does); a name-only SPDXID
         # would make the document invalid. Package and file ids share one space.
         ids = [spec["SPDXID"] for spec in with_crates["packages"]] + [

@@ -35,7 +35,7 @@ case "${1:-}" in
         ;;
 esac
 
-for tool in curl jq openssl date mktemp tr awk rm dirname; do
+for tool in curl jq openssl date mktemp tr awk rm dirname stat; do
     command -v "$tool" >/dev/null 2>&1 || {
         printf 'bot-token: missing required tool: %s\n' "$tool" >&2
         exit 3
@@ -65,8 +65,13 @@ if [ ! -f "$key" ]; then
 fi
 mode=$(stat -c %a "$key" 2>/dev/null || stat -f %Lp "$key" 2>/dev/null || true)
 case "$mode" in
-    400|600|"") ;;
-    *) printf 'warning: %s is mode %s; chmod 600 it\n' "$key" "$mode" >&2 ;;
+    400|600) ;;
+    "")
+        printf 'warning: could not read the mode of %s; ensure it is mode 0600\n' "$key" >&2
+        ;;
+    *)
+        printf 'warning: %s is mode %s; chmod 600 it\n' "$key" "$mode" >&2
+        ;;
 esac
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
@@ -75,6 +80,14 @@ now=$(date +%s)
 payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now - 60))" "$((now + 540))" "$app_id" | b64url)
 sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" | b64url)
 jwt="$header.$payload.$sig"
+
+# Headers go through a 0600 curl config so the installation JWT never appears
+# in curl's argv (/proc/<pid>/cmdline, ps). The JWT is base64url text with no
+# quote or backslash, so it is safe inside the config's quoted value.
+AUTH_CONFIG="$tmp/curl-auth.conf"
+printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' \
+    "$jwt" > "$AUTH_CONFIG"
+chmod 600 "$AUTH_CONFIG"
 
 api=https://api.github.com
 json() {
@@ -85,20 +98,42 @@ json() {
     fi
 }
 
-app=$(curl -fsS -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" "$api/app") || {
-    printf 'gpty-bot authentication failed: the app id or private key is wrong (see curl above).\n' >&2
-    exit 1
+# request <label> <method-or-empty> <url> <body-file> <error-file>
+# Carries the HTTP status in REQUEST_CODE and the response body in
+# <body-file>. A transport failure (DNS, connect, TLS) is reported here with
+# the endpoint label and curl's diagnostic; an HTTP failure is left to the
+# caller with its status and body so every API call gets the same split.
+REQUEST_CODE=""
+request() {
+    local label=$1 method=$2 url=$3 out=$4 err=$5 rc=0 code=""
+    local -a args
+    args=(-sS -o "$out" -w '%{http_code}')
+    if [ -n "$method" ]; then
+        args+=(-X "$method")
+    fi
+    args+=(--config "$AUTH_CONFIG")
+    code="$(curl "${args[@]}" "$url" 2>"$err")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        local detail
+        detail=$(<"$err")
+        printf 'gpty-bot %s failed%s\n' "$label" "${detail:+: $detail}" >&2
+        exit 1
+    fi
+    REQUEST_CODE=$code
 }
 
-installation_rc=0
-installation_code="$(curl -sS -o "$tmp/installation.json" -w '%{http_code}' \
-    -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
-    "$api/repos/$repo/installation" 2>"$tmp/installation.err")" || installation_rc=$?
-if [ "$installation_rc" -ne 0 ]; then
-    detail=$(<"$tmp/installation.err")
-    printf 'gpty-bot installation lookup failed%s\n' "${detail:+: $detail}" >&2
+request "app lookup" "" "$api/app" "$tmp/app.json" "$tmp/app.err"
+if [ "$REQUEST_CODE" != "200" ]; then
+    detail=$(<"$tmp/app.json")
+    detail="${detail:0:400}"
+    printf 'gpty-bot app lookup returned HTTP %s%s\n' "$REQUEST_CODE" "${detail:+: $detail}" >&2
     exit 1
 fi
+app=$(<"$tmp/app.json")
+
+request "installation lookup" "" "$api/repos/$repo/installation" \
+    "$tmp/installation.json" "$tmp/installation.err"
+installation_code=$REQUEST_CODE
 case "$installation_code" in
     200)
         installation=$(<"$tmp/installation.json")
@@ -151,10 +186,25 @@ if [ "$check" -eq 1 ]; then
     exit "$missing"
 fi
 
-token=$(curl -fsS -X POST -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
-    "$api/app/installations/$installation_id/access_tokens" | json '.token')
+request "token mint" "POST" "$api/app/installations/$installation_id/access_tokens" \
+    "$tmp/token.json" "$tmp/token.err"
+case "$REQUEST_CODE" in
+    2??)
+        # GitHub documents creating an installation token as returning 201
+        # (and curl -f accepted any 2xx); do not dump a success body, which
+        # carries the freshly minted token.
+        ;;
+    *)
+        detail=$(<"$tmp/token.json")
+        detail="${detail:0:400}"
+        printf 'gpty-bot token mint returned HTTP %s%s\n' "$REQUEST_CODE" "${detail:+: $detail}" >&2
+        exit 1
+        ;;
+esac
+token=$(json '.token' "$(<"$tmp/token.json")" 2>"$tmp/token.err") || token=""
 if [ -z "$token" ] || [ "$token" = "null" ]; then
-    printf 'gpty-bot could not mint an installation token.\n' >&2
+    detail=$(<"$tmp/token.err")
+    printf 'gpty-bot could not mint an installation token%s.\n' "${detail:+: $detail}" >&2
     exit 1
 fi
 printf '%s\n' "$token"

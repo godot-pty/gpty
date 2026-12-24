@@ -119,7 +119,11 @@ records the checkpoints an agent must not skip, not a second runbook.
   (`gh attestation verify <archive> --predicate-type https://spdx.dev/Document`),
   and the nightly is the same build under version-free names
   (`gh release view nightly --json isPrerelease,targetCommitish,assets`, then
-  `gpty version` from the archive, which must name the stamped build). The AUR
+  `gpty version` from the archive, which must name the stamped build). A night
+  that could not acquire a macOS runner publishes Linux and Windows only: the
+  previous `gpty-macos.zip` stays on the release, is absent from that run's
+  `SHA256SUMS`, and the notes carry `<!-- nightly-macos-stale -->` until a
+  night rebuilds all three. The AUR
   tail stays manual: `gpty-bin` lives at
   `ssh://aur@aur.archlinux.org/gpty-bin.git`; an upload without that key on the
   machine is validated with `makepkg` and reported, never claimed as published.
