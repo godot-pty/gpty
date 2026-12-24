@@ -161,13 +161,17 @@ validate_class_patterns || exit 2
 if $VERBOSE; then SUMMARY=false; fi
 
 # validate_summary_dir <dir>: refuse anything that is not a dedicated summary
-# directory before --summary clears it. The path must be absolute, a canonical
-# directory owned by this user, not a symlink and not a shared directory; an
-# existing directory is accepted only when it carries our marker or holds the
-# legacy log shape (step logs and `results`), so a stray CI_CHECK_LOG_DIR can
-# never wipe a home directory, a repository or an unrelated folder.
+# directory before --summary clears it. The path must be absolute, not a
+# symlink, and must canonicalize (realpath -m) to a directory owned by this
+# user that is not a shared directory: a trailing slash, `/./` or `/../`
+# must not bypass the blocklist (BUILD-320). An existing directory is
+# accepted only when it carries our marker, or - for the default summary
+# directory only - holds the legacy log shape (step logs and `results`);
+# any other existing directory is refused whatever it holds, so a stray
+# CI_CHECK_LOG_DIR can never wipe a home directory, a repository or an
+# unrelated folder of step logs.
 validate_summary_dir() {
-    local dir=$1 default=${2:-} entry tmp_root="${TMPDIR:-/tmp}" entries
+    local dir=$1 default=${2:-} entry tmp_root="${TMPDIR:-/tmp}" entries canon default_canon
     while [[ "$tmp_root" == */ ]]; do
         tmp_root="${tmp_root%/}"
     done
@@ -179,33 +183,49 @@ validate_summary_dir() {
         echo "ci-check: refusing a symlink summary directory: $dir" >&2
         return 2
     fi
-    case "$dir" in
+    if ! canon="$(realpath -m -- "$dir" 2>/dev/null)"; then
+        echo "ci-check: cannot canonicalize CI_CHECK_LOG_DIR: $dir" >&2
+        return 2
+    fi
+    if [ -L "$canon" ]; then
+        echo "ci-check: refusing a symlink summary directory: $dir" >&2
+        return 2
+    fi
+    case "$canon" in
         / | "$HOME" | "$REPO_ROOT" | "$tmp_root" | /tmp)
             echo "ci-check: refusing a shared directory as CI_CHECK_LOG_DIR: $dir" >&2
             return 2
             ;;
     esac
-    if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+    if [ -e "$canon" ] && [ ! -d "$canon" ]; then
         echo "ci-check: CI_CHECK_LOG_DIR is not a directory: $dir" >&2
         return 2
     fi
-    if [ -d "$dir" ]; then
-        if [ ! -O "$dir" ]; then
+    if [ -d "$canon" ]; then
+        if [ ! -O "$canon" ]; then
             echo "ci-check: CI_CHECK_LOG_DIR is not owned by this user: $dir" >&2
             return 2
         fi
-        if [ -f "$dir/.gpty-ci-check" ]; then
+        if [ -f "$canon/.gpty-ci-check" ]; then
             return 0
         fi
-        if ! entries="$(find "$dir" -mindepth 1 -maxdepth 1 2>/dev/null)"; then
+        default_canon=$default
+        if [ -n "$default" ]; then
+            default_canon="$(realpath -m -- "$default" 2>/dev/null)" || default_canon=$default
+        fi
+        if ! entries="$(find "$canon" -mindepth 1 -maxdepth 1 2>/dev/null)"; then
             echo "ci-check: cannot inspect summary directory: $dir" >&2
             return 2
         fi
         if [ -z "$entries" ]; then
-            if [ -n "$default" ] && [ "$dir" = "$default" ]; then
+            if [ -n "$default" ] && [ "$canon" = "$default_canon" ]; then
                 return 0
             fi
             echo "ci-check: refusing unmarked empty summary directory: $dir" >&2
+            return 2
+        fi
+        if [ -z "$default_canon" ] || [ "$canon" != "$default_canon" ]; then
+            echo "ci-check: refusing to clear non-summary directory $dir (only the default summary directory accepts unmarked step logs)" >&2
             return 2
         fi
         while IFS= read -r entry; do
