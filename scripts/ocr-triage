@@ -11,6 +11,10 @@ Example:
     --instructions TEMP/arch-review/ocr-triage/dedup-prompt.md \
     --id-key finding_id --output TEMP/arch-review/ocr-triage/dedup.json
 
+Every successful batch is checkpointed to --output (atomic replace, results
+kept in input order), so a run that dies late does not lose its completed
+batches: re-run with --resume to process only the ids still missing.
+
 Provider defaults come from ~/.opencodereview/config.json's
 custom_providers[basalt] (url + api_key). Override with --provider/--model
 or --base-url. Only standard-library Python is required.
@@ -20,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -68,6 +73,52 @@ def extract_json_array(content):
     raise ValueError("response did not contain valid JSON")
 
 
+def write_results(path, items, results, id_key):
+    """Atomically write the completed results in input order.
+
+    The list is partial until every batch has landed; a failed run therefore
+    leaves the last good checkpoint on disk instead of nothing.
+    """
+    out = [results[str(it[id_key])] for it in items if str(it[id_key]) in results]
+    out_dir = os.path.dirname(os.path.abspath(path))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=".ocr-triage-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=1)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return out
+
+
+def load_resume(path, items, id_key):
+    """Index a previous run's checkpoint by id; every id must exist in the input."""
+    if not os.path.exists(path):
+        die(f"--resume: no existing output at {path}")
+    try:
+        with open(path, encoding="utf-8") as f:
+            prior = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        die(f"--resume: cannot read existing output {path}: {e}")
+    if not isinstance(prior, list):
+        die(f"--resume: existing output {path} is not a JSON array")
+    known = {str(it[id_key]) for it in items}
+    results = {}
+    for obj in prior:
+        if not isinstance(obj, dict) or id_key not in obj:
+            die(f"--resume: existing output {path} has an entry without {id_key!r}")
+        key = str(obj[id_key])
+        if key not in known:
+            die(f"--resume: existing output {path} carries id {key!r} that is not in --input")
+        results[key] = obj
+    return results
+
+
 def call_model(endpoint, api_key, model, prompt, temperature, max_tokens, timeout):
     body = json.dumps({
         "model": model,
@@ -104,6 +155,9 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=6000)
     ap.add_argument("--timeout", type=int, default=900, help="seconds per model call")
     ap.add_argument("--dry-run", action="store_true", help="print batch plan only")
+    ap.add_argument("--resume", action="store_true",
+                    help="reuse the results already checkpointed in --output; "
+                         "process only the ids still missing")
     args = ap.parse_args()
 
     if args.batch < 1:
@@ -129,13 +183,18 @@ def main():
         ids.append(it[args.id_key])
     if len(set(map(str, ids))) != len(ids):
         die("input item ids are not unique")
-    batches = [items[i:i + args.batch] for i in range(0, len(items), args.batch)]
+    results = load_resume(args.output, items, args.id_key) if args.resume else {}
+    pending = [it for it in items if str(it[args.id_key]) not in results]
+    completed = len(items) - len(pending)
+    if args.resume:
+        print(f"ocr-triage: resuming - {completed} of {len(items)} item(s) already complete",
+              file=sys.stderr)
+    batches = [pending[i:i + args.batch] for i in range(0, len(pending), args.batch)]
     if args.dry_run:
-        print(f"ocr-triage: {len(items)} items in {len(batches)} batch(es); output {args.output}")
+        print(f"ocr-triage: {len(pending)} items in {len(batches)} batch(es); output {args.output}")
         return
 
     endpoint, api_key = load_provider(args.provider, args.base_url, args.config)
-    results = {}
     for bi, batch in enumerate(batches, 1):
         expected = [str(it[args.id_key]) for it in batch]
         prompt = (
@@ -168,6 +227,7 @@ def main():
                 if missing:
                     raise ValueError(f"missing ids in response: {missing[:8]}")
                 results.update(got)
+                completed = len(write_results(args.output, items, results, args.id_key))
                 print(f"ocr-triage: batch {bi}/{len(batches)} ok "
                       f"({len(batch)} items, {time.time() - t0:.1f}s)", file=sys.stderr)
                 last_err = None
@@ -180,13 +240,11 @@ def main():
                         "Return ONLY valid JSON with every requested id.\n\n" + prompt
                     )
         if last_err is not None:
-            die(f"batch {bi} failed after retry: {last_err}")
+            hint = (f" - {completed} result(s) checkpointed in {args.output},"
+                    f" re-run with --resume") if completed else ""
+            die(f"batch {bi} failed after retry: {last_err}{hint}")
 
-    out = [results[str(it[args.id_key])] for it in items]
-    out_dir = os.path.dirname(os.path.abspath(args.output))
-    os.makedirs(out_dir, exist_ok=True)
-    with open(args.output, "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1)
+    out = write_results(args.output, items, results, args.id_key)
     print(f"ocr-triage: wrote {len(out)} results to {args.output}", file=sys.stderr)
 
 
