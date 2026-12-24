@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -132,7 +133,10 @@ def download(url: str, expected: str, destination: Path) -> None:
             last_error = exc
         except urllib.error.URLError as exc:
             last_error = exc
-        except (TimeoutError, OSError) as exc:
+        except (TimeoutError, OSError, http.client.HTTPException) as exc:
+            # HTTPException covers truncated/malformed responses such as
+            # IncompleteRead and BadStatusLine, which urllib does not wrap
+            # in URLError; they are retryable transport failures.
             last_error = exc
         if attempt < attempts:
             time.sleep(0.5 * attempt)
@@ -204,10 +208,15 @@ def install_editor(dest_arg: str) -> Path:
 def unpack_macos_templates(destination: Path) -> None:
     macos_zip = destination / "macos.zip"
     if macos_zip.is_file():
-        with zipfile.ZipFile(macos_zip) as zip_file:
-            for member in zip_file.namelist():
-                if member.startswith("macos_template.app/Contents/MacOS/"):
-                    zip_file.extract(member, destination)
+        try:
+            with zipfile.ZipFile(macos_zip) as zip_file:
+                for member in zip_file.namelist():
+                    if member.startswith("macos_template.app/Contents/MacOS/"):
+                        zip_file.extract(member, destination)
+        except (zipfile.BadZipFile, OSError) as exc:
+            # A corrupt cached archive must not escape as a traceback; name
+            # the file so the user knows what to delete.
+            fail(f"{macos_zip} is corrupt or unreadable: {exc}")
 
 
 def install_templates() -> Path:
