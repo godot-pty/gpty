@@ -6499,3 +6499,49 @@ carries a `Cause:` trailer from `defect-classes.md`.
 
 Acceptance: `./scripts/gut-check test_app_dialog.gd` green on 4.8 and on 4.7.2 (no regression to the
 pinned build before the bump lands).
+
+## GUI-264
+
+**test_app_dialog's picker-header test fails on a headless invalid window position** - found
+2026-12-24 by the session-close pre-push full gate (GUT Run Summary):
+`test_the_picker_header_is_inserted_once_across_a_popup` (godot/tests/unit/test_app_dialog.gd:183)
+fails with "Unexpected Errors: Window 0 spawned at invalid position: (-288, -148)". The test calls
+`dialog.popup_centered()`; in the headless gate the parent window has no valid screen geometry, so
+the engine spawns the popup at a negative position and logs an error GUT counts as a test failure.
+Reproduces in isolation: `scripts/gut-check --select test_app_dialog.gd --test
+test_the_picker_header_is_inserted_once_across_a_popup`. Pre-existing on dev's head - the 2026-12-24
+defect-review session (dd92a33, 17335ae, bb90b3a) touched no GDScript, and recent dev pushes were
+tooling/docs-class so the GUT step never ran to catch it. Blocks every code-class push until green.
+
+Fix direction: determine whether the defect is the test (popup_centered without a positioned parent
+window in headless) or AppDialog (a popup that should clamp its spawn position to a valid screen
+rect before centering). The window-clamp tests beside it
+(test_the_modal_limit_is_a_share_of_the_window_less_a_margin,
+test_a_modal_is_clamped_to_the_viewport) pass, so the clamp math is sound; the spawn position is the
+gap.
+
+Acceptance: the named test green in isolation and the full gate's GUT step green, with no engine
+"invalid position" error in the run log.
+
+## GUI-265
+
+**test_wiki_pane's fragment-scroll test waits a fixed three frames for a layout pass** - found
+2026-12-24 by the same pre-push full gate:
+`test_a_fragment_mention_scrolls_the_preview_to_the_heading`
+(godot/tests/unit/test_wiki_pane.gd:1086) fails "the preview followed the heading instead of staying
+at the top" - the `assert_true(get_v_scroll_bar().value > 0)` fires because the scroll is still 0.
+The test's own comment says the preview's scroll "is queued for the label's layout pass and lands a
+frame later", then awaits a fixed `wait_process_frames(3)`; on this host the layout pass has not
+landed within three frames. Reproduces in isolation: `scripts/gut-check --select test_wiki_pane.gd
+--test test_a_fragment_mention_scrolls_the_preview_to_the_heading`. The pane opens synthetic tmp
+notes, not godot/docs.json (only godot/scenes/ui/docs_bundle.gd and docs_viewer.gd read that
+bundle), so the defect-review session's bundle rebuild has no causal path; pre-existing on dev's
+head, masked by tooling/docs-class pushes. Blocks every code-class push until green.
+
+Fix direction: determine whether the scroll queueing regressed (the preview no longer scrolls to a
+fragment heading) or the test's fixed frame count is simply too short for the layout pass on a
+loaded host. If the latter, wait on the scroll value or signal rather than a fixed frame count - the
+determinism pattern in docs/content/docs/agents/testing.md.
+
+Acceptance: the named test green in isolation and the full gate's GUT step green, with the scroll
+assertion still proving the heading was followed, not weakened to pass.
