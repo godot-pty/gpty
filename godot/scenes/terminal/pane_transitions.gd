@@ -66,6 +66,16 @@ const ANIMATIONS := {
 			{"key": "overshoot_pct", "label": "Overshoot (%)", "default": 3.0, "min": 0.0, "max": 3.0, "step": 0.5},
 		],
 	},
+	"dissolve": {
+		"label": "Dissolve",
+		"kinds": ["create", "close"],
+		"channels": ["wipe"],
+		"params": [
+			{"key": "duration_ms", "label": "Duration (ms)", "default": 180.0, "min": 40.0, "max": 600.0, "step": 10.0},
+			{"key": "softness", "label": "Softness", "default": 0.35, "min": 0.05, "max": 0.8, "step": 0.01},
+			{"key": "grain_px", "label": "Grain (px)", "default": 3.0, "min": 1.0, "max": 12.0, "step": 1.0},
+		],
+	},
 	"move": {
 		"label": "Move",
 		"kinds": ["swap"],
@@ -267,8 +277,13 @@ func create(w: Control, allowed: bool, edge: String = "") -> bool:
 		else:
 			tw.tween_property(w, "scale", Vector2.ONE, d) \
 				.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	var veil: ColorRect = null
+	if channels.has("wipe"):
+		veil = _make_veil(w, float(p.get("softness", 0.35)), float(p.get("grain_px", 3.0)))
+		veil.material.set_shader_parameter("progress", 0.0)
+		tw.tween_property(veil, "material:shader_parameter/progress", 1.0, d)
 	tw.finished.connect(_finish.bind(w))
-	_entries[w] = {"tween": tw, "kind": "create", "to": to, "base_modulate": base, "duration": d}
+	_entries[w] = {"tween": tw, "kind": "create", "to": to, "base_modulate": base, "duration": d, "veil": veil}
 	return true
 
 ## Play a closing wrapper's exit and free it when the transition ends. This
@@ -306,8 +321,13 @@ func close(w: Control, allowed: bool, edge: String = "") -> bool:
 		if off != Vector2.ZERO:
 			tw.tween_property(w, "position", w.position + off, d) \
 				.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	var veil: ColorRect = null
+	if channels.has("wipe"):
+		veil = _make_veil(w, float(p.get("softness", 0.35)), float(p.get("grain_px", 3.0)))
+		veil.material.set_shader_parameter("progress", 1.0)
+		tw.tween_property(veil, "material:shader_parameter/progress", 0.0, d)
 	tw.finished.connect(_finish.bind(w))
-	_entries[w] = {"tween": tw, "kind": "close", "to": Rect2(w.position, w.size), "base_modulate": base, "duration": d}
+	_entries[w] = {"tween": tw, "kind": "close", "to": Rect2(w.position, w.size), "base_modulate": base, "duration": d, "veil": veil}
 	return true
 
 ## Ease two wrappers between the rects they were drawn at (`before`) and the
@@ -394,6 +414,7 @@ func _claim(w: Control, snap: bool) -> void:
 		return
 	var e: Dictionary = _entries[w]
 	_entries.erase(w)
+	_free_veil(e)
 	var tw = e.get("tween")
 	if tw is Tween:
 		(tw as Tween).kill()
@@ -432,6 +453,7 @@ func _set_rect(w: Control, to: Rect2) -> void:
 func _snap(w, e: Dictionary) -> void:
 	if not is_instance_valid(w):
 		return
+	_free_veil(e)
 	var c := w as Control
 	var to: Rect2 = e.get("to", Rect2(c.position, c.size))
 	match str(e.get("kind", "")):
@@ -462,3 +484,28 @@ static func _make_inert(node: Node) -> void:
 		c.focus_mode = Control.FOCUS_NONE
 	for child in node.get_children():
 		_make_inert(child)
+
+## The dissolve veil: a full-rect quad over the wrapper, ground-coloured through
+## the noise shader. Mouse/focus ignored so a closing pane stays inert (GUI-208).
+func _make_veil(w: Control, softness: float, grain_px: float) -> ColorRect:
+	var veil := ColorRect.new()
+	veil.name = "DissolveVeil"
+	veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	veil.focus_mode = Control.FOCUS_NONE
+	veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/effects/dissolve_veil.gdshader")
+	mat.set_shader_parameter("ground", UiPalette.active().SURFACE)
+	mat.set_shader_parameter("softness", softness)
+	mat.set_shader_parameter("grain_px", grain_px)
+	mat.set_shader_parameter("quad_px", w.size)
+	veil.material = mat
+	w.add_child(veil)
+	return veil
+
+## Drop an entry's veil. A close frees it with the wrapper; a create snapped or
+## claimed mid-flight must free it here so the quad never outlives its tween.
+func _free_veil(e: Dictionary) -> void:
+	var v = e.get("veil")
+	if v != null and is_instance_valid(v):
+		(v as Node).queue_free()

@@ -325,6 +325,13 @@ const STATES := {
 		"open": "settings", "tab": "Appearance", "scroll_to": "MotionTitle",
 		"settings": {"cfg_motion": 2, "cfg_pane_animation": {"create": "pop"}},
 		"preview_motion": ["create", 0.2]},
+	# A pane mid-dissolve at 50 % (GUI-208): the shipped runner's noise veil on
+	# the Settings sample, pinned so the shot is the curve; the create picker
+	# lists Dissolve.
+	"pane-dissolve": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "settings", "tab": "Appearance", "scroll_to": "MotionTitle",
+		"settings": {"cfg_motion": 2, "cfg_pane_animation": {"create": "dissolve"}},
+		"preview_motion": ["create", 0.5]},
 	# Aurora at Full with scope both (row *The Effects and Reactive rows never
 	# show what they play*): the sample and the sidebar strip, pinned.
 	"settings-preview-effect": {"size": DEFAULT_SIZE, "panes": 1,
