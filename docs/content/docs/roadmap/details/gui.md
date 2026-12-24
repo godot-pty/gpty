@@ -4702,6 +4702,8 @@ resize debounce in `TerminalPane._process`) or the paint gain is spent on PTY re
 `draw_bench` (BUILD-125) before landing. Scheduled for v0.8.10 after BUILD-125: coalesce the terminal
 grid resize to the final width and capture `settings-rail-width`.
 
+Commits: 691e1f4
+
 ## GUI-195
 
 **Settings rows do not say their default, and Reset is live at defaults** - GUI-141's sticky Reset
@@ -5083,6 +5085,8 @@ before pushing the generator buffer; pause keeps the last frame, seek/reset clea
 stopping redraws; capture `media-audio` uses `pin_peaks`, never a decode. Acceptance: a
 `.flac`/`.ogg` plays with a moving waveform, and an idle/paused pane costs no redraw.
 
+Commits: 37a9098
+
 ## GUI-205
 
 **A workspace switch arrives instead of cutting** - shipped 2026-12-15.
@@ -5128,6 +5132,8 @@ pure format, the preview size, hidden when not dragging and no tab stop; `test_t
 asserts the preview size matches the fitted grid. Acceptance: the badge reads the same ratio the
 release commits, and the drag still snaps in whole grid units.
 
+Commits: 5d21eff
+
 ## GUI-207
 
 **The cursor fades and scrolled history gets an edge shadow** - `_cursor_visible` toggles the block
@@ -5147,6 +5153,8 @@ panes keep false. Tests: `test_cursor_blink` asserts the alpha reaches 0/1 and s
 `test_scroll_hints` draws only with the flag and the side's `_shown`, and no other pane opts in.
 Capture `scrollback-hints`. Acceptance: the block fades without moving grid text, and a scrolled
 terminal shows a soft edge on the side with history only.
+
+Commits: cb0b351
 
 ## GUI-208
 
@@ -5169,6 +5177,8 @@ Tests: `test_pane_transitions` covers registry validity, veil added/freed on bot
 and `pin(0.5)`, and no veil at Off; capture `pane-dissolve` at 0.5. Acceptance: create and close
 both read as a noise dissolve, the pane's input is inert from the first close frame, and the
 settings picker lists Dissolve without a new panel branch.
+
+Commits: ceb932e
 
 ## GUI-209
 
@@ -6108,6 +6118,8 @@ Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_
 test_close_then_create_in_one_frame_destroys_the_sample * test_create_alone_keeps_a_valid_sample 2/2
 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_48.gd`.
 
+Commits: e926951
+
 ## GUI-243
 
 **ui_motion: instant hide at Off skips ARRIVAL_META, latching alpha 0 on later arrive** - Follow-up
@@ -6351,6 +6363,8 @@ _hovered is only reset at 165-166 or by _set_hover from mouse_entered/exited (20
 layout shift under a stationary pointer the band stays unhighlighted until the mouse moves. Recipe:
 Hover a divider band, then swap or resize panes without moving the mouse; the highlight stays off
 until the pointer re-enters. Consequence inferred, not reproduced.
+
+Commits: a92091b
 
 ## GUI-257
 
