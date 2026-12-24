@@ -121,7 +121,7 @@ func _measure_stream(cols: int, rows: int, cmd: String, mode: String):
 	var elapsed_ms := float(Time.get_ticks_usec() - start) / 1000.0
 	print("%s grid=%dx%d frames=%d fps=%.1f avg_frame_ms=%.2f sync_us=%.0f avg_work_ms=%.3f busy_frames=%d gen_changes=%d syncs=%d sync_hz=%.1f avg_rows=%.1f backoff_ms=%.1f" % [
 		mode, cols, rows, frames, float(frames) * 1000.0 / elapsed_ms,
-		elapsed_ms / maxf(float(frames), 1.0), sync_work_us / maxf(float(syncs), 1.0),
+		elapsed_ms / maxf(float(frames), 1.0), sync_work_us / maxf(float(tallied), 1.0),
 		float(work) / maxf(float(frames), 1.0),
 		busy_frames, gen_changes, syncs, float(syncs) * 1000.0 / elapsed_ms,
 		float(rows_sum) / maxf(float(tallied), 1.0), _pane._sync_backoff * 1000.0])
