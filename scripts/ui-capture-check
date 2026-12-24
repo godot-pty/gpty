@@ -124,6 +124,14 @@ uniqueness_leg() {
     return 0
 }
 
+# canonicalize_path <path>: portable `realpath -m` - GNU realpath -m is
+# Linux-only (macOS BSD realpath has no -m and older releases ship none),
+# so the python3 the capture tooling already needs resolves symlinks and
+# normalizes the rest (os.path.realpath). On failure prints nothing.
+canonicalize_path() {
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null
+}
+
 usage() {
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
 }
@@ -136,7 +144,8 @@ while [[ $# -gt 0 ]]; do
             ;;
         --keep)
             [[ $# -ge 2 ]] || { echo "ui-capture-check: --keep needs a directory" >&2; exit 2; }
-            KEEP="$(realpath -m "$2")"
+            KEEP="$(canonicalize_path "$2")"
+            [[ -n "$KEEP" ]] || { echo "ui-capture-check: cannot canonicalize --keep $2 (python3 required)" >&2; exit 2; }
             shift 2
             ;;
         --perturb)
@@ -311,17 +320,16 @@ if [[ -n "$KEEP" ]]; then
     # ...) that an unrelated directory may legitimately hold, so --keep must
     # name a directory dedicated to the run. Mirrors ci-check's
     # validate_summary_dir blocklist. Both sides are canonical: KEEP arrives
-    # through realpath -m and every entry is resolved the same way, so a
+    # through canonicalize_path and every entry is resolved the same way, so a
     # symlinked spelling (macOS /tmp, a repository reached through a
     # symlinked path) cannot slip past.
-    tmp_root="$(realpath -m -- "${TMPDIR:-/tmp}")"
-    case "$WORK" in
-        / | "$(realpath -m -- /tmp)" | "$tmp_root" \
-            | "$(realpath -m -- "${HOME:-/}")" | "$(realpath -m -- "$ROOT")")
+    for entry in / /tmp "${TMPDIR:-/tmp}" "${HOME:-}" "$ROOT"; do
+        [ -n "$entry" ] || continue
+        if [ "$WORK" = "$(canonicalize_path "$entry")" ]; then
             echo "ui-capture-check: refusing --keep at $WORK (pass a dedicated run directory)" >&2
             exit 2
-            ;;
-    esac
+        fi
+    done
     mkdir -p "$WORK"
     # --keep reuses a caller-supplied directory, so it has neither mktemp's
     # fresh path nor the cleanup trap. Ownership is decided by a marker this

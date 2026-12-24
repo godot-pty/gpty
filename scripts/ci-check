@@ -160,9 +160,19 @@ validate_class_patterns || exit 2
 
 if $VERBOSE; then SUMMARY=false; fi
 
+# canonicalize_path <path>: `realpath -m` is GNU coreutils only (BSD/macOS
+# realpath has no -m and older releases ship none - scripts/clean notes the
+# same). python3 is already a docs-gate prerequisite of this script, and
+# os.path.realpath resolves existing symlinks and normalizes the rest like
+# `realpath -m`. Prints nothing when python3 cannot run, which the caller
+# treats as a canonicalization failure.
+canonicalize_path() {
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null
+}
+
 # validate_summary_dir <dir>: refuse anything that is not a dedicated summary
 # directory before --summary clears it. The path must be absolute, not a
-# symlink, and must canonicalize (realpath -m) to a directory owned by this
+# symlink, and must canonicalize (canonicalize_path) to a directory owned by this
 # user that is not a shared directory: a trailing slash, `/./` or `/../`
 # must not bypass the blocklist (BUILD-320). An existing directory is
 # accepted only when it carries our marker, or - for the default summary
@@ -171,7 +181,7 @@ if $VERBOSE; then SUMMARY=false; fi
 # CI_CHECK_LOG_DIR can never wipe a home directory, a repository or an
 # unrelated folder of step logs.
 validate_summary_dir() {
-    local dir=$1 default=${2:-} entry tmp_root="${TMPDIR:-/tmp}" entries canon default_canon
+    local dir=$1 default=${2:-} entry tmp_root="${TMPDIR:-/tmp}" entries canon default_canon blocked=()
     while [[ "$tmp_root" == */ ]]; do
         tmp_root="${tmp_root%/}"
     done
@@ -183,20 +193,29 @@ validate_summary_dir() {
         echo "ci-check: refusing a symlink summary directory: $dir" >&2
         return 2
     fi
-    if ! canon="$(realpath -m -- "$dir" 2>/dev/null)"; then
-        echo "ci-check: cannot canonicalize CI_CHECK_LOG_DIR: $dir" >&2
+    canon="$(canonicalize_path "$dir")" || canon=""
+    if [ -z "$canon" ]; then
+        echo "ci-check: cannot canonicalize CI_CHECK_LOG_DIR (python3 required): $dir" >&2
         return 2
     fi
     if [ -L "$canon" ]; then
         echo "ci-check: refusing a symlink summary directory: $dir" >&2
         return 2
     fi
-    case "$canon" in
-        / | "$HOME" | "$REPO_ROOT" | "$tmp_root" | /tmp)
+    # Compare canonical to canonical: on macOS /tmp canonicalizes to
+    # /private/tmp and $TMPDIR to /private/var/..., and REPO_ROOT may keep a
+    # symlinked spelling, so matching raw blocklist entries would never fire
+    # (BUILD-320).
+    for entry in / /tmp "${HOME:-}" "${REPO_ROOT:-}" "$tmp_root"; do
+        [ -n "$entry" ] || continue
+        blocked+=("$(canonicalize_path "$entry")")
+    done
+    for entry in "${blocked[@]}"; do
+        if [ -n "$entry" ] && [ "$canon" = "$entry" ]; then
             echo "ci-check: refusing a shared directory as CI_CHECK_LOG_DIR: $dir" >&2
             return 2
-            ;;
-    esac
+        fi
+    done
     if [ -e "$canon" ] && [ ! -d "$canon" ]; then
         echo "ci-check: CI_CHECK_LOG_DIR is not a directory: $dir" >&2
         return 2
@@ -209,9 +228,9 @@ validate_summary_dir() {
         if [ -f "$canon/.gpty-ci-check" ]; then
             return 0
         fi
-        default_canon=$default
+        default_canon=""
         if [ -n "$default" ]; then
-            default_canon="$(realpath -m -- "$default" 2>/dev/null)" || default_canon=$default
+            default_canon="$(canonicalize_path "$default")" || default_canon=""
         fi
         if ! entries="$(find "$canon" -mindepth 1 -maxdepth 1 2>/dev/null)"; then
             echo "ci-check: cannot inspect summary directory: $dir" >&2

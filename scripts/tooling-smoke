@@ -8881,7 +8881,10 @@ check_git_askpass_token_fixture() {
         printf 'git-askpass-token returned the wrong credential: %q\n' "$out"
         return 1
     }
-    out="$(env "${clear[@]}" GPTY_BOT_TOKEN_FILE="$base/bot-token" GPTY_GIT_TOKEN=main-env \
+    # An inherited maintainer-leg GPTY_GIT_TOKEN_FILE would take precedence
+    # unless the clear array removes it, so the bot case runs with one in the
+    # environment (BUILD-357).
+    out="$(GPTY_GIT_TOKEN_FILE="$base/git-token" env "${clear[@]}" GPTY_BOT_TOKEN_FILE="$base/bot-token" GPTY_GIT_TOKEN=main-env \
         ./scripts/git-askpass-token 'Password: ')" || {
         printf 'git-askpass-token failed with a valid bot token file:\n%s\n' "$out"
         return 1
@@ -8890,19 +8893,20 @@ check_git_askpass_token_fixture() {
         printf 'git-askpass-token returned the wrong bot credential: %q\n' "$out"
         return 1
     }
-    # BUILD-357 regression: an inherited GPTY_GIT_TOKEN_FILE (the maintainer
-    # leg's export) must not take precedence over the bot token file.
+    # BUILD-357 regression: left in place (no -u for GPTY_GIT_TOKEN_FILE), an
+    # inherited maintainer token file really does take precedence over the
+    # bot file - pinning why every invocation above clears it.
     out="$(
         GPTY_GIT_TOKEN_FILE="$base/git-token" \
-        env "${clear[@]}" \
+        env -u GPTY_GIT_TOKEN -u GPTY_BOT_TOKEN -u GPTY_BOT_TOKEN_FILE \
             GPTY_BOT_TOKEN_FILE="$base/bot-token" GPTY_GIT_TOKEN=main-env \
             ./scripts/git-askpass-token 'Password: '
     )" || {
-        printf 'the bot case failed under an inherited maintainer token file:\n%s\n' "$out"
+        printf 'the uncleared precedence case failed:\n%s\n' "$out"
         return 1
     }
-    [ "$out" = 'bot-token' ] || {
-        printf 'an inherited GPTY_GIT_TOKEN_FILE leaked into the bot case: %q\n' "$out"
+    [ "$out" = 'maintainer-token' ] || {
+        printf 'an uncleared GPTY_GIT_TOKEN_FILE did not take precedence over the bot file: %q\n' "$out"
         return 1
     }
     rc=0
