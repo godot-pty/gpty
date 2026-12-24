@@ -330,11 +330,11 @@ def panel(svg, box, title, series_ids, releases):
                 # previous point rides beside the current one.
                 if position == last and previous is not None:
                     delta = value - previous
-                    delta_text = (
-                        f"{delta:+d}"
-                        if isinstance(delta, int) or float(delta).is_integer()
-                        else f"{delta:+g}"
-                    )
+                    # format(20.0, "+d") raises, so an integral float delta
+                    # becomes an int before the %+d branch (BUILD-333).
+                    if isinstance(delta, float) and delta.is_integer():
+                        delta = int(delta)
+                    delta_text = f"{delta:+d}" if isinstance(delta, int) else f"{delta:+g}"
                     label = f"{value} ({delta_text})"
                 else:
                     label = str(value)
@@ -469,12 +469,19 @@ def main(argv):
         else:
             die(f"unknown argument '{arg}' (see --help)", 2)
 
+    if record is not None and mode == "check":
+        die(
+            "--check and --record are mutually exclusive - --record rewrites "
+            "the ledger and the SVG instead of checking them",
+            2,
+        )
+
     ledger = load()
 
     if record is not None:
         try:
             entry = json.loads(record.read_text())
-        except (FileNotFoundError, json.JSONDecodeError) as exc:
+        except (OSError, json.JSONDecodeError) as exc:
             die(f"cannot read the measurement from {record}: {exc}")
         for field in ("version", "date", "values"):
             if field not in entry:
@@ -493,7 +500,6 @@ def main(argv):
             f"({len(ledger['releases'])} releases)",
             file=sys.stderr,
         )
-        mode = "render"
 
     if require_current:
         crate = ROOT / "crates/gpty-cli/Cargo.toml"
@@ -523,6 +529,8 @@ def main(argv):
             committed = OUT.read_text()
         except FileNotFoundError:
             die(f"{OUT.relative_to(ROOT)} does not exist - run scripts/render-cost-chart")
+        except OSError as exc:
+            die(f"cannot read {OUT.relative_to(ROOT)}: {exc}")
         if committed != rendered:
             die(f"{OUT.relative_to(ROOT)} is not the ledger's render - run scripts/render-cost-chart")
         print(f"render-cost-chart: {OUT.relative_to(ROOT)} matches {LEDGER.relative_to(ROOT)} - OK")
