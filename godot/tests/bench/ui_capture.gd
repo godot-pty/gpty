@@ -1057,6 +1057,8 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	_settings.apply_ui_scale()
 	_settings.apply_appearance()
 	_seed_workspace(state)
+	if _failed:
+		return
 
 	_workspace = load("res://scenes/main.tscn").instantiate()
 	root.add_child(_workspace)
@@ -1252,10 +1254,13 @@ func _pin_effects(state: Dictionary) -> void:
 
 ## The audio waveform is pinned, never decoded for the shot: the media pane is
 ## paused at zero (so the transport and time label are still) and the scope holds
-## a fixed peak frame (GUI-204).
+## a fixed peak frame (GUI-204). A state that names `audio_scope` with no media
+## pane, or whose media never reports a duration (a missing/unreadable fixture
+## leaves the pane on its error card), fails the run instead of photographing it.
 func _pin_audio_scope(state: Dictionary) -> void:
 	if not state.get("audio_scope", false):
 		return
+	var pinned := false
 	for tile in _workspace._tm.tiles:
 		var body = _workspace._tm._find_body(tile.wrapper)
 		if body == null or not body.has_method("pin_audio_scope"):
@@ -1264,17 +1269,30 @@ func _pin_audio_scope(state: Dictionary) -> void:
 		# reports its duration while paused, so the time label settles to 0:00 / len.
 		if not body._paused:
 			body._toggle_pause()
+		var ready := false
 		for _i in 300:
+			if not is_instance_valid(body):
+				break
 			if body._duration_us > 0:
+				ready = true
 				break
 			await _wait_frames(1)
+		if not ready:
+			_fail("the audio-scope state's media never reported a duration")
+			return
 		body._seek_to(0)
 		await _wait_frames(2)
+		if not is_instance_valid(body):
+			_fail("the audio-scope state's media pane went away while staging")
+			return
 		var peaks := PackedFloat32Array()
 		peaks.resize(96)
 		for b in 96:
 			peaks[b] = 0.25 + 0.6 * absf(sin(float(b) * 0.35))
 		body.pin_audio_scope(peaks)
+		pinned = true
+	if not pinned:
+		_fail("the audio-scope state needs a media pane")
 
 ## Feed synthetic agent envelopes into the first Reasoning pane through its
 ## real `receive_agent_event` API, wait wall time for the coalesced Markdown
@@ -1375,7 +1393,8 @@ func _pin_width_tween(state: Dictionary) -> void:
 		_fail("the rail-width state needs the Settings card open")
 		return
 	panel._toggle_rail_mode()
-	panel.pin_width_tween(float(state["rail_width"]))
+	if not panel.pin_width_tween(float(state["rail_width"])):
+		_fail("the rail-width state had no width ramp to pin")
 
 ## Freeze the Settings sample and/or the sidebar host for a reproducible state.
 ## A preview pin without an open Settings card is a state-table mistake, not a
@@ -1583,11 +1602,23 @@ func _resolve_seed_tiles(tiles: Array) -> Array:
 			tile_settings["file_path"] = _write_viewer_fixture()
 			copy["settings"] = tile_settings
 		if str(tile_settings.get("file_path", "")) == AUDIO_FIXTURE:
-			tile_settings["file_path"] = ProjectSettings.globalize_path("res://").path_join(
-				"../crates/gpty-media/tests/fixtures/flac.flac").simplify_path()
+			tile_settings["file_path"] = _audio_fixture_path()
 			copy["settings"] = tile_settings
 		resolved.append(copy)
 	return resolved
+
+## The committed audio fixture's absolute path, checked readable before the
+## media pane opens it: a missing asset fails the run instead of capturing the
+## pane's error card.
+func _audio_fixture_path() -> String:
+	var path := ProjectSettings.globalize_path("res://").path_join(
+		"../crates/gpty-media/tests/fixtures/flac.flac").simplify_path()
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		_fail("the audio fixture is not readable: %s" % path)
+		return ""
+	file.close()
+	return path
 
 ## Approve the seeded tiles' spawn plans under a capture-owned name. A state may
 ## seed a tile that starts something other than the default shell (one prints

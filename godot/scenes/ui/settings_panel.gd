@@ -295,12 +295,15 @@ func _sync_rail_glyphs() -> void:
 func _reflow_bands(_v: float) -> void:
 	_apply_band_available()
 
-## Capture only: freeze the rail width ramp at `progress` (0-1).
-func pin_width_tween(progress: float) -> void:
-	if _rail_width_tween != null and _rail_width_tween.is_valid():
-		_rail_width_tween.pause()
-		_rail_width_tween.custom_step(
-			UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0) * clampf(progress, 0.0, 1.0))
+## Capture only: freeze the rail width ramp at `progress` (0-1). Answers false
+## when there is no live ramp to pin (a no-op toggle or Motion Off).
+func pin_width_tween(progress: float) -> bool:
+	if _rail_width_tween == null or not _rail_width_tween.is_valid():
+		return false
+	_rail_width_tween.pause()
+	_rail_width_tween.custom_step(
+		UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0) * clampf(progress, 0.0, 1.0))
+	return true
 
 func _toggle_rail_mode() -> void:
 	var next := (SettingsManager.SETTINGS_RAIL_ICONS
