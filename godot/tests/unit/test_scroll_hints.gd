@@ -21,33 +21,54 @@ func _probe() -> ShadowProbe:
 func test_the_shadow_is_off_by_default():
 	var p := _probe()
 	assert_false(p.edge_shadow, "a pane opts in explicitly; the default is off")
-	p._shown = {"top": true, "bottom": true}
+	p.top_button.visible = true
+	p.bottom_button.visible = true
 	p._draw()
 	assert_eq(p.calls.size(), 0, "no shadow without the opt-in")
 
-func test_the_shadow_draws_only_the_shown_sides():
+func test_the_shadow_draws_only_the_visible_sides():
 	var p := _probe()
 	p.set_edge_shadow(true)
 	assert_true(p.edge_shadow)
-	p._shown = {"top": true, "bottom": false}
+	p.top_button.visible = true
+	p.bottom_button.visible = false
 	p.top_button.modulate.a = 1.0
 	p._draw()
-	assert_eq(p.calls, [[true, 1.0]], "only the shown top edge draws")
+	assert_eq(p.calls, [[true, 1.0]], "only the visible top edge draws")
 	p.calls.clear()
-	p._shown = {"top": false, "bottom": true}
+	p.top_button.visible = false
+	p.bottom_button.visible = true
 	p.bottom_button.modulate.a = 1.0
 	p._draw()
-	assert_eq(p.calls, [[false, 1.0]], "only the shown bottom edge draws")
+	assert_eq(p.calls, [[false, 1.0]], "only the visible bottom edge draws")
 
 func test_the_shadow_follows_the_chevron_ramp():
 	var p := _probe()
 	p.set_edge_shadow(true)
-	p._shown = {"top": true, "bottom": false}
+	p.top_button.visible = true
+	p.bottom_button.visible = false
 	p.top_button.modulate.a = 0.0
 	p._draw()
 	assert_eq(p.calls.size(), 1)
 	assert_almost_eq(p.calls[0][1], 0.0, 0.001,
 		"a faded chevron passes zero alpha, so the base draws no shadow")
+
+func test_the_shadow_fades_out_with_the_dismissing_chevron():
+	# `_shown` flips false when the dismiss starts, while the chevron stays
+	# visible until the UiMotion ramp ends: the edge follows the ramp, not the
+	# target flag.
+	var p := _probe()
+	p.set_edge_shadow(true)
+	p.top_button.visible = true
+	p.bottom_button.visible = false
+	p._shown = {"top": false, "bottom": false}
+	p.top_button.modulate.a = 0.5
+	p._draw()
+	assert_eq(p.calls, [[true, 0.5]], "the edge keeps drawing through the fade-out")
+	p.calls.clear()
+	p.top_button.visible = false
+	p._draw()
+	assert_eq(p.calls.size(), 0, "once the chevron is hidden the edge is gone")
 
 func test_attach_does_not_opt_in():
 	var pane := Control.new()

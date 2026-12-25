@@ -42,10 +42,12 @@ var _tree: Tree = null
 var _clears_scrollbar := false
 ## The direction each chevron is meant to show. A repeated `sync()` with the
 ## same target must not restart its ramp: the bars emit `changed` on every
-## scroll and content change.
+## scroll and content change. The shadow gates on the button's own visibility
+## instead, so it fades out through the dismiss ramp.
 var _shown := {"top": false, "bottom": false}
 ## A soft gradient on the edge with history (the terminal opts in; other panes
-## keep false). Drawn only while the side's chevron is shown (GUI-207).
+## keep false). Drawn while the side's chevron is visible, through both ramps
+## (GUI-207).
 var edge_shadow := false
 
 ## Build the pair over `region` and add it to `pane` as its topmost child.
@@ -166,9 +168,9 @@ func _draw():
 	if not edge_shadow or size.x <= 0.0:
 		return
 	var shadow: Color = UiPalette.active().SHADOW
-	if _shown["top"] and top_button != null:
+	if top_button != null and top_button.visible:
 		_draw_edge(shadow, top_button.modulate.a, true)
-	if _shown["bottom"] and bottom_button != null:
+	if bottom_button != null and bottom_button.visible:
 		_draw_edge(shadow, bottom_button.modulate.a, false)
 
 ## Twelve one-pixel lines from the edge fading to transparent, scaled by the
