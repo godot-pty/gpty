@@ -10,7 +10,7 @@ description: "Implement UI and pane animations in gPTY using Tweens, UiMotion, G
 ## 1. Mandatory gPTY `UiMotion` Rules
 
 1. **Master toggle compliance:** Every UI/pane animation must route through `UiMotion` (`godot/scenes/ui/ui_motion.gd`). When motion is disabled, snap in one frame or apply the final state immediately — never leave hidden timers or long tweens running when Motion is Off.
-2. **Arrival metadata for captures:** Tag arrival tweens with `UiMotion.ARRIVAL_META`. `scripts/ui-capture-check` runs a negative test (`--unpinned-arrival`) that refuses any capture while a visible `ARRIVAL_META` tween is still running.
+2. **Arrival metadata for captures:** Tag arrival tweens with `UiMotion.ARRIVAL_META`. `scripts/ui-capture-check` runs a negative test (`--unpinned-arrival`) that refuses any capture while a visible `ARRIVAL_META` tween is still running. The instant paths record too: `UiMotion.hide`/`arrive` at Motion Off write a settled record (`from == to`, `tween == null`, the final colour/alpha/`base_y`) rather than leaving the node unrecorded, so a later `pin_arrival`/replay reads the final frame instead of latching alpha 0 (GUI-243). A caller test that asserts "no record at Off" is pinning the old contract — update it to expect the settled record.
 3. **Deterministic capture pinning:** Any state added to `godot/tests/bench/ui_capture.gd` must pin or fast-forward animated tweens/ramps (`_pin_chrome`, `_pin_effects`) so two runs produce byte-identical PNGs.
 
 ## 2. Tween Ownership & Competing-Tween Hygiene
