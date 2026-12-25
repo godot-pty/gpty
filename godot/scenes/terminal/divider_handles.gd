@@ -354,7 +354,8 @@ func _on_drag_finished() -> void:
 		_badge_closing = false)
 
 ## The terminal pane under the pointer, fitted at its preview body size (the
-## wrapper rect minus the title bar); Vector2i.ZERO when no terminal is there.
+## body's own rect: the wrapper minus its borders and a shown title bar);
+## Vector2i.ZERO when no terminal is there.
 func _terminal_grid_under_pointer() -> Vector2i:
 	if _tm == null:
 		return Vector2i.ZERO
@@ -365,8 +366,7 @@ func _terminal_grid_under_pointer() -> Vector2i:
 			continue
 		var body: Control = _tm._find_body(w)
 		if body != null and body.has_method("preview_grid_size"):
-			var preview := Vector2(w.size.x, w.size.y - TerminalManager.TITLE_BAR_HEIGHT)
-			return body.preview_grid_size(preview)
+			return body.preview_grid_size(body.size)
 	return Vector2i.ZERO
 
 ## Place the badge at the divider midpoint, offset along the axis and clamped
