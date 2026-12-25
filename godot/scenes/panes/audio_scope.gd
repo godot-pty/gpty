@@ -57,9 +57,12 @@ func push_peaks(p: PackedFloat32Array) -> void:
 		_ring.pop_front()
 
 ## Run the redraw accumulator only while playing and visible; a hidden or paused
-## scope costs no per-frame work.
+## scope costs no per-frame work. Resuming playback drops a capture pin: a pin
+## freezes one shot, it never latches the scope for the pane's life.
 func set_playing(on: bool) -> void:
 	_playing = on
+	if on:
+		_pinned = false
 	if not on:
 		_redraw_accum = 0.0
 	_sync_process()
@@ -75,25 +78,35 @@ func _process(delta):
 		_redraw_accum = 0.0
 		queue_redraw()
 
-## Drop the history (seek/reset): the next chunk draws a fresh waveform.
+## Drop the history (seek/reset): the next chunk draws a fresh waveform. A
+## capture pin is dropped too, so the pane's waveform comes back after a reset.
 func clear() -> void:
 	_ring.clear()
+	_pinned = false
 	_redraw_accum = 0.0
+	_sync_process()
 	queue_redraw()
 
-## Freeze a capture on `p`: the ring holds one frame and the clock stops.
+## Freeze a capture on `p`: the ring holds one frame and the clock stops. A
+## reset (`clear`) or resumed playback (`set_playing(true)`) releases the pin.
 func pin_peaks(p: PackedFloat32Array) -> void:
 	_ring = [p]
 	_pinned = true
 	set_process(false)
 	queue_redraw()
 
+## Bars drawn for a peak frame of `count` entries: all of them, never more than
+## BARS_MAX. A short pinned frame draws its own bars; clamping it *up* to the
+## floor would index past the frame.
+static func frame_bars(count: int) -> int:
+	return clampi(count, 0, BARS_MAX)
+
 func _draw():
 	if _ring.is_empty():
 		return
 	var latest: PackedFloat32Array = _ring[_ring.size() - 1]
-	var bars := clampi(latest.size(), BARS_MIN, BARS_MAX)
-	if size.x <= 0.0 or size.y <= 2.0:
+	var bars := frame_bars(latest.size())
+	if bars <= 0 or size.x <= 0.0 or size.y <= 2.0:
 		return
 	var accent: Color = UiPalette.active().ACCENT
 	var ink := Color(accent, 0.9)

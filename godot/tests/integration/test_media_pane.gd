@@ -148,6 +148,32 @@ func test_audio_scope_peaks_clamps_the_bar_count():
 		"empty samples still answer the bar count")
 	assert_eq(AudioScope.peaks(samples, 0, 48).size(), 48, "zero channels is empty, not a crash")
 
+func test_audio_scope_frame_bars_keep_the_frame_size():
+	assert_eq(AudioScope.frame_bars(0), 0, "an empty frame draws nothing")
+	assert_eq(AudioScope.frame_bars(8), 8,
+		"a short frame draws its own bars instead of indexing past them")
+	assert_eq(AudioScope.frame_bars(500), AudioScope.BARS_MAX, "the ceiling still clamps")
+
+func test_a_resumed_or_cleared_scope_drops_the_pin():
+	var scope := AudioScope.new()
+	add_child_autofree(scope)
+	var frame := PackedFloat32Array()
+	frame.resize(32)
+	frame.fill(0.5)
+	scope.pin_peaks(frame)
+	scope.push_peaks(frame)
+	assert_eq(scope._ring.size(), 1, "a pinned scope ignores new chunks")
+	scope.set_playing(true)
+	scope.push_peaks(frame)
+	assert_eq(scope._ring.size(), 2, "resuming playback unpins the scope")
+	scope.pin_peaks(frame)
+	scope.push_peaks(frame)
+	assert_eq(scope._ring.size(), 1, "a second pin freezes again")
+	scope.clear()
+	assert_eq(scope._ring.size(), 0, "a reset clears the frame")
+	scope.push_peaks(frame)
+	assert_eq(scope._ring.size(), 1, "and the next chunk is accepted")
+
 func test_an_audio_file_shows_the_waveform_and_video_hides_it():
 	var pane := _make_pane()
 	pane.load_media(_wav())
