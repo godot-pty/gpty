@@ -10,36 +10,6 @@ const TITLEBAR_HEIGHT = WindowChrome.HEIGHT
 ## though no scene names it.
 const WINDOW_OPACITY_SHADER := preload("res://shaders/window_opacity.gdshader")
 
-## Panes named in the running-work confirmation before the rest are counted;
-## a bulk close of sixteen panes must still be readable in one dialog.
-const RUNNING_ASK_MAX_NAMES = 8
-
-## The running-work confirmation's first line: the caller's action phrase, then
-## how much of the set it would stop. Both counts are panes, not processes: a
-## pane's foreground job can be a whole process group.
-static func running_ask_intro(action: String, busy: int, total: int) -> String:
-	if total <= 1:
-		return "%s will stop a running process:" % action
-	if busy == total:
-		return "%s will stop running processes in all %d panes:" % [action, total]
-	if busy == 1:
-		return "%s will stop a running process in 1 of %d panes:" % [action, total]
-	return "%s will stop running processes in %d of %d panes:" % [action, busy, total]
-
-## One pane line of that dialog: its label, the name a user reads for it, and
-## its workspace unless the intro already named the workspace.
-static func running_ask_entry(
-		label: String, display: String, workspace_name: String, qualify: bool) -> String:
-	var entry := A11y.one_line(label)
-	var shown := A11y.one_line(display)
-	if shown != "":
-		entry += " (%s)" % shown
-	if qualify:
-		var ws_shown := A11y.one_line(workspace_name)
-		if ws_shown != "":
-			entry = "'%s': %s" % [ws_shown, entry]
-	return entry
-
 ## The workspace cap: the sidebar's new-workspace button, the profile's
 ## "open in a new workspace" action and the store's clamped `active` index all
 ## use it, so a ninth tab can never be created by one path and refused by
@@ -101,6 +71,8 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 			_layout.session = value
 		if _trust != null:
 			_trust.session = value
+		if _close_guard != null:
+			_close_guard.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
@@ -110,6 +82,12 @@ var _layout: WorkspaceLayoutCoordinator = WorkspaceLayoutCoordinator.new(_sessio
 ## before `_ready()` with the live Session, a weak host, and injected settle and
 ## profile-refresh callables; no autoload or tree work in the constructor.
 var _trust: WorkspaceTrustGate = WorkspaceTrustGate.new(_session, self, _await_settle, _refresh_profile_buttons)
+## Close authority (GUI-157): running/unsaved close walks, quit/restart flows,
+## restart-command helpers and the quit/spawn seams. Constructed before
+## `_ready()` with the live Session, a weak host, and the root's save/quit
+## callbacks; no autoload or tree work in the constructor.
+var _close_guard: WorkspaceCloseGuard = WorkspaceCloseGuard.new(
+	_session, self, _save, func(): get_tree().quit())
 var _palette: CommandPalette
 ## Gated compatibility facade: the canonical active grid.
 var _grid: Control:
@@ -158,15 +136,6 @@ var _active_profile: String:
 	set(value):
 		_session.active_profile = value
 var _history_pruned: bool = false  # orphaned-scrollback sweep already attempted
-## The quit itself, behind a seam: tests replace it to observe a close request
-## without ending the run (`_history_stats_provider`'s pattern).
-var quit_action: Callable = func(): get_tree().quit()
-var _quit_asking: bool = false  # a pane-ask walk for quitting is in flight
-## The restart's spawn behind a seam (GUI-190): tests replace it to watch the
-## handoff without launching a second window. `OS.create_process` answers the
-## child's PID, or -1 when it could not start.
-var _spawn_process: Callable = func(exe: String, args: Array) -> int:
-	return OS.create_process(exe, args)
 ## Records the requested V-Sync mode under the headless display server instead
 ## of calling `window_set_vsync_mode`, so the GUT suite needs no display.
 var _applied_vsync := -1
@@ -860,226 +829,19 @@ func _warn_after_move(moved: Array, target: Dictionary) -> void:
 	if not notes.is_empty():
 		ToastManager.warn(" ".join(notes), 8.0)
 
-## Ask `bodies` in order whether they may be destroyed, then run `next`. A
-## pane that answers no stops the walk: `declined` runs (when given) and
-## `next` never does, so the action behind the walk is cancelled as a whole.
-##
-## Two questions, in a deliberate order. Stopping processes still running in
-## the panes is the *action's* hazard, so it is asked once for the whole set
-## (`_ask_running_then`) — a workspace close must not raise one dialog per
-## terminal. What a pane must ask about itself (the wiki's Save/Discard) goes
-## through the per-pane contract. `ask_running` is false only for an IPC
-## action, whose caller cannot answer a dialog and has already been refused
-## for unsaved work: naming the action is its consent to stop processes.
-func _ask_close_then(
-		bodies: Array, next: Callable, declined := Callable(),
-		ask_running := true, action := "Closing", qualify_entries := true) -> void:
-	if ask_running:
-		_ask_running_then(
-			bodies, func(): _ask_close_step(bodies, 0, next, declined), declined,
-			action, qualify_entries)
-	else:
-		_ask_close_step(bodies, 0, next, declined)
-
-## One consent for the processes a whole action would stop.
-##
-## `has_running_work` is exact where the platform can tell (Unix foreground
-## process group) and conservative where it cannot (Windows: a live shell).
-## A clean action calls `next` synchronously, so nothing is shown for a close
-## that loses nothing.
-##
-## `action` is the caller's phrase for what is about to happen ("Closing the
-## 'git' workspace", "Quitting"); `qualify_entries` is false when that phrase
-## already names the workspace, so the pane lines do not repeat it. `ok_text`
-## is the consent's verb (GUI-190): a restart asks the same question and
-## answers it with "Restart anyway", never the close's "Close anyway".
-func _ask_running_then(
-		bodies: Array, next: Callable, declined := Callable(),
-		action := "Closing", qualify_entries := true,
-		ok_text := "Close anyway") -> void:
-	var busy: Array = []
-	var total := 0
-	for body in bodies:
-		if not is_instance_valid(body):
-			continue
-		total += 1
-		if body.has_running_work():
-			busy.append(body)
-	if busy.is_empty():
-		next.call()
-		return
-	var names := PackedStringArray()
-	var shown := mini(busy.size(), RUNNING_ASK_MAX_NAMES)
-	for i in shown:
-		var body = busy[i]
-		var display := str(body.call("display_name")) if body.has_method("display_name") else ""
-		var ws_name := ""
-		if body is Control:
-			ws_name = str(_workspace_for_body(body).get("name", ""))
-		names.append(running_ask_entry(
-			str(body.get("pane_label")), display, ws_name, qualify_entries))
-	if busy.size() > shown:
-		names.append("…and %d more" % (busy.size() - shown))
-	var dialog := AppDialog.confirm(self, "Stop running processes?")
-	dialog.name = "RunningWorkConfirm"
-	AppDialog.set_text(dialog, (
-		"%s\n\n%s\n\n%s?"
-		% [running_ask_intro(action, busy.size(), total), "\n".join(names), ok_text]))
-	dialog.ok_button_text = ok_text
-	dialog.cancel_button_text = "Cancel"
-	dialog.confirmed.connect(func():
-		dialog.hide()
-		dialog.queue_free()
-		next.call()
-	)
-	dialog.canceled.connect(func():
-		dialog.hide()
-		dialog.queue_free()
-		if declined.is_valid():
-			declined.call()
-	)
-	AppDialog.popup(dialog)
-
-func _ask_close_step(bodies: Array, index: int, next: Callable, declined: Callable) -> void:
-	while index < bodies.size() and not is_instance_valid(bodies[index]):
-		index += 1  # freed while an earlier pane was asking
-	if index >= bodies.size():
-		next.call()
-		return
-	var body = bodies[index]
-	body.request_close(func(proceed: bool):
-		if not proceed:
-			if declined.is_valid():
-				declined.call()
-			return
-		_ask_close_step(bodies, index + 1, next, declined)
-	)
-
-## Quit the app — the one quit path, reached by the window manager's close
-## request, the titlebar's close button and the shutdown flag. Panes holding
-## unsaved work are asked first, and a Cancel cancels the quit. A second
-## request during the walk is ignored rather than stacking dialogs; the flag
-## clears when the walk ends, so a request after a cancelled one still works.
-## `ask_running` is false only for the shutdown flag: the IPC caller cannot
-## answer the running-work dialog and naming `daemon stop` is its consent to
-## stop processes (the grammar of the `_ask_close_then` comment). The per-pane
-## unsaved-work walk runs either way.
+## Public composition API: quit routes through the CloseGuard (window manager
+## close request, titlebar close button and the shutdown flag).
 func request_quit(ask_running := true) -> void:
-	if _quit_asking:
-		return
-	_quit_asking = true
-	_ask_close_then(
-		_session.all_pane_bodies(),
-		func():
-			_quit_asking = false
-			quit_action.call(),
-		func(): _quit_asking = false,
-		ask_running, "Quitting",
-	)
+	_close_guard.request_quit(ask_running)
 
-## Restart gPTY in place to apply pending startup settings (GUI-190). The
-## same consent as a quit - every pane's shell is named and stopped - under
-## the restart's grammar: the layout restores, the processes do not, so
-## "Restart now" is never the silent default. A clean workspace skips the
-## dialog exactly as a close does. The `_quit_asking` guard makes a second
-## request during the walk a no-op rather than a second dialog; Cancel
-## clears it so a later request still works.
+## Public composition API: restart routes through the CloseGuard.
 func request_restart() -> void:
-	if _quit_asking:
-		return
-	_quit_asking = true
-	_ask_running_then(
-		_session.all_pane_bodies(),
-		func():
-			_quit_asking = false
-			_restart_now(),
-		func(): _quit_asking = false,
-		"Restarting", true, "Restart anyway",
-	)
+	_close_guard.request_restart()
 
-## Save first, then hand off: `save_settings` writes the pending renderer's
-## `user://override.cfg`, `_save` writes the workspace the new window
-## restores. A failed spawn leaves this window up - the user closes it by
-## hand rather than losing the GUI to a race. `_exit_tree`'s duplicate save
-## after a successful one is harmless.
-func _restart_now() -> void:
-	SettingsManager.save_settings()
-	_save()
-	var cmd := _restart_command()
-	var pid: int = _spawn_process.call(cmd[0], cmd[1])
-	if pid <= 0:
-		ToastManager.error(
-			"gPTY could not start a new process. Close this window and launch gPTY again.")
-		return
-	quit_action.call()
-
-## The restart's wait preamble (GUI-231): the child must not boot while the
-## predecessor is alive - an early boot restores (and quarantines) stores the
-## running parent still owns, which CI caught on Windows. The one-second
-## floor stays for the store-write path; the pid poll ends the overlap
-## itself, bounded at ~10 s so a wedged predecessor cannot strand the restart
-## forever - past the cap the child boots anyway and `serve_retrying`'s own
-## window turns the still-live refusal into today's clean exit. The test
-## matrix and the smoke case's mirror pin this exact string.
-static func _wait_preamble() -> String:
-	return ("sleep 1; i=0; while kill -0 \"$1\" 2>/dev/null; do "
-		+ "i=$((i+1)); if [ \"$i\" -gt 100 ]; then break; fi; sleep 0.1; done; "
-		+ "shift; exec \"$@\"")
-
-## The relaunch command for this platform: `[program, args]`. Only what came
-## after `--` is forwarded (never `OS.get_cmdline_args()`), so a launch-time
-## `--rendering-method` or `--rendering-driver` cannot silently undo the
-## Settings choice the restart exists to apply. The wrapper waits for `pid`
-## (this process) to disappear - bounded, see `_wait_preamble()` - then execs
-## the app; `serve_retrying` remains the belt-and-braces window for a crash
-## that left a stale socket. Pure so the unit matrix needs no OS.
-static func _restart_command_for(os_name: String, exe: String, appimage: String,
-		user_args: Array, pid: String) -> Array:
-	if os_name == "Windows":
-		# PowerShell owns the pid wait: cmd cannot test a live process without
-		# spawning a poller per tick, and `start` detaches the child anyway.
-		var arg_list := ""
-		for arg in user_args:
-			arg_list = "%s'%s'," % [arg_list, str(arg).replace("'", "''")]
-		arg_list += "'--gpty-restart'"
-		var line := (
-			"Start-Sleep -Milliseconds 1000; "
-			+ "$n = 0; while ((Get-Process -Id %s -ErrorAction SilentlyContinue) "
-			+ "-and ($n -lt 100)) { Start-Sleep -Milliseconds 100; $n++ }; "
-			+ "Start-Process -FilePath '%s' -ArgumentList %s"
-		) % [pid, exe.replace("'", "''"), arg_list]
-		return ["powershell.exe",
-			["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", line]]
-	var program_args: Array
-	if os_name == "macOS" and exe.contains(".app/Contents/MacOS/"):
-		# A bundled app is asked through LaunchServices, the path through the
-		# first `.app`; the wait preamble wraps `open` like any target.
-		var bundle := exe.substr(0, exe.find(".app") + 4)
-		program_args = ["/usr/bin/open", "-n", "-a", bundle, "--args"]
-	else:
-		var target := exe
-		if os_name == "Linux" and appimage != "":
-			# An AppImage's own executable path points inside the temporary
-			# /tmp/.mount_* directory that disappears when it exits.
-			target = appimage
-		program_args = [target]
-	program_args.append_array(user_args)
-	program_args.append("--gpty-restart")
-	var sh_args: Array = ["-c", _wait_preamble(), "sh", pid]
-	sh_args.append_array(program_args)
-	return ["/bin/sh", sh_args]
-
-func _restart_command() -> Array:
-	return _restart_command_for(OS.get_name(), OS.get_executable_path(),
-		OS.get_environment("APPIMAGE"), OS.get_cmdline_user_args(),
-		str(OS.get_process_id()))
-
-## Capture-only seam (GUI-199): stage the real restart consent card without
-## `request_restart`'s spawn-and-quit behind it. The walk's next and declined
-## are empty callables, so nothing launches even if the capture clicked OK.
+## Capture-only seam (GUI-199): stage the real restart consent card through
+## the CloseGuard without `request_restart`'s spawn-and-quit behind it.
 func stage_restart_dialog() -> void:
-	_ask_running_then(_session.all_pane_bodies(), Callable(), Callable(),
-		"Restarting", true, "Restart anyway")
+	_close_guard.stage_restart_dialog()
 
 ## Close one pane the user asked to close. Stopping a running command and
 ## discarding unsaved work are both questions; a Cancel leaves the pane.
@@ -1088,7 +850,7 @@ func _kill(body: Control):
 	var ws := _workspace_for_body(body)
 	if ws.is_empty():
 		return
-	_ask_close_then([body], func(): _kill_now(body))
+	_close_guard.ask_close_then([body], func(): _kill_now(body))
 
 func _kill_now(body: Control):
 	# `_refresh_status_bar` keeps last_body synced to the focus owner, so this
@@ -1151,7 +913,7 @@ func _swap_pane(body: Control, new_type_name: String):
 	var ws := _workspace_for_body(body)
 	if ws.is_empty():
 		return
-	_ask_close_then([body], func(): _swap_pane_now(body, new_type_name), Callable(), true, "Switching the pane type")
+	_close_guard.ask_close_then([body], func(): _swap_pane_now(body, new_type_name), Callable(), true, "Switching the pane type")
 
 func _swap_pane_now(body: Control, new_type_name: String):
 	var ws := _workspace_for_body(body)
@@ -1221,7 +983,7 @@ func _active_close_all_action() -> String:
 ## Reset the active workspace's panes — the user-facing paths (sidebar,
 ## shortcut, palette) and profile activation ask first.
 func _reset():
-	_ask_close_then(
+	_close_guard.ask_close_then(
 		_pane_bodies(_active_workspace()), _reset_now, Callable(), true,
 		_active_close_all_action(), false)
 
@@ -1229,7 +991,7 @@ func _reset():
 ## profile-accent state (a reset layout is no longer "that profile").
 func _do_reset():
 	_close_sidebar_flyout()
-	_ask_close_then(
+	_close_guard.ask_close_then(
 		_pane_bodies(_active_workspace()), _do_reset_now, Callable(), true,
 		_active_close_all_action(), false)
 
@@ -1548,7 +1310,7 @@ func _close_workspace(idx: int):
 		return
 	var ws: Dictionary = _workspaces[idx]
 	var ws_name := A11y.one_line(str(ws.get("name", "")))
-	_ask_close_then(
+	_close_guard.ask_close_then(
 		_pane_bodies(ws), func(): _close_workspace_now(idx), Callable(), true,
 		"Closing the '%s' workspace" % ws_name, false)
 
@@ -1586,7 +1348,7 @@ func _close_all_workspaces():
 	_close_sidebar_flyout()
 	if _workspaces.is_empty():
 		return
-	_ask_close_then(
+	_close_guard.ask_close_then(
 		_session.all_pane_bodies(), _close_all_workspaces_now, Callable(), true,
 		"Closing all workspaces")
 
@@ -1609,7 +1371,7 @@ func _clear_workspace(idx: int):
 		return
 	var ws: Dictionary = _workspaces[idx]
 	var ws_name := A11y.one_line(str(ws.get("name", "")))
-	_ask_close_then(
+	_close_guard.ask_close_then(
 		_pane_bodies(ws), func(): _clear_workspace_now(ws), Callable(), true,
 		"Closing all panes in the '%s' workspace" % ws_name, false)
 
@@ -1993,7 +1755,7 @@ func _profile_consented(profile: Dictionary) -> bool:
 func _restore():
 	# Palette "load": reload the saved workspace set from disk. Every pane in
 	# every workspace is about to be destroyed, so all of them are asked.
-	_ask_close_then(
+	_close_guard.ask_close_then(
 		_session.all_pane_bodies(), _init_workspaces, Callable(), true,
 		"Restoring the saved workspaces")
 
@@ -2864,7 +2626,7 @@ func _poll_ipc_requests():
 			# can answer in a headless launch - and on Windows every live shell
 			# is conservatively busy, so the refused second instance used to
 			# hang instead of exiting.
-			quit_action.call()
+			_close_guard.quit_action.call()
 			return
 		# A normal shutdown request keeps the per-pane walk - it must not drop
 		# what a pane holds - but skips the running-work ask. A headless
@@ -3473,7 +3235,7 @@ func _do_activate(profile: Dictionary, ask_running := true, open_in_new := false
 		ws = _active_workspace()
 	if ws.is_empty():
 		return
-	_ask_close_then(
+	_close_guard.ask_close_then(
 		_pane_bodies(ws), func(): _activate_now(ws, profile), Callable(), ask_running,
 		"Activating the '%s' profile" % A11y.one_line(str(profile.get("name", ""))))
 

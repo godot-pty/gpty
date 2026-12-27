@@ -47,7 +47,7 @@ func before_all():
 
 func before_each():
 	_quit_called = false
-	_ws.quit_action = func(): _quit_called = true
+	_ws._close_guard.quit_action = func(): _quit_called = true
 
 
 func after_all():
@@ -115,7 +115,7 @@ func test_the_walk_asks_every_pane_before_it_continues():
 	var b := ScriptedPane.new()
 	var c := ScriptedPane.new()
 	var done := []
-	_ws._ask_close_then([a, b, c], func(): done.append(true))
+	_ws._close_guard.ask_close_then([a, b, c], func(): done.append(true))
 
 	assert_eq([a.asks, b.asks, c.asks], [1, 1, 1], "every pane is asked once")
 	assert_eq(done, [true], "the continuation runs after the last answer")
@@ -127,7 +127,7 @@ func test_a_refusing_pane_stops_the_walk():
 	var c := ScriptedPane.new()
 	var done := []
 	var refused := []
-	_ws._ask_close_then([a, b, c], func(): done.append(true), func(): refused.append(true))
+	_ws._close_guard.ask_close_then([a, b, c], func(): done.append(true), func(): refused.append(true))
 
 	assert_eq(a.asks, 1, "panes before the refusal are asked")
 	assert_eq(b.asks, 1, "the refusing pane is asked")
@@ -144,7 +144,7 @@ func test_the_walk_skips_a_pane_that_was_freed_while_asking():
 	gone.free()
 	var b := ScriptedPane.new()
 	var done := []
-	_ws._ask_close_then([a, gone, b], func(): done.append(true))
+	_ws._close_guard.ask_close_then([a, gone, b], func(): done.append(true))
 
 	assert_eq([a.asks, b.asks], [1, 1], "a freed pane is skipped, not fatal")
 	assert_eq(done, [true])
@@ -163,7 +163,7 @@ func test_running_work_is_asked_once_for_the_whole_action():
 	busy_b.running = true
 	var done := []
 	var refused := []
-	_ws._ask_close_then(
+	_ws._close_guard.ask_close_then(
 		[idle, busy_a, busy_b], func(): done.append(true), func(): refused.append(true))
 
 	var dialog := _expect_running_ask()
@@ -180,7 +180,7 @@ func test_running_work_is_asked_once_for_the_whole_action():
 	assert_eq([idle.asks, busy_a.asks, busy_b.asks], [0, 0, 0],
 		"nothing was asked to discard work either")
 
-	_ws._ask_close_then(
+	_ws._close_guard.ask_close_then(
 		[idle, busy_a, busy_b], func(): done.append(true), func(): refused.append(true))
 	_expect_running_ask().confirmed.emit()
 	await get_tree().process_frame
@@ -189,23 +189,23 @@ func test_running_work_is_asked_once_for_the_whole_action():
 	assert_eq(done, [true])
 
 func test_running_ask_intro_counts_busy_panes_against_the_action_set():
-	assert_eq(WorkspaceScript.running_ask_intro("Closing the 'git' workspace", 1, 5),
+	assert_eq(WorkspaceCloseGuard.running_ask_intro("Closing the 'git' workspace", 1, 5),
 		"Closing the 'git' workspace will stop a running process in 1 of 5 panes:")
-	assert_eq(WorkspaceScript.running_ask_intro("Quitting", 2, 5),
+	assert_eq(WorkspaceCloseGuard.running_ask_intro("Quitting", 2, 5),
 		"Quitting will stop running processes in 2 of 5 panes:")
-	assert_eq(WorkspaceScript.running_ask_intro("Quitting", 3, 3),
+	assert_eq(WorkspaceCloseGuard.running_ask_intro("Quitting", 3, 3),
 		"Quitting will stop running processes in all 3 panes:")
-	assert_eq(WorkspaceScript.running_ask_intro("Closing", 1, 1),
+	assert_eq(WorkspaceCloseGuard.running_ask_intro("Closing", 1, 1),
 		"Closing will stop a running process:")
 
 func test_running_ask_entries_name_the_pane_and_its_workspace():
-	assert_eq(WorkspaceScript.running_ask_entry("T1", "Terminal", "git", false),
+	assert_eq(WorkspaceCloseGuard.running_ask_entry("T1", "Terminal", "git", false),
 		"T1 (Terminal)")
-	assert_eq(WorkspaceScript.running_ask_entry("T1", "lazygit", "git", true),
+	assert_eq(WorkspaceCloseGuard.running_ask_entry("T1", "lazygit", "git", true),
 		"'git': T1 (lazygit)")
-	assert_eq(WorkspaceScript.running_ask_entry("T2", "", "git", true),
+	assert_eq(WorkspaceCloseGuard.running_ask_entry("T2", "", "git", true),
 		"'git': T2")
-	assert_eq(WorkspaceScript.running_ask_entry("T1", "a\nb", "git", false),
+	assert_eq(WorkspaceCloseGuard.running_ask_entry("T1", "a\nb", "git", false),
 		"T1 (a b)", "a pane name cannot add a line to the confirmation")
 
 ## The live half: a command typed at the shell prompt is a foreground job, and
@@ -389,7 +389,7 @@ func test_an_ipc_action_skips_the_running_ask_but_still_walks_the_panes():
 	var b := ScriptedPane.new()
 	b.running = true
 	var done := []
-	_ws._ask_close_then([a, b], func(): done.append(true), Callable(), false)
+	_ws._close_guard.ask_close_then([a, b], func(): done.append(true), Callable(), false)
 	assert_eq(done, [true], "skipping the running ask continues at once")
 	assert_eq([a.asks, b.asks], [1, 1],
 		"the per-pane unsaved-work walk still runs")
@@ -425,12 +425,12 @@ func test_the_shutdown_flag_quits_a_busy_workspace_without_a_dialog():
 
 func test_restarting_a_clean_workspace_spawns_and_quits_without_a_dialog():
 	var spawned: Array = []
-	_ws._spawn_process = func(exe: String, args: Array) -> int:
+	_ws._close_guard.spawn_process = func(exe: String, args: Array) -> int:
 		spawned.append([exe, args])
 		return 4242
 	_ws.request_restart()
 	assert_eq(spawned.size(), 1, "a workspace with nothing running restarts at once")
-	var expected: Array = _ws._restart_command()
+	var expected: Array = _ws._close_guard.restart_command()
 	assert_eq(str(spawned[0][0]), str(expected[0]),
 		"the handoff spawns this host's builder shape (the matrix pins each form)")
 	var joined := ""
@@ -443,7 +443,7 @@ func test_restarting_a_clean_workspace_spawns_and_quits_without_a_dialog():
 	assert_true(_quit_called, "the old window quits once the child is started")
 
 func test_a_failed_spawn_keeps_the_only_window_up():
-	_ws._spawn_process = func(_exe: String, _args: Array) -> int: return -1
+	_ws._close_guard.spawn_process = func(_exe: String, _args: Array) -> int: return -1
 	_ws.request_restart()
 	assert_false(_quit_called, "a child that will not start must not cost the GUI")
 
@@ -451,7 +451,7 @@ func test_restart_asks_under_the_restart_grammar():
 	var body := ScriptedPane.new()
 	body.running = true
 	var done := []
-	_ws._ask_running_then([body], func(): done.append(true), Callable(),
+	_ws._close_guard.ask_running_then([body], func(): done.append(true), Callable(),
 		"Restarting", true, "Restart anyway")
 	var dialog := _expect_running_ask()
 	assert_eq(str(dialog.ok_button_text), "Restart anyway",
@@ -463,13 +463,13 @@ func test_restart_asks_under_the_restart_grammar():
 
 func test_restart_respects_the_asking_guard():
 	var spawned := []
-	_ws._spawn_process = func(_exe: String, _args: Array) -> int:
+	_ws._close_guard.spawn_process = func(_exe: String, _args: Array) -> int:
 		spawned.append(1)
 		return 1
-	_ws._quit_asking = true
+	_ws._close_guard.quit_asking = true
 	_ws.request_restart()
 	assert_eq(spawned.size(), 0, "a second request during a walk is a no-op")
-	_ws._quit_asking = false
+	_ws._close_guard.quit_asking = false
 
 # ── The destruction funnels ────────────────────────────────────────────
 
