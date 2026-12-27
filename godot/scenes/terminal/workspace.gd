@@ -99,10 +99,17 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 		_session = value
 		if _layout != null:
 			_layout.session = value
+		if _trust != null:
+			_trust.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
 var _layout: WorkspaceLayoutCoordinator = WorkspaceLayoutCoordinator.new(_session)
+## Trust authority (GUI-157): plan consent, Workspace Trust dialogs, plugin
+## install review/expiry and post-install profile replacement. Constructed
+## before `_ready()` with the live Session, a weak host, and injected settle and
+## profile-refresh callables; no autoload or tree work in the constructor.
+var _trust: WorkspaceTrustGate = WorkspaceTrustGate.new(_session, self, _await_settle, _refresh_profile_buttons)
 var _palette: CommandPalette
 ## Gated compatibility facade: the canonical active grid.
 var _grid: Control:
@@ -1713,25 +1720,12 @@ func _set_workspace_cwd(idx: int, dir: String):
 	# memory does not cover. A workspace whose tiles all run the default shell
 	# changes directory without a prompt — the accepted case.
 	var tiles := _session.gather_tiles_from(ws.tm)
-	if _tiles_untrusted_without_consent(tiles, clean):
-		_ask_workspace_cwd_change(idx, clean, tiles)
+	if WorkspaceTrustGate.tiles_untrusted_without_consent(tiles, clean):
+		_trust.ask_workspace_cwd_change(
+			str(ws.get("name", "")), clean, tiles,
+			func(): _apply_workspace_cwd(idx, clean))
 		return
 	_apply_workspace_cwd(idx, clean)
-
-## The picker's trust half: the workspace's own tiles keep running, but the
-## layout saved from them will start in `clean` on the next restore. The
-## dialog names both so the new directory is the decision, not a side note.
-func _ask_workspace_cwd_change(idx: int, clean: String, tiles: Array[Dictionary]):
-	var dialog := AppDialog.confirm(self, "Workspace Trust")
-	AppDialog.set_body(dialog, "Workspace '%s' would start these panes in a new directory the next time it is restored.\n\n%s\n\nChange the directory anyway?" % [str(_workspaces[idx].get("name", "")), _untrusted_details(tiles, clean)])
-	dialog.ok_button_text = "Change Directory"
-	dialog.cancel_button_text = "Cancel"
-	dialog.confirmed.connect(func():
-		_apply_workspace_cwd(idx, clean)
-		dialog.queue_free()
-	)
-	dialog.canceled.connect(dialog.queue_free)
-	AppDialog.popup(dialog)
 
 func _apply_workspace_cwd(idx: int, clean: String):
 	if idx < 0 or idx >= _workspaces.size():
@@ -1815,13 +1809,9 @@ func _init_workspaces():
 	# memory applies first: a tile whose exact spawn plan an approval covers
 	# does not count, so a workspace saved from an approved profile restores
 	# without re-asking.
-	var untrusted: Array = []
-	for i in entries.size():
-		if _tiles_untrusted_without_consent(
-			_tiles_from(entries[i].get("layout", [])), _spawn_cwd(entries[i])):
-			untrusted.append(i)
+	var untrusted := _trust.untrusted_workspace_indices(entries)
 	if not untrusted.is_empty():
-		_show_multi_trust_dialog(entries, active, untrusted)
+		_trust.show_multi_trust_dialog(entries, active, untrusted, _build_workspaces)
 		return
 	_build_workspaces(entries, active)
 
@@ -1983,179 +1973,22 @@ func _tiles_from(raw: Array) -> Array[Dictionary]:
 			out.append(td)
 	return out
 
-## True when a saved tile would spawn something other than this user's current
-## defaults. The program and its arguments both change what runs, so both are
-## the trust decision — checking only `shell` (the legacy key) let a tile ship
-## `command` or `shell_args: ["-c", "…"]` that the dialog never saw. Env is not
-## a file decision: restore strips `shell_env` before it can reach a spawn.
-func _tile_spawns_untrusted(td: Dictionary) -> bool:
-	return PaneTypes.tile_spawns_untrusted(
-		td, SettingsManager.cfg_shell_command)
+# ═══════════════════════════════════════════════════════════════════════
+# GUI-157 gated compatibility facade: trust queries
+# ═══════════════════════════════════════════════════════════════════════
 
+## Gated compatibility facade: delegates to `WorkspaceTrustGate`.
 func _tiles_untrusted(tiles: Array[Dictionary]) -> bool:
-	for td in tiles:
-		if _tile_spawns_untrusted(td):
-			return true
-	return false
+	return WorkspaceTrustGate.tiles_untrusted(tiles)
 
-## The workspace's configured directory, as the trust key names it: the
-## sanitized directory when it is usable, otherwise "" (no configured
-## directory — both child backends then start in the user's home through
-## `PaneCwdStore.resolve`, so a relative or stale store value cannot alias an
-## approval for a directory the spawn never used).
-func _spawn_cwd(ws: Dictionary) -> String:
-	var cwd := WorkspaceStore.sanitize_cwd(str(ws.get("cwd", "")))
-	if cwd == "" or not DirAccess.dir_exists_absolute(cwd):
-		return ""
-	return cwd
-
-## The restore gate with the consent memory applied: an untrusted tile whose
-## exact spawn plan (program, argv, and the workspace directory) an approval
-## covers no longer counts. Anything not covered keeps today's behavior.
+## Gated compatibility facade: delegates to `WorkspaceTrustGate`.
 func _tiles_untrusted_without_consent(tiles: Array[Dictionary], cwd: String) -> bool:
-	return not _plans_covered(
-		tiles, TrustedStore.approved_plan_keys(GptyTerminal.get_app_version()), cwd)
+	return WorkspaceTrustGate.tiles_untrusted_without_consent(tiles, cwd)
 
-## True when every untrusted tile's spawn plan in `cwd` is in `approved` — an
-## Array of plan keys or a key->true dictionary (the two shapes the store
-## answers in). A trusted tile needs no record; a tile whose untrusted spawn
-## yields no key can never be covered, so it keeps asking.
-func _plans_covered(tiles, approved, cwd: String) -> bool:
-	for td in tiles:
-		if not (td is Dictionary) or not _tile_spawns_untrusted(td):
-			continue
-		var key := PaneTypes.tile_plan_key(td, cwd)
-		if key == "" or not _plan_approved(approved, key):
-			return false
-	return true
-
-static func _plan_approved(approved, key: String) -> bool:
-	if approved is Dictionary or approved is Array:
-		return approved.has(key)
-	return false
-
-## Consent check for profile activation (and the IPC profileLoad gate).
-##
-## Trust comes from `_origin` — the stamp `ProfileManager.get_all_profiles`
-## puts on an entry — and never from fields inside the profile: a user file
-## cannot claim `plugin_id` (the loader strips it), and an unstamped dict is
-## user content. Each origin binds the approval to the content it covers:
-##
-## - plugin: the plugin id + revision the install review approved, AND every
-##   untrusted tile's plan that review listed. A different revision re-prompts,
-##   and so does different content under the same revision. The record stays
-##   keyed on program + argv, without a directory: the review runs before any
-##   workspace is chosen, and a plugin is arbitrary code either way.
-## - user: every untrusted tile's plan covered by an approval recorded for a
-##   pre-seed builtin at this directory — a workspace saved from one restores
-##   the same way. Nothing is ever recorded for a user profile, so it asks
-##   again.
+## Gated compatibility facade: delegates to the TrustGate instance, which reads
+## the active workspace directory from the live Session.
 func _profile_consented(profile: Dictionary) -> bool:
-	var tiles = profile.get("tiles", [])
-	var cwd := _spawn_cwd(_active_workspace())
-	match str(profile.get("_origin", ProfileManager.ORIGIN_USER)):
-		ProfileManager.ORIGIN_PLUGIN:
-			var plugin_id := str(profile.get("plugin_id", ""))
-			var revision := str(profile.get("revision", ""))
-			return (
-				TrustedStore.is_plugin_approved(plugin_id, revision)
-				and _plans_covered(tiles, TrustedStore.plugin_plans(plugin_id, revision), "")
-			)
-	return _plans_covered(
-		tiles, TrustedStore.approved_plan_keys(GptyTerminal.get_app_version()), cwd)
-
-## The trust dialog's consent is remembered only for a plugin pinned at an
-## approved revision. A plugin profile whose tiles changed under that revision
-## adds the plans the dialog just showed to the record (program + argv only:
-## the install review approved those before any workspace directory existed) —
-## the revision itself is only ever approved by the install review, which
-## shows the whole manifest. User-authored profiles never record consent, so
-## approving one does not make the next activation silent.
-func _remember_profile_consent(profile: Dictionary, tiles: Array):
-	match str(profile.get("_origin", ProfileManager.ORIGIN_USER)):
-		ProfileManager.ORIGIN_PLUGIN:
-			var plugin_id := str(profile.get("plugin_id", ""))
-			var revision := str(profile.get("revision", ""))
-			if not TrustedStore.is_plugin_approved(plugin_id, revision):
-				return
-			TrustedStore.approve_plugin(
-				plugin_id, revision,
-				TrustedStore.plugin_plans(plugin_id, revision)
-					+ _untrusted_plan_keys(tiles, ""))
-
-## The plan keys the trust dialog just showed for `tiles` in `cwd`: only the
-## tiles that needed the prompt, so a mostly-default layout cannot fill the
-## store's plan cap with keys no gate consults.
-func _untrusted_plan_keys(tiles, cwd: String) -> Array:
-	var keys: Array = []
-	for td in tiles:
-		if not (td is Dictionary) or not _tile_spawns_untrusted(td):
-			continue
-		var key := PaneTypes.tile_plan_key(td, cwd)
-		if key != "" and not keys.has(key):
-			keys.append(key)
-	return keys
-
-## What the untrusted tiles in `tiles` would run, for the trust dialog. `cwd`
-## is the directory the spawn will start in; it is named first because it is
-## part of the plan the user is approving. Capped in PaneTypes — the content
-## is file data, not something we render raw.
-func _untrusted_details(tiles: Array[Dictionary], cwd := "") -> String:
-	var lines: Array[String] = []
-	if cwd != "":
-		lines.append("directory: " + PaneTypes._trust_text(cwd))
-	for td in tiles:
-		var plan := PaneTypes.untrusted_plan(
-			td, SettingsManager.cfg_shell_command)
-		if plan.is_empty():
-			continue
-		var settings = td.get("settings", {})
-		var kind := "terminal" if not (settings is Dictionary) else str(settings.get("type", "terminal"))
-		lines.append("%s pane:" % kind)
-		for line in plan:
-			lines.append("  " + line)
-		if lines.size() >= PaneTypes.TRUST_MAX_DETAIL_LINES:
-			lines.resize(PaneTypes.TRUST_MAX_DETAIL_LINES)
-			lines.append("  … more panes not shown")
-			break
-	return "\n".join(lines)
-
-func _show_multi_trust_dialog(entries: Array[Dictionary], active: int, untrusted: Array):
-	var dialog := AppDialog.confirm(self, "Workspace Trust")
-	# Grouped per workspace: the directory is workspace-scoped, so flattening
-	# the tiles would show one workspace's panes under another's directory (or
-	# no directory at all, which is exactly what this dialog has to name).
-	var lines: Array[String] = []
-	for i in untrusted:
-		var header := "Workspace '%s'" % str(entries[i].get("name", "Workspace"))
-		lines.append(header + ":")
-		var details := _untrusted_details(
-			_tiles_from(entries[i].get("layout", [])), _spawn_cwd(entries[i]))
-		for line in details.split("\n"):
-			if line == "":
-				continue
-			if lines.size() >= PaneTypes.TRUST_MAX_DETAIL_LINES:
-				lines.append("  … more panes not shown")
-				break
-			lines.append("  " + line)
-		if lines.size() >= PaneTypes.TRUST_MAX_DETAIL_LINES:
-			break
-	var details := "\n".join(lines)
-	AppDialog.set_body(dialog, "This saved workspace set contains %d workspace(s) whose panes start a different program or pass extra arguments than your current default shell (%s).\n\n%s\n\nRestore them anyway?" % [untrusted.size(), SettingsManager.cfg_shell_command, details])
-	dialog.ok_button_text = "Restore"
-	dialog.cancel_button_text = "Cancel"
-	dialog.confirmed.connect(func():
-		_build_workspaces(entries, active)
-		dialog.queue_free()
-	)
-	dialog.canceled.connect(func():
-		for i in untrusted:
-			var empty: Array[Dictionary] = []
-			entries[i]["layout"] = empty
-		_build_workspaces(entries, active)
-		dialog.queue_free()
-	)
-	AppDialog.popup(dialog)
+	return _trust.profile_consented(profile)
 
 func _restore():
 	# Palette "load": reload the saved workspace set from disk. Every pane in
@@ -2657,8 +2490,6 @@ func pin_sidebar_effect() -> void:
 		_sidebar_effects.pin(true)
 
 var _pending_waits: Dictionary = {}
-# pluginInstall reviews waiting on the dialog: id -> summary params
-var _pending_plugin_reviews: Dictionary = {}
 ## `paneView --graph` requests whose canvas is still being built: request id ->
 ## `{pane: WeakRef, deadline_ms: int}`. The answer leaves from
 ## `_on_graph_answer` when the pane reports the canvas, or from the deadline
@@ -2669,10 +2500,6 @@ var _pending_graph_answers: Dictionary = {}
 ## reads what happened instead of a generic timeout — the margin decides which
 ## sentence reaches it.
 const GRAPH_ANSWER_MARGIN_MS := 250
-# Accepted installs that promised a same-name replacement: plugin id -> raw
-# profile names the review named. Applied only after the plugin's record is
-# visible, so a failed install deletes nothing.
-var _pending_profile_replacements: Dictionary = {}
 
 ## How long a pane answer waits for its pane's child before it answers an
 ## error. The child starts within a frame or two of the handler returning, so
@@ -3210,116 +3037,11 @@ func _poll_pending_graph_answers():
 func _handle_ipc_method(method: String, params):
 	return WorkspaceIpcHandlers.handle(self, method, params)
 
-# ── Plugin install review (pluginInstall) ─────────────────────────────
-#
-# The CLI sends the validated manifest summary; a human approves here before
-# anything installs (the same trust model as the Workspace Trust dialog, and
-# the same deferred-response pattern as paneWait). The dialog text is built
-# by PluginReviewText — a pure, unit-tested builder whose caps keep the
-# untrusted manifest strings from shaping the dialog.
-
-const PLUGIN_REVIEW_MAX_PENDING := 4
-
-## The summary's profile names that already exist as user profiles. Only
-## those get the replacement consent line; a plugin-owned name is not a
-## replacement target (the user profile would take the bare name and the
-## plugin would re-derive with a suffix).
-func _profile_names_colliding(params: Dictionary) -> Array[String]:
-	var names: Array[String] = []
-	var profiles = params.get("profiles", [])
-	if not (profiles is Array):
-		return names
-	for entry in profiles:
-		if not (entry is Dictionary):
-			continue
-		var name := str(entry.get("name", ""))
-		if name == "" or names.has(name):
-			continue
-		if ProfileManager.find_user_profile(name) >= 0:
-			names.append(name)
-	return names
-
-## Ask the user to review a plugin install. The IPC response is deferred:
-## the answer lands when the dialog closes, and the Rust-side fallback
-## deadline for this method is minutes, not seconds.
-##
-## A review must not outlive the request that asked for it: `timeout_ms` is
-## that request's *remaining* fallback deadline (Rust hands it over with the
-## request), and when it passes the dialog closes itself and says so. Without
-## that, a click on a dialog whose request had already died would answer a
-## channel nobody is listening on (`respond_ipc` no-ops) while the user
-## believed the install happened.
+# ── Gated compatibility facade: plugin install review (GUI-157) ─────────
+## Gated compatibility facade: passes the current IPC answer seam so a test
+## override set on `send_ipc_answer` before the call is observed.
 func _show_plugin_review(id: int, params: Dictionary, timeout_ms: int):
-	if timeout_ms <= 0:
-		# The request expired before this frame drained it, so there is no
-		# channel left to answer: do not open a dialog for it.
-		return
-	if _pending_plugin_reviews.size() >= PLUGIN_REVIEW_MAX_PENDING:
-		send_ipc_answer.call(id, false, JSON.stringify(_ipc_error("Too many pending plugin reviews")["error"]))
-		return
-	var replaces := _profile_names_colliding(params)
-	var dialog := AppDialog.confirm(self, "Plugin Install Review")
-	dialog.name = "PluginReviewDialog"
-	AppDialog.set_body(dialog, PluginReviewText.build(params, replaces), AppDialog.REVIEW_BODY_SIZE)
-	dialog.ok_button_text = "Install"
-	dialog.cancel_button_text = "Decline"
-	var expiry := Timer.new()
-	expiry.name = "ReviewExpiry"
-	expiry.one_shot = true
-	# At least a frame, so a request drained with a sliver left still shows.
-	expiry.wait_time = maxf(0.001, timeout_ms / 1000.0)
-	expiry.timeout.connect(func(): _expire_plugin_review(id))
-	add_child(expiry)
-	expiry.start()
-	_pending_plugin_reviews[id] = {"dialog": dialog, "timer": expiry}
-
-	dialog.confirmed.connect(func():
-		# Consent made once counts: the accepted plugin is recorded at its
-		# pinned revision with the spawn plans the review listed, so installed
-		# content does not re-prompt forever (and a *new* revision re-prompts —
-		# the record keys on the pin, while profiles whose tiles change under
-		# it re-prompt because their plans are no longer covered).
-		TrustedStore.approve_plugin(
-			str(params.get("id", "")), str(params.get("revision", "")),
-			PluginReviewText.plans(params))
-		if not replaces.is_empty():
-			_pending_profile_replacements[str(params.get("id", ""))] = replaces.duplicate()
-		_finish_plugin_review(id)
-		send_ipc_answer.call(id, true, JSON.stringify({"accepted": true}))
-		# The CLI only moves the clone into place after it reads this answer,
-		# so the installed profiles and concepts are not on disk yet — pick
-		# them up once they are (same wait the deferred concept push uses).
-		_refresh_plugin_content_deferred()
-	)
-	dialog.canceled.connect(func():
-		_finish_plugin_review(id)
-		send_ipc_answer.call(id, true, JSON.stringify({"accepted": false}))
-	)
-	AppDialog.popup(dialog)
-
-## Drop a pending review's dialog and expiry timer (idempotent — the answer
-## path and the expiry path both land here).
-func _finish_plugin_review(id: int):
-	var entry = _pending_plugin_reviews.get(id)
-	_pending_plugin_reviews.erase(id)
-	if not (entry is Dictionary):
-		return
-	var dialog = entry.get("dialog")
-	if dialog != null and is_instance_valid(dialog):
-		dialog.queue_free()
-	var timer = entry.get("timer")
-	if timer != null and is_instance_valid(timer):
-		timer.queue_free()
-
-## The request's fallback deadline passed. Nothing is answered — by the time
-## this fires the request is gone, which is what the timer's deadline means.
-func _expire_plugin_review(id: int):
-	if not _pending_plugin_reviews.has(id):
-		return
-	_finish_plugin_review(id)
-	ToastManager.warn(
-		"Plugin install review expired — the requesting command already timed out. Nothing was installed.",
-		8.0)
+	_trust.show_plugin_review(id, params, timeout_ms, send_ipc_answer)
 
 ## The deferred answers' refusal (`_poll_pending_waits`,
 ## `_send_held_pane_answer`, `_show_plugin_review`). All three name app state —
@@ -3479,54 +3201,9 @@ func _push_concepts_deferred():
 		return
 	ConceptManager._push_to_rust()
 
-## Re-read the installed plugins' content — profiles and concepts — once the
-## CLI has had time to move the accepted clone into place and write its store
-## record. Called from the install review's accept path; refreshing
-## immediately would read the store before the install exists.
+## Gated compatibility facade: delegates to `WorkspaceTrustGate`.
 func _refresh_plugin_content_deferred():
-	await _await_settle()
-	# The workspace may have been torn down (tests, quick quit) while waiting;
-	# resuming on a freed instance would raise a script error.
-	if not is_instance_valid(self) or not is_inside_tree():
-		return
-	ProfileManager.refresh_plugin_profiles()
-	ConceptManager.refresh_plugin_concepts()
-	_apply_pending_profile_replacements()
-
-## A plugin install was accepted with one or more same-name user profiles.
-## Delete them only after the plugin's store record is visible and only for
-## names the installed plugin actually ships; a failed install (or a store
-## that has not caught up) therefore leaves every user profile intact.
-func _apply_pending_profile_replacements():
-	if _pending_profile_replacements.is_empty():
-		return
-	var pending := _pending_profile_replacements.duplicate()
-	_pending_profile_replacements.clear()
-	for plugin_id in pending:
-		var names = pending[plugin_id]
-		if not (names is Array):
-			continue
-		var shipped := ProfileManager.raw_plugin_profile_names(str(plugin_id))
-		if shipped.is_empty():
-			continue
-		var kept: Array[String] = []
-		for name in names:
-			if not (name is String):
-				continue
-			if shipped.has(name) and ProfileManager.find_user_profile(name) >= 0:
-				kept.append(name)
-		if kept.is_empty():
-			continue
-		var removed := ProfileManager.delete_profiles_named(kept)
-		if removed.is_empty():
-			continue
-		for ws in _workspaces:
-			if removed.has(str(ws.get("profile", ""))):
-				ws["profile"] = ""
-		if removed.has(_active_profile):
-			_active_profile = ""
-		ToastManager.info("Replaced profile(s) with the plugin's version: %s" % ", ".join(removed))
-		_refresh_profile_buttons()
+	_trust.refresh_plugin_content_deferred()
 
 func get_terminal_for_ffi() -> GptyTerminal:
 	# Only a terminal has the backend this returns: reading `_terminal` off any
@@ -3713,11 +3390,13 @@ func _activate_profile(p_name: String):
 	# spawn plan an approval covers) activates without re-asking.
 	var profile_tiles := _profile_tiles(profile)
 
-	if _tiles_untrusted(profile_tiles):
-		if _profile_consented(profile):
+	if WorkspaceTrustGate.tiles_untrusted(profile_tiles):
+		if _trust.profile_consented(profile):
 			_do_profile_activate(profile)
 			return
-		_show_profile_trust_dialog(profile, profile_tiles)
+		_trust.show_profile_trust_dialog(
+			profile, profile_tiles, false,
+			func(p: Dictionary, in_new: bool): _do_activate(p, true, in_new))
 		return
 
 	_do_profile_activate(profile)
@@ -3737,11 +3416,13 @@ func _open_profile_in_new_workspace(p_name: String):
 		ToastManager.warn("Maximum %d workspaces" % MAX_WORKSPACES)
 		return
 	var profile_tiles := _profile_tiles(profile)
-	if _tiles_untrusted(profile_tiles):
-		if _profile_consented(profile):
+	if WorkspaceTrustGate.tiles_untrusted(profile_tiles):
+		if _trust.profile_consented(profile):
 			_do_activate(profile, true, true)
 			return
-		_show_profile_trust_dialog(profile, profile_tiles, true)
+		_trust.show_profile_trust_dialog(
+			profile, profile_tiles, true,
+			func(p: Dictionary, in_new: bool): _do_activate(p, true, in_new))
 		return
 	_do_activate(profile, true, true)
 
@@ -3754,27 +3435,6 @@ func _profile_tiles(profile: Dictionary) -> Array[Dictionary]:
 		if td is Dictionary:
 			tiles.append(td)
 	return tiles
-
-## `open_in_new` is carried through the consent step: the user approves the
-## profile's programs once, and the approval must not silently redirect the
-## click into the current workspace (or the other way round).
-func _show_profile_trust_dialog(profile: Dictionary, tiles: Array, open_in_new := false):
-	var dialog := AppDialog.confirm(self, "Workspace Trust")
-	var details_tiles: Array[Dictionary] = []
-	for td in tiles:
-		if td is Dictionary:
-			details_tiles.append(td)
-	var details := _untrusted_details(details_tiles, _spawn_cwd(_active_workspace()))
-	AppDialog.set_body(dialog, "This profile contains panes that start a different program or pass extra arguments than your current default shell (%s).\n\n%s\n\nDo you want to activate it anyway?" % [SettingsManager.cfg_shell_command, details])
-	dialog.ok_button_text = "Activate"
-	dialog.cancel_button_text = "Cancel"
-	dialog.confirmed.connect(func():
-		_remember_profile_consent(profile, details_tiles)
-		_do_activate(profile, true, open_in_new)
-		dialog.queue_free()
-	)
-	dialog.canceled.connect(dialog.queue_free)
-	AppDialog.popup(dialog)
 
 func _do_profile_activate(profile: Dictionary):
 	# Confirm if workspace has existing panes

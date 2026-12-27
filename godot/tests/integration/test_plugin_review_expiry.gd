@@ -55,13 +55,13 @@ func _wait_until(predicate: Callable, timeout_s := 3.0) -> bool:
 func test_a_review_closes_when_its_request_deadline_passes():
 	var ws := await _make_workspace()
 	watch_signals(ToastManager)
-	ws._show_plugin_review(11, _review_params(), 150)
-	assert_eq(ws._pending_plugin_reviews.size(), 1, "the review must be pending")
+	ws._trust.show_plugin_review(11, _review_params(), 150, ws.send_ipc_answer)
+	assert_eq(ws._trust.pending_plugin_reviews.size(), 1, "the review must be pending")
 	var dialog := _dialog(ws)
 	assert_not_null(dialog, "the review dialog must open")
 
 	assert_true(
-		await _wait_until(func(): return ws._pending_plugin_reviews.is_empty()),
+		await _wait_until(func(): return ws._trust.pending_plugin_reviews.is_empty()),
 		"the review must expire with the request that asked for it")
 	assert_false(is_instance_valid(dialog), "the expired dialog must be freed")
 	assert_signal_emitted(ToastManager, "toast_requested")
@@ -70,15 +70,15 @@ func test_an_expired_request_never_opens_a_dialog():
 	var ws := await _make_workspace()
 	# 0 means the request's fallback already fired before this frame drained
 	# it: there is no channel left to answer, so nothing opens.
-	ws._show_plugin_review(12, _review_params(), 0)
-	assert_eq(ws._pending_plugin_reviews.size(), 0, "a dead request opens nothing")
+	ws._trust.show_plugin_review(12, _review_params(), 0, ws.send_ipc_answer)
+	assert_eq(ws._trust.pending_plugin_reviews.size(), 0, "a dead request opens nothing")
 	assert_null(_dialog(ws), "no dialog may be created for it")
 
 # ── The answered path still settles the same entry ─────────────────────
 
 func test_answering_before_the_deadline_cleans_up():
 	var ws := await _make_workspace()
-	ws._show_plugin_review(13, _review_params(), 60_000)
+	ws._trust.show_plugin_review(13, _review_params(), 60_000, ws.send_ipc_answer)
 	var dialog := _dialog(ws)
 	assert_not_null(dialog, "the review dialog must open")
 	# No client holds this request in the test, so Rust logs
@@ -89,7 +89,7 @@ func test_answering_before_the_deadline_cleans_up():
 	gut.error_tracker.disabled = true
 	dialog.canceled.emit()
 	gut.error_tracker.disabled = false
-	assert_eq(ws._pending_plugin_reviews.size(), 0, "an answered review is settled")
+	assert_eq(ws._trust.pending_plugin_reviews.size(), 0, "an answered review is settled")
 	await get_tree().process_frame
 	await get_tree().process_frame
 	assert_false(is_instance_valid(dialog), "the answered dialog must be freed")
@@ -105,7 +105,7 @@ func test_accepting_a_review_records_its_revision_and_plans():
 		{"name": "Tools", "tiles": 2, "programs": ["omp"],
 			"plans": ["omp\u001f--model", "-i"]},
 	]
-	ws._show_plugin_review(14, params, 60_000)
+	ws._trust.show_plugin_review(14, params, 60_000, ws.send_ipc_answer)
 	var dialog := _dialog(ws)
 	assert_not_null(dialog, "the review dialog must open")
 	# No client holds this request in the test (see the answered-path test).
@@ -116,7 +116,7 @@ func test_accepting_a_review_records_its_revision_and_plans():
 		"accepting approves the pinned revision")
 	assert_eq(TrustedStore.plugin_plans("owner/demo", "abc1234"), ["omp\u001f--model", "-i"],
 		"and records the plans the review listed")
-	assert_eq(ws._pending_plugin_reviews.size(), 0, "the accepted review is settled")
+	assert_eq(ws._trust.pending_plugin_reviews.size(), 0, "the accepted review is settled")
 	# The accepted install schedules a deferred store re-read; let it land
 	# while the mock is still installed (the workspace tear-down would leave
 	# the callback on a freed object otherwise).
@@ -133,7 +133,7 @@ func _replacement_params() -> Dictionary:
 func test_the_review_names_a_user_profile_it_will_replace():
 	var ws := await _make_workspace()
 	ProfileManager.add_profile("Agent Workspace", [])
-	ws._show_plugin_review(21, _replacement_params(), 60_000)
+	ws._trust.show_plugin_review(21, _replacement_params(), 60_000, ws.send_ipc_answer)
 	var dialog := _dialog(ws)
 	assert_not_null(dialog)
 	assert_string_contains(AppDialog.body_of(dialog),
@@ -144,13 +144,13 @@ func test_accepting_a_replacement_deletes_the_profile_after_the_plugin_lands():
 	var ws := await _make_workspace()
 	ProfileManager.add_profile("Agent Workspace", [])
 	ConceptManager.plugin_concepts_source = func(): return "[]"
-	ws._show_plugin_review(22, _replacement_params(), 60_000)
+	ws._trust.show_plugin_review(22, _replacement_params(), 60_000, ws.send_ipc_answer)
 	var dialog := _dialog(ws)
 	assert_not_null(dialog)
 	gut.error_tracker.disabled = true
 	dialog.confirmed.emit()
 	gut.error_tracker.disabled = false
-	assert_true(ws._pending_profile_replacements.has("owner/demo"),
+	assert_true(ws._trust.pending_profile_replacements.has("owner/demo"),
 		"the accepted install remembers the replacement")
 
 	# The CLI writes the record after it reads the answer; answer with the
@@ -175,7 +175,7 @@ func test_a_failed_install_does_not_delete_the_user_profile():
 	var ws := await _make_workspace()
 	ProfileManager.add_profile("Agent Workspace", [])
 	ConceptManager.plugin_concepts_source = func(): return "[]"
-	ws._show_plugin_review(23, _replacement_params(), 60_000)
+	ws._trust.show_plugin_review(23, _replacement_params(), 60_000, ws.send_ipc_answer)
 	var dialog := _dialog(ws)
 	assert_not_null(dialog)
 	gut.error_tracker.disabled = true
@@ -185,11 +185,11 @@ func test_a_failed_install_does_not_delete_the_user_profile():
 	# No plugin record ever appears.
 	ProfileManager.plugin_profiles_source = func(): return "[]"
 	assert_true(await TestWaits.until(
-		func(): return ws._pending_profile_replacements.is_empty(), 5.0),
+		func(): return ws._trust.pending_profile_replacements.is_empty(), 5.0),
 		"the deferred refresh must settle the pending replacement")
 
 	assert_ne(ProfileManager.find_user_profile("Agent Workspace"), -1,
 		"an install that never landed must leave the user's profile alone")
-	assert_false(ws._pending_profile_replacements.has("owner/demo"),
+	assert_false(ws._trust.pending_profile_replacements.has("owner/demo"),
 		"the pending promise is settled either way")
 	ConceptManager.plugin_concepts_source = Callable()
