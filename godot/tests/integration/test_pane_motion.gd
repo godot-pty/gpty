@@ -173,7 +173,7 @@ func test_a_hidden_workspace_gets_no_transition():
 	ws._add_workspace()
 	assert_eq(ws._active, 1, "the new workspace is the visible one")
 	var hidden: Dictionary = ws._workspaces[0]
-	var body = ws._spawn_pane_into(hidden, "code_viewer", {}, false)
+	var body = ws._pane_lifecycle.spawn_pane_into(hidden, "code_viewer", {}, false)
 	assert_not_null(body)
 	var w := _wrapper_of(hidden.tm, body)
 	assert_eq(w.scale, Vector2.ONE)

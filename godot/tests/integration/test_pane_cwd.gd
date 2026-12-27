@@ -203,7 +203,7 @@ func test_a_real_terminal_child_starts_in_the_pane_directory():
 	body.shell_command = "/bin/sh"
 	body.shell_args = ["-c", "pwd; sleep 4"]
 	var w = ws._tm._build_wrapper_body(body, "Probe")
-	ws._attach_pane_into(container, w, body)
+	ws._pane_lifecycle.attach_pane_into(container, w, body)
 	ws._tm.tiles.append({wrapper = w, col = 0, row = 0,
 		cspan = PaneTypes.GRID, rspan = PaneTypes.GRID})
 	ws._apply_layout()
@@ -249,7 +249,7 @@ func test_a_terminal_and_a_cli_view_start_in_the_same_place():
 	for pair in [[term, 0], [view, 1]]:
 		var body: Control = pair[0]
 		var w = ws._tm._build_wrapper_body(body, "Probe")
-		ws._attach_pane_into(container, w, body)
+		ws._pane_lifecycle.attach_pane_into(container, w, body)
 		placed.append({
 			"wrapper": w,
 			"col": int(pair[1]) * PaneTypes.GRID / 2,

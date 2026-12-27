@@ -77,7 +77,7 @@ func _checked_types(menu: PopupMenu) -> Array:
 ## without the grid surgery `Workspace._swap_pane_now` does, and a later swap
 ## would then `remove_child` a wrapper the grid never held.
 func _swap_startup_pane(ws: Control, type_name: String) -> Control:
-	ws._swap_pane_now(ws._tm.last_body, type_name)
+	ws._pane_lifecycle.swap_pane_now(ws._tm.last_body, type_name)
 	return ws._tm._find_body(ws._tm.tiles[0].wrapper)
 
 func _index_of_type(menu: PopupMenu, key: String) -> int:
@@ -193,7 +193,7 @@ func test_minimize_from_the_menu_hides_and_restores():
 func test_the_pane_menu_offers_move_to_workspace_with_its_followers():
 	var ws = await _make_workspace()
 	var body: Control = ws._tm.last_body
-	var follower: Control = ws._spawn_pane("reasoning", {}, false)
+	var follower: Control = ws._pane_lifecycle.spawn_pane("reasoning", {}, false)
 	assert_not_null(follower, "the follower must spawn")
 	follower.apply_settings({"source_attachment_id": str(body.attachment_id)})
 	ws._add_workspace()

@@ -64,9 +64,9 @@ func test_the_count_spans_every_workspace():
 	var ws: Workspace = await _make()
 	assert_eq(ws._session.live_pane_count(), 1, "a fresh window holds its one starting pane")
 	ws._add_workspace()
-	assert_not_null(ws._spawn_pane("code_viewer", {}))
+	assert_not_null(ws._pane_lifecycle.spawn_pane("code_viewer", {}))
 	ws._switch_workspace(0)
-	assert_not_null(ws._spawn_pane("code_viewer", {}))
+	assert_not_null(ws._pane_lifecycle.spawn_pane("code_viewer", {}))
 	assert_eq(
 		ws._session.live_pane_count(), 3,
 		"a hidden workspace's panes keep their grid alive, so they count")
@@ -77,7 +77,7 @@ func test_the_boundary_is_the_one_constant():
 	var ws: Workspace = await _make()
 	_leave_room(ws, 1)
 	assert_eq(ws._session.pane_ceiling_refusal(), "", "a window below the ceiling has room")
-	assert_not_null(ws._spawn_pane("code_viewer", {}), "the last free slot must be usable")
+	assert_not_null(ws._pane_lifecycle.spawn_pane("code_viewer", {}), "the last free slot must be usable")
 	var refusal: String = ws._session.pane_ceiling_refusal()
 	assert_string_contains(
 		refusal, "the limit is %d" % WorkspaceSession.MAX_LIVE_PANES,
@@ -169,7 +169,7 @@ func test_a_restore_with_no_room_leaves_the_workspace_empty_and_says_it_once():
 func test_closing_a_pane_frees_room_for_one_more():
 	var ws: Workspace = await _make()
 	_leave_room(ws, 0)
-	assert_null(ws._spawn_pane("code_viewer", {}), "the ceiling refuses a spawn")
+	assert_null(ws._pane_lifecycle.spawn_pane("code_viewer", {}), "the ceiling refuses a spawn")
 	var body = ws._tm._find_body(ws._tm.tiles[0].wrapper)
-	ws._kill_now(body)
-	assert_not_null(ws._spawn_pane("code_viewer", {}), "the closed pane's room is usable again")
+	ws._pane_lifecycle.kill_now(body)
+	assert_not_null(ws._pane_lifecycle.spawn_pane("code_viewer", {}), "the closed pane's room is usable again")

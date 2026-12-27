@@ -53,7 +53,7 @@ func test_popup_closes_when_target_pane_killed():
 	var panel = _panel(ws)
 	assert_true(panel.visible, "popup opens for the pane")
 
-	ws._kill(body)
+	ws._pane_lifecycle.kill(body)
 	_confirm_running_ask(ws)
 	assert_false(panel.visible, "killing the target pane must close the popup")
 

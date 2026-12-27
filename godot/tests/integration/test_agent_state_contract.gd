@@ -66,7 +66,7 @@ func _add_probe(ws: Control, source_id: String, workspace := 0) -> ProbePane:
 	probe.pane_label = "P%d" % (workspace + 1)
 	var wsd: Dictionary = ws._workspaces[workspace]
 	var w: Control = wsd.tm._build_wrapper_body(probe, "Probe")
-	ws._attach_pane_into(wsd, w, probe)
+	ws._pane_lifecycle.attach_pane_into(wsd, w, probe)
 	wsd.tm.tiles.append({wrapper = w, col = 0, row = 0,
 		cspan = PaneTypes.MIN_TILE, rspan = PaneTypes.MIN_TILE})
 	return probe
@@ -219,7 +219,7 @@ func test_agent_state_never_crosses_workspaces_and_a_hidden_one_observes_its_own
 
 	ws._add_workspace()
 	await get_tree().process_frame
-	var body_b = ws._spawn_pane_into(ws._workspaces[1], "terminal", {})
+	var body_b = ws._pane_lifecycle.spawn_pane_into(ws._workspaces[1], "terminal", {})
 	assert_not_null(body_b, "the second workspace gets its own terminal")
 	var probe_b := _add_probe(ws, body_b.attachment_id, 1)
 	assert_true(await _wait_until(func(): return probe_b.seen.size() >= 1))

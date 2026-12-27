@@ -73,6 +73,8 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 			_trust.session = value
 		if _close_guard != null:
 			_close_guard.session = value
+		if _pane_lifecycle != null:
+			_pane_lifecycle.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
@@ -88,6 +90,29 @@ var _trust: WorkspaceTrustGate = WorkspaceTrustGate.new(_session, self, _await_s
 ## callbacks; no autoload or tree work in the constructor.
 var _close_guard: WorkspaceCloseGuard = WorkspaceCloseGuard.new(
 	_session, self, _save, func(): get_tree().quit())
+## Pane lifecycle authority (GUI-157): spawning, pane requests, attachment,
+## closing, swaps, resets, cross-workspace moves, followers/menu building and
+## the active-pane search toggle. Constructed before `_ready()` with the live
+## Session, Layout, CloseGuard, a weak host and explicitly wired root callbacks;
+## no autoload or tree work in the constructor.
+var _pane_lifecycle: WorkspacePaneLifecycle = WorkspacePaneLifecycle.new(
+	_session, _layout, _close_guard, self, {
+		"close_flyout": _close_sidebar_flyout,
+		"tab_create": _add_workspace,
+		"apply_layout": _apply_layout,
+		"list": _list,
+		"activate_pane": activate_pane,
+		"update_workspace_ui": _update_workspace_ui,
+		"sync_titlebars": _sync_pane_titlebars,
+		"refresh_status_bar": _refresh_status_bar,
+		"save_workspaces": _save_workspaces_to_store,
+		"child_started": _on_pane_child_started,
+		"child_failed": _on_pane_child_failed,
+		"agent_state": _dispatch_agent_state_for,
+		"forget_agent_prime": _forget_agent_prime,
+		"clear_focus_cache": _clear_focus_cache,
+		"clear_profile": _clear_active_workspace_profile,
+	})
 var _palette: CommandPalette
 ## Gated compatibility facade: the canonical active grid.
 var _grid: Control:
@@ -299,7 +324,7 @@ func _ready():
 		# recorded as active for "close active" and the sidebar accent, and the
 		# keys go back to the window instead of raising an engine error.
 		ShortcutManager.register("app:new_" + key, shortcut, func(): _spawn_pane(key))
-	ShortcutManager.register("app:close_pane", "Ctrl+Shift+W", func(): _kill_last())
+	ShortcutManager.register("app:close_pane", "Ctrl+Shift+W", func(): _pane_lifecycle.kill_last())
 	ShortcutManager.register("app:toggle_sidebar", "Ctrl+Shift+B", _cycle_sidebar_mode, true)
 	ShortcutManager.register("app:toggle_palette", "Ctrl+Shift+P", _toggle_palette, true)
 	ShortcutManager.register("app:focus_pane_chrome", "Ctrl+Shift+E", _focus_active_pane_chrome)
@@ -309,7 +334,7 @@ func _ready():
 	ShortcutManager.register("app:toggle_fullscreen", "F11", _chrome.toggle_fullscreen, true)
 	ShortcutManager.register("app:toggle_fullscreen_alt", "Ctrl+Shift+M", _chrome.toggle_fullscreen, true)
 	ShortcutManager.register("app:reset_workspace", "Ctrl+Shift+R", func():
-		_do_reset()
+		_pane_lifecycle.do_reset()
 	)
 	ShortcutManager.register("app:next_workspace", "Ctrl+PageDown", func():
 		if not _workspaces.is_empty():
@@ -637,80 +662,9 @@ func _apply_layout(refresh_dividers := true):
 func _pane_ceiling_refusal() -> String:
 	return _session.pane_ceiling_refusal()
 
-func _spawn(shell := "") -> Control:
-	return _spawn_pane("terminal", {"shell_command": shell})
-
+## Production/gated facade over `WorkspacePaneLifecycle`: pane creation.
 func _spawn_pane(type_name: String, opts := {}, activate := true) -> Control:
-	_close_sidebar_flyout()
-	var ws := _active_workspace()
-	if ws.is_empty():
-		# Every pane belongs to a workspace: the first one the user creates
-		# makes the implicit "Default" workspace.
-		_add_workspace()
-		ws = _active_workspace()
-	if ws.is_empty():
-		return null
-	return _spawn_pane_into(ws, type_name, opts, activate)
-
-func _spawn_pane_into(ws: Dictionary, type_name: String, opts := {}, activate := true) -> Control:
-	var refused := _pane_ceiling_refusal()
-	if refused != "":
-		ToastManager.warn(refused)
-		return null
-	var tm: TerminalManager = ws.tm
-	var body = tm.spawn_pane(type_name, opts, str(ws.get("cwd", "")))
-	if body == null:
-		ToastManager.warn("Cannot add pane — grid is full")
-		return null
-	var w = tm.tiles[-1].wrapper
-	var edge := str(tm.tiles[-1].get("edge", ""))
-	_add_body_to_grid_into(ws, w, body)
-	_layout.create_transition(w, ws.tm, edge)
-	# A pane the user asked for is the pane they are working in: record it and
-	# hand it the keyboard. Only the active workspace can take focus (a hidden
-	# terminal's `grab_focus` is dropped by the engine), and a restore passes
-	# `false` so rebuilding a layout does not move the user's focus.
-	if activate and ws.tm == _tm:
-		activate_pane(body)
-	return body
-
-func _add_body_to_grid_into(ws: Dictionary, w: Control, body: Control):
-	if ws.is_empty():
-		return
-	_attach_pane_into(ws, w, body)
-	# The new bar already follows `cfg_show_titlebar` (`TerminalManager._add_title_bar`
-	# reads it), so a spawn does not pay a whole-window sweep; `_sync_pane_titlebars`
-	# stays for the settings change and the workspace switch.
-	# The tile must hold its rect this frame - the child starts at that size - but
-	# the divider bands are visual and can follow on the next idle: their
-	# whole-model scan is the largest remaining create step at a full grid.
-	_apply_layout(false)
-	_layout.queue_divider_refresh()
-	_list()
-
-## Answer a pane's `request_pane` (the file tree opening a file in a viewer,
-## and any future origin). The type is held to the pane registry — the request
-## is internal, but the spawn surface stays closed — and a `code_viewer`
-## request for a file this workspace already shows is focused instead of
-## duplicated: a viewer's scroll, selection and rendered/source mode belong to
-## its document, so repointing one at another file is rejected, while a
-## second view is a deliberate layout choice (spawn another viewer directly).
-func _request_pane_into(ws: Dictionary, type_name: String, settings: Dictionary):
-	if ws.is_empty() or not PaneTypes.ALL.has(type_name):
-		return
-	var path: String = str(settings.get("file_path", ""))
-	if path != "" and (type_name == "code_viewer" or type_name == "media"):
-		for t in ws.tm.tiles:
-			var shown = ws.tm._find_body(t.wrapper)
-			if type_name == "code_viewer" and shown is CodeViewerPane and shown.file_path == path:
-				activate_pane(shown)
-				return
-			# A second media pane playing the same file would double the sound
-			# and the decode work; focus the one that already holds it.
-			if type_name == "media" and shown is MediaPane and shown.file_path == path:
-				activate_pane(shown)
-				return
-	_spawn_pane_into(ws, type_name, settings)
+	return _pane_lifecycle.spawn_pane(type_name, opts, activate)
 
 # ── Close guards ───────────────────────────────────────────────────────
 # Destroying a pane, or quitting the app, is the one action that cannot be
@@ -725,109 +679,9 @@ func _pane_bodies(ws: Dictionary) -> Array:
 func _followers_of(body: Control, ws: Dictionary) -> Array[Control]:
 	return _session.followers_of(body, ws)
 
-## Move `bodies` (all in `src`) into `target`. Returns "" on success or a
-## refusal; a refusal mutates nothing. No ceiling check (the live count is
-## unchanged) and no Workspace Trust gate (nothing spawns).
+## Production facade over `WorkspacePaneLifecycle` for IPC moves.
 func _move_panes_into(bodies: Array, src: Dictionary, target: Dictionary) -> String:
-	if src.is_empty() or target.is_empty() or src.tm == target.tm:
-		return "That pane is already in '%s'" % str(target.get("name", ""))
-	if bodies.is_empty():
-		return "No pane to move"
-	for body in bodies:
-		if not is_instance_valid(body) or src.tm._tile_index_of(body) == -1:
-			return "Pane is no longer open"
-	var target_tm: TerminalManager = target.tm
-	if not target_tm.plan_adopt(bodies.size()):
-		return "Cannot move %d pane(s): the grid in '%s' is full" % [
-			bodies.size(), str(target.get("name", ""))]
-	for i in bodies.size():
-		var body: Control = bodies[i]
-		var w: Control = src.tm.detach(body).wrapper
-		body.backend_preserved = true
-		w.reparent(target.grid)
-		body.backend_preserved = false
-		if not target_tm.adopt(w):
-			push_error("movePane: adopt failed after a successful plan")
-		_session.renumber_label_if_taken(target_tm, body)
-		# The scan skips a record whose source id still matches, so a moved
-		# pane would never be re-primed in its new workspace and its badge
-		# would freeze.
-		_agent_state_primed.erase(body.get_instance_id())
-	_apply_layout()
-	_list()
-	_update_workspace_ui()
-	_sync_pane_titlebars()
-	_focus_owner_cache = null
-	_focus_body_cache = null
-	_save_workspaces_to_store()
-	if _tm.tiles.is_empty():
-		_tm.last_body = null
-	elif _tm.last_body == null or not is_instance_valid(_tm.last_body):
-		var fb := _session.fallback_active_body()
-		if fb != null:
-			activate_pane(fb)
-	_refresh_status_bar()
-	return ""
-
-## The GUI entry: this pane plus the panes that follow it, addressed by
-## workspace name because an index would repoint if a workspace closed.
-func _move_panes_to(body: Control, target_name: String) -> void:
-	var src := _workspace_for_body(body)
-	if src.is_empty():
-		return
-	var target: Dictionary = {}
-	for ws in _workspaces:
-		if str(ws.name) == target_name:
-			target = ws
-			break
-	if target.is_empty():
-		ToastManager.warn("Workspace '%s' no longer exists" % target_name)
-		return
-	var moved: Array = [body]
-	moved.append_array(_followers_of(body, src))
-	var refusal := _move_panes_into(moved, src, target)
-	if refusal != "":
-		ToastManager.warn(refusal)
-		return
-	var labels: Array[String] = []
-	for b in moved:
-		labels.append(str(b.pane_label))
-	ToastManager.info("Moved %s to \"%s\"" % [" + ".join(labels), target_name])
-	_warn_after_move(moved, target)
-
-## Policy A moves a terminal with its followers; the two links it cannot infer
-## are said out loud instead: a follower left without its source (moved on its
-## own), and an auto-run Inspector that starts answering the target
-## workspace's captures.
-func _move_notes(moved: Array, target: Dictionary) -> Array[String]:
-	var notes: Array[String] = []
-	var target_ids := {}
-	var other_terminals := false
-	for t in target.tm.tiles:
-		var b = target.tm._find_body(t.wrapper)
-		if b == null:
-			continue
-		target_ids[str(b.get("attachment_id"))] = true
-		if b is TerminalPane and moved.find(b) == -1:
-			other_terminals = true
-	for body in moved:
-		if not body.has_method("retarget_source"):
-			continue
-		var src_id := str(body.get("source_attachment_id"))
-		if src_id != "" and not target_ids.has(src_id):
-			notes.append("%s watches %s, which is in another workspace: it will observe nothing here." % [
-				str(body.pane_label), src_id])
-	if other_terminals:
-		for body in moved:
-			if str(body._pane_type()) == "inspector" and bool(body.get("auto_run")):
-				notes.append("%s auto-runs, so it will answer captures from \"%s\"." % [
-					str(body.pane_label), str(target.name)])
-	return notes
-
-func _warn_after_move(moved: Array, target: Dictionary) -> void:
-	var notes := _move_notes(moved, target)
-	if not notes.is_empty():
-		ToastManager.warn(" ".join(notes), 8.0)
+	return _pane_lifecycle.move_panes_into(bodies, src, target)
 
 ## Public composition API: quit routes through the CloseGuard (window manager
 ## close request, titlebar close button and the shutdown flag).
@@ -843,165 +697,26 @@ func request_restart() -> void:
 func stage_restart_dialog() -> void:
 	_close_guard.stage_restart_dialog()
 
-## Close one pane the user asked to close. Stopping a running command and
-## discarding unsaved work are both questions; a Cancel leaves the pane.
-func _kill(body: Control):
-	_close_sidebar_flyout()
-	var ws := _workspace_for_body(body)
-	if ws.is_empty():
-		return
-	_close_guard.ask_close_then([body], func(): _kill_now(body))
-
+## Production/gated facade over `WorkspacePaneLifecycle`: the kill primitive.
 func _kill_now(body: Control):
-	# `_refresh_status_bar` keeps last_body synced to the focus owner, so this
-	# tells us whether the pane being closed was the one holding the keyboard;
-	# the second test also covers a closed pane's own title-bar button holding
-	# the focus while another pane is "active".
-	var ws := _workspace_for_body(body)
-	if ws.is_empty():
-		return
-	var held_focus: bool = ws.tm.last_body == body or _focus_owner_in(body)
-	# The user discarded this Inspector pane, so its stored aim goes with it: a
-	# later pane that reuses the id starts from the defaults, not from an
-	# instruction the user removed. Only this explicit-close path removes it —
-	# restart, profile activation, workspace close and layout restore reset the
-	# manager directly (`tm.reset()`), so the aim still survives those.
-	if body is InspectorPane:
-		PaneInspectorStore.remove_state(str(body.attachment_id))
-	# Decided before the pane leaves the tile list: the flood scan and the
-	# divider-drag check both read the grid as it was while this pane lived.
-	var animate := _layout.motion_allowed(ws.tm)
-	# Read the tile's split side before it leaves the model: a slide exit
-	# moves the ghost toward it.
-	var ti: int = ws.tm._tile_index_of(body)
-	var edge: String = (str(ws.tm.tiles[ti].get("edge", "")) if ti >= 0 else "")
-	ws.tm.kill(body, _layout.close_transition.bind(edge, animate))
-	_close_pane_settings_for(body)
-	_apply_layout()
-	if held_focus:
-		# Otherwise the freed node takes focus with it and typing reaches
-		# nothing until the user clicks a pane. The survivor is the last pane in
-		# tile order - the one the tiling logic grows into the closed pane's
-		# space - and it is activated before `_list()` so the sidebar accent
-		# names it in this frame. A read-only survivor still becomes the active
-		# pane (accent, status bar, "close active") and releases the keyboard
-		# itself, the same rule a click applies.
-		var survivor := _session.last_pane_body(ws)
-		if survivor != null:
-			activate_pane(survivor)
-	_list()
+	_pane_lifecycle.kill_now(body)
 
-## Whether the keyboard focus owner is `body` or a widget inside it. A pane can
-## be closed while its own title-bar button holds the focus, and that pane is
-## the one the user is working in even when `last_body` names another.
-func _focus_owner_in(body: Control) -> bool:
-	var owner := get_viewport().gui_get_focus_owner()
-	return owner != null and (owner == body or body.is_ancestor_of(owner))
-
-## Close the pane settings popup when its target pane is torn down. The
-## panel also self-closes via _process when its target is freed by other
-## paths (swap, reset, restore, workspace close) — this is the immediate,
-## explicit close on the primary kill path.
-func _close_pane_settings_for(body: Control):
-	var panel: Control = _tm._pane_settings_panel
-	if panel and panel.visible and panel._target == body:
-		panel.close()
-
-## Change a pane's type. The old body is destroyed by the swap, so it answers
-## first — for a running command as well as unsaved work.
+## Production facade for the manager's swap callback.
 func _swap_pane(body: Control, new_type_name: String):
-	var ws := _workspace_for_body(body)
-	if ws.is_empty():
-		return
-	_close_guard.ask_close_then([body], func(): _swap_pane_now(body, new_type_name), Callable(), true, "Switching the pane type")
+	_pane_lifecycle.swap_pane(body, new_type_name)
 
+## Gated compatibility facade over `WorkspacePaneLifecycle`: immediate swap.
 func _swap_pane_now(body: Control, new_type_name: String):
-	var ws := _workspace_for_body(body)
-	if ws.is_empty():
-		return
-	var tm: TerminalManager = ws.tm
-	var old_wrapper = null
-	for t in tm.tiles:
-		if tm._find_body(t.wrapper) == body:
-			old_wrapper = t.wrapper
-			break
+	_pane_lifecycle.swap_pane_now(body, new_type_name)
 
-	var new_body = tm.swap_pane(body, new_type_name)
-	if new_body == null: return
-	# The old body is freed by the swap; close its settings popup like a kill.
-	_close_pane_settings_for(body)
-
-	# Find the new wrapper (tile's wrapper was replaced in-place)
-	var new_wrapper = null
-	var new_edge := ""
-	for t in tm.tiles:
-		if tm._find_body(t.wrapper) == new_body:
-			new_wrapper = t.wrapper
-			new_edge = str(t.get("edge", ""))
-			break
-
-	# Remove old wrapper from grid, add new one.
-	if old_wrapper:
-		ws.grid.remove_child(old_wrapper)
-	if new_wrapper:
-		_attach_pane_into(ws, new_wrapper, new_body)
-
-	_apply_layout()
-	# A type switch destroys the old body and builds the new one in the same
-	# rect; the new pane arrives with the configured create transition.
-	_layout.create_transition(new_wrapper, tm, new_edge)
-	_list()
-	# The swapped-in body is the pane the user just acted on: record it and
-	# apply the one focus rule (a terminal takes the keyboard, a read-only
-	# pane releases it).
-	activate_pane(new_body)
-
-func _kill_last():
-	if not is_instance_valid(_tm.last_body):
-		return
-	_kill(_tm.last_body)
-
-## The sidebar row's one menu — the same builder the title bar's overflow button
-## opens, so both surfaces list the same actions and mark the same current type.
-func _on_pane_menu(body: Control, source_btn: Button):
-	_close_sidebar_flyout()
-	_tm.show_pane_actions_popup(body, self, source_btn.get_screen_position() + Vector2(0, source_btn.size.y))
-
-## The reset primitive: every pane of the active workspace goes, no asking.
-## Only the guarded entries below and the layout-rebuild internals call it.
+## Gated compatibility facade over `WorkspacePaneLifecycle`: no-ask reset.
 func _reset_now():
-	_tm.reset()
-	_apply_layout()
-	_list()
+	_pane_lifecycle.reset_now()
 
-## The action phrase for a close-all: the palette's "Close all panes" names no
-## workspace, so the confirmation has to.
-func _active_close_all_action() -> String:
-	var ws_name := A11y.one_line(str(_active_workspace().get("name", "")))
-	return "Closing all panes in the '%s' workspace" % ws_name
-
-## Reset the active workspace's panes — the user-facing paths (sidebar,
-## shortcut, palette) and profile activation ask first.
-func _reset():
-	_close_guard.ask_close_then(
-		_pane_bodies(_active_workspace()), _reset_now, Callable(), true,
-		_active_close_all_action(), false)
-
-## User-facing reset: clears the active workspace's panes AND the
-## profile-accent state (a reset layout is no longer "that profile").
-func _do_reset():
-	_close_sidebar_flyout()
-	_close_guard.ask_close_then(
-		_pane_bodies(_active_workspace()), _do_reset_now, Callable(), true,
-		_active_close_all_action(), false)
-
+## Gated compatibility facade over `WorkspacePaneLifecycle`: reset + clear
+## the active workspace's profile accent.
 func _do_reset_now():
-	_reset_now()
-	var ws := _active_workspace()
-	if not ws.is_empty():
-		ws["profile"] = ""
-	_active_profile = ""
-	_refresh_profile_buttons()
+	_pane_lifecycle.do_reset_now()
 
 # ═══════════════════════════════════════════════════════════════════════
 # Workspaces — independent pane sets, keep-alive
@@ -1015,75 +730,23 @@ func _update_workspace_ui():
 	if _chrome != null and _chrome.titlebar != null:
 		_chrome.set_workspace(str(_active_workspace().get("name", "")))
 
-## Single choke point where a pane enters a workspace: adds the wrapper to
-## the grid, wires activation tracking, and (for terminals) the dynamic
-## title. Spawn, restore, and swap all funnel through here so a new pane
-## type is wired correctly everywhere.
-func _attach_pane_into(ws: Dictionary, w: Control, body: Control):
-	_session.ensure_unique_attachment_id(body)
-	# The pane's own directory is keyed by (workspace, pane), so the workspace
-	# id must be on the body before it reads the store.
-	body.workspace_id = str(ws.get("id", ""))
-	# The id is final now, so the user's own per-pane state (the Inspector's
-	# prompt and switches, the pane's own directory) can be overlaid on the
-	# saved settings. Every entry route — spawn, restore, type swap — comes
-	# through here.
-	body.apply_user_state()
-	ws.grid.add_child(w)
-	# The handle layer is always the grid's topmost child: Godot picks the last
-	# sibling first, and a divider's band must sit over the panes it separates.
-	var dividers = ws.grid.get_node_or_null("DividerHandles")
-	if dividers != null:
-		ws.grid.move_child(dividers, -1)
-	_wire_pane_activation(body)
-	# Panes never spawn panes: a body that needs another pane emits
-	# `request_pane` and this workspace — the only spawner — answers it.
-	# Identity, not the workspace dictionary: a pane can move to another grid.
-	body.request_pane.connect(func(type_name: String, settings: Dictionary):
-		_request_pane_for(body, type_name, settings)
-	)
-	# Every pane may be renamed (pane settings, `paneSet`); only terminals used
-	# to be wired for it, so a renamed viewer kept its old title.
-	body.title_changed.connect(func(t: String): TerminalManager.set_title_label(w, t))
-	if body is TerminalPane:
-		# A pane answer is held until its child starts, so the outcome comes
-		# back through here: success releases the answer, a refusal answers it
-		# with the reason and closes the tile. Both are emitted a frame after
-		# the start attempt, outside the container sort that caused it.
-		body.child_started.connect(func(): _on_pane_child_started(body))
-		body.child_start_failed.connect(func(reason: String): _on_pane_child_failed(body, reason))
-		# Agent-state contract: this terminal is the source of its own state.
-		# The state itself is dispatched by `_prime_new_pane_observers` /
-		# `_dispatch_agent_state` — panes are primed by the scan, not here, so
-		# every pane-entry route ends up informed.
-		body.agent_state_changed.connect(func(state: String):
-			_dispatch_agent_state_for(body, state)
-		)
-
-func _wire_pane_activation(body: Control):
-	# Pane activation on plain clicks is handled in _input via wrapper
-	# hit-testing — container ancestors skip gui_input propagation, so
-	# wiring the wrapper does not work. This covers the focusable case.
-	body.focus_entered.connect(func(): _record_active_pane(body))
-
-## Record `body` as its own workspace's active pane. The pane decides the
-## workspace, so nothing has to be rewired when it moves between grids.
-func _record_active_pane(body: Control) -> void:
-	var bws := _workspace_for_body(body)
-	if not bws.is_empty():
-		bws.tm.last_body = body
-
-func _request_pane_for(body: Control, type_name: String, settings: Dictionary) -> void:
-	var ws := _workspace_for_body(body)
-	if ws.is_empty():
-		return
-	_request_pane_into(ws, type_name, settings)
 
 func _dispatch_agent_state_for(body: Control, state: String) -> void:
 	var ws := _workspace_for_body(body)
 	if ws.is_empty():
 		return
 	_dispatch_agent_state(ws, str(body.attachment_id), state)
+
+## Root event-routing seam for PaneLifecycle: a moved pane is re-primed in its
+## new workspace, so its record must be forgotten before the next scan.
+func _forget_agent_prime(body: Control) -> void:
+	_agent_state_primed.erase(body.get_instance_id())
+
+## Root focus seam for PaneLifecycle: a move invalidates the cached focus
+## owner walk.
+func _clear_focus_cache() -> void:
+	_focus_owner_cache = null
+	_focus_body_cache = null
 
 ## Focus owner → owning pane. Called every frame from _refresh_status_bar,
 ## but the answer only changes when the focus owner does: walking every tile
@@ -1121,45 +784,13 @@ func _wire_tm(tm: TerminalManager):
 		"on_layout": _apply_layout,
 	})
 
-## The pane menu's "Move to workspace" submenu. Targets are addressed by
-## workspace name, not index: a close or rename while the menu is open would
-## repoint an index.
+## Production facade for the manager's move-menu callback.
 func _append_move_menu(menu: PopupMenu, body: Control) -> void:
-	var src := _workspace_for_body(body)
-	if src.is_empty() or _workspaces.size() < 2:
-		return
-	var sub := PopupMenu.new()
-	sub.name = "MoveToWorkspaceMenu"
-	menu.add_child(sub)
-	# `add_submenu_item`, not `set_item_submenu`: on 4.7.2 the setter accepts the
-	# name and does nothing (the item opens no submenu), while the add form
-	# binds it. No icon: the shared builder's item would need the setter.
-	menu.add_submenu_item("Move to workspace", sub.name)
-	menu.set_item_tooltip(menu.item_count - 1,
-		"Move this pane, and the panes that follow it, to another workspace.")
-	var followers := _followers_of(body, src)
-	for ws in _workspaces:
-		if ws.tm == src.tm:
-			continue
-		var label := "Move to \"%s\"" % str(ws.name)
-		if not followers.is_empty():
-			var names: Array[String] = []
-			for f in followers:
-				names.append(str(f.pane_label))
-			label += " (with %s)" % " + ".join(names)
-		sub.add_item(label)
-		sub.set_item_metadata(sub.item_count - 1,
-			{"kind": "move", "workspace": str(ws.name)})
-	sub.index_pressed.connect(func(idx: int):
-		var meta = sub.get_item_metadata(idx)
-		menu.queue_free()
-		if not (meta is Dictionary):
-			return
-		_move_panes_to(body, str(meta.get("workspace", "")))
-	)
+	_pane_lifecycle.append_move_menu(menu, body)
 
+## Production facade for the manager's close callback.
 func _on_pane_closed(body: Control) -> void:
-	_kill(body)
+	_pane_lifecycle.kill(body)
 
 ## The pane settings popup and the global settings panel are sibling overlays;
 ## opening one closes the other so they never stack.
@@ -1690,7 +1321,7 @@ func _restore_into(ws: Dictionary, tiles: Array[Dictionary]):
 		var title = PaneTypes.ALL.get(type_name, {}).get("name", type_name)
 		var w = tm._build_wrapper_body(body, title)
 
-		_attach_pane_into(ws, w, body)
+		_pane_lifecycle.attach_pane_into(ws, w, body)
 		tm.tiles.append({wrapper = w, col = st["col"], row = st["row"],
 			cspan = st["cspan"], rspan = st["rspan"]})
 		restored += 1
@@ -1981,7 +1612,7 @@ func _input(event):
 func activate_pane(body: Control) -> void:
 	if body == null:
 		return
-	_record_active_pane(body)
+	_pane_lifecycle.record_active_pane(body)
 	# An open overlay owns the keyboard: a shortcut-spawned pane, an IPC
 	# `focusPane` or a click behind it may change which pane is active, but
 	# focus must not move to a terminal while the overlay is still there (the
@@ -2055,11 +1686,11 @@ func _execute_command(cmd: String):
 				return
 		return
 	match cmd:
-		"close active": _kill_last()
+		"close active": _pane_lifecycle.kill_last()
 		"settings": _toggle_settings()
 		"shortcuts": _open_shortcuts_settings()
 		"save command": _open_commands_settings()
-		"close all": _reset()
+		"close all": _pane_lifecycle.reset()
 		"save": _save()
 		"load": _restore()
 
@@ -2117,19 +1748,19 @@ func _saved_command_refusal() -> String:
 
 func _wire_sidebar_signals():
 	_sidebar.request_new_pane.connect(_spawn_pane)
-	_sidebar.request_close.connect(func(body: Control): _kill(body))
+	_sidebar.request_close.connect(func(body: Control): _pane_lifecycle.kill(body))
 	# A direct rail action closes the flyout before the overlay opens, so the
 	# full-window catcher never sits over the card that just opened.
 	_sidebar.request_settings.connect(func():
 		_close_sidebar_flyout()
 		_toggle_settings())
-	_sidebar.request_reset.connect(func(): _do_reset())
+	_sidebar.request_reset.connect(func(): _pane_lifecycle.do_reset())
 	_sidebar.request_focus.connect(func(body: Control):
 		# Same uniform semantics as clicking the pane itself (see
 		# `activate_pane`).
 		_close_sidebar_flyout()
 		activate_pane(body))
-	_sidebar.request_pane_menu.connect(func(body: Control, btn: Button): _on_pane_menu(body, btn))
+	_sidebar.request_pane_menu.connect(func(body: Control, btn: Button): _pane_lifecycle.on_pane_menu(body, btn))
 	_sidebar.request_pane_settings.connect(func(body: Control):
 		_close_sidebar_flyout()
 		_tm._open_pane_settings(body))
@@ -2147,7 +1778,7 @@ func _wire_sidebar_signals():
 	_sidebar.request_window_mode.connect(_chrome.on_window_mode_selected)
 	_sidebar.request_search.connect(func():
 		_close_sidebar_flyout()
-		_open_active_search())
+		_pane_lifecycle.open_active_search())
 	_sidebar.request_workspace_switch.connect(_switch_workspace)
 	_sidebar.request_workspace_add.connect(_add_workspace)
 	_sidebar.request_workspace_close.connect(_close_workspace)
@@ -2720,7 +2351,7 @@ func _on_pane_child_failed(body: Control, reason: String) -> void:
 		_pending_pane_starts.erase(body.get_instance_id())
 		_send_held_pane_answer(held, reason)
 	ToastManager.warn(reason)
-	_kill_now(body)
+	_pane_lifecycle.kill_now(body)
 
 ## Deadline sweep: a pane that neither started nor failed (a pane closed in the
 ## frame before its first layout, a frame that never ran) must still answer its
@@ -3240,7 +2871,7 @@ func _do_activate(profile: Dictionary, ask_running := true, open_in_new := false
 		"Activating the '%s' profile" % A11y.one_line(str(profile.get("name", ""))))
 
 func _activate_now(ws: Dictionary, profile: Dictionary):
-	_reset_now()
+	_pane_lifecycle.reset_now()
 	var raw: Array = TerminalManager.scale_layout(
 		profile.get("tiles", []),
 		PaneTypes.sanitize_grid_unit(profile.get("grid_unit", 0)))
@@ -3353,20 +2984,18 @@ func _apply_profile_rename(idx: int, old_name: String, new_name: String, replace
 		ToastManager.info("Profile renamed to '%s'" % renamed)
 	_refresh_profile_buttons()
 
+## Gated compatibility facade over `WorkspacePaneLifecycle`: active search.
 func _open_active_search():
+	_pane_lifecycle.open_active_search()
+
+## Root profile seam for PaneLifecycle: a reset layout is no longer the
+## profile it was built from; only the active workspace drops the accent.
+func _clear_active_workspace_profile() -> void:
 	var ws := _active_workspace()
-	if ws.is_empty():
-		return
-	var body: Control = ws.tm.last_body if (ws.tm.last_body and is_instance_valid(ws.tm.last_body)) else null
-	if not (body is TerminalPane):
-		# Fall back to the first terminal in the active workspace.
-		for t in ws.tm.tiles:
-			var b = ws.tm._find_body(t.wrapper)
-			if b is TerminalPane:
-				body = b
-				break
-	if body is TerminalPane:
-		body._toggle_search()
+	if not ws.is_empty():
+		ws["profile"] = ""
+	_active_profile = ""
+	_refresh_profile_buttons()
 
 func _refresh_profile_buttons():
 	if _sidebar:

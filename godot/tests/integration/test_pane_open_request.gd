@@ -58,7 +58,7 @@ func _write(path: String, text: String) -> String:
 
 
 func _file_tree() -> Control:
-	var body = _ws._spawn_pane("file_tree", {"root_path": _tmp})
+	var body = _ws._pane_lifecycle.spawn_pane("file_tree", {"root_path": _tmp})
 	assert_not_null(body, "spawning a file tree must work")
 	return body
 

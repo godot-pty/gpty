@@ -57,7 +57,7 @@ func _attach_probe(ws: Control, probe: PaneBody, workspace: int):
 	probe.name = "Body"  # `_find_body` resolves tiles by this fixed child name
 	var wsd: Dictionary = ws._workspaces[workspace]
 	var w: Control = wsd.tm._build_wrapper_body(probe, "Probe")
-	ws._attach_pane_into(wsd, w, probe)
+	ws._pane_lifecycle.attach_pane_into(wsd, w, probe)
 	wsd.tm.tiles.append({wrapper = w, col = 0, row = 0,
 		cspan = PaneTypes.MIN_TILE, rspan = PaneTypes.MIN_TILE})
 
@@ -86,7 +86,7 @@ func test_events_reach_only_the_source_terminal_s_workspace():
 
 	ws._add_workspace()
 	await get_tree().process_frame
-	var term_b = ws._spawn_pane_into(ws._workspaces[1], "terminal", {})
+	var term_b = ws._pane_lifecycle.spawn_pane_into(ws._workspaces[1], "terminal", {})
 	assert_not_null(term_b, "the second workspace gets a terminal")
 	# A pane starts its child on its first layout pass, so the PTY session
 	# exists one frame after the spawn, not immediately.
@@ -234,7 +234,7 @@ func test_a_rename_never_reaches_another_workspace_s_companion():
 
 	ws._add_workspace()
 	await get_tree().process_frame
-	var reason_b = ws._spawn_pane_into(ws._workspaces[1], "reasoning",
+	var reason_b = ws._pane_lifecycle.spawn_pane_into(ws._workspaces[1], "reasoning",
 		{"source_attachment_id": "agent-terminal"})
 	assert_not_null(reason_b, "W2 gets a hand-linked companion")
 	assert_eq(str(reason_b.source_attachment_id), "agent-terminal")
