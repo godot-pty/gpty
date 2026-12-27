@@ -649,7 +649,7 @@ func test_a_dropped_manager_frees_its_drag():
 func test_wiring_a_workspace_does_not_pin_its_manager():
 	var tm := TerminalManager.new()
 	var ws := Workspace.new()  # never added to the tree: `_ready` does not run
-	ws._wire_tm(tm)
+	ws._layout.wire_tm(tm, {"on_layout": ws._apply_layout})
 	var alive: WeakRef = weakref(tm)
 	ws.free()
 	tm = null

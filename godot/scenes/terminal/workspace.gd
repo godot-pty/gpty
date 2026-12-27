@@ -94,29 +94,36 @@ var _opacity_veil: ColorRect
 ## profile, home/active grid and TerminalManager, pane queries and counts,
 ## identity/re-keying, target resolution. Constructed before `_ready()` with
 ## no autoload or tree work; the root binds the home grid/TM in `_ready()`.
-var _session: WorkspaceSession = WorkspaceSession.new()
+var _session: WorkspaceSession = WorkspaceSession.new():
+	set(value):
+		_session = value
+		if _layout != null:
+			_layout.session = value
+## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
+## restored-workspace primer, transitions and TM layout/drag signal wiring.
+## Constructed before `_ready()` with no autoload or tree work.
+var _layout: WorkspaceLayoutCoordinator = WorkspaceLayoutCoordinator.new(_session)
 var _palette: CommandPalette
 ## Gated compatibility facade: the canonical active grid.
 var _grid: Control:
 	get:
 		return _session.grid
-## The scrollable "no panes" guide; one node over the active grid, synced by
+## Gated compatibility facade: the scrollable "no panes" guide; synced by
 ## `_apply_layout()` because every create and kill path reaches it. The guide
 ## itself is `_shortcut_guide`, built once and re-read on every show.
-var _empty_state: ScrollContainer = null
-## The guide's centre: its minimum height is set to the empty viewport so a
-## guide shorter than the window is centred, while a taller one scrolls.
-var _empty_center: CenterContainer = null
-var _shortcut_guide: ShortcutGuide = null
+var _empty_state: ScrollContainer:
+	get:
+		return _layout.empty_state
+## Gated compatibility facade: the live shortcut guide inside the empty state.
+var _shortcut_guide: ShortcutGuide:
+	get:
+		return _layout.shortcut_guide
 var _settings_panel: SettingsPanel
 var _concept_graph: ConceptGraphEditor = null
 ## Gated compatibility facade: the canonical active TerminalManager.
 var _tm: TerminalManager:
 	get:
 		return _session.tm
-## The pane transition runner. One instance per workspace, so a ghost or a
-## tween dies with the grid it came from.
-var _transitions := PaneTransitions.new()
 var _status_bar: StatusBar
 var _titlebar: Control = null
 var _chrome: WindowChrome = null
@@ -209,10 +216,24 @@ func _ready():
 
 	_session.grid = Control.new()
 	add_child(_grid)
-	_attach_dividers(_grid, _tm)
+	_layout.attach_dividers(_grid, _tm)
 	_session.home_grid = _grid
 	_session.home_tm = _tm
-	_build_empty_state()
+	_layout.build_empty_state(self, func(type_name: String): _spawn_pane(type_name),
+		func() -> Array:
+			return ShortcutCatalog.rows(func(action: String): return ShortcutManager.chord(action)),
+		func() -> Array:
+			var out: Array = []
+			for entry in ShortcutCatalog.new_pane_entries():
+				var chord := ShortcutManager.chord(str(entry["action"]))
+				if chord == "":
+					continue
+				out.append({
+					"type": str(entry["action"]).trim_prefix("app:new_"),
+					"chord": chord,
+					"label": str(entry["label"]).trim_suffix(" pane"),
+				})
+			return out)
 
 	var overlay = load("res://scenes/ui/toast_overlay.gd").new()
 	add_child(overlay)
@@ -325,8 +346,7 @@ func _ready():
 
 	# The guide is built before these registrations; its first show would
 	# otherwise list only the bindings that existed then.
-	if _shortcut_guide:
-		_shortcut_guide.refresh()
+	_layout.refresh_shortcut_guide()
 
 	_build_sidebar()
 
@@ -395,7 +415,7 @@ func _on_settings_changed():
 	_chrome.apply_opacity()
 	# Motion off (or a transition edit) applies without a restart: whatever is
 	# mid-flight snaps to its final state under the new setting.
-	_transitions.finish_all()
+	_layout.finish_all_transitions()
 
 ## A palette switch, wherever it came from: the Theme is rebuilt (every widget's
 ## colours and the role variations), the clear colour and the user-coloured
@@ -605,7 +625,7 @@ func _exit_tree():
 	# test's tree, or a second workspace instance), so the slot goes back to the
 	# neutral answer before anything else here runs.
 	ShortcutManager.overlay_owns_keyboard = func() -> bool: return false
-	_transitions.finish_all()
+	_layout.finish_all_transitions()
 	_chrome.save_position()
 	_save()
 	SettingsManager.save_settings()
@@ -616,200 +636,21 @@ func _apply_window_mode(force := false):
 # Layout
 # ═══════════════════════════════════════════════════════════════════════
 
-## The screen a first launch shows. It is one scrollable guide, not two labels:
-## the title, the live keycap demo (clickable, it starts the pane it shows) and
-## every binding in `ShortcutCatalog` (read from the registry on every show). The
-## shortcut text comes from `ShortcutManager.chord`, so it cannot drift from the
-## binding it names. `_apply_layout` shows it exactly when the active workspace
-## has no tiles.
-func _build_empty_state():
-	_empty_state = UiWidgets.scroll_area()
-	_empty_state.name = "EmptyState"
-	_empty_state.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	_empty_state.follow_focus = true
-	# The first `_apply_layout` decides whether it is shown: a restored
-	# workspace with panes must not flash the guide, and a first run gets the
-	# visibility transition that hands the keyboard to its one action.
-	_empty_state.visible = false
-	add_child(_empty_state)
-
-	var margin := MarginContainer.new()
-	margin.name = "Margin"
-	UiTheme.margins(margin, UiTokens.SPACE_XXL)
-	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_empty_state.add_child(margin)
-
-	_empty_center = CenterContainer.new()
-	_empty_center.name = "Center"
-	_empty_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_empty_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_empty_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	margin.add_child(_empty_center)
-
-	_shortcut_guide = ShortcutGuide.new()
-	_shortcut_guide.name = "ShortcutGuide"
-	_shortcut_guide.accessibility_name = "Getting Started"
-	_shortcut_guide.configure(
-		func() -> Array:
-			return ShortcutCatalog.rows(func(action: String): return ShortcutManager.chord(action)),
-		func() -> Array:
-			var out: Array = []
-			for entry in ShortcutCatalog.new_pane_entries():
-				var chord := ShortcutManager.chord(str(entry["action"]))
-				if chord == "":
-					continue
-				out.append({
-					"type": str(entry["action"]).trim_prefix("app:new_"),
-					"chord": chord,
-					"label": str(entry["label"]).trim_suffix(" pane"),
-				})
-			return out)
-	_shortcut_guide.new_pane_requested.connect(func(type_name: String): _spawn_pane(type_name))
-	_empty_center.add_child(_shortcut_guide)
-
-## Where the active workspace's tiles sit. `refresh_dividers` is false for a
-## spawn, which queues the band refresh for the next idle instead
-## (`_queue_divider_refresh`): the bands are visual and their whole-model scan
-## is O(grid x tiles), the largest remaining create step at a full grid.
+## Gated compatibility facade: the active layout pass over an explicit frame.
+## The guide, tile layout, dividers, primer and transitions live in
+## `WorkspaceLayoutCoordinator`.
 func _apply_layout(refresh_dividers := true):
-	if _grid == null: return
-	# A layout pass re-derives every tile rect, so a create or swap tween that
-	# is still moving must snap to the rects this pass is about to write. A
-	# close ghost is not in the tile list and its rect is already final.
-	_transitions.finish_layout_sensitive()
-	var top_offset = TITLEBAR_HEIGHT if (_titlebar and _titlebar.visible) else 0.0
-	var bottom_offset = StatusBar.HEIGHT if _status_bar else 0.0
-	var m = _sidebar_bg.size.x if (_sidebar_bg and _sidebar_bg.visible) else 0.0
-
-	# The column starts below the bar when the bar is visible: the titlebar's
-	# brand (GUI-197) is the window's brand row, so the sidebar never paints
-	# over it (it used to cover the cluster whole), and the sidebar's own
-	# header title yields while the bar shows it. Decorated mode is unchanged:
-	# there the top offset is 0 and the sidebar keeps its title.
-	if _sidebar_bg:
-		_sidebar_bg.offset_top = top_offset
-		if _sidebar:
-			_sidebar.set_brand_shown(top_offset == 0.0)
-
-	_grid.offset_left = m; _grid.offset_right = 0
-	_grid.offset_top = top_offset; _grid.offset_bottom = -bottom_offset
-	_grid.anchor_left = 0.0; _grid.anchor_right = 1.0
-	_grid.anchor_top = 0.0; _grid.anchor_bottom = 1.0
-
-	if _empty_state:
-		_empty_state.offset_left = m; _empty_state.offset_right = 0
-		_empty_state.offset_top = top_offset; _empty_state.offset_bottom = -bottom_offset
-		_empty_state.anchor_left = 0.0; _empty_state.anchor_right = 1.0
-		_empty_state.anchor_top = 0.0; _empty_state.anchor_bottom = 1.0
-		var was_visible := _empty_state.visible
-		_empty_state.visible = _tm.tiles.is_empty()
-		# A guide scrolled to the atlas must come back at its title, not where
-		# the previous empty workspace left it.
-		if _empty_state.visible and not was_visible:
-			_empty_state.scroll_vertical = 0
-			# A first run has no terminal to inherit the keyboard, and closing
-			# the last pane frees the focused one: the guide's keycap is the
-			# surface's one action, so it is the empty state's first stop. Only
-			# the visibility transition does this; a click elsewhere while the
-			# guide stays up keeps the keyboard where the user put it.
-			if _shortcut_guide:
-				_shortcut_guide.focus_hero()
-		# The centre's floor is the viewport height, so a guide shorter than the
-		# window is centred; a taller one keeps its own minimum and scrolls.
-		if _empty_center:
-			_empty_center.custom_minimum_size.y = maxf(0.0,
-				_empty_state.size.y - UiTokens.SPACE_XXL * 2.0)
-		if _shortcut_guide:
-			_shortcut_guide.fit_width(_grid.size.x)
-
-	if _status_bar:
-		_status_bar.anchor_left = 0.0; _status_bar.anchor_right = 1.0
-		_status_bar.anchor_top = 1.0; _status_bar.anchor_bottom = 1.0
-		_status_bar.offset_top = -StatusBar.HEIGHT; _status_bar.offset_bottom = 0
-
-	_layout_tiles(_grid, _tm)
-	# The divider grab bands follow the tiles: one refresh point for every
-	# spawn, kill, swap, restore, workspace switch and window resize.
-	if refresh_dividers:
-		_refresh_dividers()
-
-## Give every tile of `tm` the rect its grid's own size implies. The active
-## layout pass and the launch primer share it, so a restored workspace that
-## has never been drawn still gets the geometry it will be drawn at.
-func _layout_tiles(grid: Control, tm: TerminalManager) -> void:
-	# The grid unit comes from PaneTypes — the same constant the sanitizer and
-	# the drag math use. A local copy once drifted and sized every restored
-	# pane several times the grid.
-	var cw = maxf(grid.size.x, 1.0) / PaneTypes.GRID
-	var ch = maxf(grid.size.y, 1.0) / PaneTypes.GRID
-	for t in tm.tiles:
-		var x = t.col * cw; var y = t.row * ch
-		var w = t.cspan * cw; var h = t.rspan * ch
-		t.wrapper.offset_left = x; t.wrapper.offset_top = y
-		t.wrapper.offset_right = x + w; t.wrapper.offset_bottom = y + h
-		t.wrapper.anchor_left = 0.0; t.wrapper.anchor_right = 0.0
-		t.wrapper.anchor_top = 0.0; t.wrapper.anchor_bottom = 0.0
-		# The tile now holds the rect it is drawn at, so a pane that has not
-		# started its child may start it at this size (a tile the grid has
-		# never positioned is only the container's minimum).
-		tm.mark_tile_laid_out(t)
-
-## Which restored workspace the launch primer supplies next.
-var _prime_index := 0
-
-## A restored workspace's panes are built without a rect (`_restore_into` only
-## attaches them) and `_apply_layout` positions the active workspace's tiles
-## alone, so a workspace that has never been visited has no layout and no
-## started children - and the first visit to it paid both inside the switch
-## (roadmap: "The first workspace switch after launch takes 551 ms", measured
-## 551 ms against a 12.3 ms steady state). One workspace per frame after
-## restore, off the launch frame: a switch into it becomes the same view change
-## every later switch is, and its programs are already running.
-##
-## A pane whose program cannot start answers at launch the way it would on a
-## visible workspace: a warning, and the tile closes.
-func _prime_restored_workspaces() -> void:
-	if _prime_index >= _workspaces.size():
-		return
-	var i := _prime_index
-	_prime_index += 1
-	if i == _active:
-		return
-	var ws: Dictionary = _workspaces[i]
-	_layout_tiles(ws.grid, ws.tm)
-	for t in ws.tm.tiles:
-		var body = ws.tm._find_body(t.wrapper)
-		if body is TerminalPane and not body.child_start_resolved():
-			body._start_child_if_ready(_primed_body_rect(t))
-
-## The rect `t` will give its body once the tile is drawn: the wrapper minus
-## the panel's 1px borders and the title bar. A hidden workspace's container
-## has not sorted the tile, so the primer asks with this rather than the body's
-## own size.
-func _primed_body_rect(t: Dictionary) -> Vector2:
-	var wrapper: Control = t.wrapper
-	var h := wrapper.size.y - 2.0
-	if SettingsManager.cfg_show_titlebar:
-		h -= TerminalManager.TITLE_BAR_HEIGHT
-	return Vector2(maxf(wrapper.size.x - 2.0, 0.0), maxf(h, 0.0))
-
-## One deferred band refresh per frame, however many spawns queued it.
-var _dividers_refresh_queued := false
-
-## Re-derive the divider bands from the active workspace's tiles.
-func _refresh_dividers():
-	_dividers_refresh_queued = false
-	var dividers := _grid.get_node_or_null("DividerHandles")
-	if dividers != null:
-		dividers.refresh()
-
-## Queue the band refresh a spawn would otherwise pay inside the create call.
-func _queue_divider_refresh():
-	if _dividers_refresh_queued:
-		return
-	_dividers_refresh_queued = true
-	_refresh_dividers.call_deferred()
+	_layout.apply_layout({
+		"grid": _session.grid,
+		"tm": _session.tm,
+		"sidebar_bg": _sidebar_bg,
+		"sidebar": _sidebar,
+		"titlebar": _titlebar,
+		"status_bar": _status_bar,
+		"empty_state": _layout.empty_state,
+		"empty_center": _layout.empty_center,
+		"shortcut_guide": _layout.shortcut_guide,
+	}, refresh_dividers)
 
 # ═══════════════════════════════════════════════════════════════════════
 # Spawn / Kill — delegate to TerminalManager
@@ -848,7 +689,7 @@ func _spawn_pane_into(ws: Dictionary, type_name: String, opts := {}, activate :=
 	var w = tm.tiles[-1].wrapper
 	var edge := str(tm.tiles[-1].get("edge", ""))
 	_add_body_to_grid_into(ws, w, body)
-	_transitions.create(w, _motion_allowed(ws.tm), edge)
+	_layout.create_transition(w, ws.tm, edge)
 	# A pane the user asked for is the pane they are working in: record it and
 	# hand it the keyboard. Only the active workspace can take focus (a hidden
 	# terminal's `grab_focus` is dropped by the engine), and a restore passes
@@ -868,7 +709,7 @@ func _add_body_to_grid_into(ws: Dictionary, w: Control, body: Control):
 	# the divider bands are visual and can follow on the next idle: their
 	# whole-model scan is the largest remaining create step at a full grid.
 	_apply_layout(false)
-	_queue_divider_refresh()
+	_layout.queue_divider_refresh()
 	_list()
 
 ## Answer a pane's `request_pane` (the file tree opening a file in a viewer,
@@ -1260,12 +1101,12 @@ func _kill_now(body: Control):
 		PaneInspectorStore.remove_state(str(body.attachment_id))
 	# Decided before the pane leaves the tile list: the flood scan and the
 	# divider-drag check both read the grid as it was while this pane lived.
-	var animate := _motion_allowed(ws.tm)
+	var animate := _layout.motion_allowed(ws.tm)
 	# Read the tile's split side before it leaves the model: a slide exit
 	# moves the ghost toward it.
 	var ti: int = ws.tm._tile_index_of(body)
 	var edge: String = (str(ws.tm.tiles[ti].get("edge", "")) if ti >= 0 else "")
-	ws.tm.kill(body, _close_transition.bind(edge, animate))
+	ws.tm.kill(body, _layout.close_transition.bind(edge, animate))
 	_close_pane_settings_for(body)
 	_apply_layout()
 	if held_focus:
@@ -1280,31 +1121,6 @@ func _kill_now(body: Control):
 		if survivor != null:
 			activate_pane(survivor)
 	_list()
-
-## Draw a dying pane above the sibling that is growing into its rect (or the
-## fade would play underneath it) and below the divider bands, then play its
-## exit. `edge` is the closed tile's split side, which a slide exit moves
-## toward; `animate` is `_motion_allowed` read before the tile left the list.
-func _close_transition(w: Control, edge: String, animate: bool) -> void:
-	var grid := w.get_parent()
-	if grid != null:
-		var dividers := grid.get_node_or_null("DividerHandles")
-		grid.move_child(w, dividers.get_index() if dividers != null else -1)
-	_transitions.close(w, animate, edge)
-
-## Motion is on, the manager is the visible workspace's, no divider drag owns
-## the grid, and no terminal in it is in its flood cadence (a swap resizes,
-## and that pane's grid work is already being stretched).
-func _motion_allowed(tm: TerminalManager) -> bool:
-	if not UiMotion.enabled() or tm == null or tm != _tm:
-		return false
-	if tm.drag_active():
-		return false
-	for t in tm.tiles:
-		var body = tm._find_body(t.wrapper)
-		if body is TerminalPane and body.under_flood_load():
-			return false
-	return true
 
 ## Whether the keyboard focus owner is `body` or a widget inside it. A pane can
 ## be closed while its own title-bar button holds the focus, and that pane is
@@ -1364,7 +1180,7 @@ func _swap_pane_now(body: Control, new_type_name: String):
 	_apply_layout()
 	# A type switch destroys the old body and builds the new one in the same
 	# rect; the new pane arrives with the configured create transition.
-	_transitions.create(new_wrapper, _motion_allowed(tm), new_edge)
+	_layout.create_transition(new_wrapper, tm, new_edge)
 	_list()
 	# The swapped-in body is the pane the user just acted on: record it and
 	# apply the one focus rule (a terminal takes the keyboard, a read-only
@@ -1524,63 +1340,17 @@ func _body_of_focus_owner(owner: Control) -> Control:
 	_focus_body_cache = found
 	return found
 
-## Wire a manager's three callbacks to workspace methods.
-##
-## These are bound methods, never lambdas. A lambda that captures `tm` is stored
-## *on* `tm`, and `TerminalManager` is `RefCounted`: that is a reference cycle
-## the engine can never release, so every closed workspace tab and every exit
-## leaked the manager, its `TileDrag` and the scripts they hold (13 leaked
-## instances, 85 unclaimed StringNames). `on_open_pane_settings` receives the
-## manager as an argument for the same reason - no capture needed.
+## Wire a manager's callbacks and layout/drag signals through the layout
+## authority. Bound Node methods only, never lambdas capturing `tm` (see
+## `WorkspaceLayoutCoordinator.wire_tm`).
 func _wire_tm(tm: TerminalManager):
-	tm.on_close = _on_pane_closed
-	tm.on_swap = _swap_pane
-	tm.on_open_pane_settings = _open_pane_settings_for
-	tm.on_move_panes = _append_move_menu
-	# Every manager, not just the home pair's: the first workspace a session
-	# creates is no longer workspace 0, so a manager without this connection
-	# would stop relayouting after a divider drag.
-	tm.tiles_resized.connect(_apply_layout)
-	tm.tiles_swapped.connect(_on_tiles_swapped.bind(tm))
-	# The panes must know a divider drag is in flight: that is what turns their
-	# quiet-period resize debounce into a throttle, and what puts the axis's
-	# pointer shape on the window while the divider moves.
-	tm.divider_drag_started.connect(_on_divider_drag_started.bind(tm))
-	tm.divider_drag_finished.connect(_on_divider_drag_finished.bind(tm))
-
-## A position swap committed. `tiles_resized` has already laid both wrappers
-## out at their new rects; the motion layer eases them there from `before`.
-func _on_tiles_swapped(before: Dictionary, tm: TerminalManager) -> void:
-	_transitions.swap(before, _motion_allowed(tm))
-
-## Build a workspace grid's divider grab bands: one transparent layer over the
-## tiles, kept topmost by `_attach_pane_into`, refreshed by `_apply_layout`.
-func _attach_dividers(grid: Control, tm: TerminalManager) -> DividerHandles:
-	var layer := DividerHandles.new(tm)
-	grid.add_child(layer)
-	layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	return layer
-
-## A divider drag started on `axis`. The panes of the dragging manager reflow at
-## a throttled cadence, and the pointer takes the axis's resize shape for the
-## whole drag - the handle under the pointer is left behind on the first motion,
-## so `mouse_default_cursor_shape` alone cannot carry it.
-func _on_divider_drag_started(axis: String, tm: TerminalManager) -> void:
-	_set_panes_drag_resizing(tm, true)
-	Input.set_default_cursor_shape(
-		Input.CURSOR_HSIZE if axis == "x" else Input.CURSOR_VSIZE)
-
-## The drag committed (the grid is the released one): ask the panes for their
-## one final reflow and give the pointer back to whatever it hovers.
-func _on_divider_drag_finished(tm: TerminalManager) -> void:
-	_set_panes_drag_resizing(tm, false)
-	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
-
-func _set_panes_drag_resizing(tm: TerminalManager, active: bool) -> void:
-	for t in tm.tiles:
-		var body: Control = tm._find_body(t.wrapper)
-		if body is TerminalPane:
-			(body as TerminalPane).set_drag_resizing(active)
+	_layout.wire_tm(tm, {
+		"on_close": _on_pane_closed,
+		"on_swap": _swap_pane,
+		"on_open_pane_settings": _open_pane_settings_for,
+		"on_move_panes": _append_move_menu,
+		"on_layout": _apply_layout,
+	})
 
 ## The pane menu's "Move to workspace" submenu. Targets are addressed by
 ## workspace name, not index: a close or rename while the menu is open would
@@ -1646,7 +1416,7 @@ func _new_workspace_container(ws_name: String, ws_cwd := "", ws_id := "") -> Dic
 	add_child(grid)
 	var tm = TerminalManager.new()
 	tm._pane_settings_panel = _tm._pane_settings_panel
-	_attach_dividers(grid, tm)
+	_layout.attach_dividers(grid, tm)
 	_wire_tm(tm)
 	grid.visible = false
 	grid.process_mode = Node.PROCESS_MODE_DISABLED
@@ -2062,7 +1832,7 @@ func _teardown_workspaces():
 			ws.grid.queue_free()
 	_workspaces.clear()
 	# A re-restore (reset, import, the trust dialog's retry) primes again.
-	_prime_index = 0
+	_layout.reset_primer()
 	# The home pair is the empty host. Resetting it here clears a workspace 0
 	# from an earlier restore and removes the window where `_tm`/`_grid` could
 	# point at a just-freed grid while the trust dialog is open.
@@ -2926,7 +2696,7 @@ func _process(_delta: float):
 	_poll_pending_waits()
 	_poll_pending_pane_starts()
 	_poll_pending_graph_answers()
-	_prime_restored_workspaces()  # one restored workspace per frame
+	_layout.prime_restored_workspaces(SettingsManager.cfg_show_titlebar)  # one restored workspace per frame
 	if _sidebar == null: return
 	# FPS counter update (throttled to ~4 Hz)
 	if Engine.get_process_frames() % 15 == 0 and _status_bar:
