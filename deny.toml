@@ -74,6 +74,12 @@ version = "=1.0.69"
 # the thiserror 1.0.69 sibling above; remove with it.
 
 [[bans.skip]]
+name = "windows-link"
+version = "=0.2.1"
+# tokio 1.55.0 -> windows-link 0.101.0 while libloading 0.8.9, parking_lot_core 0.9.12
+# and windows-sys 0.61.2 still resolve windows-link 0.2; remove when those parents use 0.101.
+
+[[bans.skip]]
 name = "windows-sys"
 version = "=0.59.0"
 # alacritty_terminal 0.26.0 (latest); remove when alacritty_terminal uses windows-sys 0.61.
