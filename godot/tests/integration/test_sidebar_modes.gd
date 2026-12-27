@@ -280,7 +280,7 @@ func test_the_pane_list_updates_while_the_flyout_is_open():
 	_ws._open_sidebar_flyout("panes")
 	await wait_frames(2)
 	var before := _sidebar()._pane_list.get_child_count()
-	_ws._spawn_pane_into(_ws._active_workspace(), "terminal", {}, false)
+	_ws._spawn_pane_into(_ws._session.active_workspace(), "terminal", {}, false)
 	await wait_frames(3)
 	_ws._list()
 	await wait_frames(1)

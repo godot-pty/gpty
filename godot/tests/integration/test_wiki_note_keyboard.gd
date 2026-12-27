@@ -70,7 +70,7 @@ func _open_wiki_note(ws: Control) -> WikiPane:
 	# `activate := false` is the restore route: the pane is built without a user
 	# gesture, exactly like a saved layout, so the startup terminal stays the
 	# active pane while the note's editor takes the keyboard.
-	var wiki = ws._spawn_pane_into(ws._active_workspace(), "wiki",
+	var wiki = ws._spawn_pane_into(ws._session.active_workspace(), "wiki",
 		{"vault_path": _vault, "graph": false}, false)
 	assert_true(wiki is WikiPane, "the workspace holds a wiki pane")
 	wiki._open_note("note.md")

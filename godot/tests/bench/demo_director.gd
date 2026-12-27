@@ -299,7 +299,7 @@ func _wait_initial_ready(scenario: String) -> void:
 	if scenario == "appearance":
 		await _wait_s(0.4)
 		return
-	var bodies: Array = _workspace._pane_bodies(_workspace._active_workspace())
+	var bodies: Array = _workspace._session.pane_bodies(_workspace._session.active_workspace())
 	if not bodies.is_empty():
 		_workspace.activate_pane(bodies[0])
 	# Wait for terminal shells to paint their prompt and wiki graphs to finish building.

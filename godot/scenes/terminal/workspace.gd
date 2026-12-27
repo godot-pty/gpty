@@ -44,28 +44,11 @@ static func running_ask_entry(
 ## "open in a new workspace" action and the store's clamped `active` index all
 ## use it, so a ninth tab can never be created by one path and refused by
 ## another.
-const MAX_WORKSPACES := 8
+const MAX_WORKSPACES := WorkspaceSession.MAX_WORKSPACES
 
 ## The workspace a first pane creates when there is none: the app has no seeded
 ## workspace, so the implicit one is the default the user starts in.
 const IMPLIED_WORKSPACE_NAME := "Default"
-
-## The live-pane ceiling for the whole window — every workspace, because a
-## hidden workspace's panes keep their PTY, child process and grid alive. Every
-## path that can create a pane shares `_pane_ceiling_refusal`: the control
-## socket (`newPane`, `paneRun`), the palette and sidebar spawns, a profile
-## activation, and a workspace/profile restore from a file.
-## Measured on the headless GUI (2026-10-30): a pane costs about 6 MB in its
-## shell, and the GUI grows by under 1 MB per pane (279 MB with 64 panes, 323 MB
-## with 128); creating panes spends about 40 ms each, so the most one operation
-## can legitimately create here is 96 panes — about 0.9 GB (GUI 295 MB, shells
-## 596 MB) and 3.9 s, which still fits inside a control-socket caller's 5 s
-## timeout; a 128-tile restore overran that timeout and a 300-tile one left
-## `list-panes` answering in seconds. One workspace holds 64 panes at the
-## divider's `MIN_TILE` floor, so this is one and a half full grids — no
-## hand-built layout comes near it — while a caller or a file can no longer
-## spend a machine's processes and memory without end.
-const MAX_LIVE_PANES := 96
 
 ## How often the window's screen is re-read. A window moved between displays
 ## keeps the refresh rate its cap and every pane's cadence were resolved
@@ -107,8 +90,16 @@ var _window_bg: ColorRect
 ## veil itself. Both are hidden at 100 %, so an opaque window pays nothing.
 var _opacity_copy: BackBufferCopy
 var _opacity_veil: ColorRect
+## Canonical workspace state authority (GUI-157): workspaces, active index and
+## profile, home/active grid and TerminalManager, pane queries and counts,
+## identity/re-keying, target resolution. Constructed before `_ready()` with
+## no autoload or tree work; the root binds the home grid/TM in `_ready()`.
+var _session: WorkspaceSession = WorkspaceSession.new()
 var _palette: CommandPalette
-var _grid: Control
+## Gated compatibility facade: the canonical active grid.
+var _grid: Control:
+	get:
+		return _session.grid
 ## The scrollable "no panes" guide; one node over the active grid, synced by
 ## `_apply_layout()` because every create and kill path reaches it. The guide
 ## itself is `_shortcut_guide`, built once and re-read on every show.
@@ -119,14 +110,13 @@ var _empty_center: CenterContainer = null
 var _shortcut_guide: ShortcutGuide = null
 var _settings_panel: SettingsPanel
 var _concept_graph: ConceptGraphEditor = null
-var _tm: TerminalManager = TerminalManager.new()
+## Gated compatibility facade: the canonical active TerminalManager.
+var _tm: TerminalManager:
+	get:
+		return _session.tm
 ## The pane transition runner. One instance per workspace, so a ghost or a
 ## tween dies with the grid it came from.
 var _transitions := PaneTransitions.new()
-## The permanent empty host. `_tm`/`_grid` point at the active workspace, and
-## at this pair when there is none; it is never freed.
-var _home_grid: Control
-var _home_tm: TerminalManager
 var _status_bar: StatusBar
 var _titlebar: Control = null
 var _chrome: WindowChrome = null
@@ -135,9 +125,24 @@ var _chrome: WindowChrome = null
 var _last_screen: int = -1
 var _last_rate: int = 0
 var _screen_watch: Timer = null
-var _workspaces: Array[Dictionary] = []  # {name: String, grid: Control, tm: TerminalManager, profile: String}
-var _active: int = 0
-var _active_profile: String = ""  # active workspace's profile name (sidebar accent; re-derived on every switch)
+## Gated compatibility facade: the canonical live workspace list (same Array
+## and live dictionaries the Session mutates).
+var _workspaces: Array[Dictionary]:
+	get:
+		return _session.workspaces
+## Gated compatibility facade: the canonical active workspace index.
+var _active: int:
+	get:
+		return _session.active
+	set(value):
+		_session.active = value
+## Gated compatibility facade: the canonical active profile name (sidebar
+## accent; re-derived on every switch).
+var _active_profile: String:
+	get:
+		return _session.active_profile
+	set(value):
+		_session.active_profile = value
 var _history_pruned: bool = false  # orphaned-scrollback sweep already attempted
 ## The quit itself, behind a seam: tests replace it to observe a close request
 ## without ending the run (`_history_stats_provider`'s pattern).
@@ -202,11 +207,11 @@ func _ready():
 	_chrome = WindowChrome.new()
 	_titlebar = _chrome.build(self)
 
-	_grid = Control.new()
+	_session.grid = Control.new()
 	add_child(_grid)
 	_attach_dividers(_grid, _tm)
-	_home_grid = _grid
-	_home_tm = _tm
+	_session.home_grid = _grid
+	_session.home_tm = _tm
 	_build_empty_state()
 
 	var overlay = load("res://scenes/ui/toast_overlay.gd").new()
@@ -232,19 +237,19 @@ func _ready():
 	# (the directory also by workspace), so an entry follows a rename, and only
 	# what the user set in the pane settings UI ever lands in a trusted store.
 	pane_settings.settings_applied.connect(func(body: Control, settings: Dictionary, previous_id: String):
-		_ensure_unique_attachment_id(body)
+		_session.ensure_unique_attachment_id(body)
 		# The pane's own directory lives in a user-owned store keyed by
 		# (workspace, pane); this handler is its only writer.
 		var body_ws := _workspace_for_body(body)
 		if previous_id != "" and body.attachment_id != previous_id:
-			_move_pane_env(previous_id, body.attachment_id)
-			_move_pane_scheme(previous_id, body.attachment_id)
+			_session.move_pane_env(previous_id, body.attachment_id)
+			_session.move_pane_scheme(previous_id, body.attachment_id)
 			PaneCwdStore.move_pane(str(body_ws.get("id", "")), previous_id, body.attachment_id)
 			PaneInspectorStore.move_state(previous_id, body.attachment_id)
 			# A companion follows its terminal by attachment id, so a rename
 			# that left it on the old id would silence it: events carry the
 			# new one and `receive_agent_event` drops them.
-			_retarget_companions(body, previous_id)
+			_session.retarget_companions(body, previous_id)
 		if settings.has("shell_env"):
 			var env_text: String = str(settings.get("shell_env", "")).strip_edges()
 			if env_text == "":
@@ -810,28 +815,10 @@ func _queue_divider_refresh():
 # Spawn / Kill — delegate to TerminalManager
 # ═══════════════════════════════════════════════════════════════════════
 
-## Live panes across every workspace: the number `MAX_LIVE_PANES` bounds.
-## Tiles, not bodies, so a restore that is already placing wrappers counts
-## against the ceiling exactly like a live pane does.
-func _live_pane_count() -> int:
-	var n := 0
-	for ws in _workspaces:
-		n += ws.tm.tiles.size()
-	return n
-
-## How many more panes may be created right now (never negative).
-func _live_pane_room() -> int:
-	return maxi(MAX_LIVE_PANES - _live_pane_count(), 0)
-
-## "" while a pane may still be created, otherwise the refusal, naming the
-## limit. The one decision behind every creation path: a toast, a caller's
-## error and a restore notice all print this text, and the number in it comes
-## from `MAX_LIVE_PANES` so none of them can state a different limit.
+## Production facade over `WorkspaceSession.pane_ceiling_refusal`, the one
+## decision `WorkspaceIpcHandlers` and every spawn path share.
 func _pane_ceiling_refusal() -> String:
-	var live := _live_pane_count()
-	if live < MAX_LIVE_PANES:
-		return ""
-	return "Pane limit reached: this window holds %d panes (the limit is %d). Close a pane to make room." % [live, MAX_LIVE_PANES]
+	return _session.pane_ceiling_refusal()
 
 func _spawn(shell := "") -> Control:
 	return _spawn_pane("terminal", {"shell_command": shell})
@@ -913,50 +900,13 @@ func _request_pane_into(ws: Dictionary, type_name: String, settings: Dictionary)
 # undone, so every path that does it asks the panes first
 # (`PaneBody.request_close`) and a "no" cancels the whole action.
 
-## The bodies of one workspace, in tile order.
+## Gated compatibility facade: one workspace's bodies in tile order.
 func _pane_bodies(ws: Dictionary) -> Array:
-	var bodies := []
-	if ws.is_empty():
-		return bodies
-	for t in ws.tm.tiles:
-		var body = ws.tm._find_body(t.wrapper)
-		if body != null:
-			bodies.append(body)
-	return bodies
+	return _session.pane_bodies(ws)
 
-## The panes that follow `body` inside `ws`: today the Reasoning pane's
-## `source_attachment_id` link (the one type implementing `retarget_source`).
-## Same-workspace only, mirroring `_retarget_companions`: a link into another
-## workspace already observes nothing, and pulling it would take the pane from
-## the workspace that owns it.
+## Production facade over `WorkspaceSession.followers_of` for IPC moves.
 func _followers_of(body: Control, ws: Dictionary) -> Array[Control]:
-	var out: Array[Control] = []
-	if ws.is_empty() or not (body is TerminalPane):
-		return out
-	var id := str(body.get("attachment_id"))
-	if id == "":
-		return out
-	for t in ws.tm.tiles:
-		var other = ws.tm._find_body(t.wrapper)
-		if other == null or other == body or not other.has_method("retarget_source"):
-			continue
-		if str(other.get("source_attachment_id")) == id:
-			out.append(other)
-	return out
-
-## A label is numbered per TerminalManager, so an admitted pane can collide
-## with one already there and label-addressed IPC then refuses every match as
-## ambiguous. The admitted pane takes the next free label of its type. Only on
-## collision: a label is how the user knows the pane.
-func _renumber_label_if_taken(tm: TerminalManager, body: Control) -> void:
-	var label := str(body.pane_label)
-	for t in tm.tiles:
-		var other = tm._find_body(t.wrapper)
-		if other == null or other == body:
-			continue
-		if str(other.pane_label) == label:
-			body.pane_label = tm._next_label(body._pane_type())
-			return
+	return _session.followers_of(body, ws)
 
 ## Move `bodies` (all in `src`) into `target`. Returns "" on success or a
 ## refusal; a refusal mutates nothing. No ceiling check (the live count is
@@ -981,7 +931,7 @@ func _move_panes_into(bodies: Array, src: Dictionary, target: Dictionary) -> Str
 		body.backend_preserved = false
 		if not target_tm.adopt(w):
 			push_error("movePane: adopt failed after a successful plan")
-		_renumber_label_if_taken(target_tm, body)
+		_session.renumber_label_if_taken(target_tm, body)
 		# The scan skips a record whose source id still matches, so a moved
 		# pane would never be re-primed in its new workspace and its badge
 		# would freeze.
@@ -996,7 +946,7 @@ func _move_panes_into(bodies: Array, src: Dictionary, target: Dictionary) -> Str
 	if _tm.tiles.is_empty():
 		_tm.last_body = null
 	elif _tm.last_body == null or not is_instance_valid(_tm.last_body):
-		var fb := _fallback_active_body()
+		var fb := _session.fallback_active_body()
 		if fb != null:
 			activate_pane(fb)
 	_refresh_status_bar()
@@ -1061,13 +1011,6 @@ func _warn_after_move(moved: Array, target: Dictionary) -> void:
 	var notes := _move_notes(moved, target)
 	if not notes.is_empty():
 		ToastManager.warn(" ".join(notes), 8.0)
-
-## Every pane of every workspace — hidden workspaces keep live panes.
-func _all_pane_bodies() -> Array:
-	var bodies := []
-	for ws in _workspaces:
-		bodies.append_array(_pane_bodies(ws))
-	return bodies
 
 ## Ask `bodies` in order whether they may be destroyed, then run `next`. A
 ## pane that answers no stops the walk: `declined` runs (when given) and
@@ -1178,7 +1121,7 @@ func request_quit(ask_running := true) -> void:
 		return
 	_quit_asking = true
 	_ask_close_then(
-		_all_pane_bodies(),
+		_session.all_pane_bodies(),
 		func():
 			_quit_asking = false
 			quit_action.call(),
@@ -1198,7 +1141,7 @@ func request_restart() -> void:
 		return
 	_quit_asking = true
 	_ask_running_then(
-		_all_pane_bodies(),
+		_session.all_pane_bodies(),
 		func():
 			_quit_asking = false
 			_restart_now(),
@@ -1287,7 +1230,7 @@ func _restart_command() -> Array:
 ## `request_restart`'s spawn-and-quit behind it. The walk's next and declined
 ## are empty callables, so nothing launches even if the capture clicked OK.
 func stage_restart_dialog() -> void:
-	_ask_running_then(_all_pane_bodies(), Callable(), Callable(),
+	_ask_running_then(_session.all_pane_bodies(), Callable(), Callable(),
 		"Restarting", true, "Restart anyway")
 
 ## Close one pane the user asked to close. Stopping a running command and
@@ -1333,7 +1276,7 @@ func _kill_now(body: Control):
 		# names it in this frame. A read-only survivor still becomes the active
 		# pane (accent, status bar, "close active") and releases the keyboard
 		# itself, the same rule a click applies.
-		var survivor := _last_pane_body(ws)
+		var survivor := _session.last_pane_body(ws)
 		if survivor != null:
 			activate_pane(survivor)
 	_list()
@@ -1362,19 +1305,6 @@ func _motion_allowed(tm: TerminalManager) -> bool:
 		if body is TerminalPane and body.under_flood_load():
 			return false
 	return true
-
-## The last pane of `ws` in tile order — the survivor when the active pane
-## closes (the tiling logic grows that tile into the freed space). Any type
-## qualifies: a read-only pane owns the sidebar accent and "close active".
-func _last_pane_body(ws: Dictionary) -> Control:
-	if ws.is_empty():
-		return null
-	var tiles: Array = ws.tm.tiles
-	for i in range(tiles.size() - 1, -1, -1):
-		var body = ws.tm._find_body(tiles[i].wrapper)
-		if body != null:
-			return body
-	return null
 
 ## Whether the keyboard focus owner is `body` or a widget inside it. A pane can
 ## be closed while its own title-bar button holds the focus, and that pane is
@@ -1494,172 +1424,18 @@ func _do_reset_now():
 
 func _update_workspace_ui():
 	if _sidebar:
-		_sidebar.update_workspace_list(_workspace_names(), _active, _workspace_dirs())
+		_sidebar.update_workspace_list(_session.workspace_names(), _active, _session.workspace_dirs())
 	# This hook already runs on switch, create, close, rename, move and the
 	# launch restore, and `_chrome.build` precedes all of them.
 	if _chrome != null and _chrome.titlebar != null:
 		_chrome.set_workspace(str(_active_workspace().get("name", "")))
-
-## Every pane is addressed over IPC by its `attachment_id`, and resolution
-## returns the first match — so two panes sharing an id make inject, read,
-## status, wait, kill and focus silently act on the wrong one. Duplicates
-## come from saved tiles (a profile or workspace file naming the same id
-## twice) or ids typed into the pane settings; regenerate on collision.
-func _ensure_unique_attachment_id(body: Control):
-	var id: String = str(body.get("attachment_id"))
-	if id == "":
-		return
-	if not _attachment_id_in_use(id, body):
-		return
-	var replacement := PaneTypes.generate_attachment_id()
-	for _i in 32:
-		if not _attachment_id_in_use(replacement, body):
-			break
-		replacement = PaneTypes.generate_attachment_id()
-	body.attachment_id = replacement
-	_on_duplicate_rename(id, replacement)
-
-## A collision rename is not a user gesture: the user-owned state keyed by the
-## old id is carried to the new one, and the change is reported (the id shows
-## in the pane settings and addresses the pane over IPC). Shared by the
-## attach-time check and the restore pre-pass so both paths behave the same.
-func _on_duplicate_rename(old_id: String, new_id: String):
-	_carry_pane_env(old_id, new_id)
-	_carry_pane_scheme(old_id, new_id)
-	PaneInspectorStore.copy_state(old_id, new_id)
-	ToastManager.warn("Duplicate pane id '%s' renamed to '%s'" % [old_id, new_id])
-
-## True when any *other* pane in any workspace already carries `id`.
-func _attachment_id_in_use(id: String, except: Control) -> bool:
-	for ws in _workspaces:
-		if ws.is_empty() or not ws.has("tm"):
-			continue
-		for t in ws.tm.tiles:
-			var other = ws.tm._find_body(t.wrapper)
-			if other == null or other == except:
-				continue
-			if str(other.get("attachment_id")) == id:
-				return true
-	return false
-
-## Resolve every restored tile's `attachment_id` before any body exists, then
-## rewrite the set's companion references through the same map.
-##
-## A profile can be activated in more than one workspace, so its saved ids
-## (e.g. `agent-terminal`) collide with the instance already live elsewhere. The
-## attach path renames the duplicate, but by then a later tile may already have
-## stored the original id as its `source_attachment_id`: the Reasoning pane
-## would follow the *other* workspace's terminal. Inside a workspace the first
-## tile keeps a repeated id, matching IPC's first-match resolution.
-func _resolve_tile_ids(plans: Array[Dictionary]):
-	var reserved := {}
-	for ws in _workspaces:
-		if ws.is_empty() or not ws.has("tm"):
-			continue
-		for t in ws.tm.tiles:
-			var other = ws.tm._find_body(t.wrapper)
-			if other != null:
-				reserved[str(other.get("attachment_id"))] = true
-	var remap := {}
-	for plan in plans:
-		var settings: Dictionary = plan["tile"]["settings"]
-		var id := str(settings.get("attachment_id", ""))
-		if id == "":
-			continue  # `apply_settings` generates one; nothing can reference it
-		if not reserved.has(id):
-			reserved[id] = true
-			continue
-		var replacement := PaneTypes.generate_attachment_id()
-		for _i in 32:
-			if not reserved.has(replacement):
-				break
-			replacement = PaneTypes.generate_attachment_id()
-		reserved[replacement] = true
-		settings["attachment_id"] = replacement
-		_on_duplicate_rename(id, replacement)
-		if not remap.has(id):
-			remap[id] = replacement
-	if remap.is_empty():
-		return
-	for plan in plans:
-		var settings: Dictionary = plan["tile"]["settings"]
-		var source := str(settings.get("source_attachment_id", ""))
-		if source != "" and remap.has(source):
-			settings["source_attachment_id"] = remap[source]
-
-## A collision rename is not a user gesture, so the old id's env is *copied*:
-## the entry still belongs to the pane holding that id in the other workspace,
-## and both instances of a profile's logical pane should spawn with the
-## environment the user set for it. Runs before the body enters the tree, where
-## `_ready` reads the store (a terminal's spawn env).
-func _carry_pane_env(old_id: String, new_id: String):
-	if old_id == "" or new_id == "" or old_id == new_id:
-		return
-	if not PaneEnvStore.has_env(old_id) or PaneEnvStore.has_env(new_id):
-		return
-	PaneEnvStore.set_env(new_id, PaneEnvStore.env_for(old_id))
-
-## A rename the user made in Pane Settings moves the entry: the old id is no
-## longer the pane's, so it must not carry the env any more. The companion
-## inspector store moves separately (`PaneInspectorStore.move_state`).
-func _move_pane_env(old_id: String, new_id: String):
-	if old_id == "" or new_id == "" or old_id == new_id:
-		return
-	var own_env := PaneEnvStore.env_for(old_id)
-	PaneEnvStore.remove_env(old_id)
-	if own_env != "":
-		PaneEnvStore.set_env(new_id, own_env)
-
-## A rename the user made in Pane Settings moves the scheme entry: the old id
-## is no longer the pane's, so it must not carry the look any more.
-func _move_pane_scheme(old_id: String, new_id: String):
-	if old_id == "" or new_id == "" or old_id == new_id:
-		return
-	var owned := PaneSchemeStore.scheme_for(old_id)
-	PaneSchemeStore.remove_scheme(old_id)
-	if owned != "":
-		PaneSchemeStore.set_scheme(new_id, owned)
-
-## A collision rename copies rather than moves, for env's reason: both instances
-## are the same logical pane, so the look the user gave it follows.
-func _carry_pane_scheme(old_id: String, new_id: String):
-	if old_id == "" or new_id == "" or old_id == new_id:
-		return
-	if not PaneSchemeStore.has_scheme(old_id) or PaneSchemeStore.has_scheme(new_id):
-		return
-	PaneSchemeStore.set_scheme(new_id, PaneSchemeStore.scheme_for(old_id))
-
-## Re-point the companions that follow a pane renamed in Pane Settings.
-##
-## The follow link (`source_attachment_id`) is a display link, not an IPC id,
-## so it is rewritten inside the renamed pane's own workspace only: the same
-## profile can be live in another workspace under its own ids, and a rename
-## here must not steal that workspace's companion. Companions opt in by
-## implementing `retarget_source` - the pane decides whether a rename keeps its
-## session state, which `apply_settings` (a *different* source) resets.
-func _retarget_companions(body: Control, previous_id: String):
-	var new_id := str(body.attachment_id)
-	if previous_id == "" or new_id == "" or new_id == previous_id:
-		return
-	var ws := _workspace_for_body(body)
-	if ws.is_empty():
-		return
-	for t in ws.tm.tiles:
-		var other = ws.tm._find_body(t.wrapper)
-		if other == null or other == body:
-			continue
-		if not other.has_method("retarget_source"):
-			continue
-		if str(other.get("source_attachment_id")) != previous_id:
-			continue
-		other.retarget_source(new_id)
 
 ## Single choke point where a pane enters a workspace: adds the wrapper to
 ## the grid, wires activation tracking, and (for terminals) the dynamic
 ## title. Spawn, restore, and swap all funnel through here so a new pane
 ## type is wired correctly everywhere.
 func _attach_pane_into(ws: Dictionary, w: Control, body: Control):
-	_ensure_unique_attachment_id(body)
+	_session.ensure_unique_attachment_id(body)
 	# The pane's own directory is keyed by (workspace, pane), so the workspace
 	# id must be on the body before it reads the store.
 	body.workspace_id = str(ws.get("id", ""))
@@ -1854,17 +1630,13 @@ func _open_pane_settings_for(tm: TerminalManager, body: Control) -> void:
 	if tm._pane_settings_panel:
 		tm._pane_settings_panel.open_for(body)
 
+## Gated compatibility facade: the canonical active workspace entry.
 func _active_workspace() -> Dictionary:
-	if _workspaces.is_empty() or _active < 0 or _active >= _workspaces.size():
-		return {}
-	return _workspaces[_active]
+	return _session.active_workspace()
 
+## Gated compatibility facade: the workspace owning `body`.
 func _workspace_for_body(body: Control) -> Dictionary:
-	for ws in _workspaces:
-		for t in ws.tm.tiles:
-			if ws.tm._find_body(t.wrapper) == body:
-				return ws
-	return {}
+	return _session.workspace_for_body(body)
 
 func _new_workspace_container(ws_name: String, ws_cwd := "", ws_id := "") -> Dictionary:
 	var grid = Control.new()
@@ -1884,51 +1656,12 @@ func _new_workspace_container(ws_name: String, ws_cwd := "", ws_id := "") -> Dic
 		"id": ws_id if ws_id != "" else PaneTypes.new_workspace_id(),
 		"cwd": ws_cwd}
 
-func _workspace_names() -> Array[String]:
-	var out: Array[String] = []
-	for ws in _workspaces:
-		out.append(str(ws.name))
-	return out
-
-func _workspace_dirs() -> Array[String]:
-	var out: Array[String] = []
-	for ws in _workspaces:
-		out.append(str(ws.get("cwd", "")))
-	return out
-
-func _next_workspace_number() -> int:
-	var max_n := 0
-	for ws in _workspaces:
-		var ws_name: String = str(ws.name)
-		if ws_name.begins_with("Workspace "):
-			max_n = maxi(max_n, ws_name.substr("Workspace ".length()).to_int())
-	return max_n + 1
-
-## The pane a workspace should activate when it has no remembered one — at
-## launch, on switching to a workspace that was restored but never visited,
-## and after a profile rebuild. A terminal wins because only terminals take
-## keyboard focus: activating the first tile of a read-only-first layout would
-## leave the first keystroke nowhere. The first tile is the fallback so a
-## read-only workspace still has an active pane (sidebar accent, status bar,
-## "close active").
-func _fallback_active_body() -> Control:
-	var first: Control = null
-	for t in _tm.tiles:
-		var body = _tm._find_body(t.wrapper)
-		if body == null:
-			continue
-		if first == null:
-			first = body
-		if body is TerminalPane:
-			return body
-	return first
-
 func _apply_active_workspace_view():
 	if _workspaces.is_empty():
 		_apply_empty_workspace_view()
 		return
-	_tm = _workspaces[_active].tm
-	_grid = _workspaces[_active].grid
+	_session.tm = _workspaces[_active].tm
+	_session.grid = _workspaces[_active].grid
 	for i in _workspaces.size():
 		_workspaces[i].grid.visible = (i == _active)
 		_workspaces[i].grid.process_mode = Node.PROCESS_MODE_INHERIT if i == _active else Node.PROCESS_MODE_DISABLED
@@ -1953,7 +1686,7 @@ func _apply_active_workspace_view():
 	# go (UX-01).
 	var body: Control = _tm.last_body
 	if body == null or not is_instance_valid(body):
-		body = _fallback_active_body()
+		body = _session.fallback_active_body()
 	if body:
 		activate_pane(body)
 
@@ -1961,8 +1694,8 @@ func _apply_active_workspace_view():
 ## the content area, and the sidebar shows no rows and no close-all trash.
 func _apply_empty_workspace_view():
 	_active = -1
-	_tm = _home_tm
-	_grid = _home_grid
+	_session.tm = _session.home_tm
+	_session.grid = _session.home_grid
 	_grid.visible = false
 	_grid.process_mode = Node.PROCESS_MODE_DISABLED
 	_active_profile = ""
@@ -2006,7 +1739,7 @@ func _add_workspace():
 	# The first workspace a session creates is the default one; there is no
 	# seeded workspace to inherit a name or a directory from.
 	var ws_name = IMPLIED_WORKSPACE_NAME if _workspaces.is_empty() \
-		else "Workspace %d" % _next_workspace_number()
+		else "Workspace %d" % _session.next_workspace_number()
 	# A new workspace starts where the current one points, the way a new
 	# terminal tab does; the folder menu changes it independently afterwards.
 	var ws = _new_workspace_container(ws_name, str(_active_workspace().get("cwd", "")))
@@ -2055,7 +1788,7 @@ func _close_workspace_now(idx: int):
 	PaneCwdStore.drop_workspace(str(ws.get("id", "")))
 	# The home pair is the empty host for the zero-workspace state; it is
 	# never freed. Every other workspace owns its grid.
-	if ws.grid != _home_grid:
+	if ws.grid != _session.home_grid:
 		ws.grid.queue_free()
 	if _workspaces.is_empty():
 		_apply_empty_workspace_view()
@@ -2077,17 +1810,17 @@ func _close_all_workspaces():
 	if _workspaces.is_empty():
 		return
 	_ask_close_then(
-		_all_pane_bodies(), _close_all_workspaces_now, Callable(), true,
+		_session.all_pane_bodies(), _close_all_workspaces_now, Callable(), true,
 		"Closing all workspaces")
 
 func _close_all_workspaces_now():
 	for ws in _workspaces:
 		PaneCwdStore.drop_workspace(str(ws.get("id", "")))
 		ws.tm.reset()
-		if ws.grid != _home_grid:
+		if ws.grid != _session.home_grid:
 			ws.grid.queue_free()
 	_workspaces.clear()
-	_home_tm.reset()
+	_session.home_tm.reset()
 	_apply_empty_workspace_view()
 	_save_workspaces_to_store()
 
@@ -2209,7 +1942,7 @@ func _set_workspace_cwd(idx: int, dir: String):
 	# `PaneTypes.tile_plan_key`), so a new directory is a plan the consent
 	# memory does not cover. A workspace whose tiles all run the default shell
 	# changes directory without a prompt — the accepted case.
-	var tiles := _gather_tiles_from(ws.tm)
+	var tiles := _session.gather_tiles_from(ws.tm)
 	if _tiles_untrusted_without_consent(tiles, clean):
 		_ask_workspace_cwd_change(idx, clean, tiles)
 		return
@@ -2248,43 +1981,16 @@ func _apply_workspace_cwd(idx: int, clean: String):
 # Persistence
 # ═══════════════════════════════════════════════════════════════════════
 
+## Production facade for `WorkspaceIpcHandlers` (profile save): active tiles.
 func _gather_tiles() -> Array[Dictionary]:
-	return _gather_tiles_from(_tm)
-
-func _gather_tiles_from(tm: TerminalManager) -> Array[Dictionary]:
-	var ts: Array[Dictionary] = []
-	for t in tm.tiles:
-		var body = tm._find_body(t.wrapper)
-		var settings = body._get_layout_state() if body and body.has_method("_get_layout_state") else {}
-		ts.append({
-			"col": t.col, "row": t.row,
-			"cspan": t.cspan, "rspan": t.rspan,
-			"settings": settings,
-		})
-	return ts
+	return _session.gather_tiles()
 
 func _save():
 	_save_workspaces_to_store()
 
 func _save_workspaces_to_store():
 	# Zero workspaces is a saved state too: the next launch restores the guide.
-	WorkspaceStore.save(_active, _all_layouts())
-
-func _all_layouts() -> Array[Dictionary]:
-	var out: Array[Dictionary] = []
-	for ws in _workspaces:
-		out.append({
-			# The id a pane's own directory is keyed by, so a restore keeps
-			# the entries belonging to this workspace.
-			"id": str(ws.get("id", "")),
-			"name": ws.name,
-			"cwd": str(ws.get("cwd", "")),
-			"layout": _gather_tiles_from(ws.tm),
-			# The unit the geometry was written in, so a layout saved by an
-			# older build (a coarser grid) still restores to the same shares.
-			"grid_unit": PaneTypes.GRID,
-		})
-	return out
+	WorkspaceStore.save(_active, _session.all_layouts())
 
 # ── Workspace (tab set) lifecycle ─────────────────────────────────────
 
@@ -2352,7 +2058,7 @@ func _init_workspaces():
 func _teardown_workspaces():
 	for ws in _workspaces:
 		ws.tm.reset()
-		if ws.grid != _home_grid:
+		if ws.grid != _session.home_grid:
 			ws.grid.queue_free()
 	_workspaces.clear()
 	# A re-restore (reset, import, the trust dialog's retry) primes again.
@@ -2360,11 +2066,11 @@ func _teardown_workspaces():
 	# The home pair is the empty host. Resetting it here clears a workspace 0
 	# from an earlier restore and removes the window where `_tm`/`_grid` could
 	# point at a just-freed grid while the trust dialog is open.
-	_home_tm.reset()
-	_tm = _home_tm
-	_grid = _home_grid
-	_home_grid.visible = false
-	_home_grid.process_mode = Node.PROCESS_MODE_DISABLED
+	_session.home_tm.reset()
+	_session.tm = _session.home_tm
+	_session.grid = _session.home_grid
+	_session.home_grid.visible = false
+	_session.home_grid.process_mode = Node.PROCESS_MODE_DISABLED
 	_apply_layout()
 
 func _build_workspaces(entries: Array[Dictionary], active: int):
@@ -2373,7 +2079,7 @@ func _build_workspaces(entries: Array[Dictionary], active: int):
 		var ws_cwd := str(entries[i].get("cwd", ""))
 		if i == 0:
 			ws = {"name": entries[i].get("name", "Workspace 1"),
-				"grid": _home_grid, "tm": _home_tm, "profile": "",
+				"grid": _session.home_grid, "tm": _session.home_tm, "profile": "",
 				"id": str(entries[i].get("id", "")), "cwd": ws_cwd}
 		else:
 			ws = _new_workspace_container(
@@ -2400,13 +2106,13 @@ func _restore_into(ws: Dictionary, tiles: Array[Dictionary]):
 		var st = PaneTypes.sanitize_tile(td, PaneTypes.GRID)
 		if st.is_empty(): continue
 		plans.append({"tile": st, "legacy_shell": td.get("shell", "")})
-	_resolve_tile_ids(plans)
+	_session.resolve_tile_ids(plans)
 	# The window's ceiling, applied where a file's tile count is spent: this
 	# workspace's own panes were just reset, so the room is what the other
 	# workspaces leave. A layout or profile with more tiles than that restores
 	# the ones that fit and names the rest rather than starting a process per
 	# tile until the machine gives out.
-	var room := _live_pane_room()
+	var room := _session.live_pane_room()
 	var restored := 0
 	var skipped_by_limit := 0
 	var dropped_env: Array[String] = []
@@ -2685,7 +2391,7 @@ func _restore():
 	# Palette "load": reload the saved workspace set from disk. Every pane in
 	# every workspace is about to be destroyed, so all of them are asked.
 	_ask_close_then(
-		_all_pane_bodies(), _init_workspaces, Callable(), true,
+		_session.all_pane_bodies(), _init_workspaces, Callable(), true,
 		"Restoring the saved workspaces")
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -3870,44 +3576,9 @@ func _ipc_error(msg: String) -> Dictionary:
 ## address the pane it meant. The code is the refusal's JSON-RPC kind, decided
 ## here so no handler re-decides it: a missing target is a malformed request
 ## (`-32602`), an unknown or ambiguous one is app state (`-32000`).
+## Gated compatibility facade over `WorkspaceSession.resolve_pane_target`.
 func _resolve_pane_target(target: String) -> Dictionary:
-	if target == "":
-		return {
-			"error": "Pane target required",
-			"code": WorkspaceIpcHandlers.CODE_INVALID_PARAMS,
-		}
-	for ws in _workspaces:
-		if ws.is_empty() or not ws.has("tm"):
-			continue
-		for t in ws.tm.tiles:
-			var body = ws.tm._find_body(t.wrapper)
-			if body != null and str(body.get("attachment_id")) == target:
-				return {"body": body}
-	var matches: Array = []
-	for ws in _workspaces:
-		if ws.is_empty() or not ws.has("tm"):
-			continue
-		for t in ws.tm.tiles:
-			var body = ws.tm._find_body(t.wrapper)
-			if body == null or str(body.get("pane_label")) != target:
-				continue
-			matches.append({"body": body, "workspace": str(ws.name)})
-	if matches.size() == 1:
-		return {"body": matches[0]["body"]}
-	if matches.is_empty():
-		return {
-			"error": "Pane '%s' not found" % target,
-			"code": WorkspaceIpcHandlers.CODE_SERVER_ERROR,
-		}
-	var candidates: Array[String] = []
-	for hit in matches:
-		candidates.append("%s (%s)" % [hit["workspace"], str(hit["body"].attachment_id)])
-	return {
-		"error": "Pane '%s' is ambiguous: it names %s - address the pane by its id" % [
-			target, ", ".join(candidates),
-		],
-		"code": WorkspaceIpcHandlers.CODE_SERVER_ERROR,
-	}
+	return _session.resolve_pane_target(target)
 
 ## The global settings panel, created on first use. Extracted from
 ## `_toggle_settings` so a palette command can open the panel on one of its

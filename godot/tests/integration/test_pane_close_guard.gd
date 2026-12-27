@@ -568,7 +568,7 @@ func test_closing_a_workspace_with_a_running_terminal_names_it():
 		return
 	var before: int = _ws._workspaces.size()
 	_ws._add_workspace()
-	var ws_name := str(_ws._active_workspace().get("name", ""))
+	var ws_name := str(_ws._session.active_workspace().get("name", ""))
 	_spawn_wiki()  # a second pane, so the count has a denominator
 	var body = _ws._spawn_pane("terminal")
 	assert_not_null(body, "the test needs a real terminal")
@@ -607,7 +607,7 @@ func test_clearing_a_hidden_workspace_asks_for_its_running_terminal():
 		pending("the GDExtension is not loaded")
 		return
 	var before: int = _ws._workspaces.size()
-	var hidden: Dictionary = _ws._active_workspace()
+	var hidden: Dictionary = _ws._session.active_workspace()
 	var hidden_name := str(hidden.get("name", ""))
 	# Start the shell while its workspace is active: a hidden grid never starts
 	# a child, so the pane is made busy first and only then hidden by the

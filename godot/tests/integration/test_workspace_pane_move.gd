@@ -86,9 +86,9 @@ func test_terminal_moves_with_its_reasoning_follower():
 
 	assert_eq(term.get_instance_id(), src_id, "the terminal must be the same node")
 	assert_eq(follower.get_instance_id(), follower_id, "the follower must be the same node")
-	assert_false(_ws._workspace_for_body(term).is_empty(), "the terminal must have a workspace")
-	assert_eq(_ws._workspace_for_body(term).tm, target.tm, "the terminal must move")
-	assert_eq(_ws._workspace_for_body(follower).tm, target.tm,
+	assert_false(_ws._session.workspace_for_body(term).is_empty(), "the terminal must have a workspace")
+	assert_eq(_ws._session.workspace_for_body(term).tm, target.tm, "the terminal must move")
+	assert_eq(_ws._session.workspace_for_body(follower).tm, target.tm,
 		"the follower must move with it")
 	assert_eq(target.tm.tiles.size(), 2, "both panes must land in the target")
 	_close(target)
@@ -151,7 +151,7 @@ func test_full_grid_refuses_and_moves_nothing():
 	assert_eq(_geometry(_source().tm), src_before, "a refusal must not touch the source")
 	assert_eq(_geometry(target.tm), dst_before, "a refusal must not touch the target")
 	assert_true(is_instance_valid(term), "a refused move must not free the pane")
-	assert_eq(_ws._workspace_for_body(term).tm, _source().tm,
+	assert_eq(_ws._session.workspace_for_body(term).tm, _source().tm,
 		"the pane must still be in its source workspace")
 	target.tm.tiles = saved
 	_ws._kill_now(term)
@@ -196,7 +196,7 @@ func test_active_pane_does_not_follow_a_move():
 	var refusal: String = _ws._move_panes_into([term], _source(), target)
 
 	assert_eq(refusal, "", "the move must succeed")
-	assert_eq(_ws._workspace_for_body(term).tm, target.tm, "the pane must move")
+	assert_eq(_ws._session.workspace_for_body(term).tm, target.tm, "the pane must move")
 	assert_ne(_ws._tm.last_body, term,
 		"the active workspace must not remember a pane it no longer owns")
 	assert_eq(_ws._tm.last_body, resident,
@@ -211,15 +211,15 @@ func test_moved_pane_requests_into_its_current_workspace():
 
 	var refusal: String = _ws._move_panes_into([tree], _source(), target)
 	assert_eq(refusal, "", "the move must succeed")
-	var before: int = _ws._pane_bodies(target).size()
+	var before: int = _ws._session.pane_bodies(target).size()
 
 	tree.request_pane.emit("code_viewer", {})
 	await get_tree().process_frame
 	await get_tree().process_frame
 
-	assert_eq(_ws._pane_bodies(target).size(), before + 1,
+	assert_eq(_ws._session.pane_bodies(target).size(), before + 1,
 		"the requested pane must land beside the pane that asked")
-	for body in _ws._pane_bodies(target):
+	for body in _ws._session.pane_bodies(target):
 		assert_eq(str(body._pane_type()), "code_viewer" if body != tree else "file_tree",
 			"the target holds the viewer and the tree")
 	_close(target)

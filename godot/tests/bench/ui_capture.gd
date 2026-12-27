@@ -1075,7 +1075,7 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	# first-launch state keeps the app's own focus — that behaviour is audited.
 	if int(state.get("panes", 0)) > 0 or not state.get("tiles", []).is_empty() \
 			or not state.get("workspaces", []).is_empty():
-		var bodies: Array = _workspace._pane_bodies(_workspace._active_workspace())
+		var bodies: Array = _workspace._session.pane_bodies(_workspace._session.active_workspace())
 		if not bodies.is_empty():
 			_workspace.activate_pane(bodies[0])
 	await _settle()
@@ -2021,7 +2021,7 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			# The reported path: several busy panes in one workspace and the
 			# workspace closed, so the card carries the intro and one line per
 			# pane - the longest text the app wraps in a dialog.
-			var work_bodies: Array = _workspace._pane_bodies(_workspace._active_workspace())
+			var work_bodies: Array = _workspace._session.pane_bodies(_workspace._session.active_workspace())
 			if work_bodies.size() < 4:
 				_fail("the running-work state needs four panes (got %d)" % work_bodies.size())
 				return false
