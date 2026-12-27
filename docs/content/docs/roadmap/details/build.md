@@ -2250,10 +2250,18 @@ temporarily adding a duplicate of an unskipped crate to a crate's dev-dependenci
 and the temporary change is reverted.
 
 **Implemented 2026-11-27.** `deny.toml` sets `multiple-versions = "deny"` and
-`multiple-versions-include-dev = true`; seven `[[bans.skip]]` entries pin the recorded upstream
-versions with their parent/removal comments. `cargo deny check bans` is green. Proof: adding
-`hashbrown = "=0.14.5"` as a dev-dependency produced `found 2 duplicate entries for crate
+`multiple-versions-include-dev = true`; seven `[[bans.skip]]` entries pinned the recorded upstream
+versions with their parent/removal comments at closure. `cargo deny check bans` is green. Proof:
+adding `hashbrown = "=0.14.5"` as a dev-dependency produced `found 2 duplicate entries for crate
 'hashbrown'` and exit 2; reverting the manifest and lockfile returned it to green.
+
+**Extended 2026-12-27.** Dependabot PR #175 (tokio 1.54.2 -> 1.55.0) moved tokio to
+`windows-link 0.101.0` directly while libloading 0.8.9, parking_lot_core 0.9.12 and windows-sys
+0.61.2 still resolved `windows-link 0.2.1`, failing the bans check on the bump. No released parent
+crosses yet (parking_lot_core 0.10.0 and libloading 0.9.1 still require `windows-link 0.2`;
+windows-sys 0.101.0 pairs with 0.101 but its parents are on 0.61), so `deny.toml` gained the eighth
+skip, `=0.2.1`, with its parents and removal condition (PR #178, commit 23fecdb); `cargo-deny` is
+green on #175.
 
 Commits: 84be075, 18e42af, f830b0d, 95a0db5
 
