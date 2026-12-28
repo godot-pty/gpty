@@ -20,6 +20,7 @@ custom_providers[basalt] (url + api_key). Override with --provider/--model
 or --base-url. Only standard-library Python is required.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -73,19 +74,16 @@ def extract_json_array(content):
     raise ValueError("response did not contain valid JSON")
 
 
-def write_results(path, items, results, id_key):
-    """Atomically write the completed results in input order.
-
-    The list is partial until every batch has landed; a failed run therefore
-    leaves the last good checkpoint on disk instead of nothing.
-    """
-    out = [results[str(it[id_key])] for it in items if str(it[id_key]) in results]
+def _write_json_atomic(path, obj):
     out_dir = os.path.dirname(os.path.abspath(path))
     os.makedirs(out_dir, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=".ocr-triage-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(out, f, indent=1)
+            json.dump(obj, f, indent=1)
+        mask = os.umask(0)
+        os.umask(mask)
+        os.chmod(tmp, 0o666 & ~mask)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -93,10 +91,23 @@ def write_results(path, items, results, id_key):
                 os.unlink(tmp)
             except OSError:
                 pass
+
+
+def write_results(path, items, results, id_key, fingerprint=None):
+    """Atomically write the completed results in input order.
+
+    The list is partial until every batch has landed; a failed run therefore
+    leaves the last good checkpoint on disk instead of nothing. A task
+    fingerprint sidecar lets --resume refuse a checkpoint from another task.
+    """
+    out = [results[str(it[id_key])] for it in items if str(it[id_key]) in results]
+    _write_json_atomic(path, out)
+    if fingerprint is not None:
+        _write_json_atomic(path + ".meta.json", {"fingerprint": fingerprint})
     return out
 
 
-def load_resume(path, items, id_key):
+def load_resume(path, items, id_key, fingerprint=None):
     """Index a previous run's checkpoint by id; every id must exist in the input."""
     if not os.path.exists(path):
         die(f"--resume: no existing output at {path}")
@@ -116,6 +127,20 @@ def load_resume(path, items, id_key):
         if key not in known:
             die(f"--resume: existing output {path} carries id {key!r} that is not in --input")
         results[key] = obj
+    if fingerprint is not None:
+        meta_path = path + ".meta.json"
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, encoding="utf-8") as f:
+                    meta = json.load(f)
+            except (OSError, json.JSONDecodeError) as e:
+                die(f"--resume: cannot read existing metadata {meta_path}: {e}")
+            if not isinstance(meta, dict) or meta.get("fingerprint") != fingerprint:
+                die(f"--resume: existing output {path} was produced for a different "
+                    "instructions/id-key/model task")
+        else:
+            print(f"ocr-triage: warning: {path} has no task fingerprint; "
+                  "cannot verify it matches this task", file=sys.stderr)
     return results
 
 
@@ -183,7 +208,10 @@ def main():
         ids.append(it[args.id_key])
     if len(set(map(str, ids))) != len(ids):
         die("input item ids are not unique")
-    results = load_resume(args.output, items, args.id_key) if args.resume else {}
+    task_fingerprint = hashlib.sha256(
+        "\0".join([instructions, args.id_key, args.model]).encode("utf-8")
+    ).hexdigest()
+    results = load_resume(args.output, items, args.id_key, task_fingerprint) if args.resume else {}
     pending = [it for it in items if str(it[args.id_key]) not in results]
     completed = len(items) - len(pending)
     if args.resume:
@@ -223,13 +251,14 @@ def main():
                 for obj in parsed:
                     if isinstance(obj, dict) and args.id_key in obj:
                         got[str(obj[args.id_key])] = obj
+                expected_set = set(expected)
+                extra = [x for x in got if x not in expected_set]
+                if extra:
+                    raise ValueError(f"unexpected ids in response: {extra[:8]}")
                 missing = [x for x in expected if x not in got]
                 if missing:
                     raise ValueError(f"missing ids in response: {missing[:8]}")
                 results.update(got)
-                completed = len(write_results(args.output, items, results, args.id_key))
-                print(f"ocr-triage: batch {bi}/{len(batches)} ok "
-                      f"({len(batch)} items, {time.time() - t0:.1f}s)", file=sys.stderr)
                 last_err = None
                 break
             except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as e:
@@ -243,8 +272,15 @@ def main():
             hint = (f" - {completed} result(s) checkpointed in {args.output},"
                     f" re-run with --resume") if completed else ""
             die(f"batch {bi} failed after retry: {last_err}{hint}")
+        try:
+            completed = len(write_results(args.output, items, results,
+                                          args.id_key, task_fingerprint))
+        except OSError as e:
+            die(f"cannot write checkpoint {args.output}: {e}")
+        print(f"ocr-triage: batch {bi}/{len(batches)} ok "
+              f"({len(batch)} items, {time.time() - t0:.1f}s)", file=sys.stderr)
 
-    out = write_results(args.output, items, results, args.id_key)
+    out = write_results(args.output, items, results, args.id_key, task_fingerprint)
     print(f"ocr-triage: wrote {len(out)} results to {args.output}", file=sys.stderr)
 
 

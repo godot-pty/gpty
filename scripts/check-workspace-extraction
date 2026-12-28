@@ -26,8 +26,10 @@ TEMP/GUI-157-review.md §3. The workspace.gd line cap is its measured final
 count plus the review's 15-line growth allowance. Its 99 function names are
 frozen in ALLOWLIST; a new Workspace `func` fails by name, and removing an
 allowlisted function fails until this file is updated (so a stale allowlist
-entry cannot silently let the function be re-added). Only comments and blank
-lines are included in the raw line budget: no runtime claim is made here.
+entry cannot silently let the function be re-added). An unlisted
+`workspace*.gd` module fails too, so the hub cannot grow back by adding a new
+file. Only comments and blank lines are included in the raw line budget: no
+runtime claim is made here.
 
 Exit codes: 0 clean, 1 violations, 2 missing tree or required module.
 Reads only outside `--self-test`, which writes solely inside its own temporary
@@ -40,6 +42,7 @@ import argparse
 import contextlib
 import io
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -231,13 +234,13 @@ def line_count(text: str) -> int:
     return len(text.splitlines())
 
 
-def scan(root: Path) -> tuple[list[str], list[str], int]:
-    """Return (violations, missing files, module count) for one tree."""
+def scan(root: Path) -> tuple[list[str], list[str], int, int, int]:
+    """Return (violations, missing files, module count, workspace lines/functions)."""
     violations: list[str] = []
     missing: list[str] = []
     terminal = root / TERMINAL
     if not terminal.is_dir():
-        return [], [str(TERMINAL)], 0
+        return [], [str(TERMINAL)], 0, 0, 0
 
     ws_path = root / WORKSPACE
     if not ws_path.is_file():
@@ -246,7 +249,7 @@ def scan(root: Path) -> tuple[list[str], list[str], int]:
         if not (root / relative).is_file():
             missing.append(relative)
     if missing:
-        return [], sorted(missing), 0
+        return [], sorted(missing), 0, 0, 0
 
     module_count = 0
     for relative, (line_budget, func_budget) in MODULES.items():
@@ -275,8 +278,15 @@ def scan(root: Path) -> tuple[list[str], list[str], int]:
     for name in sorted(allow - present):
         violations.append(
             f"{WORKSPACE}: allowlisted function '{name}' is missing "
-            "(lower ALLOWLIST and WORKSPACE_LINE_CAP)")
-    return violations, [], module_count
+            "(remove it from ALLOWLIST)")
+    expected = {Path(relative).name for relative in MODULES}
+    for path in sorted(terminal.glob("workspace*.gd")):
+        if path.name in expected or path == ws_path:
+            continue
+        violations.append(
+            f"{TERMINAL / path.name}: unlisted workspace module "
+            "(add it to MODULES or move the code into an existing coordinator)")
+    return violations, [], module_count, ws_lines, len(ws_funcs)
 
 
 def main(argv: list[str]) -> int:
@@ -294,7 +304,7 @@ def main(argv: list[str]) -> int:
         return self_test()
 
     root = args.root
-    violations, missing, module_count = scan(root)
+    violations, missing, module_count, ws_lines, ws_func_count = scan(root)
     if missing:
         for path in missing:
             print(
@@ -310,12 +320,9 @@ def main(argv: list[str]) -> int:
             "coordinator, lower a reported allowlist/cap, or explicitly revise "
             "the GUI-157 ratchet")
         return 1
-    ws_text = (root / WORKSPACE).read_text(encoding="utf-8", errors="replace")
-    ws_lines = line_count(ws_text)
-    ws_funcs = len(function_names(ws_text))
     print(
         f"check-workspace-extraction: workspace.gd {ws_lines}/{WORKSPACE_LINE_CAP} "
-        f"lines, {ws_funcs}/{len(ALLOWLIST)} functions; {module_count} modules "
+        f"lines, {ws_func_count}/{len(ALLOWLIST)} functions; {module_count} modules "
         "within budget")
     return 0
 
@@ -325,7 +332,6 @@ def main(argv: list[str]) -> int:
 def _write_fixture(root: Path) -> None:
     terminal = root / TERMINAL
     if terminal.exists():
-        import shutil
         shutil.rmtree(terminal)
     terminal.mkdir(parents=True)
     for relative in MODULES:
@@ -416,6 +422,13 @@ def self_test() -> int:
         rc, out, err = _run_cli(args)
         checks.append(("removed allowlisted func fails as stale",
                        rc == 1 and "allowlisted function '_list' is missing" in out))
+
+        reset()
+        extra = root / "godot/scenes/terminal/workspace_new_coordinator.gd"
+        extra.write_text("extends RefCounted\n", encoding="utf-8")
+        rc, out, err = _run_cli(args)
+        checks.append(("unlisted workspace module fails",
+                       rc == 1 and "unlisted workspace module" in out))
 
         reset()
         (root / "godot/scenes/terminal/workspace_session.gd").unlink()

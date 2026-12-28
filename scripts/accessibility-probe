@@ -315,6 +315,7 @@ def name_of(dest, path):
 
 
 role_probe = True
+role_probe_failures = 0
 
 
 def probe_interfaces(dest, path):
@@ -324,7 +325,7 @@ def probe_interfaces(dest, path):
     4.7.2: the adapter implements no role method); a string is an answer, even
     an empty one. Report-only: this discovery never gates the run.
     """
-    global role_probe
+    global role_probe, role_probe_failures
     try:
         text = str(call(bus, dest, path, TEXT, "GetText", "ii", (0, -1)))
     except DBusException:
@@ -347,9 +348,14 @@ def probe_interfaces(dest, path):
             else:
                 # Only an UnknownMethod refusal means the adapter lacks the
                 # method: a transient NoReply/timeout or a vanished node is a
-                # probe error. Surface it and keep the probe on rather than
-                # reporting every remaining node as role-less.
-                print("a11y-warn: GetRoleName on %s failed: %s" % (path, error), file=sys.stderr)
+                # probe error. Surface the first few and then stop paying the
+                # per-node roundtrip so a broken adapter cannot exhaust the
+                # walk budget or flood stderr.
+                role_probe_failures += 1
+                if role_probe_failures <= 3:
+                    print("a11y-warn: GetRoleName on %s failed: %s" % (path, error), file=sys.stderr)
+                if role_probe_failures >= 3:
+                    role_probe = False
     return text, value, role
 
 

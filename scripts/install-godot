@@ -190,8 +190,11 @@ def install_editor(dest_arg: str) -> Path:
     with tempfile.TemporaryDirectory(prefix="gpty-godot-") as tmp:
         archive = Path(tmp) / "godot.zip"
         download(entry["url"], entry["sha512"], archive)
-        with zipfile.ZipFile(archive) as zip_file:
-            zip_file.extractall(destination)
+        try:
+            with zipfile.ZipFile(archive) as zip_file:
+                zip_file.extractall(destination)
+        except (zipfile.BadZipFile, OSError) as exc:
+            fail(f"{archive} is corrupt or unreadable: {exc}")
 
     if not executable.is_file():
         fail(f"{entry['url']} did not contain {entry['executable']}")
@@ -253,8 +256,11 @@ def install_templates() -> Path:
         archive = Path(tmp) / "templates.tpz"
         download(entry["url"], entry["sha512"], archive)
         extracted = Path(tmp) / "extracted"
-        with zipfile.ZipFile(archive) as zip_file:
-            zip_file.extractall(extracted)
+        try:
+            with zipfile.ZipFile(archive) as zip_file:
+                zip_file.extractall(extracted)
+        except (zipfile.BadZipFile, OSError) as exc:
+            fail(f"{archive} is corrupt or unreadable: {exc}")
         source = extracted / "templates"
         if not source.is_dir():
             source = extracted

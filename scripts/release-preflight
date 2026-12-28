@@ -249,6 +249,11 @@ def _on_signal(signum: int, frame: object) -> None:
     aborted run is dropped with it.
     """
     _kill_live_gate()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        pass
     os._exit(128 + signum)
 
 

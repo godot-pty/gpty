@@ -101,6 +101,21 @@ def _fence_lines(text):
         yield line, False
 
 
+def unclosed_fence(text):
+    """True when the fence state is still open at the end of the document."""
+    fence = None
+    for line in text.split('\n'):
+        if fence is not None:
+            trimmed = line.strip()
+            if len(trimmed) >= fence[1] and trimmed == fence[0] * len(trimmed):
+                fence = None
+            continue
+        opened = fence_open(line)
+        if opened is not None:
+            fence = opened
+    return fence is not None
+
+
 def lines_of(text):
     """`(line, coded)` pairs; `coded` is True inside a fence, otherwise the
     line's code-span ranges.

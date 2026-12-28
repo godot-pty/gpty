@@ -23,13 +23,15 @@ set -euo pipefail
 #   GPTY_MEDIA_PREFIX  install prefix (default: dist/ffmpeg/<platform>-<arch>)
 #   VCPKG_ROOT         Windows only: vcpkg checkout used to build FFmpeg
 #   VCPKG_BASELINE     Windows only: vcpkg release tag to pin the checkout to
-#                      when its ffmpeg port no longer carries VERSION
+#                      when its ffmpeg port no longer carries VERSION (default:
+#                      2026.10.16; set empty to disable the fallback)
 #
 # After a build the script writes `<prefix>/env.sh` and, in GitHub Actions,
 # appends FFMPEG_DIR/PKG_CONFIG_PATH/LD_LIBRARY_PATH/PATH to the job env.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="9.0.2"
+VCPKG_BASELINE="${VCPKG_BASELINE-2026.10.16}"
 SHA256="8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
 COMPONENTS="$REPO_ROOT/crates/gpty-media/components.txt"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
@@ -376,14 +378,17 @@ if [ "$PLATFORM" = "windows" ]; then
     # carries. When the runner image moves the ffmpeg port past the pin (9.1
     # after a 20-minute source build, BUILD-308), a cold cache installs the
     # wrong version and the status guard below refuses it. Pin the checkout
-    # to VCPKG_BASELINE - the newest vcpkg release whose ports/ffmpeg still
-    # carries $VERSION - before installing. The CI workflows set it; a run
-    # without it dies with the expected version up front instead of building
-    # the wrong one for twenty minutes.
+    # to VCPKG_BASELINE - the pinned newest vcpkg release whose ports/ffmpeg
+    # still carries $VERSION - before installing. The default lives here next
+    # to VERSION; an explicit empty VCPKG_BASELINE disables it and dies with
+    # the expected version up front instead of building the wrong one for
+    # twenty minutes.
     port_version=""
     if [ -f "$VCPKG_ROOT/ports/ffmpeg/vcpkg.json" ]; then
+        command -v jq >/dev/null 2>&1 \
+            || die "jq is required to read $VCPKG_ROOT/ports/ffmpeg/vcpkg.json for the FFmpeg version guard"
         port_version="$(jq -r '.version // .["version-string"] // empty' \
-            "$VCPKG_ROOT/ports/ffmpeg/vcpkg.json" 2>/dev/null || true)"
+            "$VCPKG_ROOT/ports/ffmpeg/vcpkg.json")"
     fi
     if [ -n "$port_version" ] && [ "$port_version" != "$VERSION" ]; then
         [ -n "${VCPKG_BASELINE:-}" ] \

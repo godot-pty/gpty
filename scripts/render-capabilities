@@ -117,10 +117,11 @@ def validate(areas: list[dict]) -> list[str]:
                         f"{rwhere}: id 'index' would collide with the area index note"
                     )
             row = record.get("row")
-            if isinstance(row, str) and not row:
-                problems.append(f"{rwhere}: `row` must be a non-empty string")
-            elif isinstance(row, str) and not SAFE_COMPONENT.fullmatch(row):
-                problems.append(f"{rwhere}: row {row!r} is not a safe path component")
+            if isinstance(row, str):
+                if not row:
+                    problems.append(f"{rwhere}: `row` must be a non-empty string")
+                elif not SAFE_COMPONENT.fullmatch(row):
+                    problems.append(f"{rwhere}: row {row!r} is not a safe path component")
             for key in ("id", "statement", "status"):
                 if not isinstance(record.get(key), str) or not record.get(key):
                     problems.append(f"{rwhere}: `{key}` must be a non-empty string")

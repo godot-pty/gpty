@@ -185,9 +185,34 @@ dup_function_names() {
         BEGIN {
             sq = sprintf("%c", 39)
             dq = sprintf("%c", 34)
-            hd_re = "<<-?[" sq dq "]?[A-Za-z_][A-Za-z0-9_]*"
             pending = ""
             hd = ""
+        }
+        function heredoc_tag(s,   i, n, c, q, esc, rest, tag) {
+            q = ""; esc = 0; n = length(s)
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (q != "") {
+                    if (esc) { esc = 0; continue }
+                    if (c == "\\") { esc = 1; continue }
+                    if (c == q) { q = "" }
+                    continue
+                }
+                if (c == sq || c == dq) { q = c; continue }
+                if (c == "#") return ""
+                if (c == "<" && substr(s, i, 2) == "<<") {
+                    if (substr(s, i, 3) == "<<<") { i += 2; continue }
+                    rest = substr(s, i + 2)
+                    sub(/^-/, "", rest)
+                    if (substr(rest, 1, 1) == sq || substr(rest, 1, 1) == dq)
+                        rest = substr(rest, 2)
+                    if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)) {
+                        return substr(rest, RSTART, RLENGTH)
+                    }
+                    i++
+                }
+            }
+            return ""
         }
         {
             if (hd != "") {
@@ -220,12 +245,8 @@ dup_function_names() {
                 print name
                 pending = ""
             }
-            if (match($0, hd_re)) {
-                tag = substr($0, RSTART, RLENGTH)
-                sub(/^<<-?/, "", tag)
-                gsub(/[^A-Za-z0-9_]/, "", tag)
-                hd = tag
-            }
+            tag = heredoc_tag($0)
+            if (tag != "") hd = tag
         }
     ' "$1" | sort | uniq -d
 }
@@ -504,6 +525,20 @@ ocr_triage_resume_phases() {
         printf 'the resumed output holds %s, want a,b,c\n' "$ids"
         return 1
     }
+
+    # A checkpoint produced for different instructions is refused before it
+    # can silently skip items (the fingerprint sidecar is written by phase 1).
+    printf 'Different task instructions.\n' >"$base/instructions.txt"
+    rc=0
+    ./scripts/ocr-triage "${tri[@]}" --output "$out" --resume \
+        >"$base/phase2b.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'different instructions/id-key/model task' "$base/phase2b.log"; then
+        printf 'a different-task checkpoint was not refused (rc=%s):\n%s\n' \
+            "$rc" "$(cat "$base/phase2b.log")"
+        return 1
+    fi
+    printf 'Classify each finding. Return a JSON array of {id, verdict}.\n' \
+        >"$base/instructions.txt"
 
     # Phase 3: the checkpoint's id contract holds on resume.
     printf '[{"id":"zz","verdict":"ok"}]\n' >"$base/bad.json"
@@ -4682,24 +4717,20 @@ STUB
             "$rc" "$out"
         return 1
     fi
-    # BUILD-351: an unmarked run directory is never marked by a --keep run,
-    # so a second run must not clear its user entries either.
+    # BUILD-351: an unmarked run directory is refused, not written into -
+    # a stale frame there could otherwise satisfy a failed capture's check.
     mkdir -p "$base/unrel/first"
     printf 'keep\n' >"$base/unrel/first/user.txt"
     printf 'keep\n' >"$base/unrel/user-first.log"
-    local i
-    for i in 1 2; do
-        rc=0
-        out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
-            "$base/repo/scripts/ui-capture-check" --keep "$base/unrel" settings 2>&1)" || rc=$?
-        if [ "$rc" -ne 0 ] || ! grep -q 'ui-capture-check: PASS (1 states)' <<<"$out" \
-            || [ ! -f "$base/unrel/first/user.txt" ] \
-            || [ ! -f "$base/unrel/user-first.log" ]; then
-            printf -- '--keep run %s cleared an unmarked run directory (rc=%s):\n%s\n' \
-                "$i" "$rc" "$out"
-            return 1
-        fi
-    done
+    rc=0
+    out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture-check" --keep "$base/unrel" settings 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'refusing existing unmarked run directory' <<<"$out" \
+        || [ ! -f "$base/unrel/first/user.txt" ] \
+        || [ ! -f "$base/unrel/user-first.log" ]; then
+        printf -- '--keep accepted an unmarked run directory (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
     rc=0
     out="$(env DISPLAY=:0 TMPDIR="$base/tmp" \
         "$base/repo/scripts/ui-capture-check" --keep "$base/repo" settings 2>&1)" || rc=$?
@@ -4934,7 +4965,7 @@ SettingsManager="*res://scenes/ui/settings_manager.gd"
 [rendering]
 anti_aliasing=2
 GODOT
-    printf 'class_name AaLeaf\n# SettingsManager\n' \
+    printf 'class_name AaLeaf\n# SettingsManager\nvar _fake := "SettingsManager"\n' \
         >"$base/repo/godot/scenes/ui/aa_leaf.gd"
     printf 'class_name ZzCoupled\nvar _sm: SettingsManager\n' \
         >"$base/repo/godot/scenes/ui/zz_coupled.gd"
@@ -11468,7 +11499,8 @@ STUB
     git -C "$base/vcpkgroot" checkout -q master
     rm -f "$base/vcpkgroot/vcpkg-invoked"
     rc=0
-    out="$(env -u GITHUB_ENV -u GITHUB_PATH -u VCPKG_BASELINE \
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        VCPKG_BASELINE= \
         PATH="$base/stubbin:$PATH" \
         GPTY_MEDIA_PREFIX="$base/prefixA" \
         VCPKG_ROOT="$base/vcpkgroot" \
@@ -13266,8 +13298,8 @@ check_clean_fixture() {
     : >"$stale/xdg/gpty.sock"
     cat >"$bin/ss" <<STUB
 #!/bin/sh
-printf 'u_str LISTEN 0 4096 * 12345 %s\n' "$stale/gpty-ipc-1.sock"
-printf 'u_str LISTEN 0 4096 * 12345 %s\n' "$stale/gpty.sock"
+printf 'u_str LISTEN 0 4096 * %s 12345 * 0\n' "$stale/gpty-ipc-1.sock"
+printf 'u_str LISTEN 0 4096 * %s 12345 * 0\n' "$stale/gpty.sock"
 printf 'u_str LISTEN 0 4096 %s 12345 * 0\n' "$stale/gpty-ipc-2.sock"
 printf 'u_str LISTEN 0 4096 %s 12345 * 0\n' "$stale/xdg/gpty.sock"
 if [ -d "/run/user/$(id -u)" ]; then

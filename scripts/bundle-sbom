@@ -708,18 +708,16 @@ def main(argv: list[str]) -> int:
     crates = None
     if "--crates" in rest:
         index = rest.index("--crates")
-        try:
-            crates = Path(rest[index + 1])
-        except IndexError:
+        if index + 1 >= len(rest) or rest[index + 1].startswith("--"):
             fail("--crates needs a file")
+        crates = Path(rest[index + 1])
         del rest[index : index + 2]
     note = None
     if "--note" in rest:
         index = rest.index("--note")
-        try:
-            note = rest[index + 1]
-        except IndexError:
+        if index + 1 >= len(rest) or rest[index + 1].startswith("--"):
             fail("--note needs text")
+        note = rest[index + 1]
         del rest[index : index + 2]
     if len(rest) != 3:
         fail(

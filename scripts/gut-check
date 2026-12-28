@@ -66,6 +66,8 @@ TEST_NAME=""
 CUSTOM_DIRS=()
 GUT_TIMEOUT="${GUT_TIMEOUT:-600}"
 GUT_STALL_TIMEOUT="${GUT_STALL_TIMEOUT:-120}"
+BENCH_COMPILE_TIMEOUT="${BENCH_COMPILE_TIMEOUT:-60}"
+ERROR_RE='SCRIPT ERROR|Parse Error|Failed to load script|Failed loading resource'
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -136,7 +138,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-for var in GUT_TIMEOUT GUT_STALL_TIMEOUT; do
+for var in GUT_TIMEOUT GUT_STALL_TIMEOUT BENCH_COMPILE_TIMEOUT; do
     if [[ ! "${!var}" =~ ^[0-9]+$ ]]; then
         echo "gut-check: $var must be a whole number of seconds" >&2
         exit 1
@@ -155,16 +157,57 @@ fi
 # 4.7.2: `--check-only` exits 0 even when a dependency fails to compile (only
 # a direct parse error exits non-zero), so the output is judged for Godot's
 # error markers as well as the status (BUILD-186).
+# Compile each bench entry point under `-s`, bounded so one wedged Godot
+# cannot hold the pre-suite smoke until the runner's job cap.
+BENCH_OUT=""
+bench_compile() {
+    local bench_name=$1 log pid=0 rc=0 deadline
+    log="$(mktemp)"
+    "$GODOT" --headless --path godot --check-only -s "res://$bench_name" \
+        >"$log" 2>&1 &
+    pid=$!
+    deadline=$(( SECONDS + BENCH_COMPILE_TIMEOUT ))
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            BENCH_OUT="$(cat "$log")"
+            rm -f "$log"
+            echo "gut-check: bench $bench_name compile check timed out after ${BENCH_COMPILE_TIMEOUT}s" >&2
+            return 124
+        fi
+        sleep 0.1
+    done
+    wait "$pid" || rc=$?
+    BENCH_OUT="$(cat "$log")"
+    rm -f "$log"
+    return "$rc"
+}
+
 BENCH_COMPILE_FAILED=0
 if [[ -d godot/tests/bench ]]; then
     shopt -s nullglob
     for bench_path in godot/tests/bench/*.gd; do
         bench_name="${bench_path#godot/}"
         bench_rc=0
-        bench_out="$("$GODOT" --headless --path godot --check-only -s "res://$bench_name" 2>&1)" || bench_rc=$?
-        if (( bench_rc != 0 )) || grep -qE 'SCRIPT ERROR|Parse Error|Failed to load script' <<<"$bench_out"; then
-            echo "gut-check: bench $bench_name failed to compile (exit $bench_rc)" >&2
-            grep -E 'SCRIPT ERROR|Parse Error|Failed to load script' <<<"$bench_out" | head -4 >&2 || true
+        bench_compile "$bench_name" || bench_rc=$?
+        bench_out="$BENCH_OUT"
+        if (( bench_rc == 124 )); then
+            BENCH_COMPILE_FAILED=1
+            continue
+        fi
+        markers="$(grep -E "$ERROR_RE" <<<"$bench_out" || true)"
+        if (( bench_rc != 0 )) || [[ -n "$markers" ]]; then
+            if (( bench_rc != 0 )); then
+                echo "gut-check: bench $bench_name failed to compile (exit $bench_rc)" >&2
+            else
+                echo "gut-check: bench $bench_name failed to compile (error marker, exit 0)" >&2
+            fi
+            if [[ -n "$markers" ]]; then
+                printf '%s\n' "$markers" | head -4 >&2
+            else
+                tail -n 4 <<<"$bench_out" >&2
+            fi
             BENCH_COMPILE_FAILED=1
         fi
     done
@@ -315,6 +358,8 @@ signal_tree() {
                 taskkill //PID "$winpid" //T >/dev/null 2>&1 \
                     || echo "gut-check: taskkill //PID $winpid //T failed" >&2
             fi
+        else
+            echo "gut-check: ps -W did not translate root PID $root to a WINPID; falling back to MSYS kill" >&2
         fi
     else
         while IFS= read -r kid; do
@@ -432,7 +477,7 @@ while kill -0 "$GUT_PID" 2>/dev/null; do
     if (( ! TEST_STARTED )); then
         if grep -q '^\* ' "$LOG" 2>/dev/null; then
             TEST_STARTED=1
-        elif grep -qE 'SCRIPT ERROR|Parse Error|Failed to load script' "$LOG" 2>/dev/null; then
+        elif grep -qE "$ERROR_RE" "$LOG" 2>/dev/null; then
             COLLECT_ABORT=1
             break
         fi
@@ -531,8 +576,8 @@ fi
 # the GDScript backtrace); without them the gate can say an error happened but
 # not where, which is what `windows-smoke` 44648884305 printed. The count leads
 # because a runtime error now finishes the run: there may be more than five.
-ERROR_COUNT="$(grep -cE 'SCRIPT ERROR|Parse Error|Failed to load script' "$PLAIN" || true)"
-ERROR_LINES="$(grep -Em5 -A2 'SCRIPT ERROR|Parse Error|Failed to load script' "$PLAIN" | sed '/^--$/d' || true)"
+ERROR_COUNT="$(grep -cE "$ERROR_RE" "$PLAIN" || true)"
+ERROR_LINES="$(grep -Em5 -A2 "$ERROR_RE" "$PLAIN" | sed '/^--$/d' || true)"
 if [[ -n "$ERROR_LINES" ]]; then
     if (( JUDGED )); then
         FAILURES+=("Godot reported ${ERROR_COUNT} script/parse error(s) (the first five with location and backtrace):")

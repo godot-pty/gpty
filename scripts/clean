@@ -89,16 +89,12 @@ remove() {
 detect_ss() {
     local out
     out="$(ss -xlH 2>/dev/null)" || return 1
-    # Reject a row too short to carry a path column rather than silently
-    # producing an empty listener list that would delete live sockets.
-    # Measured against iproute2-7.3.0 `ss -xlH`: a row is `<netid> <state>
-    # <recvq> <sendq> <path fields...> <inode> <peer> <socket-type>` — the
-    # path starts at $5 and the trailing group is exactly 3 fields, so a
-    # path containing whitespace is reconstructed by joining $5..$(NF-3)
-    # (BUILD-319). Rows with 5–8 fields degenerate to the single-$5 reading
-    # (the join loop only runs when the path spans extra words), which is
-    # the historical behavior for unusual layouts.
-    if [ -n "$out" ] && ! awk 'NF < 5 { exit 1 }' <<<"$out"; then
+    # Reject a row that does not match the measured iproute2 `ss -xlH`
+    # layout rather than guessing a path prefix that could miss a live
+    # socket and schedule it for removal. A known row has at least 8 fields,
+    # with the trailing `<inode> <peer> <socket-type>` group; anything else
+    # fails closed (BUILD-319).
+    if [ -n "$out" ] && ! awk 'NF < 8 || $(NF-2) !~ /^[0-9]+$/ || $(NF-1) !~ /^[*0-9]+$/ || $NF !~ /^[0-9]+$/ { exit 1 }' <<<"$out"; then
         return 1
     fi
     # -H drops the header; unnamed sockets carry `*` in the path column.

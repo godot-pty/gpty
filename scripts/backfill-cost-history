@@ -105,7 +105,7 @@ for root in "${ROOTS[@]}"; do
             dir=""
             while IFS= read -r pck; do
                 candidate="$(dirname "$pck")"
-                [[ -n "$(version_of "$candidate")" ]] || continue
+                [[ "$(version_of "$candidate")" == "$version" ]] || continue
                 dir="$candidate"
                 break
             done <<<"$pcks"

@@ -483,6 +483,8 @@ def main(argv):
             entry = json.loads(record.read_text())
         except (OSError, json.JSONDecodeError) as exc:
             die(f"cannot read the measurement from {record}: {exc}")
+        if not isinstance(entry, dict):
+            die(f"{record} must be a JSON object with version, date and values")
         for field in ("version", "date", "values"):
             if field not in entry:
                 die(f"{record} has no '{field}' - it must be the JSON 'scripts/measure-cost --json' prints")

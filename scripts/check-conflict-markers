@@ -44,6 +44,7 @@ Reads only; never writes.
 import os
 import re
 import subprocess
+import stat
 import sys
 from pathlib import Path
 
@@ -118,12 +119,14 @@ def main() -> int:
     for path in sorted(paths):
         rel = display(path)
         try:
-            if path.is_symlink() or path.is_dir():
-                continue
-            if not path.exists():
+            try:
+                info = path.stat()
+            except FileNotFoundError:
                 # Tracked but absent from the work tree (an unstaged delete):
-                # a file that is not there carries no markers. Present but
-                # unreadable stays an error below.
+                # a file that is not there carries no markers. A present but
+                # unstattable file is reported below.
+                continue
+            if path.is_symlink() or stat.S_ISDIR(info.st_mode):
                 continue
             with path.open("rb") as handle:
                 head = handle.read(8192)

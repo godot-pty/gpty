@@ -144,7 +144,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --keep)
             [[ $# -ge 2 ]] || { echo "ui-capture-check: --keep needs a directory" >&2; exit 2; }
-            KEEP="$(canonicalize_path "$2")"
+            KEEP="$(canonicalize_path "$2")" || KEEP=""
             [[ -n "$KEEP" ]] || { echo "ui-capture-check: cannot canonicalize --keep $2 (python3 required)" >&2; exit 2; }
             shift 2
             ;;
@@ -342,6 +342,10 @@ if [[ -n "$KEEP" ]]; then
     # that failed now.
     RUN_MARKER=".gpty-ui-capture-check"
     for run_dir in first second perturbed unpinned; do
+        if [[ -e "$WORK/$run_dir" && ! -f "$WORK/$run_dir/$RUN_MARKER" ]]; then
+            echo "ui-capture-check: refusing existing unmarked run directory $WORK/$run_dir (not created by this script)" >&2
+            exit 2
+        fi
         if [[ -f "$WORK/$run_dir/$RUN_MARKER" ]]; then
             rm -rf -- "$WORK/$run_dir"
             case "$run_dir" in

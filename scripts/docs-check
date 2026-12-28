@@ -112,17 +112,7 @@ def markdown_files():
 
 
 def unclosed_fence(text):
-    fence = None
-    for line in text.split('\n'):
-        if fence is not None:
-            trimmed = line.strip()
-            if len(trimmed) >= fence[1] and trimmed == fence[0] * len(trimmed):
-                fence = None
-            continue
-        opened = docs_rules.fence_open(line)
-        if opened is not None:
-            fence = opened
-    return fence is not None
+    return docs_rules.unclosed_fence(text)
 
 
 def strip_code(text):

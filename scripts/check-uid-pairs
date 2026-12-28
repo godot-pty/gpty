@@ -43,6 +43,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ADDONS = "godot/addons/"
+_GIT_ENV_DROP = {
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+}
+
+
+def git_env() -> dict[str, str]:
+    """The environment without a caller's git repository/index overrides."""
+    return {key: value for key, value in os.environ.items()
+            if key not in _GIT_ENV_DROP}
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -51,6 +62,7 @@ def tracked_files(root: Path) -> list[str]:
         ["git", "-C", str(root), "ls-files", "-z", "--cached"],
         capture_output=True,
         check=False,
+        env=git_env(),
     )
     if process.returncode != 0:
         detail = process.stderr.decode("utf-8", "replace").strip()
@@ -177,7 +189,17 @@ def self_test() -> int:
         scenes = root / "godot" / "scenes"
         scenes.mkdir(parents=True)
         git = ["git", "-C", str(root)]
-        subprocess.run(git + ["init", "-q"], check=True, capture_output=True)
+
+        def git_run(*args: str) -> bool:
+            try:
+                subprocess.run(git + list(args), check=True, capture_output=True,
+                               env=git_env())
+                return True
+            except (OSError, subprocess.CalledProcessError) as error:
+                expect(f"git {' '.join(args)} succeeded", str(error), "")
+                return False
+
+        git_run("init", "-q")
 
         def run_main() -> tuple[int, str]:
             out = io.StringIO()
@@ -189,9 +211,7 @@ def self_test() -> int:
         rc, _out = run_main()
         expect("an untracked script is not judged", rc, 0)
 
-        subprocess.run(
-            git + ["add", "godot/scenes/solo.gd"], check=True, capture_output=True
-        )
+        git_run("add", "godot/scenes/solo.gd")
         rc, out = run_main()
         expect(
             "a staged script without its sidecar fails by name",
@@ -200,18 +220,12 @@ def self_test() -> int:
         )
 
         (scenes / "solo.gd.uid").write_text("uid://selftest\n", encoding="utf-8")
-        subprocess.run(
-            git + ["add", "godot/scenes/solo.gd.uid"], check=True, capture_output=True
-        )
+        git_run("add", "godot/scenes/solo.gd.uid")
         rc, _out = run_main()
         expect("a staged pair passes", rc, 0)
 
         (scenes / "solo.gd").unlink()
-        subprocess.run(
-            git + ["rm", "-q", "--cached", "godot/scenes/solo.gd"],
-            check=True,
-            capture_output=True,
-        )
+        git_run("rm", "-q", "--cached", "godot/scenes/solo.gd")
         rc, out = run_main()
         expect(
             "an orphan sidecar fails end to end",

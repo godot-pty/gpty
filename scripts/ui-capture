@@ -320,6 +320,7 @@ case "$MODE" in
         # autoload names to couple against (a stub project), any class_name
         # source qualifies. Hard-fail only when none exists.
         probe_class=""
+        found_class=0
         if [[ -z "$PROBE" ]]; then
             autoload_names="$(sed -n '/^\[autoload\]/,/^\[/{/^\[autoload\]/d;/^\[/d;s/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p;}' \
                 "$ROOT/godot/project.godot" 2>/dev/null | paste -sd'|' -)" \
@@ -328,14 +329,34 @@ case "$MODE" in
                 class="$(sed -n 's/^class_name[[:space:]]\{1,\}\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$src" | head -n1)" \
                     || class=""
                 [[ -n "$class" ]] || continue
+                found_class=1
                 if [[ -z "$autoload_names" ]]; then
                     probe_class="$class"
                     break
                 fi
-                # Comment-stripped via command substitution, not a pipe: an
-                # early-exiting `grep -q` can SIGPIPE the first grep, and
-                # pipefail would call that a miss.
-                code="$(grep -vE '^[[:space:]]*#' "$src")" || code=""
+                # Strip comments and quoted literals via a character scanner:
+                # a name inside a string is not a type coupling, and a pipe
+                # through grep -q would SIGPIPE under pipefail.
+                code="$(awk '
+                    BEGIN { sq = sprintf("%c", 39); dq = sprintf("%c", 34) }
+                    function strip(s,   i, c, q, out, esc) {
+                        out = ""; q = ""; esc = 0
+                        for (i = 1; i <= length(s); i++) {
+                            c = substr(s, i, 1)
+                            if (q != "") {
+                                if (esc) { esc = 0; continue }
+                                if (c == "\\") { esc = 1; continue }
+                                if (c == q) { q = "" }
+                                continue
+                            }
+                            if (c == sq || c == dq) { q = c; continue }
+                            if (c == "#") { break }
+                            out = out c
+                        }
+                        return out
+                    }
+                    { print strip($0) }
+                ' "$src")" || code=""
                 if [[ -n "$code" ]] \
                     && grep -qE "(^|[^A-Za-z0-9_])($autoload_names)([^A-Za-z0-9_]|$)" <<<"$code"; then
                     probe_class="$class"
@@ -343,7 +364,11 @@ case "$MODE" in
                 fi
             done < <(find "$ROOT/godot/scenes" -name '*.gd' -type f 2>/dev/null | sort)
             if [[ -z "$probe_class" ]]; then
-                echo "ui-capture: cannot derive a class_name from any godot/scenes source for the negative probe" >&2
+                if [[ "$found_class" == "1" ]]; then
+                    echo "ui-capture: class_name sources exist but none couples to an autoload in project.godot for the negative probe" >&2
+                else
+                    echo "ui-capture: cannot derive a class_name from any godot/scenes source for the negative probe" >&2
+                fi
                 exit 1
             fi
         fi

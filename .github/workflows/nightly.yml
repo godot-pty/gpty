@@ -221,9 +221,9 @@ jobs:
           rm -f SHA256SUMS
           sha256sum $files > SHA256SUMS
           cat SHA256SUMS
-          # The enumerated shipped set for provenance attestation: exactly the
-          # files the checksum lists, so a file landing in dist/ later cannot
-          # be attested without a SHA256SUMS entry (BUILD-360).
+          # The enumerated shipped set for provenance attestation: the files
+          # the checksum lists plus SHA256SUMS itself, so a file landing in
+          # dist/ later cannot be attested without a SHA256SUMS entry (BUILD-360).
           {
             echo "subjects<<GPTY_NIGHTLY_SUBJECTS"
             for f in $files; do

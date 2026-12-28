@@ -211,6 +211,7 @@ esac
 token=$(json '.token' "$(<"$tmp/token.json")" 2>"$tmp/token-jq.err") || token=""
 if [ -z "$token" ] || [ "$token" = "null" ]; then
     detail=$(<"$tmp/token-jq.err")
+    detail="${detail:0:400}"
     printf 'gpty-bot could not mint an installation token (HTTP %s)%s.\n' \
         "$REQUEST_CODE" "${detail:+: $detail}" >&2
     exit 1

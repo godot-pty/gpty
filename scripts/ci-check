@@ -208,7 +208,13 @@ validate_summary_dir() {
     # (BUILD-320).
     for entry in / /tmp "${HOME:-}" "${REPO_ROOT:-}" "$tmp_root"; do
         [ -n "$entry" ] || continue
-        blocked+=("$(canonicalize_path "$entry")")
+        local resolved
+        resolved="$(canonicalize_path "$entry")" || resolved=""
+        if [ -z "$resolved" ]; then
+            echo "ci-check: cannot canonicalize shared-directory blocklist entry: $entry" >&2
+            return 2
+        fi
+        blocked+=("$resolved")
     done
     for entry in "${blocked[@]}"; do
         if [ -n "$entry" ] && [ "$canon" = "$entry" ]; then
@@ -978,6 +984,12 @@ step_uid() {
         pass "gdscript uid pairs"
     else
         fail "gdscript uid pairs — a .gd ships without its .gd.uid (or an orphan sidecar)"
+        check_failed
+    fi
+    if ./scripts/check-uid-pairs --self-test 2>&1; then
+        pass "gdscript uid pairs self-test"
+    else
+        fail "gdscript uid pairs self-test — the uid-pair gate no longer sees drift"
         check_failed
     fi
 }

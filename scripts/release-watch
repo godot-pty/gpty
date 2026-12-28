@@ -140,6 +140,22 @@ def find_run(name: str, tag: str) -> tuple[int | None, str | None]:
     return None, f"no {WORKFLOW} run found for {tag} in the last 20 runs"
 
 
+def _parent_chain_error(path: Path) -> str | None:
+    """Refuse a directory whose existing ancestor is group/other-writable
+    (a sticky world-writable root such as /tmp is safe for our own child)."""
+    current = path.parent
+    while True:
+        try:
+            info = current.stat()
+        except OSError as exc:
+            return f"cannot inspect download directory parent {current}: {exc}"
+        if os.name == "posix" and (info.st_mode & 0o022) and not (info.st_mode & 0o1000):
+            return f"download directory parent {current} is group- or other-writable; refusing"
+        if current.parent == current:
+            return None
+        current = current.parent
+
+
 def permanent_gh_error(message: str) -> bool:
     lowered = message.lower()
     return any(
@@ -149,6 +165,8 @@ def permanent_gh_error(message: str) -> bool:
 
 
 def cmd_watch(args: argparse.Namespace) -> int:
+    if args.timeout <= 0 or args.interval <= 0:
+        return fail("watch requires positive --timeout and --interval")
     name = repo()
     run_id = args.run
     if run_id is None:
@@ -505,11 +523,26 @@ def prepare_download_dir(dir_arg: str | None) -> tuple[Path | None, bool, str | 
     target = Path(dir_arg)
     if target.is_symlink():
         return None, False, f"download directory {target} is a symlink; refusing"
+    # A directory another local user can write could be swapped between download
+    # and checksum verification, so create missing components privately (the
+    # process umask cannot weaken an explicit chmod) and check the existing
+    # ancestor chain and target modes (BUILD-340).
+    existed = target.exists()
+    missing: list[Path] = []
+    probe = target
+    while not probe.exists():
+        missing.append(probe)
+        if probe.parent == probe:
+            break
+        probe = probe.parent
     try:
-        # A directory another local user can write could be swapped between
-        # download and checksum verification, so refuse loose modes on an
-        # existing directory and create private ones (BUILD-340).
-        target.mkdir(parents=True, mode=0o700, exist_ok=True)
+        for component in reversed(missing):
+            component.mkdir(mode=0o700)
+            if os.name == "posix":
+                os.chmod(component, 0o700)
+        chain_error = _parent_chain_error(target)
+        if chain_error:
+            return None, False, chain_error
         info = target.stat()
         if os.name == "posix":
             if info.st_uid != os.getuid():

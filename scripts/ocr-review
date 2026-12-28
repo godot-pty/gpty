@@ -37,16 +37,17 @@ strict=0
 mode=range
 target="$base"
 head_ref="HEAD"
-passthrough=()
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--staged) mode=staged; shift ;;
 		--from | --to | --commit | --provider | --model)
-			[[ $# -ge 2 && -n "$2" && "$2" != --* ]] || {
-				echo "ocr-review: $1 requires a value" >&2
-				exit 2
-			}
+			case "${2:-}" in
+				--staged|--from|--to|--commit|--provider|--model|--strict|--help|-h|"")
+					echo "ocr-review: $1 requires a value" >&2
+					exit 2
+					;;
+			esac
 			case "$1" in
 				--from) mode=range; target="$2" ;;
 				--to) head_ref="$2" ;;
@@ -63,7 +64,8 @@ while [[ $# -gt 0 ]]; do
 				echo "ocr-review: unknown option '$1' (see --help)" >&2
 				exit 2
 			fi
-			passthrough+=("$1"); shift ;;
+			echo "ocr-review: unexpected argument '$1' (see --help)" >&2
+			exit 2 ;;
 	esac
 done
 
@@ -188,8 +190,7 @@ else
 fi
 
 ocr review "${range_args[@]}" --provider "$provider" --model "$model" \
-	--audience agent --format json --output "$out" \
-	${passthrough[@]+"${passthrough[@]}"}
+	--audience agent --format json --output "$out"
 summarize "$out"
 
 # Second pass: GDScript mirror. Same bytes, same relative paths (line numbers

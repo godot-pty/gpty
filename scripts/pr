@@ -664,7 +664,7 @@ cmd_status() {
         esac
     done
     need_gh
-    local doc state queue="" owner name repo_fields
+    local doc state queue="" owner name repo_fields queue_rc=0
     doc=$(build_checks_doc "$pr") || return 2
     state=$(jq -r '.state' <<<"$doc")
     if [ "$state" != "MERGED" ]; then
@@ -672,7 +672,12 @@ cmd_status() {
         owner=${repo_fields%% *}
         name=${repo_fields#* }
         if [ -n "$repo_fields" ] && [ "$name" != "$owner" ]; then
-            queue=$(queue_state "$(jq -r '.pr' <<<"$doc")" "$base" "$owner" "$name" || true)
+            queue=$(queue_state "$(jq -r '.pr' <<<"$doc")" "$base" "$owner" "$name") || queue_rc=$?
+            if [ "$queue_rc" -eq 3 ]; then
+                queue="unknown"
+            elif [ "$queue_rc" -ne 0 ]; then
+                return 2
+            fi
         fi
     fi
     if $json; then
