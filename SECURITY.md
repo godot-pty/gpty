@@ -262,7 +262,8 @@ These are load-bearing guards. Reports that require removing one of them should 
   that starts buffering one of them fails the test instead of growing. The guard is also the
   parser's panic boundary: `vte` 0.15.0's `parse_legacy_color` shifts without a bound on a `#`
   colour spec with a channel longer than 15 hex digits (alacritty/vte#178, unfixed upstream), so
-  the guard rewrites an oversize legacy colour (OSC 4/10-12) to `#0` before `vte` sees it, and
+  the guard rewrites an oversize legacy colour (OSC 4/10-12) to `#0` before `vte` sees it
+  (matching parameters after the C0 bytes `vte` ignores, so NULs cannot hide one), and
   `feed_parser` catches any remaining panic inside `Processor::advance` and resets the parser - a
   parser bug cannot poison the pane grid's lock. On Windows the guard cannot
   see a pane's OSC: ConPTY's host parses the child's output before gPTY does and buffers an

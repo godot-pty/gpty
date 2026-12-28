@@ -23,7 +23,11 @@
 //! guard buffers each OSC string — bounded by the same budget — and rewrites
 //! a `#` colour spec whose channel exceeds [`MAX_LEGACY_COLOR_CHANNEL`] hex
 //! digits to `#0`, which `xparse_color` rejects like any other malformed
-//! spec. Everything else in the string keeps its bytes.
+//! spec. `vte` drops the C0 controls it ignores while collecting an OSC
+//! payload before it splits parameters, so the guard drops those bytes too
+//! when it matches the OSC code and measures a colour spec: a NUL inside
+//! `10` or inside the spec cannot hide an oversize channel from the rewrite.
+//! Everything else in the string keeps its bytes.
 //!
 //! # Only OSC is counted, because only OSC buffers
 //!
@@ -156,16 +160,42 @@ impl EscapeStringGuard {
     }
 }
 
+/// C0 controls `vte` 0.15.0's `advance_osc_string` drops before it stores an
+/// OSC payload: everything in C0 except the terminator set (BEL, CAN, SUB,
+/// ESC). They never enter `osc_raw`, so parameter splitting and the colour
+/// parse see the payload without them.
+fn vte_ignores_in_osc(byte: u8) -> bool {
+    matches!(byte, 0x00..=0x06 | 0x08..=0x17 | 0x19 | 0x1c..=0x1f)
+}
+
+/// Whether `slice` equals `expected` after dropping every byte `vte` ignores
+/// inside an OSC payload.
+fn osc_param_is(slice: &[u8], expected: &[u8]) -> bool {
+    let mut expected = expected.iter().copied();
+    for &byte in slice {
+        if vte_ignores_in_osc(byte) {
+            continue;
+        }
+        if expected.next() != Some(byte) {
+            return false;
+        }
+    }
+    expected.next().is_none()
+}
+
 /// Whether a `#rrggbb` colour spec has a channel longer than
 /// [`MAX_LEGACY_COLOR_CHANNEL`], which would overflow `vte`'s
 /// `parse_legacy_color` shift. The three slices vte takes are `body[..item]`,
 /// `body[item..2*item]` and `body[2*item..]` with `item = body.len() / 3`;
-/// the third is the longest, so checking it covers all three.
+/// the third is the longest, so checking it covers all three. `vte` parses the
+/// spec after dropping the C0 controls it ignores, so measure that view.
 fn legacy_color_overflows(spec: &[u8]) -> bool {
-    let Some(body) = spec.strip_prefix(b"#") else {
+    let mut visible = spec.iter().copied().filter(|&b| !vte_ignores_in_osc(b));
+    if visible.next() != Some(b'#') {
         return false;
-    };
-    body.len() - 2 * (body.len() / 3) > MAX_LEGACY_COLOR_CHANNEL
+    }
+    let body_len = visible.count();
+    body_len - 2 * (body_len / 3) > MAX_LEGACY_COLOR_CHANNEL
 }
 
 /// Rewrites every oversize legacy `#` colour spec in an OSC payload to `#0`,
@@ -190,10 +220,18 @@ fn sanitize_osc_payload(payload: &mut Vec<u8>) {
     ranges.push((from, bytes.len()));
 
     let code = &bytes[ranges[0].0..ranges[0].1];
-    let is_color_param = |n: usize| match code {
-        b"4" => n >= 2 && n.is_multiple_of(2),
-        b"10" | b"11" | b"12" => n >= 1,
-        _ => false,
+    let color_code = if osc_param_is(code, b"4") {
+        Some(true)
+    } else if osc_param_is(code, b"10") || osc_param_is(code, b"11") || osc_param_is(code, b"12") {
+        Some(false)
+    } else {
+        None
+    };
+    let is_color_param = |n: usize| match color_code {
+        // OSC 4 is index/value pairs; OSC 10-12 take one colour per parameter.
+        Some(true) => n >= 2 && n.is_multiple_of(2),
+        Some(false) => n >= 1,
+        None => false,
     };
     let oversize = |n: usize| {
         let (a, b) = ranges[n];
@@ -309,6 +347,44 @@ mod tests {
         let mut input = b"]".to_vec();
         input.extend(std::iter::repeat_n(b'x', 64));
         assert_eq!(run_chunked(&input, 8, 9), input);
+    }
+
+    /// vte drops C0 controls while collecting an OSC payload, so the sanitizer
+    /// must match the OSC code and measure the colour spec the same way: the
+    /// 2026-12-28 fuzz crash `grid_feed/legacy_color_c0` puts NULs inside
+    /// `10` and inside the spec to bypass the rewrite.
+    #[test]
+    fn c0_controls_do_not_hide_an_oversize_legacy_colour() {
+        let mut code = b"\x1b]10".to_vec();
+        code.extend(std::iter::repeat_n(0, 13));
+        code.extend_from_slice(b";#");
+        code.extend(std::iter::repeat_n(b'0', 51));
+        code.push(0x07);
+        let mut expected = b"\x1b]10".to_vec();
+        expected.extend(std::iter::repeat_n(0, 13));
+        expected.extend_from_slice(b";#0\x07");
+        assert_eq!(run_chunked(&code, 1024, 7), expected);
+
+        // NULs inside the colour spec itself are dropped by vte too.
+        let mut spec = b"\x1b]10;#".to_vec();
+        spec.extend(std::iter::repeat_n(0, 7));
+        spec.extend(std::iter::repeat_n(b'0', 51));
+        spec.push(0x07);
+        assert_eq!(run_chunked(&spec, 1024, 5), b"\x1b]10;#0\x07");
+
+        // OSC 4 with a NUL in its code keeps its index/value pair shape.
+        let mut palette = b"\x1b]4\x00;1;#".to_vec();
+        palette.extend(std::iter::repeat_n(b'0', 51));
+        palette.push(0x07);
+        assert_eq!(run_chunked(&palette, 1024, 3), b"\x1b]4\x00;1;#0\x07");
+
+        // A title is not a colour OSC and keeps every byte, C0 included.
+        let mut title = b"\x1b]0".to_vec();
+        title.extend(std::iter::repeat_n(0, 3));
+        title.extend_from_slice(b";#");
+        title.extend(std::iter::repeat_n(b'0', 51));
+        title.push(0x07);
+        assert_eq!(run_chunked(&title, 1024, 7), title);
     }
 
     /// vte 0.15.0 `parse_legacy_color` panics on a `#` colour channel longer
