@@ -16,13 +16,6 @@ const WINDOW_OPACITY_SHADER := preload("res://shaders/window_opacity.gdshader")
 ## another.
 const MAX_WORKSPACES := WorkspaceSession.MAX_WORKSPACES
 
-## How often the window's screen is re-read. A window moved between displays
-## keeps the refresh rate its cap and every pane's cadence were resolved
-## against; Godot raises `Window.dpi_changed` only on macOS and Wayland and has
-## no screen-change signal, so a low-frequency poll is the portable notice. It is
-## a timer, never a per-frame read.
-const SCREEN_POLL_SECONDS := 2.0
-
 ## Gated compatibility facade: the live sidebar owned by SidebarCoordinator.
 var _sidebar: Sidebar:
 	get:
@@ -31,18 +24,10 @@ var _sidebar: Sidebar:
 var _sidebar_bg: ColorRect:
 	get:
 		return _sidebar_coordinator._sidebar_bg if _sidebar_coordinator != null else null
-## Gated compatibility facade: the live ambient sidebar effect host.
-var _sidebar_effects: EffectSurface:
-	get:
-		return _sidebar_coordinator._sidebar_effects if _sidebar_coordinator != null else null
 ## Gated compatibility facade: the live icons-mode section flyout.
 var _sidebar_flyout: SidebarFlyout:
 	get:
 		return _sidebar_coordinator._sidebar_flyout if _sidebar_coordinator != null else null
-## Gated compatibility facade: the section currently held by the flyout.
-var _flyout_section: String:
-	get:
-		return _sidebar_coordinator._flyout_section if _sidebar_coordinator != null else ""
 ## The window's own painted ground. With window opacity below 100 % the
 ## engine's clear colour is transparent, so every pixel must be covered by the
 ## app before the opacity veil samples the canvas; an uncovered seam would
@@ -81,6 +66,8 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 			_sidebar_coordinator.session = value
 		if _event_router != null:
 			_event_router.session = value
+		if _performance != null:
+			_performance.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
@@ -114,6 +101,12 @@ var _focus_coordinator: WorkspaceFocusCoordinator = WorkspaceFocusCoordinator.ne
 ## root-bound `panes` group query; no autoload or tree work in the constructor.
 var _event_router: WorkspaceEventRouter = WorkspaceEventRouter.new(
 	_session, _event_router_panes)
+## Performance authority (GUI-157): FPS cap, background/unfocused cap,
+## V-Sync/low-processor, screen watch and renderer report. Constructed before
+## `_ready()` with the live Session, a weak host for the Timer and a live
+## status-bar callback; no autoload or tree work in the constructor.
+var _performance: WorkspacePerformanceController = WorkspacePerformanceController.new(
+	_session, self, _performance_status_bar)
 ## Pane lifecycle authority (GUI-157): spawning, pane requests, attachment,
 ## closing, swaps, resets, cross-workspace moves, followers/menu building and
 ## the active-pane search toggle. Constructed before `_ready()` with the live
@@ -249,11 +242,6 @@ var _tm: TerminalManager:
 var _status_bar: StatusBar
 var _titlebar: Control = null
 var _chrome: WindowChrome = null
-## The display the frame cap and every pane's cadence were last resolved
-## against, and the poll that notices a move.
-var _last_screen: int = -1
-var _last_rate: int = 0
-var _screen_watch: Timer = null
 ## Gated compatibility facade: the canonical live workspace list (same Array
 ## and live dictionaries the Session mutates).
 var _workspaces: Array[Dictionary]:
@@ -273,12 +261,11 @@ var _active_profile: String:
 	set(value):
 		_session.active_profile = value
 var _history_pruned: bool = false  # orphaned-scrollback sweep already attempted
-## Records the requested V-Sync mode under the headless display server instead
-## of calling `window_set_vsync_mode`, so the GUT suite needs no display.
-var _applied_vsync := -1
-## True while the window is behind another window or minimized (GUI-191): the
-## cap drops to the unfocused value and the animated surfaces pause.
-var _backgrounded := false
+## Gated compatibility facade: requested V-Sync mode recorded by
+## `WorkspacePerformanceController`.
+var _applied_vsync: int:
+	get:
+		return _performance._applied_vsync if _performance != null else -1
 ## The one place a JSON-RPC answer leaves the GUI, behind a seam for the same
 ## reason as `quit_action`: `GptyTerminal.respond_ipc` has no push point from
 ## GUT, so the drain's deferred-answer tests replace this to observe what a
@@ -497,10 +484,10 @@ func _ready():
 	if SettingsManager.cfg_window_mode == 0: _chrome.restore_position()
 	# After the position restore, so the baseline is the display the window
 	# actually opens on; a later move is what the poll is for.
-	_start_screen_watch()
+	_performance._start_screen_watch()
 	# Deferred for the same reason: the report names the window the frame rate
 	# is measured in, and the restored size lands after this call.
-	_report_renderer.call_deferred()
+	_performance._report_renderer.call_deferred()
 
 func _on_settings_changed():
 	# Before anything measured: the scale changes the layout space every later
@@ -522,7 +509,7 @@ func _on_settings_changed():
 	# The System tab's Sidebar row and its reset reach the sidebar through the
 	# normal save; `set_mode` is idempotent, so an unrelated save costs nothing.
 	_sidebar_coordinator.apply_settings()
-	_apply_performance_settings()
+	_performance._apply_performance_settings()
 	_apply_window_mode()
 	_chrome.apply_opacity()
 	# Motion off (or a transition edit) applies without a restart: whatever is
@@ -592,118 +579,18 @@ func _sync_pane_titlebars():
 			var tb = t.wrapper.get_node_or_null("BodyVBox/TitleBar")
 			if tb: tb.visible = SettingsManager.cfg_show_titlebar
 
-func _apply_fps_setting():
-	# GUI-191: one resolution for the focused base and the background cap, so
-	# a display-rate move and a settings change reach the same effective value.
-	Engine.max_fps = _effective_fps()
-
-## The frame cap this window should render at right now: the focused value
-## (`Native` resolves through `DisplayRate`), and while backgrounded the
-## unfocused cap as a ceiling (or as the value when the focused cap is
-## unlimited). `cfg_unfocused_fps == 0` (Unchanged) disables the whole branch.
+## Gated compatibility facade over `WorkspacePerformanceController`.
 func _effective_fps() -> int:
-	var base: int
-	if SettingsManager.cfg_max_fps == -1:
-		# The window's screen, not the primary one: on a multi-monitor setup
-		# the two refresh rates can differ, and the window is the one being
-		# drawn (`DisplayRate` is the one reader, and the one seam).
-		var rr := DisplayRate.current_rate()
-		base = int(rr) if rr > 0 else 0
-	else:
-		base = SettingsManager.cfg_max_fps
-	if _backgrounded and SettingsManager.cfg_unfocused_fps > 0:
-		return SettingsManager.cfg_unfocused_fps if base == 0 \
-			else mini(base, SettingsManager.cfg_unfocused_fps)
-	return base
+	return _performance._effective_fps()
 
-## The backgrounded flag, idempotent: only a real transition re-resolves the
-## cap. `_backgrounded` starts false so no headless test is affected unless it
-## calls this itself.
+## Gated compatibility facade over `WorkspacePerformanceController`.
 func _set_backgrounded(on: bool) -> void:
-	if _backgrounded == on:
-		return
-	_backgrounded = on
-	_apply_fps_setting()
+	_performance._set_backgrounded(on)
 
-## The size-change path, headless-safe: a window that is not minimized is
-## cleared back to foregrounded only when the display server really says it is
-## focused (headless answers otherwise, so the suite never lands backgrounded
-## by accident). Focus notifications take the direct route instead - a merely
-## unfocused, un-minimized window is exactly what GUI-191 must catch.
-func _sync_background_state() -> void:
-	if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED:
-		_set_backgrounded(true)
-	elif DisplayServer.window_is_focused():
-		_set_backgrounded(false)
-
-## The Performance tab's live rows (GUI-189): the low-processor loop, V-Sync
-## and the status-bar FPS segment. The renderer row is startup-only and lives
-## in `user://override.cfg`, not here; the frame cap stays inside
-## `_apply_fps_setting`, which GUI-191 makes focus-aware.
-func _apply_performance_settings() -> void:
-	OS.low_processor_usage_mode = SettingsManager.cfg_low_processor
-	OS.low_processor_usage_mode_sleep_usec = SettingsManager.cfg_low_processor_sleep_usec
-	if not SettingsManager._startup_vsync_disabled:
-		var mode: int = SettingsManager.cfg_vsync
-		if mode == DisplayServer.VSYNC_ADAPTIVE \
-				and RenderingServer.get_current_rendering_method() == "gl_compatibility":
-			# Godot 4.7's renderer matrix has no adaptive path on Compatibility:
-			# apply On and keep the stored choice for when it can run.
-			mode = DisplayServer.VSYNC_ENABLED
-		if DisplayServer.get_name() == "headless":
-			_applied_vsync = mode
-		else:
-			DisplayServer.window_set_vsync_mode(mode)
-	if _status_bar != null:
-		_status_bar.set_fps_visible(SettingsManager.cfg_show_fps)
-	_apply_fps_setting()
-
-## Start the low-frequency screen poll. The launch display is the baseline: the
-## cap and cadence were just resolved against it, and `_ready` records it after
-## the saved window position has landed.
-func _start_screen_watch() -> void:
-	_last_screen = DisplayRate.current_screen()
-	_last_rate = int(DisplayRate.current_rate())
-	_screen_watch = Timer.new()
-	_screen_watch.name = "ScreenWatch"
-	_screen_watch.wait_time = SCREEN_POLL_SECONDS
-	_screen_watch.one_shot = false
-	_screen_watch.timeout.connect(_check_display_change)
-	add_child(_screen_watch)
-	_screen_watch.start()
-
-## A display move, or a rate change on the same screen: re-resolve the frame cap
-## and every live terminal's sync cadence against the window's screen now.
-## Hidden workspaces keep live panes, so they are included
-## (`_on_settings_changed`'s walk). An explicit cap re-applies unchanged; an
-## unchanged display costs one screen and rate read and nothing else.
-func _check_display_change() -> void:
-	var screen := DisplayRate.current_screen()
-	var rate := int(DisplayRate.current_rate())
-	# An unknown rate (headless, a driver answering 0, an X11 monitor query that
-	# failed) is not a change on the same screen: keep the last resolution
-	# instead of dropping to unlimited on one bad read. On X11 the engine logs
-	# the failed read itself; a second gPTY line would only double a benign
-	# message.
-	# A screen move with no rate is a new display: it applies the unknown answer
-	# (unlimited cap, 60 Hz pane fallback) until a read succeeds.
-	if screen == _last_screen and (rate <= 0 or rate == _last_rate):
-		return
-	_last_screen = screen
-	_last_rate = rate
-	_apply_fps_setting()
-	for ws in _workspaces:
-		for t in ws.tm.tiles:
-			var body = ws.tm._find_body(t.wrapper)
-			if body is TerminalPane:
-				body.refresh_sync_interval()
-
-## One line names the renderer the frame rate is measured on; a software
-## fallback also marks the FPS readout, because on it the number is the CPU's.
-## Deferred from `_ready` so the window carries its restored size.
-func _report_renderer():
-	if RendererInfo.report(UiEffects.ambient_id(), UiEffects.level()):
-		_status_bar.set_render_note(RendererInfo.NOTE)
+## Root callback for `WorkspacePerformanceController`: the status bar is built
+## after the controller; this reads the live field at call time.
+func _performance_status_bar() -> StatusBar:
+	return _status_bar
 
 func _notification(what):
 	if what == NOTIFICATION_RESIZED: _apply_layout()
@@ -717,11 +604,11 @@ func _notification(what):
 	# path would refuse to background it. The size path stays guarded so a
 	# headless run (which can answer "not focused") never lands backgrounded.
 	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
-		_set_backgrounded(false)
+		_performance._set_backgrounded(false)
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		_set_backgrounded(true)
+		_performance._set_backgrounded(true)
 	if what == NOTIFICATION_WM_SIZE_CHANGED:
-		_sync_background_state()
+		_performance._sync_background_state()
 
 # NOTE: We save in _exit_tree(), not NOTIFICATION_WM_CLOSE_REQUEST.
 # WM_CLOSE_REQUEST does not fire when the Godot editor stops the game,
@@ -1060,10 +947,6 @@ func _list():
 func _cycle_sidebar_mode():
 	_sidebar_coordinator.cycle_mode()
 
-## Production/compat facade over `WorkspaceSidebarCoordinator`: icons flyout.
-func _open_sidebar_flyout(section_id: String) -> void:
-	_sidebar_coordinator.open_flyout(section_id)
-
 ## Production facade over `WorkspaceSidebarCoordinator`: close and release.
 func _close_sidebar_flyout(return_focus := true) -> void:
 	_sidebar_coordinator.close_flyout(return_focus)
@@ -1114,10 +997,10 @@ func _process(_delta: float):
 	_event_router.poll_agent_events()
 	_event_router.prime_new_pane_observers()
 	_event_router.poll_concept_events()
-	_poll_ipc_requests()
-	_poll_pending_waits()
-	_poll_pending_pane_starts()
-	_poll_pending_graph_answers()
+	_ipc_bridge.poll_ipc_requests()
+	_ipc_bridge.poll_pending_waits()
+	_ipc_bridge.poll_pending_pane_starts()
+	_ipc_bridge.poll_pending_graph_answers()
 	_layout.prime_restored_workspaces(SettingsManager.cfg_show_titlebar)  # one restored workspace per frame
 	if _sidebar == null: return
 	# FPS counter update (throttled to ~4 Hz)
@@ -1193,14 +1076,6 @@ func _quit_from_ipc(immediate: bool) -> void:
 	else:
 		_close_guard.request_quit(false)
 
-func _poll_ipc_requests():
-	_ipc_bridge.poll_ipc_requests()
-
-# Poll registered paneWait requests each frame: respond on first regex match
-# or deadline. Matching happens in Rust (standard regex crate) per pane.
-func _poll_pending_waits():
-	_ipc_bridge.poll_pending_waits()
-
 func _on_pane_child_started(body: Control) -> void:
 	_ipc_bridge.on_pane_child_started(body)
 
@@ -1208,16 +1083,6 @@ func _on_pane_child_started(body: Control) -> void:
 ## user, and close the tile. Bridge-owned; the kill is root-mediated.
 func _on_pane_child_failed(body: Control, reason: String) -> void:
 	_ipc_bridge.on_pane_child_failed(body, reason)
-
-## Deadline sweep: a pane that neither started nor failed (a pane closed in the
-## frame before its first layout, a frame that never ran) must still answer its
-## caller rather than leaving the request to the Rust edge's generic timeout.
-func _poll_pending_pane_starts():
-	_ipc_bridge.poll_pending_pane_starts()
-
-## Deadline sweep for a graph build that outlived its request's read.
-func _poll_pending_graph_answers():
-	_ipc_bridge.poll_pending_graph_answers()
 
 func _handle_ipc_method(method: String, params):
 	return WorkspaceIpcHandlers.handle(self, method, params)

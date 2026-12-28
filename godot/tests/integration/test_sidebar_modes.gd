@@ -197,28 +197,28 @@ func test_an_icon_opens_the_matching_flyout():
 	if _ws._sidebar_flyout == null:
 		return
 	assert_true(_ws._sidebar_flyout.visible, "the Workspaces icon opens its flyout")
-	assert_eq(_ws._flyout_section, "workspaces")
+	assert_eq(_ws._sidebar_coordinator._flyout_section, "workspaces")
 	assert_eq(_sidebar().section_node("workspaces").get_parent(),
 		_ws._sidebar_flyout._body, "the live section is reparented, not copied")
 	assert_true(_ws._sidebar_flyout._card.size.x > 0.0)
 
 	_sidebar().rail_button("panes").pressed.emit()
 	await wait_frames(2)
-	assert_eq(_ws._flyout_section, "panes")
+	assert_eq(_ws._sidebar_coordinator._flyout_section, "panes")
 	assert_eq(_sidebar().section_node("panes").get_parent(), _ws._sidebar_flyout._body)
 	assert_true(_sidebar().is_ancestor_of(_sidebar().section_node("workspaces")),
 		"the previous section went back to the column")
 
 	_sidebar().rail_button("add_pane").pressed.emit()
 	await wait_frames(2)
-	assert_eq(_ws._flyout_section, "add_pane")
+	assert_eq(_ws._sidebar_coordinator._flyout_section, "add_pane")
 	assert_eq(_sidebar().section_node("add_pane").get_parent(), _ws._sidebar_flyout._body)
 	_ws._close_sidebar_flyout()
 
 func test_a_selection_closes_the_flyout():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(1)
-	_ws._open_sidebar_flyout("workspaces")
+	_ws._sidebar_coordinator.open_flyout("workspaces")
 	await wait_frames(2)
 	var list := _sidebar()._workspace_list
 	assert_gt(list.get_child_count(), 0, "the workspace list is live")
@@ -233,14 +233,14 @@ func test_a_selection_closes_the_flyout():
 	choose.pressed.emit()
 	await wait_frames(2)
 	assert_false(_ws._sidebar_flyout.visible, "choosing a workspace closes the flyout")
-	assert_eq(_ws._flyout_section, "")
+	assert_eq(_ws._sidebar_coordinator._flyout_section, "")
 	assert_true(_sidebar().is_ancestor_of(_sidebar().section_node("workspaces")),
 		"the section is back in the column")
 
 func test_click_outside_and_escape_close_the_flyout():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(1)
-	_ws._open_sidebar_flyout("panes")
+	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(2)
 	var click := InputEventMouseButton.new()
 	click.pressed = true
@@ -249,7 +249,7 @@ func test_click_outside_and_escape_close_the_flyout():
 	await wait_frames(2)
 	assert_false(_ws._sidebar_flyout.visible, "a click outside closes the flyout")
 
-	_ws._open_sidebar_flyout("panes")
+	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(2)
 	assert_true(_ws._sidebar_flyout.visible)
 	var esc := InputEventKey.new()
@@ -266,7 +266,7 @@ func test_the_grid_rect_is_unchanged_while_the_flyout_is_open():
 	var wrappers_before: Array[Rect2] = []
 	for tile in _ws._tm.tiles:
 		wrappers_before.append(tile.wrapper.get_global_rect())
-	_ws._open_sidebar_flyout("panes")
+	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(2)
 	assert_eq(_ws._grid.get_global_rect(), grid_before, "the overlay never reflows the grid")
 	for i in _ws._tm.tiles.size():
@@ -277,7 +277,7 @@ func test_the_grid_rect_is_unchanged_while_the_flyout_is_open():
 func test_the_pane_list_updates_while_the_flyout_is_open():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(1)
-	_ws._open_sidebar_flyout("panes")
+	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(2)
 	var before := _sidebar()._pane_list.get_child_count()
 	_ws._pane_lifecycle.spawn_pane_into(_ws._session.active_workspace(), "terminal", {}, false)
@@ -293,7 +293,7 @@ func test_the_flyout_clamps_at_the_560x340_floor():
 	await wait_frames(3)
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(2)
-	_ws._open_sidebar_flyout("panes")
+	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(3)
 	assert_not_null(_ws._sidebar_flyout)
 	if _ws._sidebar_flyout == null:
@@ -307,7 +307,7 @@ func test_the_flyout_clamps_at_the_560x340_floor():
 func test_the_flyout_card_is_at_most_320_wide_and_adds_no_clock():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(1)
-	_ws._open_sidebar_flyout("panes")
+	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(2)
 	assert_not_null(_ws._sidebar_flyout)
 	if _ws._sidebar_flyout == null:
@@ -331,16 +331,16 @@ func _apply_effect(scope: int, intensity := UiEffects.FULL, id := "crt") -> void
 
 func test_the_sidebar_host_follows_the_scope():
 	await _apply_effect(UiEffects.SCOPE_PANES)
-	assert_false(_ws._sidebar_effects.visible, "panes-only leaves the sidebar plain")
+	assert_false(_ws._sidebar_coordinator._sidebar_effects.visible, "panes-only leaves the sidebar plain")
 	await _apply_effect(UiEffects.SCOPE_BOTH)
-	assert_true(_ws._sidebar_effects.visible)
-	assert_true(_ws._sidebar_effects.wants_backdrop())
+	assert_true(_ws._sidebar_coordinator._sidebar_effects.visible)
+	assert_true(_ws._sidebar_coordinator._sidebar_effects.wants_backdrop())
 	var body = _ws._tm.last_body
 	assert_not_null(body, "the restored pane exists")
 	if body != null:
 		assert_eq(body.effect, "crt", "both paints the panes too")
 	await _apply_effect(UiEffects.SCOPE_SIDEBAR)
-	assert_true(_ws._sidebar_effects.visible)
+	assert_true(_ws._sidebar_coordinator._sidebar_effects.visible)
 	if body != null:
 		assert_eq(int(body.effect_intensity), UiEffects.OFF,
 			"sidebar-only broadcasts Off to the panes")
@@ -350,7 +350,7 @@ func test_the_sidebar_host_follows_the_scope():
 
 func test_off_frees_both_layers():
 	await _apply_effect(UiEffects.SCOPE_BOTH, UiEffects.OFF)
-	assert_false(_ws._sidebar_effects.wants_backdrop(), "Off frees the sidebar layer")
+	assert_false(_ws._sidebar_coordinator._sidebar_effects.wants_backdrop(), "Off frees the sidebar layer")
 	var body = _ws._tm.last_body
 	if body != null:
 		assert_true(body._effects == null or not body._effects.wants_backdrop(),
@@ -360,10 +360,10 @@ func test_the_sidebar_host_survives_both_modes():
 	await _apply_effect(UiEffects.SCOPE_BOTH)
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
 	await wait_frames(1)
-	assert_true(_ws._sidebar_effects.visible, "the icons rail carries the effect")
+	assert_true(_ws._sidebar_coordinator._sidebar_effects.visible, "the icons rail carries the effect")
 	_sidebar().set_mode(SettingsManager.SIDEBAR_EXPANDED)
 	await wait_frames(1)
-	assert_true(_ws._sidebar_effects.visible, "the column carries it too")
+	assert_true(_ws._sidebar_coordinator._sidebar_effects.visible, "the column carries it too")
 
 func test_the_sidebar_ground_follows_the_chrome_colour():
 	var ground := Color(0.12, 0.2, 0.3)
@@ -371,22 +371,22 @@ func test_the_sidebar_ground_follows_the_chrome_colour():
 	_ws._apply_ui_colors()
 	await wait_frames(1)
 	assert_eq(_ws._sidebar_bg.color, ground)
-	var pane: Node = _ws._sidebar_effects.get_node_or_null("PaneEffects")
+	var pane: Node = _ws._sidebar_coordinator._sidebar_effects.get_node_or_null("PaneEffects")
 	assert_not_null(pane)
 	if pane != null:
 		assert_eq(pane.get("_ground"), ground, "the effect quad paints the chrome ground")
 
 func test_a_static_sidebar_effect_needs_no_clock():
 	await _apply_effect(UiEffects.SCOPE_BOTH, UiEffects.FULL, "crt")
-	assert_false(_ws._sidebar_effects.uses_buffer(), "crt is the static path")
-	assert_null(_ws._sidebar_effects.find_child("EffectClock", true, false),
+	assert_false(_ws._sidebar_coordinator._sidebar_effects.uses_buffer(), "crt is the static path")
+	assert_null(_ws._sidebar_coordinator._sidebar_effects.find_child("EffectClock", true, false),
 		"a static effect owns no clock")
 	await _apply_effect(UiEffects.SCOPE_BOTH, UiEffects.FULL, "grain")
-	assert_true(_ws._sidebar_effects.uses_buffer(), "grain is the 30 Hz buffer path")
-	assert_not_null(_ws._sidebar_effects.find_child("EffectClock", true, false))
+	assert_true(_ws._sidebar_coordinator._sidebar_effects.uses_buffer(), "grain is the 30 Hz buffer path")
+	assert_not_null(_ws._sidebar_coordinator._sidebar_effects.find_child("EffectClock", true, false))
 
 func test_the_effect_is_below_the_rows():
-	var host_index: int = _ws._sidebar_effects.get_index()
+	var host_index: int = _ws._sidebar_coordinator._sidebar_effects.get_index()
 	var sidebar_index := _sidebar().get_index()
 	assert_eq(host_index, 0, "the effect host is the background's first child")
 	assert_gt(sidebar_index, host_index, "the rows draw above the effect")
