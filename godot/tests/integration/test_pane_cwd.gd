@@ -292,7 +292,7 @@ func test_a_profile_tile_cannot_carry_a_directory():
 	var from_the_tile := _temp_dir("from-the-tile")
 	# Every spelling a crafted tile could try: the table's key, the property
 	# name, and the legacy `cwd`.
-	ws._do_activate({"name": "P", "tiles": [_tile({
+	ws._profile_coordinator.do_activate({"name": "P", "tiles": [_tile({
 		"type": "terminal",
 		"pane_cwd": from_the_tile,
 		"cwd": from_the_tile,

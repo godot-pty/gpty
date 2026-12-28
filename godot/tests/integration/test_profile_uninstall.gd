@@ -43,7 +43,7 @@ func _seed_plugin(ws: Control):
 	ProfileManager.refresh_plugin_profiles()
 	ws._workspaces[0]["profile"] = "OMP"
 	ws._active_profile = "OMP"
-	ws._refresh_profile_buttons()
+	ws._profile_coordinator.refresh_profile_buttons()
 
 func test_uninstalling_clears_accents_and_removes_the_rows():
 	var ws := await _make_workspace()
@@ -56,7 +56,7 @@ func test_uninstalling_clears_accents_and_removes_the_rows():
 	ProfileManager.plugin_uninstall_source = func(plugin_id: String) -> String:
 		ProfileManager.plugin_profiles_source = func(): return "[]"
 		return JSON.stringify({"ok": true, "id": plugin_id, "warnings": []})
-	ws._uninstall_profile_plugin("godot-pty/gpty-omp")
+	ws._profile_coordinator.uninstall_profile_plugin("godot-pty/gpty-omp")
 	await get_tree().process_frame
 
 	assert_true(ProfileManager.find_profile("OMP").is_empty(),
@@ -75,7 +75,7 @@ func test_a_refused_uninstall_leaves_the_profile_in_place():
 
 	ProfileManager.plugin_uninstall_source = func(_plugin_id: String) -> String:
 		return JSON.stringify({"ok": false, "error": "not installed"})
-	ws._uninstall_profile_plugin("godot-pty/gpty-omp")
+	ws._profile_coordinator.uninstall_profile_plugin("godot-pty/gpty-omp")
 
 	assert_false(ProfileManager.find_profile("OMP").is_empty(),
 		"a refused uninstall must not remove the row")

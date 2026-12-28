@@ -219,7 +219,7 @@ func test_save_profile_dialog_keeps_the_launch_line():
 	assert_not_null(ws._spawn_pane("code_viewer"), "and a non-terminal tile")
 	term.launch = "omp update && exec omp"
 
-	ws._save_current_as_profile()
+	ws._profile_coordinator.save_current_as_profile()
 	var dialog: ConfirmationDialog = null
 	for child in ws.get_children():
 		if child is ConfirmationDialog:

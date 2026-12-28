@@ -120,7 +120,7 @@ func test_events_reach_only_the_source_terminal_s_workspace():
 ## first workspace's id.
 func test_a_profile_activated_twice_keeps_its_companion_on_its_own_terminal():
 	var ws := await _make_workspace()
-	ws._do_activate(_agent_profile(), false)
+	ws._profile_coordinator.do_activate(_agent_profile(), false)
 	await get_tree().process_frame
 
 	var term_a = _body_with_id(ws, 0, "agent-terminal")
@@ -132,7 +132,7 @@ func test_a_profile_activated_twice_keeps_its_companion_on_its_own_terminal():
 	# The user's env for that logical pane must spawn into every instance.
 	PaneEnvStore.set_env("agent-terminal", "OWNED=1")
 
-	ws._do_activate(_agent_profile(), false, true)
+	ws._profile_coordinator.do_activate(_agent_profile(), false, true)
 	await get_tree().process_frame
 	assert_eq(ws._workspaces.size(), 2, "the profile opens in its own workspace")
 
@@ -187,7 +187,7 @@ func _rename_via_pane_settings(ws: Control, workspace: int, body: Control, new_i
 ## dropped every event that carried the new one.
 func test_a_pane_settings_rename_moves_the_companion_but_not_its_session():
 	var ws := await _make_workspace()
-	ws._do_activate(_agent_profile(), false)
+	ws._profile_coordinator.do_activate(_agent_profile(), false)
 	await get_tree().process_frame
 	var term = _body_with_id(ws, 0, "agent-terminal")
 	var reason = _body_with_id(ws, 0, "agent-reasoning")
@@ -225,7 +225,7 @@ func test_a_pane_settings_rename_moves_the_companion_but_not_its_session():
 ## left behind. (An unscoped rewrite would steal it.)
 func test_a_rename_never_reaches_another_workspace_s_companion():
 	var ws := await _make_workspace()
-	ws._do_activate(_agent_profile(), false)
+	ws._profile_coordinator.do_activate(_agent_profile(), false)
 	await get_tree().process_frame
 	var term_a = _body_with_id(ws, 0, "agent-terminal")
 	var reason_a = _body_with_id(ws, 0, "agent-reasoning")

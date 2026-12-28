@@ -93,13 +93,10 @@ func apply_active_workspace_view() -> void:
 			Node.PROCESS_MODE_INHERIT if i == session.active
 			else Node.PROCESS_MODE_DISABLED)
 	_call("update_workspace_ui")
-	# The profile accent belongs to the workspace, not the app: a profile
-	# activated in W1 must not stay lit while W2 (which never activated one)
-	# is active. Each workspace records its own profile name, and every
-	# switch, creation and restore re-derives the accent from it.
-	var active_ws := session.active_workspace()
-	session.active_profile = str(active_ws.get("profile", "")) if not active_ws.is_empty() else ""
-	_call("refresh_profile_buttons")
+	# The profile accent belongs to the workspace, not the app: each workspace
+	# records its own profile name, and every switch, creation and restore
+	# re-derives it through the ProfileCoordinator (wired as a root callback).
+	_call("apply_active_workspace_profile")
 	_call("apply_layout")
 	_call("list")
 	_call("sync_titlebars")
@@ -125,8 +122,7 @@ func apply_empty_workspace_view() -> void:
 	session.grid = session.home_grid
 	session.home_grid.visible = false
 	session.home_grid.process_mode = Node.PROCESS_MODE_DISABLED
-	session.active_profile = ""
-	_call("refresh_profile_buttons")
+	_call("apply_active_workspace_profile")
 	_call("update_workspace_ui")
 	_call("apply_layout")
 	_call("list")
@@ -277,7 +273,6 @@ func clear_workspace_now(ws: Dictionary) -> void:
 	# rule `_do_reset_now` applies to the active one.
 	ws["profile"] = ""
 	if ws.tm == session.tm:
-		session.active_profile = ""
 		apply_active_workspace_view()
 	save_to_store()
 

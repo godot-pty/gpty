@@ -75,6 +75,8 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 			_ipc_bridge.session = value
 		if _tab_coordinator != null:
 			_tab_coordinator.session = value
+		if _profile_coordinator != null:
+			_profile_coordinator.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
@@ -134,7 +136,6 @@ var _tab_coordinator: WorkspaceTabCoordinator = WorkspaceTabCoordinator.new(
 		"close_flyout": _close_sidebar_flyout,
 		"wire_tm": _wire_tm,
 		"update_workspace_ui": _update_workspace_ui,
-		"refresh_profile_buttons": _refresh_profile_buttons,
 		"apply_layout": _apply_layout,
 		"list": _list,
 		"sync_titlebars": _sync_pane_titlebars,
@@ -143,6 +144,17 @@ var _tab_coordinator: WorkspaceTabCoordinator = WorkspaceTabCoordinator.new(
 		"on_settings_changed": _on_settings_changed,
 		"begin_workspace_rename": _begin_workspace_rename,
 		"ask_close": _ask_close,
+		"apply_active_workspace_profile": _apply_active_workspace_profile,
+	})
+## Profile authority (GUI-157): save/activate/rename/delete/uninstall profiles,
+## trust-gated activation and profile accent updates. Constructed before
+## `_ready()` with the live Session, TabCoordinator, PaneLifecycle, TrustGate,
+## CloseGuard, a weak host and explicit root UI callbacks; no autoload or tree
+## work in the constructor.
+var _profile_coordinator: WorkspaceProfileCoordinator = WorkspaceProfileCoordinator.new(
+	_session, _tab_coordinator, _pane_lifecycle, _trust, _close_guard, self, {
+		"close_flyout": _close_sidebar_flyout,
+		"update_profile_list": _update_profile_list,
 	})
 var _palette: CommandPalette
 ## Gated compatibility facade: the canonical active grid.
@@ -2032,356 +2044,53 @@ func _prune_history_deferred():
 			ids.append(id)
 	term.prune_history(JSON.stringify(ids))
 
-## The one same-name confirmation used by Save Profile and the sidebar's
-## rename. Callers hide their own dialog first when one is open; this helper
-## only owns the question and its callbacks.
-func _confirm_replace_profile(profile_name: String, on_replace: Callable, on_cancel := Callable()):
-	var dialog := AppDialog.confirm(self, "Replace Profile")
-	AppDialog.set_text(dialog,
-		"A profile named '%s' already exists. Replace it?" % A11y.one_line(profile_name))
-	dialog.ok_button_text = "Replace"
-	dialog.cancel_button_text = "Cancel"
-	dialog.confirmed.connect(func():
-		on_replace.call()
-		dialog.queue_free()
-	)
-	dialog.canceled.connect(func():
-		if on_cancel.is_valid():
-			on_cancel.call()
-		dialog.queue_free()
-	)
-	AppDialog.popup(dialog)
+# ═══════════════════════════════════════════════════════════════════════
+# GUI-157 gated/production facade: profiles
+# ═══════════════════════════════════════════════════════════════════════
 
+## Gated/production facade over `WorkspaceProfileCoordinator`.
 func _save_current_as_profile():
-	# Gather current tiles
-	var ts = _gather_tiles()
+	_profile_coordinator.save_current_as_profile()
 
-	if ts.is_empty():
-		ToastManager.warn("No panes to save")
-		return
-
-	# Build save dialog
-	var dialog := AppDialog.confirm(self, "Save Profile")
-	dialog.ok_button_text = "Save"
-	dialog.cancel_button_text = "Cancel"
-
-	var v = VBoxContainer.new()
-	v.add_theme_constant_override("separation", UiTokens.SPACE_MD)
-	AppDialog.content(dialog).add_child(v)
-
-	var name_label = Label.new(); name_label.text = "Profile name:"
-	v.add_child(name_label)
-	var name_inp := UiWidgets.text_field("", "My Profile")
-	name_inp.name = "ProfileName"
-	name_inp.custom_minimum_size.x = 320
-	v.add_child(name_inp)
-
-	var panes_label = Label.new(); panes_label.text = "Launch commands (empty keeps each pane's program):"
-	v.add_child(panes_label)
-	# The form's widths are the dialog's widths: a ScrollContainer reports only
-	# its own minimum, so the rows below it were laid out at the LineEdit's
-	# 69 px minimum and `/bin/bash` clipped to `/bin/ba` (measured 2026-11-03 on
-	# a 316 px dialog). Each row now carries a real minimum instead.
-	var sc := UiWidgets.scroll_area(true)
-	sc.custom_minimum_size = Vector2(340, 200)
-	v.add_child(sc)
-	var panes_v = VBoxContainer.new()
-	sc.add_child(panes_v)
-
-	# Only a terminal tile has a spawn plan a user can name. The field is the
-	# execution line (`launch`), never a second spelling of the program: typing
-	# `lazygit` here runs `lazygit` through the shell, exactly as the pane does.
-	var launch_rows: Array[Dictionary] = []
-	for i in ts.size():
-		var s: Dictionary = ts[i].get("settings", {})
-		if not (s is Dictionary) or str(s.get("type", "terminal")) != "terminal":
-			continue
-		var row = HBoxContainer.new()
-		var named := str(s.get("pane_name", "")).strip_edges()
-		var lbl = Label.new()
-		lbl.text = "%s:" % (named if named != "" else "Pane %d" % (i + 1))
-		lbl.custom_minimum_size = Vector2(90, 0)
-		row.add_child(lbl)
-		var le := UiWidgets.text_field(str(s.get("launch", "")),
-			"Inherited — runs %s" % PaneTypes.tile_program(
-				{"settings": s}, SettingsManager.cfg_shell_command))
-		le.name = "LaunchRow%d" % i
-		le.custom_minimum_size = Vector2(220, 0)
-		le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		launch_rows.append({"tile": i, "field": le})
-		row.add_child(le)
-		panes_v.add_child(row)
-	if launch_rows.is_empty():
-		var none = Label.new()
-		none.text = "No terminal panes — this profile is geometry only."
-		none.theme_type_variation = UiTheme.MUTED_LABEL
-		panes_v.add_child(none)
-
-	# OK only when name is non-empty
-	name_inp.text_changed.connect(func(t: String):
-		dialog.get_ok_button().disabled = (t.strip_edges() == "")
-	)
-	dialog.confirmed.connect(func():
-		var profile_name = name_inp.text.strip_edges()
-		if profile_name == "": return
-		for entry in launch_rows:
-			PaneTypes.apply_launch_field(
-				ts[int(entry["tile"])], (entry["field"] as LineEdit).text)
-		var existing := ProfileManager.find_user_profile(profile_name)
-		if existing >= 0:
-			dialog.hide()
-			_confirm_replace_profile(profile_name, func():
-				var current := ProfileManager.find_user_profile(profile_name)
-				if current >= 0:
-					ProfileManager.update_profile(current, profile_name, ts)
-					ToastManager.info("Profile '%s' replaced" % profile_name)
-				else:
-					var stored := ProfileManager.add_profile(profile_name, ts)
-					ToastManager.info("Profile '%s' saved" % stored)
-				dialog.queue_free()
-			, func():
-				if is_instance_valid(dialog):
-					AppDialog.popup(dialog)
-					name_inp.grab_focus()
-			)
-			return
-		var stored := ProfileManager.add_profile(profile_name, ts)
-		ToastManager.info("Profile '%s' saved" % stored)
-		dialog.queue_free()
-	)
-	dialog.canceled.connect(dialog.queue_free)
-
-	AppDialog.popup(dialog)
-	# Disable OK initially (empty name)
-	name_inp.text_changed.emit("")
-
+## Production facade for the sidebar's profile activation.
 func _activate_profile(p_name: String):
-	_close_sidebar_flyout()
-	var profile := ProfileManager.find_profile(p_name)
-	if profile.is_empty():
-		return
+	_profile_coordinator.activate_profile(p_name)
 
-	# Workspace trust: a profile can change the program, its arguments, and its
-	# environment. All three go through the same gate as the workspace restore
-	# — with the consent memory applied: content the user already approved
-	# (a builtin at this app version, or a profile whose every untrusted
-	# spawn plan an approval covers) activates without re-asking.
-	var profile_tiles := _profile_tiles(profile)
-
-	if WorkspaceTrustGate.tiles_untrusted(profile_tiles):
-		if _trust.profile_consented(profile):
-			_do_profile_activate(profile)
-			return
-		_trust.show_profile_trust_dialog(
-			profile, profile_tiles, false,
-			func(p: Dictionary, in_new: bool): _do_activate(p, true, in_new))
-		return
-
-	_do_profile_activate(profile)
-
-## The profile section's second gesture: open `p_name` in a workspace of its
-## own and leave the active workspace untouched. Because nothing live is
-## replaced, the "replace your layout?" confirmation is skipped — but the
-## Workspace Trust gate is not: the profile still chooses programs to spawn.
-## Refused at the workspace cap before consent, so the user is not asked to
-## approve a profile that then cannot open.
+## Production facade for the sidebar's open-in-new-workspace action.
 func _open_profile_in_new_workspace(p_name: String):
-	_close_sidebar_flyout()
-	var profile := ProfileManager.find_profile(p_name)
-	if profile.is_empty():
-		return
-	if _workspaces.size() >= MAX_WORKSPACES:
-		ToastManager.warn("Maximum %d workspaces" % MAX_WORKSPACES)
-		return
-	var profile_tiles := _profile_tiles(profile)
-	if WorkspaceTrustGate.tiles_untrusted(profile_tiles):
-		if _trust.profile_consented(profile):
-			_do_activate(profile, true, true)
-			return
-		_trust.show_profile_trust_dialog(
-			profile, profile_tiles, true,
-			func(p: Dictionary, in_new: bool): _do_activate(p, true, in_new))
-		return
-	_do_activate(profile, true, true)
+	_profile_coordinator.open_profile_in_new_workspace(p_name)
 
-## A profile's tiles as a typed array. `tiles` is untyped JSON at every entry
-## point (the user file, a plugin record, the sidebar dictionary), so the
-## conversion lives in one place instead of in each activation path.
-func _profile_tiles(profile: Dictionary) -> Array[Dictionary]:
-	var tiles: Array[Dictionary] = []
-	for td in profile.get("tiles", []):
-		if td is Dictionary:
-			tiles.append(td)
-	return tiles
-
-func _do_profile_activate(profile: Dictionary):
-	# Confirm if workspace has existing panes
-	if _tm.tiles.size() > 0:
-		var dialog := AppDialog.confirm(self, "Activate Profile")
-		AppDialog.set_text(dialog, "Activating a profile will replace your current layout. Continue?")
-		dialog.ok_button_text = "Activate"
-		dialog.cancel_button_text = "Cancel"
-		dialog.confirmed.connect(func():
-			_do_activate(profile)
-			dialog.queue_free()
-		)
-		dialog.canceled.connect(dialog.queue_free)
-		AppDialog.popup(dialog)
-	else:
-		_do_activate(profile)
-
-## Activate `profile` where the caller chose: `open_in_new` creates a
-## workspace for it and switches there (so the reset and the restore run
-## against that tab), otherwise it replaces the active workspace's layout.
-## `ask_running` is false only for an IPC action, whose caller cannot answer a
-## dialog and was already refused for unsaved work; a new workspace has no live
-## panes, so that walk is skipped for the new-workspace branch.
+## Gated compatibility facade over `WorkspaceProfileCoordinator`.
 func _do_activate(profile: Dictionary, ask_running := true, open_in_new := false):
-	if open_in_new:
-		var fresh := _tab_coordinator.create_workspace_for_profile(profile)
-		if fresh.is_empty():
-			return
-		_activate_now(fresh, profile)
-		return
-	var ws := _active_workspace()
-	if ws.is_empty():
-		# A profile is an explicit "give me this layout": with no workspace to
-		# replace, create the default one and activate into it.
-		_add_workspace()
-		ws = _active_workspace()
-	if ws.is_empty():
-		return
-	_close_guard.ask_close_then(
-		_pane_bodies(ws), func(): _activate_now(ws, profile), Callable(), ask_running,
-		"Activating the '%s' profile" % A11y.one_line(str(profile.get("name", ""))))
+	_profile_coordinator.do_activate(profile, ask_running, open_in_new)
 
-func _activate_now(ws: Dictionary, profile: Dictionary):
-	_pane_lifecycle.reset_now()
-	var raw: Array = TerminalManager.scale_layout(
-		profile.get("tiles", []),
-		PaneTypes.sanitize_grid_unit(profile.get("grid_unit", 0)))
-	var tiles: Array[Dictionary] = []
-	for td in raw:
-		if td is Dictionary:
-			tiles.append(td)
-	_tab_coordinator.restore_into(ws, tiles)
-	ws["profile"] = str(profile.get("name", ""))
-	# Same refresh path as workspace switching: layout, pane list, titlebars,
-	# focus, and the profile accent, which is re-derived from `ws` (never
-	# carried across a switch).
-	_tab_coordinator.apply_active_workspace_view()
-	ToastManager.info("Profile '%s' activated" % profile.get("name", ""))
-
-## The sidebar's plugin-profile trash. The FFI removes the plugin record and
-## its directories; this clears the accents of the profiles it provided,
-## refreshes the sidebar and the engine's plugin concepts, and reports the
-## result. Live panes stay: uninstalling removes the template, not the work.
+## Production facade for the sidebar's plugin-profile uninstall.
 func _uninstall_profile_plugin(plugin_id: String):
-	var removed: Array[String] = []
-	for profile in ProfileManager.get_all_profiles():
-		if profile.get("plugin", false) == true \
-				and str(profile.get("plugin_id", "")) == plugin_id:
-			removed.append(str(profile.get("name", "")))
-	var result := ProfileManager.uninstall_plugin(plugin_id)
-	if not bool(result.get("ok", false)):
-		ToastManager.warn("Could not uninstall plugin '%s': %s" % [
-			plugin_id, str(result.get("error", ""))])
-		return
-	for ws in _workspaces:
-		if removed.has(str(ws.get("profile", ""))):
-			ws["profile"] = ""
-	if removed.has(_active_profile):
-		_active_profile = ""
-	ProfileManager.refresh_plugin_profiles()
-	ConceptManager.refresh_plugin_concepts()
-	var warnings = result.get("warnings", [])
-	if warnings is Array and not warnings.is_empty():
-		ToastManager.warn("Uninstalled plugin '%s'; some files could not be removed: %s" % [
-			plugin_id, ", ".join(warnings)])
-	else:
-		ToastManager.info("Uninstalled plugin '%s' (%d profile(s) removed)" % [
-			plugin_id, removed.size()])
+	_profile_coordinator.uninstall_profile_plugin(plugin_id)
 
+## Production facade for the sidebar's profile delete.
 func _delete_profile(idx: int):
-	# The sidebar's index is a user-profile index (the `_user_index` it
-	# received), so it addresses `get_profiles()` — `get_all_profiles()` puts
-	# the built-in and installed-plugin profiles in front of it.
-	var profiles := ProfileManager.get_profiles()
-	var deleted_name := ""
-	if idx >= 0 and idx < profiles.size():
-		deleted_name = str(profiles[idx].get("name", ""))
-	ProfileManager.delete_profile(idx)
-	for ws in _workspaces:
-		if str(ws.get("profile", "")) == deleted_name:
-			ws["profile"] = ""
-	if deleted_name != "" and deleted_name == _active_profile:
-		_active_profile = ""
-	_refresh_profile_buttons()
-	ToastManager.info("Profile deleted")
+	_profile_coordinator.delete_profile(idx)
 
+## Gated/production facade over `WorkspaceProfileCoordinator`.
 func _rename_profile(idx: int, new_name: String):
-	# Same index space as the sidebar's rows: user profiles only.
-	var profiles := ProfileManager.get_profiles()
-	if idx < 0 or idx >= profiles.size():
-		return
-	var old_name := str(profiles[idx].get("name", ""))
-	var trimmed := new_name.strip_edges()
-	var target := -1
-	if trimmed != "":
-		target = ProfileManager.find_user_profile(trimmed)
-	if target >= 0 and target != idx:
-		_confirm_replace_profile(trimmed, func():
-			_apply_profile_rename(idx, old_name, trimmed, true)
-		, func():
-			# The inline editor committed; rebuilding the row puts the
-			# original name back after a cancel.
-			_refresh_profile_buttons()
-		)
-		return
-	_apply_profile_rename(idx, old_name, new_name, false)
-
-func _apply_profile_rename(idx: int, old_name: String, new_name: String, replace_existing: bool):
-	# The sidebar's index can be stale after an IPC save; the old name is the
-	# stable identity the user pointed at.
-	var current := ProfileManager.find_user_profile(old_name)
-	if current < 0:
-		_refresh_profile_buttons()
-		return
-	idx = current
-	var replaced_name := new_name.strip_edges() if replace_existing else ""
-	var renamed := ProfileManager.rename_profile(idx, new_name, replace_existing)
-	if renamed == "":
-		ToastManager.warn("Cannot rename profile")
-		_refresh_profile_buttons()
-		return
-	for ws in _workspaces:
-		if replace_existing and str(ws.get("profile", "")) == replaced_name:
-			ws["profile"] = ""
-		elif str(ws.get("profile", "")) == old_name:
-			ws["profile"] = renamed
-	if replace_existing and _active_profile == replaced_name:
-		_active_profile = ""
-	elif old_name != "" and _active_profile == old_name:
-		_active_profile = renamed
-	if replace_existing:
-		ToastManager.info("Profile '%s' replaced by '%s'" % [replaced_name, renamed])
-	else:
-		ToastManager.info("Profile renamed to '%s'" % renamed)
-	_refresh_profile_buttons()
+	_profile_coordinator.rename_profile(idx, new_name)
 
 ## Gated compatibility facade over `WorkspacePaneLifecycle`: active search.
 func _open_active_search():
 	_pane_lifecycle.open_active_search()
 
-## Root profile seam for PaneLifecycle: a reset layout is no longer the
-## profile it was built from; only the active workspace drops the accent.
+## Root callback for PaneLifecycle/Trust/TabCoordinator: profile accent
+## updates and button refresh delegate to `WorkspaceProfileCoordinator`.
+func _apply_active_workspace_profile() -> void:
+	_profile_coordinator.apply_active_workspace_profile()
+
 func _clear_active_workspace_profile() -> void:
-	var ws := _active_workspace()
-	if not ws.is_empty():
-		ws["profile"] = ""
-	_active_profile = ""
-	_refresh_profile_buttons()
+	_profile_coordinator.clear_active_workspace_profile()
 
 func _refresh_profile_buttons():
+	_profile_coordinator.refresh_profile_buttons()
+
+func _update_profile_list(profiles: Array[Dictionary], active_name: String) -> void:
 	if _sidebar:
-		_sidebar.update_profile_list(ProfileManager.get_all_profiles(), _active_profile)
+		_sidebar.update_profile_list(profiles, active_name)

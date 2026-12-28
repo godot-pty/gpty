@@ -220,7 +220,7 @@ func test_a_profile_tile_cannot_carry_a_directory():
 
 	# Both the property name and a would-be settings key: neither is a tile
 	# field, so the workspace's directory is what reaches the pane.
-	ws._do_activate({"name": "P", "tiles": [
+	ws._profile_coordinator.do_activate({"name": "P", "tiles": [
 		_tile({
 			"type": "terminal",
 			"cwd": "/tmp/from-the-tile",
