@@ -100,7 +100,7 @@ func test_events_reach_only_the_source_terminal_s_workspace():
 	assert_ne(sid_a, "", "the first PTY must have a session id")
 	assert_ne(sid_b, sid_a, "each PTY has its own session id")
 
-	ws._route_agent_events([
+	ws._event_router._route_agent_events([
 		{"terminal_session_id": sid_a, "event": {"name": "agent.started"}},
 		{"terminal_session_id": sid_b, "event": {"name": "session.bound",
 			"omp_session_id": "s-b"}},
@@ -160,7 +160,7 @@ func test_a_profile_activated_twice_keeps_its_companion_on_its_own_terminal():
 		"and the first instance keeps its own store entry")
 
 	# W2's terminal events reach W2's companion; W1's companion stays empty.
-	ws._route_agent_events([{
+	ws._event_router._route_agent_events([{
 		"terminal_session_id": str(term_b._terminal.get_terminal_session_id()),
 		"omp_session_id": "session-b",
 		"event": {"name": "session.bound"},
@@ -196,7 +196,7 @@ func test_a_pane_settings_rename_moves_the_companion_but_not_its_session():
 
 	var sid := str(term._terminal.get_terminal_session_id())
 	assert_ne(sid, "", "the PTY has a session id")
-	ws._route_agent_events([{
+	ws._event_router._route_agent_events([{
 		"terminal_session_id": sid,
 		"omp_session_id": "session-1",
 		"event": {"name": "session.bound"},
@@ -213,7 +213,7 @@ func test_a_pane_settings_rename_moves_the_companion_but_not_its_session():
 	assert_eq(str(reason._get_layout_state().get("source_attachment_id", "")), "agent",
 		"the saved layout carries the new id, not the dead one")
 
-	ws._route_agent_events([{
+	ws._event_router._route_agent_events([{
 		"terminal_session_id": sid,
 		"event": {"name": "agent.started"},
 	}])

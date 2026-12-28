@@ -230,10 +230,10 @@ func test_badge_resumes_after_a_move():
 
 	var refusal: String = _ws._pane_lifecycle.move_panes_into([term], _source(), target)
 	assert_eq(refusal, "", "the move must succeed")
-	assert_false(_ws._agent_state_primed.has(term.get_instance_id()),
+	assert_false(_ws._event_router._agent_state_primed.has(term.get_instance_id()),
 		"a moved pane must be re-primed in its new workspace")
 	await get_tree().process_frame
-	assert_true(_ws._agent_state_primed.has(term.get_instance_id()),
+	assert_true(_ws._event_router._agent_state_primed.has(term.get_instance_id()),
 		"the scan must settle the pane again")
 
 	term.agent_state_changed.emit("working")

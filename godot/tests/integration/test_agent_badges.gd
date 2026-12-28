@@ -192,7 +192,7 @@ func test_badge_is_display_only_projection():
 	assert_true(tm.tiles.size() == 1, "badge state must never spawn or remove panes")
 
 func test_generic_event_to_state_mapping():
-	var W = WorkspaceScript
+	var W = WorkspaceEventRouter
 	assert_eq(W.agent_state_for_event({"name": "agent.started"}), "working")
 	assert_eq(W.agent_state_for_event({"name": "agent.settled"}), "completed")
 	assert_eq(W.agent_state_for_event({"name": "session.bound"}), "idle")

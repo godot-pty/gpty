@@ -145,9 +145,10 @@ func attach_pane_into(ws: Dictionary, w: Control, body: Control) -> void:
 		body.child_started.connect(func(): _call("child_started", [body]))
 		body.child_start_failed.connect(func(reason: String): _call("child_failed", [body, reason]))
 		# Agent-state contract: this terminal is the source of its own state.
-		# The state itself is dispatched by `_prime_new_pane_observers` /
-		# `_dispatch_agent_state` — panes are primed by the scan, not here, so
-		# every pane-entry route ends up informed.
+		# The state itself is dispatched by `WorkspaceEventRouter`'s
+		# `prime_new_pane_observers` / `_dispatch_agent_state` — panes are
+		# primed by the scan, not here, so every pane-entry route ends up
+		# informed.
 		body.agent_state_changed.connect(func(state: String):
 			_call("agent_state", [body, state])
 		)

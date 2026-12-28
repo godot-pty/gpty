@@ -131,7 +131,7 @@ func test_a_change_dispatched_before_the_entry_prime_is_dropped():
 	var probe := _add_probe(ws, body.attachment_id)
 	# The follower has just joined and the terminal's slow poll emitted before
 	# the scan primed it: the change arrives first (dispatched directly here).
-	ws._dispatch_agent_state(ws._workspaces[0], body.attachment_id, "working")
+	ws._event_router._dispatch_agent_state(ws._workspaces[0], body.attachment_id, "working")
 	assert_eq(probe.seen.size(), 0, "an unsettled observer must not hear a change")
 	assert_true(
 		await _wait_until(func(): return probe.seen.size() >= 1),
@@ -163,11 +163,11 @@ func test_a_repeat_of_the_value_an_observer_holds_is_dropped():
 	var body := _first_body(ws)
 	var probe := _add_probe(ws, body.attachment_id)
 	assert_true(await _wait_until(func(): return probe.seen.size() >= 1))
-	ws._dispatch_agent_state(ws._workspaces[0], body.attachment_id, "idle")
+	ws._event_router._dispatch_agent_state(ws._workspaces[0], body.attachment_id, "idle")
 	assert_eq(probe.seen, ["idle"], "a repeat of the held value must be dropped")
-	ws._dispatch_agent_state(ws._workspaces[0], body.attachment_id, "working")
+	ws._event_router._dispatch_agent_state(ws._workspaces[0], body.attachment_id, "working")
 	assert_eq(probe.seen, ["idle", "working"], "a real transition still lands")
-	ws._dispatch_agent_state(ws._workspaces[0], body.attachment_id, "working")
+	ws._event_router._dispatch_agent_state(ws._workspaces[0], body.attachment_id, "working")
 	assert_eq(probe.seen, ["idle", "working"], "and its repeat is dropped too")
 
 func test_a_pane_that_observes_nothing_is_never_told():
@@ -232,12 +232,12 @@ func test_agent_state_never_crosses_workspaces_and_a_hidden_one_observes_its_own
 
 	# W1's change reaches its follower only.
 	ws._switch_workspace(0)
-	ws._dispatch_agent_state(ws._workspaces[0], body_a.attachment_id, "working")
+	ws._event_router._dispatch_agent_state(ws._workspaces[0], body_a.attachment_id, "working")
 	assert_eq(probe_a.seen[-1], "working")
 	assert_eq(probe_b.seen, ["idle"], "W1's state must not leak into W2")
 
 	# W2 is hidden now; its own change still lands on its own follower.
-	ws._dispatch_agent_state(ws._workspaces[1], body_b.attachment_id, "needs-attention")
+	ws._event_router._dispatch_agent_state(ws._workspaces[1], body_b.attachment_id, "needs-attention")
 	assert_eq(probe_b.seen, ["idle", "needs-attention"],
 		"a hidden workspace still observes its own terminal")
 	assert_eq(probe_a.seen[-1], "working", "and W2's state must not leak into W1")
