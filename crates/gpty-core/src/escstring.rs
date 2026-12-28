@@ -198,6 +198,12 @@ fn legacy_color_overflows(spec: &[u8]) -> bool {
     body_len - 2 * (body_len / 3) > MAX_LEGACY_COLOR_CHANNEL
 }
 
+#[derive(Clone, Copy)]
+enum ColorParamShape {
+    Indexed,
+    Single,
+}
+
 /// Rewrites every oversize legacy `#` colour spec in an OSC payload to `#0`,
 /// which `vte`'s `xparse_color` rejects like any other malformed spec
 /// (`unhandled`, no state change). Only OSC 4 (index, colour pairs) and
@@ -221,16 +227,16 @@ fn sanitize_osc_payload(payload: &mut Vec<u8>) {
 
     let code = &bytes[ranges[0].0..ranges[0].1];
     let color_code = if osc_param_is(code, b"4") {
-        Some(true)
+        Some(ColorParamShape::Indexed)
     } else if osc_param_is(code, b"10") || osc_param_is(code, b"11") || osc_param_is(code, b"12") {
-        Some(false)
+        Some(ColorParamShape::Single)
     } else {
         None
     };
     let is_color_param = |n: usize| match color_code {
         // OSC 4 is index/value pairs; OSC 10-12 take one colour per parameter.
-        Some(true) => n >= 2 && n.is_multiple_of(2),
-        Some(false) => n >= 1,
+        Some(ColorParamShape::Indexed) => n >= 2 && n.is_multiple_of(2),
+        Some(ColorParamShape::Single) => n >= 1,
         None => false,
     };
     let oversize = |n: usize| {
