@@ -110,7 +110,7 @@ func begin_line_drag(axis: String, line: int, at: Vector2) -> bool:
 
 ## End the drag: apply the previewed travel to the tile model and relayout
 ## once. The commit is the only thing that moves a tile, so a drag emits
-## `tiles_resized` exactly once (the consumer is `workspace._apply_layout`,
+## `tiles_resized` exactly once (the consumer is `WorkspaceLayoutCoordinator.apply_layout`,
 ## which also restores the wrappers to the model) and then
 ## `divider_drag_finished`, which is what asks the panes for their final
 ## reflow - after the grid is the released one.

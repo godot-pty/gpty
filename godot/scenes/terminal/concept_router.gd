@@ -6,7 +6,7 @@ class_name ConceptRouter
 # Receivers explicitly advertise capability and confirm successful delivery.
 # A matching pane may decline because of its role or runtime state; routing
 # continues until one accepts. The source is acknowledged only after success.
-# The toast on a failed route stays in workspace.gd (UI glue, not logic).
+# The toast on a failed route stays in WorkspaceEventRouter (UI glue, not logic).
 
 static func route_capture_event(bodies: Array[Control], ev: Dictionary, source_term) -> bool:
 	var target_type: String = str(ev.get("target_pane_type", ""))

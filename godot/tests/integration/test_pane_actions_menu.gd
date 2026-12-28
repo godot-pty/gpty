@@ -74,7 +74,7 @@ func _checked_types(menu: PopupMenu) -> Array:
 
 ## The startup terminal, swapped to `type_name` through the workspace's own
 ## transaction. `TerminalManager.swap_pane` alone replaces the tile's body
-## without the grid surgery `Workspace._swap_pane_now` does, and a later swap
+## without the grid surgery `WorkspacePaneLifecycle.swap_pane_now` does, and a later swap
 ## would then `remove_child` a wrapper the grid never held.
 func _swap_startup_pane(ws: Control, type_name: String) -> Control:
 	ws._pane_lifecycle.swap_pane_now(ws._tm.last_body, type_name)

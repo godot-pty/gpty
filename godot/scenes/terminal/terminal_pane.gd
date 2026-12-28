@@ -226,7 +226,7 @@ var launch: String = ""
 		refresh_sync_interval()
 
 ## Re-derive the sync cadence from the cap and the window's display. A display
-## move re-derives it too (`Workspace._check_display_change`).
+## move re-derives it too (`WorkspacePerformanceController._check_display_change`).
 func refresh_sync_interval() -> void:
 	_sync_interval = 1.0 / (float(max_fps) if max_fps > 0 else DisplayRate.follow_hz())
 
@@ -352,7 +352,7 @@ var _start_error := ""
 ## A tile that was never positioned is only as big as the container's minimum,
 ## which is not a size to spawn a child at.
 var _laid_out := false
-## The process frame `_apply_layout` marked the tile on. The container sorts at
+## The process frame `WorkspaceLayoutCoordinator.apply_layout` marked the tile on. The container sorts at
 ## the end of that frame, so the body's size is only final on the next one -
 ## `_process` uses this to start a pane whose size never changed (a tile that
 ## clamps the body to its minimum) without ever reading a stale size.
@@ -840,7 +840,7 @@ func apply_user_state():
 	super.apply_user_state()
 	_apply_palette()
 
-## `Workspace._apply_layout` gave this pane's tile the rect it is drawn at. The
+## `WorkspaceLayoutCoordinator.apply_layout` gave this pane's tile the rect it is drawn at. The
 ## container sorts at the end of that frame, so `_process` waits for the next
 ## one before trusting `size`.
 func mark_tile_laid_out() -> void:

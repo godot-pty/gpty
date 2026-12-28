@@ -24,10 +24,6 @@ var _sidebar: Sidebar:
 var _sidebar_bg: ColorRect:
 	get:
 		return _sidebar_coordinator._sidebar_bg if _sidebar_coordinator != null else null
-## Gated compatibility facade: the live icons-mode section flyout.
-var _sidebar_flyout: SidebarFlyout:
-	get:
-		return _sidebar_coordinator._sidebar_flyout if _sidebar_coordinator != null else null
 ## The window's own painted ground. With window opacity below 100 % the
 ## engine's clear colour is transparent, so every pixel must be covered by the
 ## app before the opacity veil samples the canvas; an uncovered seam would
@@ -218,7 +214,7 @@ var _grid: Control:
 	get:
 		return _session.grid
 ## Gated compatibility facade: the scrollable "no panes" guide; synced by
-## `_apply_layout()` because every create and kill path reaches it. The guide
+## `WorkspaceLayoutCoordinator.apply_layout()` because every create and kill path reaches it. The guide
 ## itself is `_shortcut_guide`, built once and re-read on every show.
 var _empty_state: ScrollContainer:
 	get:
@@ -419,7 +415,7 @@ func _ready():
 		var shortcut := str(info.get("shortcut", ""))
 		if shortcut.strip_edges() == "":
 			continue
-		# The spawn itself activates (`_spawn_pane_into` -> `activate_pane`):
+		# The spawn itself activates (`WorkspacePaneLifecycle.spawn_pane_into` -> `activate_pane`):
 		# only terminals can take keyboard focus, so a read-only pane is still
 		# recorded as active for "close active" and the sidebar accent, and the
 		# keys go back to the window instead of raising an engine error.
@@ -687,11 +683,6 @@ func request_quit(ask_running := true) -> void:
 func request_restart() -> void:
 	_close_guard.request_restart()
 
-## Capture-only seam (GUI-199): stage the real restart consent card through
-## the CloseGuard without `request_restart`'s spawn-and-quit behind it.
-func stage_restart_dialog() -> void:
-	_close_guard.stage_restart_dialog()
-
 ## Production/gated facade over `WorkspacePaneLifecycle`: the kill primitive.
 func _kill_now(body: Control):
 	_pane_lifecycle.kill_now(body)
@@ -951,10 +942,6 @@ func _cycle_sidebar_mode():
 func _close_sidebar_flyout(return_focus := true) -> void:
 	_sidebar_coordinator.close_flyout(return_focus)
 
-## Capture facade over `WorkspaceSidebarCoordinator`: freeze the effect clock.
-func pin_sidebar_effect() -> void:
-	_sidebar_coordinator.pin_effect()
-
 # Root-bound action seams injected into `WorkspaceSidebarCoordinator`: these
 # stay on the Node so the coordinator holds no direct PaneLifecycle, Focus,
 # Profile, Tab, WindowChrome or Layout reference.
@@ -1086,12 +1073,6 @@ func _on_pane_child_failed(body: Control, reason: String) -> void:
 
 func _handle_ipc_method(method: String, params):
 	return WorkspaceIpcHandlers.handle(self, method, params)
-
-# ── Gated compatibility facade: plugin install review (GUI-157) ─────────
-## Gated compatibility facade: passes the current IPC answer seam so a test
-## override set on `send_ipc_answer` before the call is observed.
-func _show_plugin_review(id: int, params: Dictionary, timeout_ms: int):
-	_ipc_bridge.show_plugin_review(id, params, timeout_ms)
 
 ## Resolve an IPC pane target to the pane it names.
 ##

@@ -28,7 +28,7 @@ extends SceneTree
 ##   sync_us   the synchronous create call (`_spawn_pane`, what the CLI's
 ##             `new-pane` handler runs before the answer is held)
 ##   total_us  from the call to the child being resolved (`child_started`),
-##             which is what an IPC caller waits for (`_hold_pane_answer`)
+##             which is what an IPC caller waits for (`WorkspaceIpcBridge.hold_pane_answer`)
 ##
 ## At each milestone the run also prints the whole-window passes the create path
 ## can touch (layout, divider refresh, title-bar sweep) and the sidebar's
@@ -142,7 +142,7 @@ func _measure_passes(panes: int, marks: int) -> void:
 		_avg_us(func(): _workspace._apply_layout(), marks),
 		divider_us,
 		_avg_us(func(): _workspace._sync_pane_titlebars(), marks),
-		_avg_us(func(): _workspace._list(), marks),
+		_avg_us(func(): _workspace._sidebar_coordinator.list(), marks),
 	])
 
 

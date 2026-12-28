@@ -321,7 +321,7 @@ func apply_settings(settings: Dictionary):
 ##
 ## The *same* terminal under a new id, so the agent session and the turns shown
 ## still belong to it and stay - unlike `apply_settings`, which treats a source
-## change as a different terminal and resets them. `Workspace._retarget_companions`
+## change as a different terminal and resets them. `WorkspaceSession.retarget_companions`
 ## calls this for a rename in this pane's own workspace only.
 func retarget_source(new_id: String):
 	var id := PaneTypes.sanitize_attachment_id(new_id)

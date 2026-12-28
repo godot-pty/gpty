@@ -16,7 +16,7 @@ extends BasePersistenceManager
 # that activates the profile, and an entry keyed by the pane id alone would
 # silently follow the profile into another repository.
 #
-# A collision rename (`Workspace._on_duplicate_rename`) deliberately does NOT
+# A collision rename (`WorkspaceSession.on_duplicate_rename`) deliberately does NOT
 # copy an entry here, unlike env: the key names a workspace, so the other
 # instance keeps its own directory and the renamed tile simply has none.
 #

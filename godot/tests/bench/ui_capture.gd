@@ -764,8 +764,8 @@ const STATES := {
 		{"col": 30, "row": 30, "cspan": 30, "rspan": 30,
 			"settings": {"type": "terminal", "attachment_id": "capture-work-4"}},
 	]},
-	# The restart consent card (GUI-190): one busy pane staged through the
-	# capture-only seam `stage_restart_dialog` - the real `_ask_running_then`
+	# The restart consent card (GUI-190): one busy pane staged through
+	# `WorkspaceCloseGuard.stage_restart_dialog` - the real `_ask_running_then`
 	# grammar answering "Restart anyway", with nothing spawned or quit behind
 	# it. The row's capture; GUI-199 recaptures it at the release build.
 	"restart-dialog": {"size": DEFAULT_SIZE, "panes": 1, "open": "restart-dialog",
@@ -1417,7 +1417,7 @@ func _pin_preview(state: Dictionary) -> void:
 		panel._preview.play_effect()
 		panel._preview.pin_effect()
 	if state.get("sidebar_effect", false):
-		_workspace.pin_sidebar_effect()
+		_workspace._sidebar_coordinator.pin_effect()
 
 
 ## Pin the chrome ramps that are meant to be visible at their final frame, so a
@@ -1798,7 +1798,7 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 				await _wait_frames(2)
 			await _click(rail_btn)
 			await _wait_frames(3)
-			var flyout: Control = _workspace._sidebar_flyout
+			var flyout: Control = _workspace._sidebar_coordinator._sidebar_flyout
 			if flyout == null or not flyout.visible:
 				_fail("clicking the %s icon did not open its flyout" % flyout_id)
 				return false
@@ -1989,7 +1989,9 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			# There is no in-app install button: the CLI sends the summary and
 			# this is the handler's own seam (the IPC dispatch lands here). The
 			# dialog is the surface; nothing is installed in a capture.
-			_workspace._show_plugin_review(1, _plugin_review_params(), 60000)
+			_workspace._trust.show_plugin_review(1, _plugin_review_params(), 60000,
+				func(id: int, ok: bool, payload: String) -> void:
+					_workspace.send_ipc_answer.call(id, ok, payload))
 			await _wait_frames(3)
 			if _dialog_titled(_workspace, "Plugin Install Review") == null:
 				_fail("the plugin install review did not open")
@@ -2086,7 +2088,7 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			if not restart_body.has_running_work():
 				_fail("the restart-dialog pane never reported a foreground job")
 				return false
-			_workspace.stage_restart_dialog()
+			_workspace._close_guard.stage_restart_dialog()
 			await _wait_frames(4)
 			if _dialog_titled(_workspace, "Stop running processes?") == null:
 				_fail("the restart consent card did not open")

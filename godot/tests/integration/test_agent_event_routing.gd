@@ -7,7 +7,7 @@ extends GutTest
 # scoped it would hear nothing at all).
 #
 # The same link is maintained when the user renames a terminal in Pane Settings
-# (`Workspace._retarget_companions`): the companion follows the new id inside
+# (`WorkspaceSession.retarget_companions`): the companion follows the new id inside
 # that terminal's own workspace and keeps the session it had bound, while
 # another workspace's companion — which points at its own logical id — keeps it.
 

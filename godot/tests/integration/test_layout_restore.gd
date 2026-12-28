@@ -2,7 +2,7 @@ extends GutTest
 # Integration tests: layout save/restore cycle.
 #
 # A layout is gathered from live panes, written through WorkspaceStore, read
-# back, and rebuilt by the *real* `Workspace._restore_into` — the function the
+# back, and rebuilt by the *real* `WorkspaceTabCoordinator.restore_into` — the function the
 # app restores through. The assertions are about the panes that come out of
 # it. (This file used to replay the restore logic inside the test bodies and
 # assert on the replay, which keeps passing when the real path changes.)
@@ -82,7 +82,7 @@ func _make_workspace() -> Control:
 ##
 ## The store is cleared first: `Workspace._ready` restores its own entry, and a
 ## tile naming a non-default program would stop there on the trust dialog
-## (leaving `_workspaces` empty) — this test is about `_restore_into`, so it
+## (leaving `_workspaces` empty) — this test is about `WorkspaceTabCoordinator.restore_into`, so it
 ## starts from a plain workspace. A store with no workspaces is a real saved
 ## state, so `_make_workspace` adds the blank workspace this needs.
 func _restore(tiles: Array[Dictionary], cwd := "") -> Array:
@@ -323,7 +323,7 @@ func test_a_junk_layout_restores_nothing_instead_of_inventing_a_pane():
 
 # ── Per-tile command field (ecosystem presets) ─────────────────────────
 # Profile data is untrusted: the restore path runs `command`/`shell` through
-# sanitize_shell. These drive the real `_restore_into` and read the spawned
+# sanitize_shell. These drive the real `WorkspaceTabCoordinator.restore_into` and read the spawned
 # pane's `shell_command`, so a change to the real command > shell > default
 # order — or to where sanitising happens — fails here.
 
@@ -364,7 +364,7 @@ func test_oversized_command_falls_back_to_shell_default():
 		"an oversized command must not reach the spawned pane")
 
 func test_the_command_length_cap_is_1024_exactly():
-	# The boundary lives in sanitize_shell, which `_restore_into` calls. It is
+	# The boundary lives in sanitize_shell, which `WorkspaceTabCoordinator.restore_into` calls. It is
 	# asserted on the function rather than through a pane because a pane given
 	# a 1024-character program name tries to spawn it, and that is an engine
 	# error the test would then have to expect.

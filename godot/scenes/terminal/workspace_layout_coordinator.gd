@@ -175,7 +175,7 @@ func layout_tiles(grid: Control, tm: TerminalManager) -> void:
 		# never positioned is only the container's minimum).
 		tm.mark_tile_laid_out(t)
 
-## A restored workspace's panes are built without a rect (`_restore_into` only
+## A restored workspace's panes are built without a rect (`WorkspaceTabCoordinator.restore_into` only
 ## attaches them) and `apply_layout` positions the active workspace's tiles
 ## alone, so a workspace that has never been visited has no layout and no
 ## started children - and the first visit to it paid both inside the switch
@@ -233,7 +233,7 @@ func reset_primer() -> void:
 	_prime_index = 0
 
 ## Build a workspace grid's divider grab bands: one transparent layer over the
-## tiles, kept topmost by `_attach_pane_into`, refreshed by `apply_layout`.
+## tiles, kept topmost by `WorkspacePaneLifecycle.attach_pane_into`, refreshed by `apply_layout`.
 func attach_dividers(grid: Control, tm: TerminalManager) -> DividerHandles:
 	var layer := DividerHandles.new(tm)
 	grid.add_child(layer)

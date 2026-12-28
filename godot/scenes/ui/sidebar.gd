@@ -32,7 +32,7 @@ signal mode_changed(mode: int)
 signal width_ramped(width: float)
 
 ## The sidebar's width expanded and icons-only. One owner: this
-## class sets both from `width_for`, and `Workspace._build_sidebar` reads
+## class sets both from `width_for`, and `WorkspaceSidebarCoordinator.build` reads
 ## the result rather than repeating the numbers.
 const WIDTH := 180
 const ICONS_WIDTH := 48

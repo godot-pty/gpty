@@ -193,26 +193,26 @@ func test_an_icon_opens_the_matching_flyout():
 	await wait_frames(1)
 	_sidebar().rail_button("workspaces").pressed.emit()
 	await wait_frames(2)
-	assert_not_null(_ws._sidebar_flyout)
-	if _ws._sidebar_flyout == null:
+	assert_not_null(_ws._sidebar_coordinator._sidebar_flyout)
+	if _ws._sidebar_coordinator._sidebar_flyout == null:
 		return
-	assert_true(_ws._sidebar_flyout.visible, "the Workspaces icon opens its flyout")
+	assert_true(_ws._sidebar_coordinator._sidebar_flyout.visible, "the Workspaces icon opens its flyout")
 	assert_eq(_ws._sidebar_coordinator._flyout_section, "workspaces")
 	assert_eq(_sidebar().section_node("workspaces").get_parent(),
-		_ws._sidebar_flyout._body, "the live section is reparented, not copied")
-	assert_true(_ws._sidebar_flyout._card.size.x > 0.0)
+		_ws._sidebar_coordinator._sidebar_flyout._body, "the live section is reparented, not copied")
+	assert_true(_ws._sidebar_coordinator._sidebar_flyout._card.size.x > 0.0)
 
 	_sidebar().rail_button("panes").pressed.emit()
 	await wait_frames(2)
 	assert_eq(_ws._sidebar_coordinator._flyout_section, "panes")
-	assert_eq(_sidebar().section_node("panes").get_parent(), _ws._sidebar_flyout._body)
+	assert_eq(_sidebar().section_node("panes").get_parent(), _ws._sidebar_coordinator._sidebar_flyout._body)
 	assert_true(_sidebar().is_ancestor_of(_sidebar().section_node("workspaces")),
 		"the previous section went back to the column")
 
 	_sidebar().rail_button("add_pane").pressed.emit()
 	await wait_frames(2)
 	assert_eq(_ws._sidebar_coordinator._flyout_section, "add_pane")
-	assert_eq(_sidebar().section_node("add_pane").get_parent(), _ws._sidebar_flyout._body)
+	assert_eq(_sidebar().section_node("add_pane").get_parent(), _ws._sidebar_coordinator._sidebar_flyout._body)
 	_ws._close_sidebar_flyout()
 
 func test_a_selection_closes_the_flyout():
@@ -232,7 +232,7 @@ func test_a_selection_closes_the_flyout():
 		return
 	choose.pressed.emit()
 	await wait_frames(2)
-	assert_false(_ws._sidebar_flyout.visible, "choosing a workspace closes the flyout")
+	assert_false(_ws._sidebar_coordinator._sidebar_flyout.visible, "choosing a workspace closes the flyout")
 	assert_eq(_ws._sidebar_coordinator._flyout_section, "")
 	assert_true(_sidebar().is_ancestor_of(_sidebar().section_node("workspaces")),
 		"the section is back in the column")
@@ -245,19 +245,19 @@ func test_click_outside_and_escape_close_the_flyout():
 	var click := InputEventMouseButton.new()
 	click.pressed = true
 	click.button_index = MOUSE_BUTTON_LEFT
-	_ws._sidebar_flyout._on_catcher_input(click)
+	_ws._sidebar_coordinator._sidebar_flyout._on_catcher_input(click)
 	await wait_frames(2)
-	assert_false(_ws._sidebar_flyout.visible, "a click outside closes the flyout")
+	assert_false(_ws._sidebar_coordinator._sidebar_flyout.visible, "a click outside closes the flyout")
 
 	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(2)
-	assert_true(_ws._sidebar_flyout.visible)
+	assert_true(_ws._sidebar_coordinator._sidebar_flyout.visible)
 	var esc := InputEventKey.new()
 	esc.pressed = true
 	esc.keycode = KEY_ESCAPE
 	_ws._input(esc)
 	await wait_frames(2)
-	assert_false(_ws._sidebar_flyout.visible, "Escape closes the flyout")
+	assert_false(_ws._sidebar_coordinator._sidebar_flyout.visible, "Escape closes the flyout")
 
 func test_the_grid_rect_is_unchanged_while_the_flyout_is_open():
 	_sidebar().set_mode(SettingsManager.SIDEBAR_ICONS)
@@ -295,10 +295,10 @@ func test_the_flyout_clamps_at_the_560x340_floor():
 	await wait_frames(2)
 	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(3)
-	assert_not_null(_ws._sidebar_flyout)
-	if _ws._sidebar_flyout == null:
+	assert_not_null(_ws._sidebar_coordinator._sidebar_flyout)
+	if _ws._sidebar_coordinator._sidebar_flyout == null:
 		return
-	var card: Panel = _ws._sidebar_flyout._card
+	var card: Panel = _ws._sidebar_coordinator._sidebar_flyout._card
 	assert_lte(card.size.x, 320.0, "the card never grows past its design width")
 	assert_gt(card.size.y, 0.0)
 	_inside(card.get_global_rect(), _ws.get_global_rect(), "the flyout card")
@@ -309,14 +309,14 @@ func test_the_flyout_card_is_at_most_320_wide_and_adds_no_clock():
 	await wait_frames(1)
 	_ws._sidebar_coordinator.open_flyout("panes")
 	await wait_frames(2)
-	assert_not_null(_ws._sidebar_flyout)
-	if _ws._sidebar_flyout == null:
+	assert_not_null(_ws._sidebar_coordinator._sidebar_flyout)
+	if _ws._sidebar_coordinator._sidebar_flyout == null:
 		return
-	var card: Panel = _ws._sidebar_flyout._card
+	var card: Panel = _ws._sidebar_coordinator._sidebar_flyout._card
 	assert_almost_eq(card.size.x, 320.0, 0.5)
 	assert_gt(card.size.y, 0.0)
 	print("sidebar flyout card: %s" % card.size)
-	assert_false(_ws._sidebar_flyout.is_processing(),
+	assert_false(_ws._sidebar_coordinator._sidebar_flyout.is_processing(),
 		"the flyout is a one-time paint, not a per-frame surface")
 	_ws._close_sidebar_flyout()
 

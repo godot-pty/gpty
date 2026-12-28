@@ -5,7 +5,7 @@ extends GutTest
 # takes 551 ms" - the first visit measured 551 ms against 12.3 ms).
 #
 # The observable is `child_start_resolved()` on the *inactive* workspace's
-# terminal. `_restore_into` attaches every workspace's bodies, but only the
+# terminal. `WorkspaceTabCoordinator.restore_into` attaches every workspace's bodies, but only the
 # active grid was ever laid out, so before the launch primer the inactive
 # terminal stayed unresolved until somebody switched to it.
 

@@ -5,8 +5,8 @@ extends GutTest
 # predecessor-pid wait that keeps the child from booting over the live
 # parent's stores, the user-arg forwarding and the --gpty-restart marker.
 
-## The exact preamble the builder emits on Unix/macOS; `workspace.gd`'s
-## `_wait_preamble()` and `scripts/smoke_pane_api.py`'s handoff case name the
+## The exact preamble the builder emits on Unix/macOS; `WorkspaceCloseGuard.wait_preamble()`
+## and `scripts/smoke_pane_api.py`'s handoff case name the
 ## same string - change one, these two refuse.
 const WAIT := (
 	"sleep 1; i=0; while kill -0 \"$1\" 2>/dev/null; do "

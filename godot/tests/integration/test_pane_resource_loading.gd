@@ -3,7 +3,7 @@ extends GutTest
 # resource. `res://tests/fixtures/evil_font.tres` runs an embedded GDScript
 # when a resource loader reads it (it writes `GPTY_EXPLOIT_SENTINEL`).
 #
-# Every test here drives the *real* path - `Workspace._restore_into` for a
+# Every test here drives the *real* path - `WorkspaceTabCoordinator.restore_into` for a
 # tile, `ProfileManager` + restore for a profile, `SettingsManager` + spawn
 # for settings.json - and asserts the bundled font came out and the sentinel
 # never appeared. Before the fix a tile's `font_bold_path` (never saved, but

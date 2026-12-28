@@ -5,8 +5,8 @@ extends Node
 ## that changes the workspace the overlay is configuring.
 var _survives_overlay: Dictionary = {}
 
-## Whether an overlay owns the keyboard. `Workspace` injects its
-## `_keyboard_overlay()` - the one predicate - and a bare manager (the autoload
+## Whether an overlay owns the keyboard. `Workspace` injects its focus
+## coordinator's `_keyboard_overlay()` - the one predicate - and a bare manager (the autoload
 ## before a workspace exists, a unit test) answers false.
 var overlay_owns_keyboard: Callable = func() -> bool: return false
 

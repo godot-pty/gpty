@@ -56,7 +56,7 @@ func _chord(list: VBoxContainer, description: String) -> String:
 # ── Sidebar: chords, heading, Help table ───────────────────────────────
 
 func test_the_sidebar_tooltips_spell_the_registered_chords():
-	# The registrations run before `_build_sidebar()`, so these read the binding
+	# The registrations run before `WorkspaceSidebarCoordinator.build()`, so these read the binding
 	# that fires. Before the reorder every tooltip printed the bare sentence.
 	assert_eq(ShortcutManager.chord("term:search"), "Ctrl+Shift+F")
 	assert_eq(ShortcutManager.chord("app:reset_workspace"), "Ctrl+Shift+R")

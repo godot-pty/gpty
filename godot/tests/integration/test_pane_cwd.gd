@@ -5,7 +5,7 @@ extends GutTest
 # The store is user-owned and keyed by `<workspace id>/<attachment id>`, so the
 # same profile re-used in two workspaces keeps two directories, a rename moves
 # the entry, and a file can never supply one. Everything here goes through the
-# real `Workspace` (`_restore_into`, `_attach_pane_into`, the pane-settings
+# real `Workspace` (`WorkspaceTabCoordinator.restore_into`, `WorkspacePaneLifecycle.attach_pane_into`, the pane-settings
 # handler), not a replay of them.
 
 const WorkspaceScript = preload("res://scenes/terminal/workspace.gd")

@@ -322,7 +322,7 @@ func _ready():
 	_toolbar.add_child(_save_button)
 
 	# One keyboard ring over the toolbar's actions. The way in is the chord
-	# (`Ctrl+Shift+K`, `Workspace._focus_note_toolbar`) because a focused
+	# (`Ctrl+Shift+K`, `WorkspaceFocusCoordinator._focus_note_toolbar`) because a focused
 	# buffer keeps Tab for indentation; Escape returns to the buffer.
 	_wire_note_toolbar()
 
@@ -2003,7 +2003,7 @@ func _input(event: InputEvent) -> void:
 	if owner == null or not (owner == self or is_ancestor_of(owner)):
 		return
 	# One level out, not out of the note: a focus owner in the note toolbar is
-	# `Workspace._escape_pane_toolbar`'s (it calls `PaneBody.leave_toolbar`,
+	# `WorkspaceFocusCoordinator._escape_pane_toolbar`'s (it calls `PaneBody.leave_toolbar`,
 	# which returns to `keyboard_entry`), so this pane declines the key and
 	# leaves the step to the one shared ladder the view panes also use.
 	if toolbar_has_focus(owner):

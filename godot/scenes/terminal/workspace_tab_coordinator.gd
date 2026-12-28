@@ -582,7 +582,7 @@ func restore_into(ws: Dictionary, tiles: Array[Dictionary]) -> void:
 			cspan = st["cspan"], rspan = st["rspan"]})
 		restored += 1
 	# A workspace's saved layout is the whole state: an empty one stays empty
-	# and `_apply_layout` shows the guide. There is no first-run seed.
+	# and `WorkspaceLayoutCoordinator.apply_layout` shows the guide. There is no first-run seed.
 
 	if skipped_by_limit > 0:
 		ToastManager.warn(

@@ -168,7 +168,7 @@ static func handle_rect(segment: Dictionary, size_px: Vector2, grid: int) -> Rec
 
 ## Re-read the manager's tiles and re-place the bands.
 ##
-## Called from `Workspace._apply_layout`, which every create, kill, swap,
+## Called from `WorkspaceLayoutCoordinator.apply_layout`, which every create, kill, swap,
 ## restore, workspace switch and window resize reaches, so this is the one
 ## place the bands are derived from. Pixel space is the parent grid's: this
 ## layer is anchored to it, and the grid's size is valid a frame before the

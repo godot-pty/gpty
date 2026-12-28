@@ -25,7 +25,7 @@ signal request_pane(type: String, settings: Dictionary)
 ## True only while the workspace is moving this pane to another grid. A move
 ## is not a close, but re-parenting the wrapper fires `_exit_tree`; the pane
 ## types that stop a backend there must leave it running. Set around the
-## reparent and cleared immediately after (`Workspace._move_panes_into`).
+## reparent and cleared immediately after (`WorkspacePaneLifecycle.move_panes_into`).
 var backend_preserved := false
 ## Broadcast-targeting tags; each sanitized like attachment_id.
 @export var tags: Array = []
@@ -254,7 +254,7 @@ func set_global_max_fps(_value: int) -> void:
 ## profile cannot write, and the pane reads them here, once the id is final.
 ## The base reads the pane's own directory from `PaneCwdStore`; a pane with
 ## more user-owned state overrides this and calls `super`.
-## `Workspace._attach_pane_into` is the only caller, so every entry route
+## `WorkspacePaneLifecycle.attach_pane_into` is the only caller, so every entry route
 ## (spawn, restore, type swap) applies it.
 func apply_user_state():
 	# Keyed by (workspace, pane): `Workspace` sets `workspace_id` just before
@@ -423,7 +423,7 @@ func status_document() -> Variant:
 	return null
 
 ## The grid has given this pane's tile the rect it is drawn at, on every layout
-## pass (`Workspace._apply_layout`). A pane that must know its drawn size — a
+## pass (`WorkspaceLayoutCoordinator.apply_layout`). A pane that must know its drawn size — a
 ## terminal spawns its child at it — waits for this, because a tile the grid has
 ## never positioned is only as big as the container's minimum. The default panes
 ## read their size from Godot's layout and do not need it.

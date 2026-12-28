@@ -88,7 +88,7 @@ func test_kill_removes_tile():
 	assert_eq(_tm.tiles.size(), 0, "tiles should be empty after kill")
 
 # "Close the last pane" is a Workspace path, not a TerminalManager one: the
-# shortcut and the palette call `Workspace._kill_last`, which resolves
+# shortcut and the palette call `WorkspacePaneLifecycle.kill_last`, which resolves
 # `last_body` and goes through the pane's close ask like every other kill.
 
 # ── Reset ──────────────────────────────────────────────────────────────

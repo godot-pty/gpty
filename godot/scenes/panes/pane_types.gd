@@ -161,7 +161,7 @@ static func tile_plan_key(td: Dictionary, cwd: String = "") -> String:
 ## sanitized `settings`, `type_name`, and clamped grid geometry.
 ## Layout grid, in abstract units: a pane's geometry is `col/row/cspan/rspan`
 ## in these units, and this is the ONLY definition — `TerminalManager`'s drag
-## math, `workspace.gd`'s `_apply_layout`, and the sanitizer below all read it.
+## math, `WorkspaceLayoutCoordinator.apply_layout`, and the sanitizer below all read it.
 ## A second copy once drifted from its twin and silently clamped every restored
 ## pane to a sliver (the layout divided by one unit while the tiles were in
 ## another), so nothing else may define its own.
@@ -198,7 +198,7 @@ static func sanitize_tile(td, grid_size: int = GRID) -> Dictionary:
 	# A file's settings go through the closed per-type table: unknown keys,
 	# wrong-typed values and app-only keys (env, scheme paths) are dropped and
 	# reported, instead of reaching `PaneBody.apply_settings`'s property path.
-	# The spawn keys are preserved verbatim for `_restore_into`, which validates
+	# The spawn keys are preserved verbatim for `WorkspaceTabCoordinator.restore_into`, which validates
 	# them itself (the trust gate + sanitize_shell); rows/cols are clamped by
 	# the table's int rules now that only a terminal accepts them.
 	var filtered := sanitize_settings(type_name, settings, SOURCE_FILE)
@@ -507,7 +507,7 @@ const COMMON_SETTINGS := {
 ## `.tres`/`.res`, which can carry a script - falls back to the bundled font.
 const FONT_EXTENSIONS := ["ttf", "otf", "ttc", "woff", "woff2"]
 
-## Keys `Workspace._restore_into` consumes itself instead of applying them as
+## Keys `WorkspaceTabCoordinator.restore_into` consumes itself instead of applying them as
 ## properties: the spawn program, its argv source and the env block it strips
 ## with its own notice. Kept verbatim by `sanitize_tile`; each is validated
 ## where it is used (the trust gate + `sanitize_shell`).

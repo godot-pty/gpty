@@ -1,7 +1,7 @@
 class_name PaletteModel
 ## What the command palette offers, as data: the pane types (one "new <type>"
 ## per registry entry), then the fixed workspace actions. `CommandPalette`
-## renders these; `Workspace._execute_command` matches the `command` string.
+## renders these; `WorkspaceCommandCoordinator._execute_command` matches the `command` string.
 ##
 ## `command` is the stable id the workspace dispatches on and must never change
 ## for display reasons; `label` is the words the row shows (a row whose label
@@ -15,7 +15,7 @@ class_name PaletteModel
 ##
 ## Pure: no scene tree, no store, no input. Adding a pane type to `PaneTypes.ALL`
 ## adds its row here automatically, and a command a caller appends must have a
-## `_execute_command` arm in the workspace (the integration test scans for it).
+## `_execute_command` arm in `WorkspaceCommandCoordinator` (the integration test scans for it).
 
 ## The dispatcher's prefix for a saved command: `saved: <name>` carries the
 ## name back exactly, so the workspace looks the entry up in the store instead
