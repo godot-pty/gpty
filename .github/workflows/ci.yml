@@ -157,6 +157,11 @@ jobs:
       - name: Check test guards
         run: ./scripts/check-test-guards
 
+      - name: Check workspace extraction ratchet
+        run: |
+          ./scripts/check-workspace-extraction
+          ./scripts/check-workspace-extraction --self-test
+
       - name: Check the cost stamp and chart
         run: |
           ./scripts/measure-cost --stamp

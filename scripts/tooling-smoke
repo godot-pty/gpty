@@ -3959,6 +3959,50 @@ GD
 }
 check "check-test-guards fixture" check_test_guards_fixture
 
+# GUI-157: the workspace ratchet freezes the 13 coordinator budgets and
+# workspace.gd's function allowlist; a copied gate catches module growth and an
+# unauthorized workspace function, and a missing module exits 2.
+check_workspace_extraction_fixture() {
+    local repo="$tmp/workspace-extraction" out rc=0
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts" "$repo/godot/scenes/terminal"
+    cp scripts/check-workspace-extraction "$repo/scripts/check-workspace-extraction"
+    cp godot/scenes/terminal/workspace.gd "$repo/godot/scenes/terminal/workspace.gd"
+    cp godot/scenes/terminal/workspace_*.gd "$repo/godot/scenes/terminal/"
+    "$repo/scripts/check-workspace-extraction" >/dev/null || {
+        echo "check-workspace-extraction failed the measured tree"
+        return 1
+    }
+    python3 -c 'import sys; open(sys.argv[1], "a").write("\n" * 200)' \
+        "$repo/godot/scenes/terminal/workspace_command_coordinator.gd"
+    rc=0
+    out="$("$repo/scripts/check-workspace-extraction" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'workspace_command_coordinator.gd:.*exceeds budget 170' <<<"$out"; then
+        echo "check-workspace-extraction missed module line overflow (exit $rc)"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    cp godot/scenes/terminal/workspace_command_coordinator.gd \
+        "$repo/godot/scenes/terminal/workspace_command_coordinator.gd"
+    printf 'func new_hub_helper():\n\tpass\n' >> "$repo/godot/scenes/terminal/workspace.gd"
+    rc=0
+    out="$("$repo/scripts/check-workspace-extraction" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q "unauthorized function 'new_hub_helper'" <<<"$out"; then
+        echo "check-workspace-extraction missed a new Workspace func (exit $rc)"
+        printf '%s\n' "$out"
+        return 1
+    fi
+    rm -f "$repo/godot/scenes/terminal/workspace_event_router.gd"
+    rc=0
+    out="$("$repo/scripts/check-workspace-extraction" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'missing required tree/file' <<<"$out"; then
+        echo "check-workspace-extraction without a module exited $rc, expected 2"
+        printf '%s\n' "$out"
+        return 1
+    fi
+}
+check "check-workspace-extraction fixture" check_workspace_extraction_fixture
+
 # The input-refusal causes have two owners: the handler's sentence and the
 # `send_text` README row. GPTY_GEXT_README points the checker at a copy, so a
 # copy missing a token must fail naming the copy and the token (DOCS-29).
