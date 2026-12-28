@@ -75,6 +75,8 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 			_close_guard.session = value
 		if _pane_lifecycle != null:
 			_pane_lifecycle.session = value
+		if _ipc_bridge != null:
+			_ipc_bridge.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
@@ -112,6 +114,17 @@ var _pane_lifecycle: WorkspacePaneLifecycle = WorkspacePaneLifecycle.new(
 		"forget_agent_prime": _forget_agent_prime,
 		"clear_focus_cache": _clear_focus_cache,
 		"clear_profile": _clear_active_workspace_profile,
+	})
+## IPC bridge authority (GUI-157): control-socket drain/answers, pending
+## waits, held pane starts, deferred graph answers and their deadlines, and
+## startup shutdown. Constructed before `_ready()` with the live Session,
+## TrustGate, a weak host and explicit root callbacks; no autoload or tree work.
+var _ipc_bridge: WorkspaceIpcBridge = WorkspaceIpcBridge.new(
+	_session, _trust, self, {
+		"answer": _emit_ipc_answer,
+		"kill": _kill_failed_pane,
+		"quit": _quit_from_ipc,
+		"settle": _await_settle,
 	})
 var _palette: CommandPalette
 ## Gated compatibility facade: the canonical active grid.
@@ -1882,30 +1895,17 @@ func pin_sidebar_effect() -> void:
 	if _sidebar_effects != null:
 		_sidebar_effects.pin(true)
 
-var _pending_waits: Dictionary = {}
-## `paneView --graph` requests whose canvas is still being built: request id ->
-## `{pane: WeakRef, deadline_ms: int}`. The answer leaves from
-## `_on_graph_answer` when the pane reports the canvas, or from the deadline
-## sweep below when it never lands.
-var _pending_graph_answers: Dictionary = {}
-## How long before a request's own fallback this sweep answers. The Rust edge's
-## fallback (`GDS_RESPONSE_TIMEOUT`) fires on the same deadline, so a caller
-## reads what happened instead of a generic timeout — the margin decides which
-## sentence reaches it.
-const GRAPH_ANSWER_MARGIN_MS := 250
-
-## How long a pane answer waits for its pane's child before it answers an
-## error. The child starts within a frame or two of the handler returning, so
-## this is a guard against a wedged frame, not a latency anyone should see —
-## and the Rust edge's own fallback (`GDS_RESPONSE_TIMEOUT`, 5 s) started
-## earlier, so a request that waits this long has already been answered.
-const PANE_START_ANSWER_TIMEOUT_MS := 5000
-## Pane answers held until their pane's child starts, keyed by the body's
-## instance id: {id: int, pane_id: String, body: Control, answer: Dictionary,
-## deadline_ms: int}. `newPane`/`paneRun` answer a `pane_id` before that pane's
-## child exists, so the answer is only true once `child_started` (or an error,
-## via `child_start_failed`) says what happened — `_hold_pane_answer`.
-var _pending_pane_starts: Dictionary = {}
+## Gated compatibility facade: the live pending maps owned by
+## `WorkspaceIpcBridge` (same dictionaries the bridge mutates, never copies).
+var _pending_waits: Dictionary:
+	get:
+		return _ipc_bridge.pending_waits
+var _pending_graph_answers: Dictionary:
+	get:
+		return _ipc_bridge.pending_graph_answers
+var _pending_pane_starts: Dictionary:
+	get:
+		return _ipc_bridge.pending_pane_starts
 
 func _process(_delta: float):
 	# Concept event polling — must run even before sidebar is ready
@@ -2240,192 +2240,51 @@ func _flash_concept(body: Control, concept_name: String) -> void:
 # IPC bridge — polls Rust IPC requests from _process
 # ═══════════════════════════════════════════════════════════════════════
 
+## Root answer seam for `WorkspaceIpcBridge`: the injected sink reads the
+## current `send_ipc_answer` variable at call time, so a test override set
+## after construction is observed without caching the initial Callable.
+func _emit_ipc_answer(id: int, ok: bool, payload: String) -> void:
+	send_ipc_answer.call(id, ok, payload)
+
+## Root kill seam for a pane whose child failed: routed to PaneLifecycle here
+## so `WorkspaceIpcBridge` holds no PaneLifecycle callback cycle.
+func _kill_failed_pane(body: Control) -> void:
+	_pane_lifecycle.kill_now(body)
+
+## Root quit seam: immediate startup-refusal quit (no dialog can be answered)
+## or a shutdown request that keeps the unsaved-work walk but skips the
+## running-work ask.
+func _quit_from_ipc(immediate: bool) -> void:
+	if immediate:
+		_close_guard.quit_action.call()
+	else:
+		_close_guard.request_quit(false)
+
 func _poll_ipc_requests():
-	if GptyTerminal.take_shutdown_request():
-		# A refusal to start (another window holds the control socket) quits
-		# too, but closing without a word reads as a crash — say why first.
-		# The toast is in-window and needs no external process: `OS.alert`
-		# blocks on zenity/kdialog and hangs a headless run (measured), so
-		# headless quits at once and a desktop gets a moment to read the line.
-		var failure := GptyTerminal.take_startup_failure()
-		if failure != "":
-			ToastManager.warn(failure)
-			if DisplayServer.get_name() != "headless":
-				await get_tree().create_timer(4.0).timeout
-			# A refused instance never served a workspace, so there is no work
-			# to ask about. The normal quit walk would raise a dialog nothing
-			# can answer in a headless launch - and on Windows every live shell
-			# is conservatively busy, so the refused second instance used to
-			# hang instead of exiting.
-			_close_guard.quit_action.call()
-			return
-		# A normal shutdown request keeps the per-pane walk - it must not drop
-		# what a pane holds - but skips the running-work ask. A headless
-		# Windows GUI counts every live shell as busy (`foreground_job` is
-		# `None` under ConPTY), so that dialog could never be answered: the
-		# TERM-66 stall, where `daemon stop` left the window up forever.
-		request_quit(false)
-		return
-	# GptyTerminal is a GodotClass — call static methods on the class
-	var reqs = GptyTerminal.drain_ipc_requests()
-	if reqs.is_empty():
-		return
-	for req in reqs:
-		for answer in WorkspaceIpcHandlers.dispatch_request(self, req):
-			var payload = answer["payload"]
-			# A handler may already return its JSON as a string (`vaultRead`
-			# does); everything else is serialized once, here.
-			var text = payload if typeof(payload) == TYPE_STRING else JSON.stringify(payload)
-			send_ipc_answer.call(int(answer["id"]), bool(answer["success"]), text)
+	_ipc_bridge.poll_ipc_requests()
 
 # Poll registered paneWait requests each frame: respond on first regex match
 # or deadline. Matching happens in Rust (standard regex crate) per pane.
 func _poll_pending_waits():
-	if _pending_waits.is_empty():
-		return
-	var now = Time.get_ticks_msec()
-	var done: Array = []
-	for wid in _pending_waits:
-		var w = _pending_waits[wid]
-		var wbody = _resolve_pane_target(str(w.get("attachment_id", ""))).get("body")
-		if wbody == null or not (wbody is TerminalPane):
-			send_ipc_answer.call(int(wid), false, JSON.stringify(_ipc_error("Pane gone")["error"]))
-			done.append(wid)
-			continue
-		var line = str(wbody._terminal.check_lines(w["pattern"]))
-		if line != "":
-			send_ipc_answer.call(int(wid), true, JSON.stringify({"matched": true, "line": line}))
-			done.append(wid)
-		elif now >= w["deadline_ms"]:
-			send_ipc_answer.call(int(wid), true, JSON.stringify({"matched": false, "timed_out": true}))
-			done.append(wid)
-	for wid in done:
-		_pending_waits.erase(wid)
-
-## Hold an answer that names a pane until that pane's child has started.
-##
-## A terminal starts its child from the first size its tile is laid out at,
-## which happens after the IPC drain returns — so answering here would report a
-## spawn that has not happened yet, and a spawn that then failed would have
-## been reported as a success (the defect this exists for). Returns true when
-## the answer was held, false when it can go out now: the target is not a
-## terminal (nothing to wait for), it has already resolved its start, or its id
-## names no pane at all — an answer is never swallowed.
-func _hold_pane_answer(id: int, answer: Dictionary) -> bool:
-	var pane_id := str(answer.get("pane_id", ""))
-	var body = _resolve_pane_target(pane_id).get("body")
-	if body == null or not (body is TerminalPane):
-		return false
-	if body.child_start_resolved():
-		return false
-	_pending_pane_starts[body.get_instance_id()] = {
-		"id": id,
-		"pane_id": pane_id,
-		"body": body,
-		"answer": answer,
-		"deadline_ms": Time.get_ticks_msec() + PANE_START_ANSWER_TIMEOUT_MS,
-	}
-	return true
-
-## Answer a held pane request: its document on success, or the flat
-## `{code, message}` error object the Rust edge turns into the JSON-RPC error.
-func _send_held_pane_answer(held: Dictionary, reason := "") -> void:
-	if reason == "":
-		send_ipc_answer.call(int(held["id"]), true, JSON.stringify(held["answer"]))
-	else:
-		send_ipc_answer.call(int(held["id"]), false, JSON.stringify(_ipc_error(reason)["error"]))
+	_ipc_bridge.poll_pending_waits()
 
 func _on_pane_child_started(body: Control) -> void:
-	var held = _pending_pane_starts.get(body.get_instance_id())
-	if held == null:
-		return
-	_pending_pane_starts.erase(body.get_instance_id())
-	_send_held_pane_answer(held)
+	_ipc_bridge.on_pane_child_started(body)
 
 ## The child refused to start: answer the caller with the reason, tell the
-## user, and close the tile. A pane with no child can never run anything, so
-## leaving it would hand the user an empty grid that looks like a hung shell.
+## user, and close the tile. Bridge-owned; the kill is root-mediated.
 func _on_pane_child_failed(body: Control, reason: String) -> void:
-	var held = _pending_pane_starts.get(body.get_instance_id())
-	if held != null:
-		_pending_pane_starts.erase(body.get_instance_id())
-		_send_held_pane_answer(held, reason)
-	ToastManager.warn(reason)
-	_pane_lifecycle.kill_now(body)
+	_ipc_bridge.on_pane_child_failed(body, reason)
 
 ## Deadline sweep: a pane that neither started nor failed (a pane closed in the
 ## frame before its first layout, a frame that never ran) must still answer its
 ## caller rather than leaving the request to the Rust edge's generic timeout.
 func _poll_pending_pane_starts():
-	if _pending_pane_starts.is_empty():
-		return
-	var now = Time.get_ticks_msec()
-	var expired: Array = []
-	for key in _pending_pane_starts:
-		var held = _pending_pane_starts[key]
-		var body = held["body"]
-		if body != null and is_instance_valid(body) and now < int(held["deadline_ms"]):
-			continue
-		expired.append(key)
-	for key in expired:
-		var held = _pending_pane_starts[key]
-		_pending_pane_starts.erase(key)
-		_send_held_pane_answer(held, "Pane '%s' never started" % str(held["pane_id"]))
+	_ipc_bridge.poll_pending_pane_starts()
 
-# ── The link graph's deferred answer (paneView --graph) ───────────────
-#
-# A wiki pane builds its graph on a worker thread, so `paneView --graph`
-# cannot answer in the frame it was called. The request is booked here and
-# answered from the pane's `graph_built` — the same deferral `paneWait` and
-# `pluginInstall` use — with a deadline sweep that answers first, so a caller
-# reads a sentence instead of the Rust edge's generic timeout.
-
-## Hold a `paneView --graph` answer until that pane's canvas is up.
-##
-## The connection is one-shot: a build reports exactly one outcome, and a
-## request swept at its deadline leaves a connection that fires into a missing
-## entry instead of answering twice.
-func _hold_graph_answer(id: int, pane: Control, remaining_ms: int) -> void:
-	_pending_graph_answers[id] = {
-		"pane": weakref(pane),
-		"deadline_ms": Time.get_ticks_msec() + maxi(0, remaining_ms - GRAPH_ANSWER_MARGIN_MS),
-	}
-	pane.graph_built.connect(_on_graph_answer.bind(id), CONNECT_ONE_SHOT)
-
-## The pane's build landed: answer this request with the canvas it opened, or
-## with the pane's own reason it did not.
-func _on_graph_answer(ok: bool, reason: String, id: int) -> void:
-	if not _pending_graph_answers.has(id):
-		return
-	var held: Dictionary = _pending_graph_answers[id]
-	_pending_graph_answers.erase(id)
-	var pane = held["pane"].get_ref()
-	if ok and pane != null and is_instance_valid(pane):
-		send_ipc_answer.call(id, true, JSON.stringify(WorkspaceIpcHandlers.view_answer(pane)))
-	else:
-		send_ipc_answer.call(id, false, JSON.stringify(_ipc_error(reason)["error"]))
-
-## Deadline sweep for a build that outlived its request's read: a pane still
-## building gets a retry sentence, a pane that closed gets the close. Either
-## way the caller is answered before the Rust edge's own fallback fires.
+## Deadline sweep for a graph build that outlived its request's read.
 func _poll_pending_graph_answers():
-	if _pending_graph_answers.is_empty():
-		return
-	var now = Time.get_ticks_msec()
-	var expired: Array = []
-	for rid in _pending_graph_answers:
-		if now >= int(_pending_graph_answers[rid]["deadline_ms"]):
-			expired.append(rid)
-	for rid in expired:
-		var held: Dictionary = _pending_graph_answers[rid]
-		_pending_graph_answers.erase(rid)
-		var pane = held["pane"].get_ref()
-		var why := (
-			"The link graph is still being built; retry in a moment"
-			if pane != null and is_instance_valid(pane)
-			else "Pane closed before its link graph was built"
-		)
-		send_ipc_answer.call(int(rid), false, JSON.stringify(_ipc_error(why)["error"]))
+	_ipc_bridge.poll_pending_graph_answers()
 
 func _handle_ipc_method(method: String, params):
 	return WorkspaceIpcHandlers.handle(self, method, params)
@@ -2434,15 +2293,7 @@ func _handle_ipc_method(method: String, params):
 ## Gated compatibility facade: passes the current IPC answer seam so a test
 ## override set on `send_ipc_answer` before the call is observed.
 func _show_plugin_review(id: int, params: Dictionary, timeout_ms: int):
-	_trust.show_plugin_review(id, params, timeout_ms, send_ipc_answer)
-
-## The deferred answers' refusal (`_poll_pending_waits`,
-## `_send_held_pane_answer`, `_show_plugin_review`). All three name app state —
-## a pane that went away, a child that never started, too many open reviews —
-## so there is no code parameter: `WorkspaceIpcHandlers.refused` is the kind,
-## and nothing here is a caller's bad value.
-func _ipc_error(msg: String) -> Dictionary:
-	return WorkspaceIpcHandlers.refused(msg)
+	_ipc_bridge.show_plugin_review(id, params, timeout_ms)
 
 ## Resolve an IPC pane target to the pane it names.
 ##
