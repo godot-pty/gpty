@@ -46,7 +46,7 @@ func _assert_inside(rect: Rect2, host: Rect2, what: String) -> void:
 	assert_lte(rect.end.y, host.end.y + 0.5, "%s: bottom edge" % what)
 
 func _open_settings(ws: Control) -> SettingsPanel:
-	var panel: SettingsPanel = ws._ensure_settings_panel()
+	var panel: SettingsPanel = ws._focus_coordinator._ensure_settings_panel()
 	panel.open()
 	await get_tree().process_frame
 	await get_tree().process_frame
