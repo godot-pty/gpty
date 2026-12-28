@@ -6625,3 +6625,217 @@ with system Godot 4.8; on the pinned 4.7.2 the named test passes in isolation
 test_wiki_pane.gd --test test_a_fragment_mention_scrolls_the_preview_to_the_heading` → "All tests
 passed!", 2026-12-24). Gates must run with GODOT set to the pin (AGENTS.local.md). The systemic gap
 — the gate silently using a mismatched system Godot — is queued as BUILD-369.
+
+## GUI-266
+
+**Kanban pane opens single-file boards in a list view** - IPC-55 makes safe single-file operations
+callable, but users still need a registered pane and an observable document surface. Append `kanban`
+last in `PaneTypes.ALL` and `PaneType::ALL`, register `kanban_pane.gd` in
+`TerminalManager._PaneScripts`, update `as_str`/`FromStr`, the plugin-manifest expectation, CLI
+prose, and `scripts/smoke_pane_api.py` according to `skill://gpty-add-pane-type`.
+
+Deliver the smallest usable GUI: register `PaneTypes.PANE_SETTINGS["kanban"]` with the absolute-path
+`board_path` rule and closed `view_mode` values, declare matching exported properties so
+sanitize/restore/apply cannot drop them, and persist those settings through the normal pane-settings
+surface. Add an empty/error state, Open Board and Create Starter Board actions through `GptyKanban`,
+and a read-only native-Control list showing columns/cards in source order. Keep invalid typed paths
+visible while reporting validation errors. Provide `keyboard_entry`, sensible focus return,
+accessible card names/statuses, and ScrollHints. No card editor, nested navigation, custom grouping,
+drag/drop, or directory scan is required.
+
+Add registry/palette/spawning and `PANE_SETTINGS` sanitize/restore/pane-settings coverage plus
+`test_kanban_pane.gd` for visible source order, create/reload, invalid paths, stale extension,
+keyboard focus, and accessible values. Acceptance: the new class imports, scoped GUT passes,
+`new-pane -t kanban` opens a real `.board` and passes `smoke_pane_api.py`, and untouched pane-type
+order remains intact. Update the repo map, Godot tree, CLI spawn docs, and overview testing list in
+the same row.
+
+## GUI-267
+
+**Kanban board view virtualizes accessible lanes and cards** - GUI-266 provides a working list, but
+the roadmap-scale target cannot instantiate thousands of nested Controls and then collapse them. Add
+`KanbanModel` with Callable-injected services and a native-Control board view that creates/pools
+only visible cards. Do not embed `MarkdownView` or `RichTextLabel` in cards and do not replace
+native accessibility with a custom-painted hit-test canvas in this release.
+
+Deliver horizontal lanes, vertical card virtualization, raw-source column grouping, debounced
+text/assignee/tag/priority/label/date/status filtering, WIP indicators, collapse state, and a
+compact board/list switch. Define Arrow navigation, focus restoration after relayout, screen-reader
+role/name/value text, and ScrollHints for both axes. Collapsed columns must avoid card construction
+from the first frame. Virtual regrouping and drag mutations are later rows.
+
+Measure a representative 4,000-card board before/after: visible node count stays proportional to the
+viewport rather than total cards, filtering is bounded, and frame/memory results are recorded in the
+row. GUT covers model filtering, first-frame collapse, pool reuse, keyboard/focus behavior, and
+accessible values; real UI captures cover both themes and dense lanes. Acceptance: scoped model/pane
+tests, the measurement script, and `ui-capture-check` pass without lowering card caps to hide node
+growth.
+
+## GUI-268
+
+**Kanban card edits preserve modular Markdown fields** - GUI-267 renders boards but remains
+read-only. Connect card/column mutations to CORE-61 through IPC-55 so users can create/edit/delete
+cards, edit raw column names, reorder within a column, and drag or keyboard-move between raw
+columns. The property editor supports generic open/in_progress/blocked/done status, priority/badges,
+assignees, tags, labels, and extensible typed dates without discarding unknown fields.
+
+All edits operate on the source-span model and return a fresh stamp/document. Optimistic updates
+roll back on refusal; conflicts leave the user's draft intact and offer reload/review rather than
+clobbering terminal edits. Raw-column drag/drop has a drop indicator and equivalent keyboard
+operation. Do not move files, infer virtual-lane mutations, edit detail bodies, or interpret roadmap
+statuses specially in this generic editor.
+
+Add model/GUT tests for every field, literal-sigil escaping, invalid dates, duplicate metadata
+warnings, keyboard and pointer moves, create/delete, conflict rollback, and untouched-source golden
+files through the real FFI. Verify unknown fields/comments/prose remain byte-identical outside
+touched spans. Acceptance: scoped Kanban tests and `cargo test -p gpty-gdext` pass, and a live smoke
+demonstrates save followed by terminal-side observation of the expected one-file change.
+
+## GUI-269
+
+**Kanban detail drawer edits Markdown without clobbering external changes** - CORE-62 supplies
+bounded section reads/writes and GUI-268 supplies card editing. Add the corresponding bounded
+`GptyKanban.detail_read`/`detail_write` exports and a drawer that edits only the selected card's
+linked section. Reuse CodeEdit, MarkdownView preview, MarkdownAnchors, ScrollHints, and the
+Wiki-style dirty-buffer leave guard rather than building another Markdown editor.
+
+Opening a card retains board/source identity and fragment. Save uses the loaded section stamp,
+leaves all bytes outside the section untouched, and returns conflict without replacing the dirty
+buffer. Closing, switching cards, reloading, or pane teardown with a dirty draft requires an
+explicit non-destructive choice. Large parent detail files are never loaded wholesale into GDScript.
+Wiki/Open-As routing and automatic polling are separate integrations.
+
+Add FFI fragment/error tests plus GUT coverage for clean open/save, preview, dirty navigation/close,
+conflicting external writes, focus return, and accessible editor/preview controls. Include a
+large-file fixture proving only the selected section crosses the FFI. Acceptance: scoped GUT, `cargo
+test -p gpty-gdext`, `check-ffi-surface`, and a live conflict smoke pass with no secondary file
+write or silent data loss.
+
+## GUI-270
+
+**Kanban reloads clean boards and isolates dirty conflicts** - GUI-269 protects an individual save,
+but terminal/agent edits should also appear without requiring pane recreation. Add focus-triggered
+and low-frequency stamp checks for the active single-file board and open detail section. Pause
+polling while hidden/minimized and do not scan directories or reread full content merely to detect a
+stamp change.
+
+When the board is clean and no detail draft is dirty, reload atomically and preserve the selected
+card, scroll, and focus where source identity still exists. When either buffer is dirty, keep it
+untouched and show a non-destructive external-change banner with reload/review actions. A board
+change must not silently replace a clean detail draft that is based on an older section stamp;
+conflicts compose explicitly. Directory refresh policy arrives with the directory backend.
+
+Add deterministic fake-clock/service tests for clean reload, dirty board, dirty drawer, simultaneous
+changes, deleted/replaced files, focus restoration, hidden-pane suspension, and rapid repeated
+stamps. Live smoke edits the same file from a terminal and verifies both clean reload and dirty
+preservation. Acceptance: scoped GUT and live smoke pass without polling in hidden panes, losing
+drafts, or causing full-file reads on every stamp check.
+
+## GUI-271
+
+**FileOpenTargets centralizes existing file activation routes** - FileTree currently branches
+directly through ViewableFiles and MediaFiles (`godot/scenes/panes/file_tree.gd:95-111`). Extract
+that decision into a pure `file_open_targets.gd` registry before any Kanban route is added. This
+independently deliverable refactor preserves current default activation, absolute-path checks,
+directory navigation, media routing, and confirm-then-`ExternalLink.open` behavior.
+
+Return closed target descriptors rather than pane-specific branching in FileTree. Add the
+right-click and Shift+F10/Menu-key popup through MenuItems/UiWidgets for the existing targets, with
+keyboard focus returned to the invoking item. Do not add Kanban/Wiki targets, change `.md` defaults,
+broaden system-open schemes, or bypass confirmation in this row.
+
+Unit-test the pure registry for supported text, Markdown, media, unknown/binary, extensionless
+names, directories, and non-filesystem paths. Integration tests pin default activation and every
+context-menu route, including the exact external-path confirmation and focus restoration.
+Acceptance: scoped FileOpenTargets/FileTree GUT passes and live smoke shows behavior unchanged from
+the pre-extraction routes. Kanban-specific registration and Wiki handoffs are deliberately left to
+GUI-272.
+
+## GUI-272
+
+**File Tree and Wiki route boards through Kanban** - GUI-271 supplies the neutral registry, GUI-266
+a working single-file pane, and GUI-269 a detail surface. Add `.board` to `ViewableFiles` so Open
+Source in Code Viewer works, then register Kanban as the default `.board` activation and an explicit
+Open as Kanban action for board-structured `.md`. Existing `.md` default activation remains Code
+Viewer.
+
+Extend `WorkspacePaneLifecycle.request_pane_into`
+(`godot/scenes/terminal/workspace_pane_lifecycle.gd:174`), not the Workspace root, with canonical
+single-file board identity for focus-or-spawn. Add WikiPane Open as Kanban and the detail drawer's
+Open in Wiki request using validated absolute/relative paths. Do not duplicate board
+detection/parsing in GDScript and do not add directory-board targets before CORE-63/GUI-273.
+
+Tests cover `.board` default/source routes, `.md` compatibility, canonical-path deduplication,
+requested-fragment navigation, Wiki handoffs, missing/escaping paths, keyboard activation, and
+preservation of media/system-open routes. Acceptance: scoped routing/Wiki/pane-lifecycle GUT plus
+live smoke proves one existing board is focused rather than duplicated and all prior routes remain
+intact. Update the affected user and repo-map documentation in the same row.
+
+## GUI-273
+
+**Nested Kanban boards add bounded navigation and routing** - CORE-63 supplies bounded asynchronous
+directory graphs; GUI-267 supplies the virtualized board; GUI-270 supplies conflict-aware refresh;
+GUI-271 and GUI-272 supply the file-open registry and canonical board focus identity. Add
+breadcrumb/back/forward navigation with `NavHistory`, canonical cycle rejection,
+loading/cancellation states, and directory-aware focus identity. Opening a child never escapes the
+configured root or recursively follows an already active canonical board. Depends on CORE-63,
+GUI-267, GUI-270, GUI-271, and GUI-272.
+
+Add the directory Open as Kanban target now that the backend exists; preserve existing FileTree
+directory navigation and Wiki-vault choices. Display root-index, frontmatter-grouped, and
+folder-per-lane boards in source/deterministic order, but keep all directory cards read-only in this
+slice. Custom grouping and virtual-lane field mutations are GUI-275; no file rename or link rewrite
+is offered here.
+
+GUT covers breadcrumbs, cycles, deterministic grouping from the backend, job cancellation,
+clean/dirty external refresh, focus restoration, and accessible loading/error states. Integration
+tests cover directory routing and canonical focus. Measure navigation and refresh against the
+CORE-63 4,000-card fixture without constructing offscreen cards. Acceptance: scoped GUT/live smoke
+and the large-tree measurement pass with bounded loading and no card/file mutation.
+
+## GUI-274
+
+**Kanban opens the projected gPTY roadmap read-only** - BUILD-372 establishes `roadmap/` as the sole
+writable domain source; GUI-273 supplies nested navigation and GUI-275 supplies view grouping. Add
+Open Project Roadmap when the workspace contains the canonical `roadmap/roadmap.board`, using
+canonical focus-or-spawn and the existing directory/card/detail views. Depends on BUILD-372,
+GUI-273, and GUI-275.
+
+Consume the parsed `read_only` capability already emitted by BUILD-371 and enforced by CORE-61/62
+and IPC-55; this GUI row adds no second policy mechanism. Hide/disable mutation controls and surface
+the backend's `read_only` refusal rather than merely relying on hidden buttons. Default presentation
+retains source row order because order is priority. The adapter displays open, done, dropped, and
+wontfix as four distinct states; it never translates dropped/wontfix into generic blocked or adds an
+in-progress roadmap state. Titles, IDs, detail evidence, commit provenance, and screenshot links
+remain intact. Optional view-only regrouping must not reorder or rewrite the source.
+
+Tests cover exact status mapping, queue order, read-only FFI refusal, hidden mutation actions,
+detail/capture navigation, dropped versus wontfix fixtures, missing projection, and canonical focus
+identity. A live smoke opens the real roadmap through FileTree and the empty-state action and
+verifies no tile operation writes index/status/provenance files. Acceptance: scoped GUT/FFI tests
+and live smoke pass; roadmap audit and sync-docs `--check` remain clean after the session.
+
+## GUI-275
+
+**Kanban virtual lanes edit stable frontmatter fields** - GUI-273 delivers read-only nested
+directory navigation and GUI-268 delivers single-file card mutation. This separate slice adds pane
+settings `group_mode: board | column | field` (default `board`) and a capped validated `group_field`
+override through the closed `PaneTypes.PANE_SETTINGS` schema. Board metadata owns only the document
+default validated by CORE-63. Effective precedence is explicit: `board` uses metadata `group_mode`
+or `column` when absent; `column` always selects raw columns; `field` uses the pane `group_field`,
+then metadata `group_field`, then `status` when both are empty. The pane passes that override with
+the load/group request rather than maintaining a second grouping implementation.
+
+Virtual-lane drag and keyboard moves update only the selected field in the card's existing file with
+its expected stamp; they never rename the file, derive a folder destination, or rewrite
+inbound/outbound links. Folder-per-lane boards and documents with the parsed `read_only` capability
+remain read-only. Multi-valued fields define exact add/remove semantics, unknown groups are
+deterministic, and conflicts preserve the draft/selection while offering review/reload. Generic
+statuses remain distinct from the later read-only roadmap adapter.
+
+Add model/GUT tests for every precedence combination, built-in/custom field, multi-valued cards,
+unknown/empty groups, keyboard and pointer moves, malformed group_field, a read-only root with a
+nested `read_only: false` child, conflict recovery, and untouched-source golden files. Verify only
+the named field's source span changes and no file rename/link rewrite occurs. Acceptance: scoped GUT
+and real-FFI mutation tests pass for nested/frontmatter boards; navigation performance remains
+covered by GUI-273 and is not repeated as this row's acceptance.

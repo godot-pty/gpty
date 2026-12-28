@@ -985,3 +985,23 @@ strip, and navbar brand logo (`favicon.svg`).
 - Verified `cd docs && ./setup.sh && hugo --gc --minify` (238 pages built in 602 ms; 33/33 landing asset URLs resolved in `docs/public/index.html`, compiled CSS confirmed, zero unintended `<pre><code>` blocks), `./scripts/build-docs --check`, `python3 scripts/docs-check`, `./scripts/roadmap audit`, and `./scripts/ci-check --fast --summary` (all green).
 
 Commits: 5af9ca9
+
+## DOCS-73
+
+**The v0.8.13 changelog and captures record Kanban boards** - the release needs user-facing evidence
+after the Godot 4.8 uplift and all Kanban slices land. Write the v0.8.13 changelog from the actual
+commit range, covering source-preserving boards, accessible virtualized views, safe
+editing/recovery, file routing, nested directories, and the read-only roadmap projection. Do not
+claim roadmap index editing, folder moves, multi-file atomicity, or orchestration.
+
+Capture the real bumped application through the release screenshot workflow: single-file board/list,
+card/detail editing, dense virtualized lanes, directory breadcrumbs, and the read-only gPTY roadmap.
+Include both themes where card/label contrast matters, run a vision sanity pass, and link the final
+screenshot references from the relevant roadmap details. Re-record after the version bump; never
+substitute GUT, a mock scene, or pre-uplift captures.
+
+Run the documented docs/wiki bundle gates and release cost checkpoint on the real build/hardware
+available, recording only observed figures. Acceptance: `python3 scripts/docs-check`,
+`./scripts/build-docs`, any required wiki bundle check, UI capture verification, and release
+preflight pass; the changelog and images match shipped behavior. Follow the normal release review
+pause and do not treat this documentation row as authorization to tag or publish.
