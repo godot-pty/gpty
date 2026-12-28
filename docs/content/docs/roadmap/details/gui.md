@@ -3883,18 +3883,66 @@ Commits: caaae24
 
 ## GUI-157
 
-**Decompose workspace.gd into focused subsystems to stop regression churn** - measured in
-`defect-classes.md`: 78 of 401 bug fixes (19.5%) touched `godot/scenes/terminal/workspace.gd` (3,954
-lines at baseline; 4,499 at `8834b31`), making it the single largest defect hotspot in the
-repository. It currently combines window management, layout geometry, divider dragging, IPC polling
-and dispatch, security trust dialogs, agent event routing, command palette and settings navigation.
-Fix: extract cohesive coordinators into dedicated scripts: (1) `WorkspaceLayoutCoordinator` for
-tile tiling, resizing and divider drag; (2) `WorkspaceTrustGate` for profile consent, plan keys and
-trust dialogs; (3) `WorkspaceIpcBridge` for IPC request drain, held answers and `paneWait` polling.
-Gate: existing integration and unit suites pass unchanged (`test_ipc_dispatch_contract.gd`,
-`test_workspace_settings.gd`, `test_overlay_focus.gd`), and land a `workspace.gd` line-count /
-new-`func` ratchet check in `scripts/ci-check` (via its dedicated gate PR) so extracted modules
-cannot grow back into the hub.
+**Decompose workspace.gd into focused subsystems to stop regression churn** - shipped the GUI-157
+decomposition and frozen it with a dedicated gate. `workspace.gd` is now a composition root plus
+gated/production facade; the workspace domain lives in 13 focused modules: `WorkspaceSession`
+(canonical workspace state, pane queries, identity/rekey, target resolution),
+`WorkspaceLayoutCoordinator` (empty guide, tile layout, dividers, restored primer, transitions),
+`WorkspaceTrustGate` (plan consent, Workspace Trust dialogs, plugin review/expiry),
+`WorkspaceCloseGuard` (running/unsaved close walks, quit/restart), `WorkspacePaneLifecycle`
+(spawn/request/attach/kill/swap/reset/move, followers/menu, active search), `WorkspaceIpcBridge`
+(drain/answers, waits, held starts, deferred graph answers, startup shutdown),
+`WorkspaceTabCoordinator` (tabs, WorkspaceStore save/load/build/restore, cwd),
+`WorkspaceProfileCoordinator` (profile save/activate/rename/delete/uninstall and accents),
+`WorkspaceFocusCoordinator` (activation/focus cache, toolbar rings, overlay stack/panels, raw-input
+policy), `WorkspaceCommandCoordinator` (palette lifecycle/dispatch and saved commands),
+`WorkspaceSidebarCoordinator` (sidebar build/signals/lists/mode/flyout/effect),
+`WorkspaceEventRouter` (agent/concept event routing, observer priming, flashes) and
+`WorkspacePerformanceController` (FPS/background/vsync/low-processor/screen watch/renderer report).
+No user-visible text, error codes, timeouts, store schemas or IPC response shapes changed; the three
+gated suites (`test_ipc_dispatch_contract.gd`, `test_workspace_settings.gd`,
+`test_overlay_focus.gd`) remain byte-identical.
+
+Measured final counts: `workspace.gd` 1,232 total lines (690 code, 408 comment, 134 blank) / 99
+functions; modules: Session 424/27, Layout 338/20, TrustGate 449/23, IpcBridge 283/16, PaneLifecycle
+496/30, CloseGuard 297/14, TabCoordinator 630/28, ProfileCoordinator 400/16, FocusCoordinator
+416/24, CommandCoordinator 134/8, SidebarCoordinator 221/15, EventRouter 299/14,
+PerformanceController 154/9. Every module is inside its reviewed ceiling. Root is above the
+pre-implementation 800-line / 60-function estimate, and the overage is structural: the 99 methods
+classify as 36 gated facade, 9 production-only facade, 14 root Godot
+virtuals/composition/UI/theme/chrome/status/await/history, 39 required root callbacks/bindings, and
+1 test-fixture exception (`_restore_into` for unchanged `test_pane_ceiling.gd`); no capture-only
+leftover remains. The 690 code lines are under 800; retained comments and blank lines account for
+the raw total.
+
+The ratchet is `scripts/check-workspace-extraction`: a path-to-budget map for all 13 modules (the
+reviewed line/function ceilings above), a `workspace.gd` raw line cap of 1,247 (measured 1,232 + the
+review's 15-line allowance), and the exact 99-name sorted function allowlist. A new Workspace `func`
+fails by name; module line or function growth fails with path and budget; removing an allowlisted
+function fails as a stale allowlist entry until the allowlist (and cap) are explicitly lowered.
+Declaration parsing ignores comments, normal strings and triple-quoted blocks. It exits 0 clean, 1
+violations, 2 missing tree/module, and `--self-test` writes only in its own temp dir across 9 cases:
+clean pass, Workspace line overflow, unauthorized Workspace func, module line overflow, module
+function overflow, comments/strings/triple-quoted funcs ignored, removed allowlisted func, missing
+module, and missing tree. It is wired as the `extraction` step in `scripts/ci-check` (including the
+fast set) with its self-test, into `.github/workflows/ci.yml`'s static job, into
+`scripts/tooling-smoke`'s fixture, and into `docs/content/docs/agents/testing.md`.
+
+Behavior gates run: Godot 4.7.2 import; static gates `check-uid-pairs`, `check-theme-tokens`,
+`check-ui-widgets`, `check-test-guards`, and `check-workspace-extraction`; the three gated suites
+unchanged (48/52/7 tests); focused suites across all coordinators including `test_sidebar_modes`,
+`test_small_window`, `test_pane_ceiling`, `test_pane_settings_panel`, `test_window_chrome_keyboard`,
+`test_title_bar_keyboard`, `test_wiki_note_keyboard`, `test_view_toolbar_keyboard`,
+`test_startup_focus`, `test_agent_event_routing`, `test_agent_state_contract`, `test_agent_badges`,
+`test_workspace_concept_terminal`, `test_display_rate`, `test_palette`, `test_discoverability`,
+`test_profile_uninstall`; docs gates `docs-check`, `build-docs --check`, `lint-workflows`,
+`check-capabilities`; Rust `cargo test -p gpty`; live `smoke_pane_api.py`; capture/demo `ui-capture
+--check` and `record-demo --check`; and the final full `./scripts/ci-check --summary` on the closing
+tree. The failure mode now closed is silent re-growth of the workspace hub (new root helpers, a
+coordinator exceeding its ceiling, or a stale allowlist hiding a removed method): each fails a named
+static gate in `ci-check` and CI before merge.
+
+Commits: a4c54d8, 181e6bf, 76953fe, 48d5d4b, b294651, 98ca4fe, dedb0f6, b0f167a, 3310658, e5c4594, 39bd061, 8009daf, 9b35857, 1b44ad7, 49d41c9
 
 ## GUI-158
 
