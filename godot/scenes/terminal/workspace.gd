@@ -23,23 +23,26 @@ const MAX_WORKSPACES := WorkspaceSession.MAX_WORKSPACES
 ## a timer, never a per-frame read.
 const SCREEN_POLL_SECONDS := 2.0
 
-## How long the sidebar shell fades on a mode change. The column's width and
-## the grid's reflow are written in the same frame (no width tween, no text
-## moving); only the shell's alpha ramps.
-const SIDEBAR_SHELL_MS := 80.0
-
-
-var _sidebar: Sidebar
-var _sidebar_bg: ColorRect
-## The ambient effect under the sidebar's rows. It is a child of the background
-## rect before the Sidebar, so the effect is above the ground and below every
-## row; collapsed/panes-only/Off frees its layer.
-var _sidebar_effects: EffectSurface = null
-## The icons mode's section flyout and which section it currently holds. The
-## flyout is created lazily and lives above the grid/sidebar; `null` until the
-## first icons-mode section press.
-var _sidebar_flyout: SidebarFlyout = null
-var _flyout_section := ""
+## Gated compatibility facade: the live sidebar owned by SidebarCoordinator.
+var _sidebar: Sidebar:
+	get:
+		return _sidebar_coordinator._sidebar if _sidebar_coordinator != null else null
+## Gated compatibility facade: the live sidebar background rect.
+var _sidebar_bg: ColorRect:
+	get:
+		return _sidebar_coordinator._sidebar_bg if _sidebar_coordinator != null else null
+## Gated compatibility facade: the live ambient sidebar effect host.
+var _sidebar_effects: EffectSurface:
+	get:
+		return _sidebar_coordinator._sidebar_effects if _sidebar_coordinator != null else null
+## Gated compatibility facade: the live icons-mode section flyout.
+var _sidebar_flyout: SidebarFlyout:
+	get:
+		return _sidebar_coordinator._sidebar_flyout if _sidebar_coordinator != null else null
+## Gated compatibility facade: the section currently held by the flyout.
+var _flyout_section: String:
+	get:
+		return _sidebar_coordinator._flyout_section if _sidebar_coordinator != null else ""
 ## The window's own painted ground. With window opacity below 100 % the
 ## engine's clear colour is transparent, so every pixel must be covered by the
 ## app before the opacity veil samples the canvas; an uncovered seam would
@@ -74,6 +77,8 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 			_focus_coordinator.session = value
 		if _command_coordinator != null:
 			_command_coordinator.session = value
+		if _sidebar_coordinator != null:
+			_sidebar_coordinator.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
@@ -171,6 +176,38 @@ var _profile_coordinator: WorkspaceProfileCoordinator = WorkspaceProfileCoordina
 ## and a weak host; no autoload or tree work in the constructor.
 var _command_coordinator: WorkspaceCommandCoordinator = WorkspaceCommandCoordinator.new(
 	_session, _pane_lifecycle, _focus_coordinator, _tab_coordinator, self)
+## Sidebar authority (GUI-157): sidebar build/signals/lists, mode/flyout/effect
+## and sidebar color/settings delegation. Constructed before `_ready()` with the
+## live Session, a weak host and explicit root-bound action callbacks; no
+## autoload or tree work in the constructor.
+var _sidebar_coordinator: WorkspaceSidebarCoordinator = WorkspaceSidebarCoordinator.new(
+	_session, self, {
+		"spawn_pane": _spawn_pane,
+		"close_pane": _on_pane_closed,
+		"toggle_settings": _toggle_settings,
+		"reset_panes": _sidebar_reset_panes,
+		"activate_pane": activate_pane,
+		"pane_menu": _sidebar_pane_menu,
+		"pane_settings": _sidebar_open_pane_settings,
+		"layout_changed": _apply_layout,
+		"sync_settings_row": _sidebar_sync_settings_row,
+		"refresh_profile_buttons": _refresh_profile_buttons,
+		"activate_profile": _activate_profile,
+		"open_profile_in_new_workspace": _open_profile_in_new_workspace,
+		"rename_profile": _rename_profile,
+		"window_mode_selected": _sidebar_window_mode,
+		"open_active_search": _open_active_search,
+		"workspace_switch": _switch_workspace,
+		"workspace_add": _add_workspace,
+		"workspace_close": _close_workspace,
+		"close_all_workspaces": _close_all_workspaces,
+		"workspace_menu": _on_workspace_menu,
+		"workspace_rename": _rename_workspace,
+		"save_profile": _save_current_as_profile,
+		"delete_profile": _delete_profile,
+		"uninstall_profile": _uninstall_profile_plugin,
+		"flyout_bounds": _sidebar_flyout_bounds,
+	})
 ## Gated compatibility facade: the live palette owned by CommandCoordinator.
 var _palette: CommandPalette:
 	get:
@@ -417,14 +454,14 @@ func _ready():
 	# otherwise list only the bindings that existed then.
 	_layout.refresh_shortcut_guide()
 
-	_build_sidebar()
+	_sidebar_coordinator.build()
 
 	_status_bar = StatusBar.new()
 	_status_bar.name = "StatusBar"
 	add_child(_status_bar)
 
 	ProfileManager.load_profiles()
-	_wire_sidebar_signals()
+	_sidebar_coordinator.wire_signals()
 	_refresh_profile_buttons()
 	_wire_tm(_tm)
 	_tab_coordinator.init_workspaces()
@@ -476,9 +513,7 @@ func _on_settings_changed():
 	_sync_pane_titlebars()
 	# The System tab's Sidebar row and its reset reach the sidebar through the
 	# normal save; `set_mode` is idempotent, so an unrelated save costs nothing.
-	if _sidebar != null:
-		_sidebar.set_mode(SettingsManager.cfg_sidebar_mode)
-	_sync_sidebar_effect()
+	_sidebar_coordinator.apply_settings()
 	_apply_performance_settings()
 	_apply_window_mode()
 	_chrome.apply_opacity()
@@ -507,8 +542,7 @@ func _on_appearance_changed(_is_dark: bool) -> void:
 func _apply_ui_colors():
 	if _window_bg:
 		_window_bg.color = UiPalette.active().BG
-	if _sidebar_bg:
-		_sidebar_bg.color = SettingsManager.cfg_sidebar_bg
+	_sidebar_coordinator.apply_colors()
 	if _chrome != null:
 		_chrome.apply_bar_colors()
 	for ws in _workspaces:
@@ -526,8 +560,6 @@ func _apply_ui_colors():
 				TerminalManager.paint_title_bar_ink(tb)
 	if _status_bar:
 		_status_bar.apply_chrome_colors()
-	if _sidebar_effects != null:
-		_sync_sidebar_effect()
 
 ## The window's alpha, applied by the one veil. `WindowChrome.apply_opacity`
 ## owns the window flag and calls this; 1.0 hides the pass entirely, so an
@@ -791,8 +823,7 @@ func _do_reset_now():
 # ═══════════════════════════════════════════════════════════════════════
 
 func _update_workspace_ui():
-	if _sidebar:
-		_sidebar.update_workspace_list(_session.workspace_names(), _active, _session.workspace_dirs())
+	_sidebar_coordinator.update_workspace_list()
 	# This hook already runs on switch, create, close, rename, move and the
 	# launch restore, and `_chrome.build` precedes all of them.
 	if _chrome != null and _chrome.titlebar != null:
@@ -852,8 +883,7 @@ func _ask_close(
 ## Root UI seam for `WorkspaceTabCoordinator`: the sidebar starts editing a
 ## workspace's name.
 func _begin_workspace_rename(idx: int) -> void:
-	if _sidebar != null:
-		_sidebar.begin_workspace_rename.call_deferred(idx)
+	_sidebar_coordinator.begin_workspace_rename(idx)
 
 ## Gated compatibility facade: the canonical active workspace entry.
 func _active_workspace() -> Dictionary:
@@ -970,10 +1000,11 @@ func _palette_overlay() -> OverlayPanel:
 		return null
 	return _command_coordinator._palette
 
-## Root callback for `WorkspaceFocusCoordinator`: the sidebar flyout remains
-## root/sidebar-owned until Commit 11.
+## Root callback for `WorkspaceFocusCoordinator`: the flyout is owned by
+## `WorkspaceSidebarCoordinator`, queried through the root so Focus holds no
+## reverse reference to the sidebar coordinator.
 func _sidebar_flyout_visible() -> bool:
-	return _sidebar_flyout != null and _sidebar_flyout.visible
+	return _sidebar_coordinator.flyout_visible()
 
 ## Root callback for `WorkspaceFocusCoordinator`: active-pane recording stays in
 ## PaneLifecycle, routed through the root so no Focus/PaneLifecycle RefCounted
@@ -1021,147 +1052,53 @@ func _execute_command(cmd: String):
 	_command_coordinator._execute_command(cmd)
 
 # ═══════════════════════════════════════════════════════════════════════
-# Sidebar
+# GUI-157 gated/production facade: sidebar and flyout
 # ═══════════════════════════════════════════════════════════════════════
 
-
-# ── Sidebar ───────────────────────────────────────────────────────────
-
-func _wire_sidebar_signals():
-	_sidebar.request_new_pane.connect(_spawn_pane)
-	_sidebar.request_close.connect(func(body: Control): _pane_lifecycle.kill(body))
-	# A direct rail action closes the flyout before the overlay opens, so the
-	# full-window catcher never sits over the card that just opened.
-	_sidebar.request_settings.connect(func():
-		_close_sidebar_flyout()
-		_toggle_settings())
-	_sidebar.request_reset.connect(func(): _pane_lifecycle.do_reset())
-	_sidebar.request_focus.connect(func(body: Control):
-		# Same uniform semantics as clicking the pane itself (see
-		# `activate_pane`).
-		_close_sidebar_flyout()
-		activate_pane(body))
-	_sidebar.request_pane_menu.connect(func(body: Control, btn: Button): _pane_lifecycle.on_pane_menu(body, btn))
-	_sidebar.request_pane_settings.connect(func(body: Control):
-		_close_sidebar_flyout()
-		_tm._open_pane_settings(body))
-	_sidebar.mode_changed.connect(func(mode: int):
-		_on_sidebar_toggled()
-		if mode != SettingsManager.SIDEBAR_ICONS:
-			_close_sidebar_flyout(false)
-		if _settings_panel != null and _settings_panel.visible:
-			_settings_panel._sync_sidebar_mode_row())
-	_sidebar.width_ramped.connect(_on_sidebar_width_ramped)
-	_sidebar.request_flyout.connect(_open_sidebar_flyout)
-	_sidebar.request_profile.connect(_activate_profile)
-	_sidebar.request_profile_in_new_workspace.connect(_open_profile_in_new_workspace)
-	_sidebar.request_profile_rename.connect(_rename_profile)
-	_sidebar.request_window_mode.connect(_chrome.on_window_mode_selected)
-	_sidebar.request_search.connect(func():
-		_close_sidebar_flyout()
-		_pane_lifecycle.open_active_search())
-	_sidebar.request_workspace_switch.connect(_switch_workspace)
-	_sidebar.request_workspace_add.connect(_add_workspace)
-	_sidebar.request_workspace_close.connect(_close_workspace)
-	_sidebar.request_workspaces_close_all.connect(_close_all_workspaces)
-	_sidebar.request_workspace_menu.connect(func(idx: int, btn: Button): _on_workspace_menu(idx, btn))
-	_sidebar.request_workspace_rename.connect(_rename_workspace)
-	_sidebar.request_save_profile.connect(_save_current_as_profile)
-	_sidebar.request_delete_profile.connect(_delete_profile)
-	_sidebar.request_profile_uninstall.connect(_uninstall_profile_plugin)
-	ProfileManager.profiles_changed.connect(_refresh_profile_buttons)
-
+## Production/compat facade over `WorkspaceSidebarCoordinator`: pane list.
 func _list():
-	if _sidebar == null: return
-	var panes: Array[Control] = []
-	for t in _tm.tiles:
-		var body = _tm._find_body(t.wrapper)
-		if body: panes.append(body)
-	var active_body: Control = _tm.last_body if (_tm.last_body and is_instance_valid(_tm.last_body)) else null
-	_sidebar.update_pane_list(panes, active_body)
+	_sidebar_coordinator.list()
 
+## Production facade over `WorkspaceSidebarCoordinator`: mode toggle.
 func _cycle_sidebar_mode():
-	if _sidebar:
-		_sidebar.cycle_mode()
+	_sidebar_coordinator.cycle_mode()
 
-## The sidebar width ramps (GUI-194): keep the background rect, the grid and the
-## divider bands on the moving width. The terminal grid resize coalesces to the
-## final value through TerminalPane's debounce, so a per-frame reflow costs
-## paint, not a PTY resize per intermediate width. Scoped to the ramp signal so
-## a flyout resize never reflows the grid.
-func _on_sidebar_width_ramped(width: float) -> void:
-	if _sidebar_bg != null:
-		_sidebar_bg.offset_right = width
-	_apply_layout()
-
-func _on_sidebar_toggled():
-	# Sync background rect to sidebar's new width
-	_sidebar_bg.offset_right = _sidebar.offset_right
-	# The titlebar's brand owns its own width rules now (the bar spans the
-	# window, not the sidebar column), so nothing here touches it.
-	_sync_sidebar_effect()
-	_apply_layout()
-	# The width and the grid's reflow are already final; the shell fades in
-	# instead of the column appearing whole in one frame. This runs only on a
-	# real mode change - the initial mode is applied before `mode_changed` is
-	# wired - so launch never fades.
-	UiMotion.arrive(_sidebar_bg, SIDEBAR_SHELL_MS)
-
-func _ensure_sidebar_flyout() -> SidebarFlyout:
-	if _sidebar_flyout == null:
-		_sidebar_flyout = SidebarFlyout.new()
-		_sidebar_flyout.name = "SidebarFlyout"
-		add_child(_sidebar_flyout)
-		_sidebar_flyout.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		_sidebar_flyout.close_requested.connect(func(): _close_sidebar_flyout())
-	return _sidebar_flyout
-
-## Open the icons-mode flyout for one section. The section node is moved out of
-## the sidebar's column (the same live node, never a copy), and the card sits
-## beside the rail between the titlebar and the status bar; the grid is not
-## re-laid out.
+## Production/compat facade over `WorkspaceSidebarCoordinator`: icons flyout.
 func _open_sidebar_flyout(section_id: String) -> void:
-	if _sidebar == null or section_id == "":
-		return
-	if _flyout_section == section_id and _sidebar_flyout != null and _sidebar_flyout.visible:
-		_close_sidebar_flyout()
-		return
-	_close_sidebar_flyout(false)
-	var node := _sidebar.take_section(section_id)
-	if node == null:
-		return
-	var flyout := _ensure_sidebar_flyout()
-	move_child(flyout, -1)
-	_flyout_section = section_id
+	_sidebar_coordinator.open_flyout(section_id)
+
+## Production facade over `WorkspaceSidebarCoordinator`: close and release.
+func _close_sidebar_flyout(return_focus := true) -> void:
+	_sidebar_coordinator.close_flyout(return_focus)
+
+## Capture facade over `WorkspaceSidebarCoordinator`: freeze the effect clock.
+func pin_sidebar_effect() -> void:
+	_sidebar_coordinator.pin_effect()
+
+# Root-bound action seams injected into `WorkspaceSidebarCoordinator`: these
+# stay on the Node so the coordinator holds no direct PaneLifecycle, Focus,
+# Profile, Tab, WindowChrome or Layout reference.
+
+func _sidebar_reset_panes() -> void:
+	_pane_lifecycle.do_reset()
+
+func _sidebar_pane_menu(body: Control, source_btn: Button) -> void:
+	_pane_lifecycle.on_pane_menu(body, source_btn)
+
+func _sidebar_open_pane_settings(body: Control) -> void:
+	_tm._open_pane_settings(body)
+
+func _sidebar_window_mode(mode: int) -> void:
+	_chrome.on_window_mode_selected(mode)
+
+func _sidebar_sync_settings_row() -> void:
+	if _settings_panel != null and _settings_panel.visible:
+		_settings_panel._sync_sidebar_mode_row()
+
+func _sidebar_flyout_bounds() -> Vector2:
 	var top := TITLEBAR_HEIGHT if (_titlebar != null and _titlebar.visible) else 0.0
 	var bottom := size.y - (StatusBar.HEIGHT if _status_bar != null else 0.0)
-	flyout.open_for(node, top, bottom, _sidebar.rail_button(section_id))
-
-func _close_sidebar_flyout(return_focus := true) -> void:
-	if _sidebar_flyout != null and _sidebar_flyout.visible:
-		_sidebar_flyout.close_flyout(return_focus)
-	if _flyout_section != "":
-		if _sidebar != null:
-			_sidebar.release_section(_flyout_section)
-		_flyout_section = ""
-
-## The sidebar's ambient layer: the selected effect when the scope includes the
-## sidebar, otherwise freed. A repeat call is
-## cheap (`PaneEffects.configure` keys on id:intensity; the ground is a write).
-func _sync_sidebar_effect() -> void:
-	if _sidebar_effects == null:
-		return
-	var wanted := UiEffects.sidebar_in_scope() and _sidebar != null
-	_sidebar_effects.visible = wanted
-	_sidebar_effects.configure(UiEffects.ambient_id() if wanted else "", UiEffects.level())
-	_sidebar_effects.set_ground(SettingsManager.cfg_sidebar_bg)
-	_sidebar_effects.set_cell_height(UiTokens.FS_SMALL * 2.0)
-
-## Freeze the sidebar effect's clock for a capture; the phase is already reset
-## by `EffectSurface.pin`.
-func pin_sidebar_effect() -> void:
-	if _sidebar_effects != null:
-		_sidebar_effects.pin(true)
+	return Vector2(top, bottom)
 
 ## Gated compatibility facade: the live pending maps owned by
 ## `WorkspaceIpcBridge` (same dictionaries the bridge mutates, never copies).
@@ -1584,34 +1521,6 @@ func _show_plugin_review(id: int, params: Dictionary, timeout_ms: int):
 func _resolve_pane_target(target: String) -> Dictionary:
 	return _session.resolve_pane_target(target)
 
-func _build_sidebar():
-	_sidebar_bg = ColorRect.new()
-	_sidebar_bg.name = "SidebarBg"
-	_sidebar_bg.color = SettingsManager.cfg_sidebar_bg
-	_sidebar_bg.anchor_top = 0.0; _sidebar_bg.anchor_bottom = 1.0
-	_sidebar_bg.offset_right = Sidebar.WIDTH
-	add_child(_sidebar_bg)
-
-	# The effect host is the background rect's first child: above the ColorRect's
-	# ground, below the Sidebar's rows. It owns the ambient layer for the sidebar
-	# exactly as PaneEffects owns a terminal pane's.
-	_sidebar_effects = EffectSurface.new()
-	_sidebar_effects.name = "SidebarEffects"
-	_sidebar_bg.add_child(_sidebar_effects)
-	_sidebar_effects.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_sync_sidebar_effect()
-
-	_sidebar = Sidebar.new()
-	_sidebar.name = "Sidebar"
-	_sidebar_bg.add_child(_sidebar)
-	_sidebar.offset_right = Sidebar.WIDTH
-	_sidebar.build(_sidebar_bg)
-	# The stored mode decides the column, rail or handle; the background rect
-	# follows before the first layout pass.
-	_sidebar.set_mode(SettingsManager.cfg_sidebar_mode)
-	_sidebar_bg.offset_right = _sidebar.offset_right
-	_sync_sidebar_effect()
-
 # ═══════════════════════════════════════════════════════════════════════
 # Profiles
 # ═══════════════════════════════════════════════════════════════════════
@@ -1746,5 +1655,4 @@ func _refresh_profile_buttons():
 	_profile_coordinator.refresh_profile_buttons()
 
 func _update_profile_list(profiles: Array[Dictionary], active_name: String) -> void:
-	if _sidebar:
-		_sidebar.update_profile_list(profiles, active_name)
+	_sidebar_coordinator.update_profile_list(profiles, active_name)
