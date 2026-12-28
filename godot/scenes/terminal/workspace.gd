@@ -28,13 +28,6 @@ const SCREEN_POLL_SECONDS := 2.0
 ## moving); only the shell's alpha ramps.
 const SIDEBAR_SHELL_MS := 80.0
 
-## The three reasons a saved command has nowhere to go. One wording each: the
-## palette shows the refused rows' tooltip from these same strings, so a hint
-## and the toast that follows it cannot disagree.
-const SAVED_NO_PANE := "Saved commands go to a terminal pane, and no pane is active"
-const SAVED_NOT_TERMINAL := "Saved commands go to the active terminal pane, and the active pane is not a terminal"
-const SAVED_MINIMIZED := "Saved commands go to the active terminal pane, and it is minimized"
-
 
 var _sidebar: Sidebar
 var _sidebar_bg: ColorRect
@@ -79,6 +72,8 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 			_profile_coordinator.session = value
 		if _focus_coordinator != null:
 			_focus_coordinator.session = value
+		if _command_coordinator != null:
+			_command_coordinator.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
@@ -170,7 +165,16 @@ var _profile_coordinator: WorkspaceProfileCoordinator = WorkspaceProfileCoordina
 		"close_flyout": _close_sidebar_flyout,
 		"update_profile_list": _update_profile_list,
 	})
-var _palette: CommandPalette
+## Command authority (GUI-157): palette lifecycle, built-in palette command
+## dispatch and saved-command target/refusal/delivery. Constructed before
+## `_ready()` with the Session, PaneLifecycle, FocusCoordinator, TabCoordinator
+## and a weak host; no autoload or tree work in the constructor.
+var _command_coordinator: WorkspaceCommandCoordinator = WorkspaceCommandCoordinator.new(
+	_session, _pane_lifecycle, _focus_coordinator, _tab_coordinator, self)
+## Gated compatibility facade: the live palette owned by CommandCoordinator.
+var _palette: CommandPalette:
+	get:
+		return _command_coordinator._palette if _command_coordinator != null else null
 ## Gated compatibility facade: the canonical active grid.
 var _grid: Control:
 	get:
@@ -958,10 +962,13 @@ func _open_concept_graph():
 func _toggle_settings():
 	_focus_coordinator._toggle_settings()
 
-## Root callback for `WorkspaceFocusCoordinator`: the palette remains
-## root-owned until Commit 10, so the overlay stack queries it through this seam.
+## Root callback for `WorkspaceFocusCoordinator`: the palette is owned by
+## `WorkspaceCommandCoordinator`, but Focus queries it through the root so the
+## two coordinators hold no reverse strong reference.
 func _palette_overlay() -> OverlayPanel:
-	return _palette
+	if _command_coordinator == null:
+		return null
+	return _command_coordinator._palette
 
 ## Root callback for `WorkspaceFocusCoordinator`: the sidebar flyout remains
 ## root/sidebar-owned until Commit 11.
@@ -1001,94 +1008,17 @@ func _input(event):
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		_focus_coordinator._activate_pane_under_mouse(event.position)
 
+# ═══════════════════════════════════════════════════════════════════════
+# GUI-157 gated/production facade: command palette
+# ═══════════════════════════════════════════════════════════════════════
+
+## Production/gated compatibility facade over `WorkspaceCommandCoordinator`.
 func _toggle_palette():
-	if _palette == null:
-		_palette = CommandPalette.new()
-		_palette.name = "Palette"
-		_palette.z_index = 100
-		add_child(_palette)
-		_palette.visible = false  # start hidden — the first toggle must OPEN it
-		# Full rect: the palette centres its own card, so the workspace never
-		# positions it (a centre preset here ran while the size was zero, which
-		# put the card's top-left on the workspace centre).
-		_palette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		_palette.command_chosen.connect(_execute_command)
-		_palette.keyboard_released.connect(_focus_coordinator._on_overlay_keyboard_released.bind(_palette))
-	if _palette.visible:
-		_palette.close()
-		return
-	# Input picking uses reverse tree order (z_index is rendering-only);
-	# keep the palette topmost over workspaces added after first use.
-	move_child(_palette, -1)
-	# The user's own commands, and whether they have anywhere to go, are read
-	# here and not by the palette: `CommandPalette` reaches no store.
-	_palette.set_saved_commands(SavedCommandStore.all(), _saved_command_refusal())
-	_palette.open()
+	_command_coordinator.toggle_palette()
 
+## Gated compatibility facade over `WorkspaceCommandCoordinator`.
 func _execute_command(cmd: String):
-	if cmd.begins_with(PaletteModel.SAVED_PREFIX):
-		_run_saved_command(cmd.substr(PaletteModel.SAVED_PREFIX.length()))
-		return
-	if cmd.begins_with("new "):
-		var type_label = cmd.substr(4).strip_edges()
-		for key in PaneTypes.ALL:
-			if PaneTypes.ALL[key]["name"].to_lower() == type_label:
-				_spawn_pane(key)
-				return
-		return
-	match cmd:
-		"close active": _pane_lifecycle.kill_last()
-		"settings": _toggle_settings()
-		"shortcuts": _focus_coordinator._open_shortcuts_settings()
-		"save command": _focus_coordinator._open_commands_settings()
-		"close all": _pane_lifecycle.reset()
-		"save": _save()
-		"load": _tab_coordinator.restore()
-
-## A saved command (`user://commands.json`) is typed into the ACTIVE terminal
-## pane and nowhere else: the text is the user's own words for the shell they
-## are looking at, so it is never routed to another pane and never expanded.
-## The palette asks `_saved_command_refusal` before it opens and the dispatcher
-## asks again before it writes — one refusal, two readers.
-func _run_saved_command(name: String) -> void:
-	var entry := SavedCommandStore.find(name)
-	if entry.is_empty():
-		ToastManager.warn("The saved command '%s' no longer exists" % name)
-		return
-	var body := _saved_command_target()
-	if body == null:
-		ToastManager.warn(_saved_command_refusal())
-		return
-	_deliver_saved_command(body, entry)
-
-## `run` writes a line (Enter included); an insert writes the bytes only, so
-## the command is at the prompt, unexecuted, for the user to read and edit.
-func _deliver_saved_command(body: TerminalPane, entry: Dictionary) -> void:
-	var text := str(entry.get("command", ""))
-	if bool(entry.get("run", false)):
-		body._send_line_to_term(text)
-	else:
-		body._send_to_term(text)
-	# The command is about to appear at the prompt: a scrolled-back pane would
-	# hide the only feedback an insert gets.
-	body._snap_to_bottom()
-
-## The pane a saved command may be written to, or null when there is none.
-func _saved_command_target() -> TerminalPane:
-	if _saved_command_refusal() != "":
-		return null
-	return _tm.last_body as TerminalPane
-
-## Why no pane can take a saved command right now, or "".
-func _saved_command_refusal() -> String:
-	var body: Control = _tm.last_body
-	if body == null or not is_instance_valid(body):
-		return SAVED_NO_PANE
-	if not (body is TerminalPane):
-		return SAVED_NOT_TERMINAL
-	if not body.is_visible_in_tree():
-		return SAVED_MINIMIZED
-	return ""
+	_command_coordinator._execute_command(cmd)
 
 # ═══════════════════════════════════════════════════════════════════════
 # Sidebar

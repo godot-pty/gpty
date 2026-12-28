@@ -127,7 +127,7 @@ func test_every_palette_action_has_a_handler_in_the_workspace():
 	# added to PaletteModel.ACTIONS with no `match` arm would sit in the palette
 	# and do nothing. (The destructive ones — reset and load — are checked here
 	# rather than run.)
-	var src := FileAccess.get_file_as_string("res://scenes/terminal/workspace.gd")
+	var src := FileAccess.get_file_as_string("res://scenes/terminal/workspace_command_coordinator.gd")
 	var start := src.find("func _execute_command")
 	assert_gt(start, -1, "_execute_command must exist")
 	var end := src.find("\nfunc ", start + 1)
@@ -381,8 +381,8 @@ func test_a_saved_command_with_nowhere_to_go_is_refused_by_the_palette():
 	# A code viewer is a pane, not a shell: the rows must say so instead of
 	# arming themselves and doing nothing when clicked.
 	ws._execute_command("new code viewer")
-	var reason: String = ws._saved_command_refusal()
-	assert_eq(reason, Workspace.SAVED_NOT_TERMINAL)
+	var reason: String = ws._command_coordinator.saved_command_refusal()
+	assert_eq(reason, WorkspaceCommandCoordinator.SAVED_NOT_TERMINAL)
 	ws._toggle_palette()
 	var build := _row(ws, "saved: Build")
 	assert_true(build.disabled, "a refused row cannot be clicked")
@@ -400,10 +400,10 @@ func test_a_saved_command_with_nowhere_to_go_is_refused_by_the_palette():
 func test_an_insert_writes_the_text_and_a_run_writes_a_line():
 	var ws = await _make_workspace()
 	var pane := _RecordingPane.new()
-	ws._deliver_saved_command(pane, {"name": "Build", "command": "cargo build", "run": false})
+	ws._command_coordinator.deliver_saved_command(pane, {"name": "Build", "command": "cargo build", "run": false})
 	assert_eq(pane.sent, ["cargo build"], "the exact characters, nothing appended")
 	assert_eq(pane.sent_lines, [], "an insert does not press Enter")
-	ws._deliver_saved_command(pane, {"name": "Test", "command": "cargo test", "run": true})
+	ws._command_coordinator.deliver_saved_command(pane, {"name": "Test", "command": "cargo test", "run": true})
 	assert_eq(pane.sent_lines, ["cargo test"], "run sends the line, which carries the Enter")
 	assert_eq(pane.sent, ["cargo build"], "and never sends the text twice")
 	assert_eq(pane.snaps, 2, "the pane comes back to the prompt either way")
