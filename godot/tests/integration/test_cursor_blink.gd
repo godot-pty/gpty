@@ -65,3 +65,7 @@ func test_pin_cursor_blink_freezes_a_mid_fade():
 	_probe._process(0.45)
 	assert_almost_eq(_probe._cursor_alpha, 0.5, 0.001,
 		"the pin holds against the blink clock")
+	_probe.unpin_cursor_blink()
+	assert_false(_probe._cursor_pinned, "the inverse releases the pin")
+	assert_true(_probe._cursor_visible, "and restores the visible cursor")
+	assert_almost_eq(_probe._cursor_alpha, 1.0, 0.001)

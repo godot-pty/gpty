@@ -344,17 +344,21 @@ func _stop_recording() -> void:
 
 
 func _on_frame_post_draw() -> void:
-	if not _recording:
+	if not _recording or _failed:
 		return
 	var now := Time.get_ticks_usec()
 	if now < _next_capture_usec:
 		return
 	_capture_frame()
+	if _failed:
+		return
 	while _next_capture_usec <= now:
 		_next_capture_usec += _frame_period_usec
 
 
 func _capture_frame() -> void:
+	if _failed:
+		return
 	var image: Image = root.get_texture().get_image()
 	if image == null:
 		return

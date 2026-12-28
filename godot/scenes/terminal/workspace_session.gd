@@ -192,6 +192,7 @@ func resolve_tile_ids(plans: Array[Dictionary]) -> void:
 			if other != null:
 				reserved[str(other.get("attachment_id"))] = true
 	var remap := {}
+	var kept := {}
 	for plan in plans:
 		var settings: Dictionary = plan["tile"]["settings"]
 		var id := str(settings.get("attachment_id", ""))
@@ -199,6 +200,7 @@ func resolve_tile_ids(plans: Array[Dictionary]) -> void:
 			continue  # `apply_settings` generates one; nothing can reference it
 		if not reserved.has(id):
 			reserved[id] = true
+			kept[id] = true
 			continue
 		var replacement := PaneTypes.generate_attachment_id()
 		for _i in 32:
@@ -215,7 +217,7 @@ func resolve_tile_ids(plans: Array[Dictionary]) -> void:
 	for plan in plans:
 		var settings: Dictionary = plan["tile"]["settings"]
 		var source := str(settings.get("source_attachment_id", ""))
-		if source != "" and remap.has(source):
+		if source != "" and remap.has(source) and not kept.has(source):
 			settings["source_attachment_id"] = remap[source]
 
 ## A collision rename is not a user gesture, so the old id's env is *copied*:

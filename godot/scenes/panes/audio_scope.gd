@@ -10,8 +10,9 @@ const BARS_MIN := 16
 const BARS_MAX := 96
 const REDRAW_HZ := 30.0
 
-## Recent chunks' peak frames, newest last, bounded to BARS_MAX. The drawn frame
-## is the newest; the bound keeps a long play from growing the history.
+## Recent chunks' peak frames, newest last, bounded to BARS_MAX. Only the
+## newest frame is drawn today; the bounded ring is kept for a future
+## multi-frame/scrolling waveform and caps memory over a long play.
 var _ring: Array[PackedFloat32Array] = []
 var _playing := false
 var _pinned := false

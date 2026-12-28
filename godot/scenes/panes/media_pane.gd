@@ -307,6 +307,7 @@ func _poll_backend() -> void:
 			_play_button.text = "Play"
 			_status.visible = true
 			_status.text = "Finished %s" % MediaFiles.display_name(file_path)
+			_scope.set_playing(false)
 	_update_transport()
 
 func _current_position_us() -> int:
@@ -613,6 +614,7 @@ func _show_audio_placeholder(path: String):
 ## Capture only: freeze the waveform on `p` (the harness never decodes for a shot).
 func pin_audio_scope(p: PackedFloat32Array) -> void:
 	if _scope != null:
+		_placeholder.visible = true
 		_scope.visible = true
 		_scope.pin_peaks(p)
 

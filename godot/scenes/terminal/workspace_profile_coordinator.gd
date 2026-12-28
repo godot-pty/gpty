@@ -321,9 +321,9 @@ func delete_profile(idx: int):
 	# received), so it addresses `get_profiles()` — `get_all_profiles()` puts
 	# the built-in and installed-plugin profiles in front of it.
 	var profiles := ProfileManager.get_profiles()
-	var deleted_name := ""
-	if idx >= 0 and idx < profiles.size():
-		deleted_name = str(profiles[idx].get("name", ""))
+	if idx < 0 or idx >= profiles.size():
+		return
+	var deleted_name := str(profiles[idx].get("name", ""))
 	ProfileManager.delete_profile(idx)
 	for ws in session.workspaces:
 		if str(ws.get("profile", "")) == deleted_name:

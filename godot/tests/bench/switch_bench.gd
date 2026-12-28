@@ -154,8 +154,6 @@ func _initialize() -> void:
 		_workspace._chrome.apply_mode()
 		mode_us += Time.get_ticks_usec() - t
 	await process_frame
-	if _failed:
-		return
 	print("switch_bench: apply_mode_us=%.1f (per call, %d calls)" % [float(mode_us) / 20.0, 20])
 
 	# The first switch after launch is its own measurement, not a warm-up to

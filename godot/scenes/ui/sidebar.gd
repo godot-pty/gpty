@@ -1107,13 +1107,6 @@ func _animate_width(width: float) -> void:
 	_set_width(width)
 	width_ramped.emit(width)
 
-## Capture only: freeze the width ramp at `progress` (0-1).
-func pin_width_tween(progress: float) -> void:
-	if _width_tween != null and _width_tween.is_valid():
-		_width_tween.pause()
-		_width_tween.custom_step(
-			UiMotion.duration_s(UiMotion.ARRIVAL_MS / 1000.0) * clampf(progress, 0.0, 1.0))
-
 func _sync_mode_controls() -> void:
 	var expanded := _mode == SettingsManager.SIDEBAR_EXPANDED
 	var next := SettingsManager.SIDEBAR_ICONS if expanded else SettingsManager.SIDEBAR_EXPANDED

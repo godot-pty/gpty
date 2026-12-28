@@ -169,7 +169,7 @@ func _measure(cols: int, rows: int, repeat: int):
 			stable = 0
 			last = gen
 
-	_pane._cursor_visible = true
+	_pane.pin_cursor_blink(1.0)
 	_pane._repaint_all()
 	await process_frame
 	await RenderingServer.frame_post_draw

@@ -372,11 +372,12 @@ func _terminal_grid_under_pointer() -> Vector2i:
 ## Place the badge at the divider midpoint, offset along the axis and clamped
 ## inside the grid.
 func _place_badge(axis: String, line: int) -> void:
+	var bsize := _drag_badge.get_combined_minimum_size()
+	_drag_badge.size = bsize
 	var host := get_parent() as Control
 	if host == null:
 		return
 	var extent := host.size
-	var bsize := _drag_badge.get_combined_minimum_size()
 	var ux := extent.x / float(PaneTypes.GRID)
 	var uy := extent.y / float(PaneTypes.GRID)
 	var pos := Vector2.ZERO

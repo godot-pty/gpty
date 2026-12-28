@@ -1280,6 +1280,15 @@ func _pin_audio_scope(state: Dictionary) -> void:
 		if not ready:
 			_fail("the audio-scope state's media never reported a duration")
 			return
+		# The backend can open after the first pause attempt; pause once it is
+		# live (and restart-then-pause when a short clip already finished).
+		for _try in 2:
+			if body._paused:
+				break
+			body._toggle_pause()
+		if not body._paused:
+			_fail("the audio-scope state's media pane could not be paused")
+			return
 		body._seek_to(0)
 		await _wait_frames(2)
 		if not is_instance_valid(body):
@@ -2919,8 +2928,7 @@ func _short_path(node: Node) -> String:
 func _capture(state_name: String, out_dir: String) -> bool:
 	var focused: Control = _workspace._tm.last_body
 	if _is_terminal(focused):
-		focused._cursor_visible = true
-		focused.queue_redraw()
+		focused.pin_cursor_blink(1.0)
 	await process_frame
 	if not _assert_arrivals_settled():
 		return false

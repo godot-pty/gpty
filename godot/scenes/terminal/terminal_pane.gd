@@ -1417,6 +1417,14 @@ func pin_cursor_blink(alpha: float) -> void:
 	_cursor_alpha = clampf(alpha, 0.0, 1.0)
 	_repaint_overlay()
 
+## Capture only: release the cursor pin and return to the visible blink state.
+func unpin_cursor_blink() -> void:
+	_cursor_pinned = false
+	_cursor_visible = true
+	_cursor_blink_timer = 0.0
+	_cursor_alpha = 1.0
+	_repaint_overlay()
+
 func _grid_offset() -> Vector2:
 	# Before the first grid sync the cache is empty; return a neutral
 	# offset so mouse handling and hit-testing stay safe.
@@ -1972,7 +1980,6 @@ func pin_agent_aura(phase: float) -> void:
 func _draw_cursor(item: CanvasItem, off: Vector2, baseline: float):
 	var cr = _terminal.get_cursor_row(); var cc = _terminal.get_cursor_col()
 	if cr < 0 or cc < 0: return
-	if _cursor_alpha < 0.01: return
 	var cx = off.x + cc * _cell_w; var cy = off.y + cr * _cell_h
 	var cursor_ch = ""
 	if cr < _cell_cache.get("rows", 0) and cc < _cell_cache.get("cols", 0):

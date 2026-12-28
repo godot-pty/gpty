@@ -18,6 +18,7 @@ var _concept_graph: ConceptGraphEditor = null
 ## every ancestor was O(depth x tiles) node lookups per frame.
 var _focus_owner_cache: Control = null
 var _focus_body_cache: Control = null
+var _focus_cache_valid := false
 
 func _init(
 		session_ref: WorkspaceSession,
@@ -94,6 +95,7 @@ func _activate_pane_under_mouse(mouse: Vector2):
 
 ## Invalidate the cached focus-owner walk after a pane move.
 func clear_focus_cache() -> void:
+	_focus_cache_valid = false
 	_focus_owner_cache = null
 	_focus_body_cache = null
 
@@ -101,7 +103,8 @@ func clear_focus_cache() -> void:
 ## field) owns keyboard focus without firing the pane's focus_entered — walk
 ## up to the pane.
 func _body_of_focus_owner(owner: Control) -> Control:
-	if owner == _focus_owner_cache and is_instance_valid(_focus_body_cache):
+	if _focus_cache_valid and owner == _focus_owner_cache \
+			and (_focus_body_cache == null or is_instance_valid(_focus_body_cache)):
 		return _focus_body_cache
 	var tm: TerminalManager = session.tm
 	if tm == null:
@@ -115,6 +118,7 @@ func _body_of_focus_owner(owner: Control) -> Control:
 				found = b
 				break
 		node = node.get_parent()
+	_focus_cache_valid = true
 	_focus_owner_cache = owner
 	_focus_body_cache = found
 	return found

@@ -96,6 +96,8 @@ func test_the_drag_badge_formats_the_ratio_and_grid():
 	layer.pin_divider_drag(50, 80, 24)
 	assert_true(layer._drag_badge.visible, "the staged badge is shown")
 	assert_eq(layer._drag_badge_label.text, "50 %  ·  80×24")
+	assert_gt(layer._drag_badge.size.x, 0.0, "the badge gets a laid-out width")
+	assert_gt(layer._drag_badge.size.y, 0.0, "the badge gets a laid-out height")
 	layer.pin_divider_drag(25, 0, 0)
 	assert_eq(layer._drag_badge_label.text, "25 %",
 		"no terminal under the pointer shows the ratio only")
