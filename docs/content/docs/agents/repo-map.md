@@ -34,6 +34,7 @@ gpty/
 │   ├── check-secrets           # Refuse credential formats in the git index (ci-check --fast)
 │   ├── check-uid-pairs         # Fail a .gd without its .gd.uid sidecar (ci-check --fast)
 │   ├── check-ui-widgets        # Fail a control built outside UiWidgets (ci-check --fast)
+│   ├── check-workspace-extraction # Ratchet GUI-157 coordinator budgets and workspace.gd allowlist (ci-check --fast)
 │   ├── check-macos-minos       # Fail a Mach-O slice built for a newer macOS than the app
 │   ├── check-github-settings   # Read back rulesets, release environment and Actions policy
 │   ├── codeql-gate             # Fail unless every CodeQL analysis the diff needs ran

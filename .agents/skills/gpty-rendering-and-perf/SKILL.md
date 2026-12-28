@@ -45,8 +45,8 @@ Standard AMD FSR scale presets (for `VaultGraph3D` / `SubViewport` scaling):
   - `UPDATE_WHEN_VISIBLE` — active live views (`VaultGraph3D` while shown, animated `PaneEffects`).
   - `UPDATE_ONCE` — one-shot thumbnails/previews (e.g., Settings preview).
   - `UPDATE_DISABLED` — hidden workspaces, minimized panes, or paused views (`_hidden_paused`).
-- **Idle/background frame capping:** shipped (GUI-191): `Workspace._effective_fps()` is the single
-  writer of `Engine.max_fps` - the focused cap (`Native` via `DisplayRate`) clipped or replaced by
+- **Idle/background frame capping:** shipped (GUI-191): `WorkspacePerformanceController._apply_fps_setting()` is the single
+  writer of `Engine.max_fps`, resolving the focused cap (`Native` via `DisplayRate`) in `_effective_fps()` and clipping or replacing it by
   `cfg_unfocused_fps` while `NOTIFICATION_APPLICATION_FOCUS_OUT`/minimized - and the animated
   surfaces (effect clock, agent badge, vault graph) pause themselves on the same notifications.
   New animated surfaces gate on the application-focus notifications, not a workspace walk.
