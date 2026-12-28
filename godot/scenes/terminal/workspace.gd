@@ -16,10 +16,6 @@ const WINDOW_OPACITY_SHADER := preload("res://shaders/window_opacity.gdshader")
 ## another.
 const MAX_WORKSPACES := WorkspaceSession.MAX_WORKSPACES
 
-## The workspace a first pane creates when there is none: the app has no seeded
-## workspace, so the implicit one is the default the user starts in.
-const IMPLIED_WORKSPACE_NAME := "Default"
-
 ## How often the window's screen is re-read. A window moved between displays
 ## keeps the refresh rate its cap and every pane's cadence were resolved
 ## against; Godot raises `Window.dpi_changed` only on macOS and Wayland and has
@@ -77,6 +73,8 @@ var _session: WorkspaceSession = WorkspaceSession.new():
 			_pane_lifecycle.session = value
 		if _ipc_bridge != null:
 			_ipc_bridge.session = value
+		if _tab_coordinator != null:
+			_tab_coordinator.session = value
 ## Layout authority (GUI-157): empty guide, tile pixel layout, dividers,
 ## restored-workspace primer, transitions and TM layout/drag signal wiring.
 ## Constructed before `_ready()` with no autoload or tree work.
@@ -125,6 +123,26 @@ var _ipc_bridge: WorkspaceIpcBridge = WorkspaceIpcBridge.new(
 		"kill": _kill_failed_pane,
 		"quit": _quit_from_ipc,
 		"settle": _await_settle,
+	})
+## Tab authority (GUI-157): workspace creation/switch/close/clear/rename/cwd,
+## WorkspaceStore save/load/build/restore and restore-time tile attachment.
+## Constructed before `_ready()` with the live Session, PaneLifecycle,
+## TrustGate, Layout, a weak host and explicit root UI callbacks; no autoload
+## or tree work in the constructor.
+var _tab_coordinator: WorkspaceTabCoordinator = WorkspaceTabCoordinator.new(
+	_session, _pane_lifecycle, _trust, _layout, self, {
+		"close_flyout": _close_sidebar_flyout,
+		"wire_tm": _wire_tm,
+		"update_workspace_ui": _update_workspace_ui,
+		"refresh_profile_buttons": _refresh_profile_buttons,
+		"apply_layout": _apply_layout,
+		"list": _list,
+		"sync_titlebars": _sync_pane_titlebars,
+		"refresh_status_bar": _refresh_status_bar,
+		"activate_pane": activate_pane,
+		"on_settings_changed": _on_settings_changed,
+		"begin_workspace_rename": _begin_workspace_rename,
+		"ask_close": _ask_close,
 	})
 var _palette: CommandPalette
 ## Gated compatibility facade: the canonical active grid.
@@ -372,7 +390,7 @@ func _ready():
 	_wire_sidebar_signals()
 	_refresh_profile_buttons()
 	_wire_tm(_tm)
-	_init_workspaces()
+	_tab_coordinator.init_workspaces()
 
 	# A quit request comes to us, not straight to the engine: panes holding
 	# unsaved work get to ask before the window goes away (see `request_quit`).
@@ -813,6 +831,25 @@ func _open_pane_settings_for(tm: TerminalManager, body: Control) -> void:
 	if tm._pane_settings_panel:
 		tm._pane_settings_panel.open_for(body)
 
+## Root seam for `WorkspaceTabCoordinator`: close-walk consent goes through
+## the CloseGuard; the coordinator holds no direct dependency on it.
+func _ask_close(
+		bodies: Array,
+		next: Callable,
+		declined := Callable(),
+		ask_running := true,
+		action := "Closing",
+		qualify_entries := true,
+	) -> void:
+	_close_guard.ask_close_then(
+		bodies, next, declined, ask_running, action, qualify_entries)
+
+## Root UI seam for `WorkspaceTabCoordinator`: the sidebar starts editing a
+## workspace's name.
+func _begin_workspace_rename(idx: int) -> void:
+	if _sidebar != null:
+		_sidebar.begin_workspace_rename.call_deferred(idx)
+
 ## Gated compatibility facade: the canonical active workspace entry.
 func _active_workspace() -> Dictionary:
 	return _session.active_workspace()
@@ -821,335 +858,49 @@ func _active_workspace() -> Dictionary:
 func _workspace_for_body(body: Control) -> Dictionary:
 	return _session.workspace_for_body(body)
 
-func _new_workspace_container(ws_name: String, ws_cwd := "", ws_id := "") -> Dictionary:
-	var grid = Control.new()
-	grid.name = "Grid%d" % _workspaces.size()
-	grid.anchor_left = 0.0; grid.anchor_right = 1.0
-	grid.anchor_top = 0.0; grid.anchor_bottom = 1.0
-	add_child(grid)
-	var tm = TerminalManager.new()
-	tm._pane_settings_panel = _tm._pane_settings_panel
-	_layout.attach_dividers(grid, tm)
-	_wire_tm(tm)
-	grid.visible = false
-	grid.process_mode = Node.PROCESS_MODE_DISABLED
-	return {"name": ws_name, "grid": grid, "tm": tm, "profile": "",
-		# The id outlives a rename and is what a pane's own directory is keyed
-		# by; a restored workspace keeps the one the store carried.
-		"id": ws_id if ws_id != "" else PaneTypes.new_workspace_id(),
-		"cwd": ws_cwd}
+# ═══════════════════════════════════════════════════════════════════════
+# GUI-157 gated/production facade: tabs, workspace store and restore
+# ═══════════════════════════════════════════════════════════════════════
 
+## Gated compatibility facade over `WorkspaceTabCoordinator`.
 func _apply_active_workspace_view():
-	if _workspaces.is_empty():
-		_apply_empty_workspace_view()
-		return
-	_session.tm = _workspaces[_active].tm
-	_session.grid = _workspaces[_active].grid
-	for i in _workspaces.size():
-		_workspaces[i].grid.visible = (i == _active)
-		_workspaces[i].grid.process_mode = Node.PROCESS_MODE_INHERIT if i == _active else Node.PROCESS_MODE_DISABLED
-	_update_workspace_ui()
-	# The profile accent belongs to the workspace, not the app: a profile
-	# activated in W1 must not stay lit while W2 (which never activated one)
-	# is active. Each workspace records its own profile name, and every
-	# switch, creation and restore re-derives the accent from it.
-	var active_ws := _active_workspace()
-	_active_profile = str(active_ws.get("profile", "")) if not active_ws.is_empty() else ""
-	_refresh_profile_buttons()
-	_apply_layout()
-	_list()
-	_sync_pane_titlebars()
-	_refresh_status_bar()
-	# The same rule as every other activation path: a terminal takes the
-	# keyboard, a read-only pane releases it. A bare `grab_focus()` here raised
-	# an engine error for the latter on every workspace switch. When the
-	# workspace has no remembered pane, pick its first terminal: `last_body`
-	# is only ever set by a click, a spawn, or a focus event, and startup sets
-	# none of them — leaving the first keystroke after launch with nowhere to
-	# go (UX-01).
-	var body: Control = _tm.last_body
-	if body == null or not is_instance_valid(body):
-		body = _session.fallback_active_body()
-	if body:
-		activate_pane(body)
+	_tab_coordinator.apply_active_workspace_view()
 
-## The state with no workspace: the home pair is an empty host, the guide owns
-## the content area, and the sidebar shows no rows and no close-all trash.
-func _apply_empty_workspace_view():
-	_active = -1
-	_session.tm = _session.home_tm
-	_session.grid = _session.home_grid
-	_grid.visible = false
-	_grid.process_mode = Node.PROCESS_MODE_DISABLED
-	_active_profile = ""
-	_refresh_profile_buttons()
-	_update_workspace_ui()
-	_apply_layout()
-	_list()
-	_refresh_status_bar()
-
+## Gated compatibility facade over `WorkspaceTabCoordinator`.
 func _switch_workspace(idx: int):
-	_close_sidebar_flyout()
-	if _workspaces.is_empty() or idx < 0 or idx >= _workspaces.size() or idx == _active:
-		return
-	_save_workspaces_to_store()
-	var had_previous := _active >= 0 and _active < _workspaces.size()
-	var previous_grid: Control = _grid
-	if had_previous and previous_grid != null \
-			and previous_grid.has_meta(UiMotion.ARRIVAL_META):
-		# A switch during an arrival settles the outgoing grid: the hidden
-		# grid keeps no live tween and returns at full alpha next time.
-		UiMotion.arrive(previous_grid, 0.0, 0.0)
-	_active = idx
-	# A view change only. Every setting already reached the hidden workspaces'
-	# panes through `_on_settings_changed`; re-applying them here pushed the
-	# palette into grids that had not changed and, through the window mode, paid
-	# a window-server round trip on every switch (the measured second in
-	# "A workspace switch costs about a second on the daily-use set").
-	_apply_active_workspace_view()
-	if had_previous and _grid != null and UiMotion.enabled():
-		# Display-only after the layout: the outgoing grid is hidden and its
-		# process mode disabled, so there is no crossfade and no second live
-		# grid - only the incoming grid fades in (alpha only; a rise in a
-		# full-rect grid would fight its anchors).
-		UiMotion.arrive(_grid, 90.0, 0.0)
+	_tab_coordinator.switch_workspace(idx)
 
+## Gated compatibility facade over `WorkspaceTabCoordinator`.
 func _add_workspace():
-	_close_sidebar_flyout()
-	if _workspaces.size() >= MAX_WORKSPACES:
-		ToastManager.warn("Maximum %d workspaces" % MAX_WORKSPACES)
-		return
-	# The first workspace a session creates is the default one; there is no
-	# seeded workspace to inherit a name or a directory from.
-	var ws_name = IMPLIED_WORKSPACE_NAME if _workspaces.is_empty() \
-		else "Workspace %d" % _session.next_workspace_number()
-	# A new workspace starts where the current one points, the way a new
-	# terminal tab does; the folder menu changes it independently afterwards.
-	var ws = _new_workspace_container(ws_name, str(_active_workspace().get("cwd", "")))
-	_workspaces.append(ws)
-	# Blank slate: no auto-spawned terminal — the user decides what fills it.
-	_switch_workspace(_workspaces.size() - 1)
+	_tab_coordinator.add_workspace()
 
-## A blank workspace for `profile`, switched to so `_tm`, the grid and the
-## sidebar follow it. Named after the profile (a second one from the same
-## profile gets " 2", " 3" …) and pointing where the current workspace points,
-## the same way a new tab inherits its directory. Returns {} at the cap; with
-## no active workspace it simply starts without an inherited directory.
-func _create_workspace_for_profile(profile: Dictionary) -> Dictionary:
-	if _workspaces.size() >= MAX_WORKSPACES:
-		return {}
-	var taken := {}
-	for ws in _workspaces:
-		taken[str(ws.name)] = true
-	var ws := _new_workspace_container(
-		WorkspaceStore.unique_name(str(profile.get("name", "Profile")), taken),
-		str(_active_workspace().get("cwd", "")))
-	_workspaces.append(ws)
-	_switch_workspace(_workspaces.size() - 1)
-	return ws
-
+## Production facade for the sidebar, shortcuts and gated tests.
 func _close_workspace(idx: int):
-	_close_sidebar_flyout()
-	if _workspaces.is_empty() or idx < 0 or idx >= _workspaces.size():
-		return
-	var ws: Dictionary = _workspaces[idx]
-	var ws_name := A11y.one_line(str(ws.get("name", "")))
-	_close_guard.ask_close_then(
-		_pane_bodies(ws), func(): _close_workspace_now(idx), Callable(), true,
-		"Closing the '%s' workspace" % ws_name, false)
+	_tab_coordinator.close_workspace(idx)
 
+## Gated compatibility facade over `WorkspaceTabCoordinator`.
 func _close_workspace_now(idx: int):
-	# Re-checked: the ask is deferred, so the list it was made against may
-	# have moved on (another close, a restore) by the time it is answered.
-	if _workspaces.is_empty() or idx < 0 or idx >= _workspaces.size():
-		return
-	var ws: Dictionary = _workspaces[idx]
-	_workspaces.remove_at(idx)
-	ws.tm.reset()
-	# A pane's own directory is keyed by workspace id, so a workspace that is
-	# gone takes its entries with it.
-	PaneCwdStore.drop_workspace(str(ws.get("id", "")))
-	# The home pair is the empty host for the zero-workspace state; it is
-	# never freed. Every other workspace owns its grid.
-	if ws.grid != _session.home_grid:
-		ws.grid.queue_free()
-	if _workspaces.is_empty():
-		_apply_empty_workspace_view()
-		_save_workspaces_to_store()
-		return
-	if idx == _active:
-		_active = clampi(idx, 0, _workspaces.size() - 1)
-		_apply_active_workspace_view()
-		_on_settings_changed()
-	elif idx < _active:
-		_active -= 1
-	_update_workspace_ui()
-	_save_workspaces_to_store()
+	_tab_coordinator.close_workspace_now(idx)
 
-## The Workspaces title row's close-all. Every pane in every workspace is asked
-## first, the same walk a workspace close uses; the entries name their workspace.
+## Production facade for the sidebar close-all action.
 func _close_all_workspaces():
-	_close_sidebar_flyout()
-	if _workspaces.is_empty():
-		return
-	_close_guard.ask_close_then(
-		_session.all_pane_bodies(), _close_all_workspaces_now, Callable(), true,
-		"Closing all workspaces")
+	_tab_coordinator.close_all_workspaces()
 
-func _close_all_workspaces_now():
-	for ws in _workspaces:
-		PaneCwdStore.drop_workspace(str(ws.get("id", "")))
-		ws.tm.reset()
-		if ws.grid != _session.home_grid:
-			ws.grid.queue_free()
-	_workspaces.clear()
-	_session.home_tm.reset()
-	_apply_empty_workspace_view()
-	_save_workspaces_to_store()
-
-## The workspace More menu's Clear Workspace: empty `idx` without switching to
-## it. The ask names the workspace and walks its panes (running work and unsaved
-## edits), exactly as closing that workspace would.
+## Gated compatibility facade over `WorkspaceTabCoordinator`.
 func _clear_workspace(idx: int):
-	if idx < 0 or idx >= _workspaces.size():
-		return
-	var ws: Dictionary = _workspaces[idx]
-	var ws_name := A11y.one_line(str(ws.get("name", "")))
-	_close_guard.ask_close_then(
-		_pane_bodies(ws), func(): _clear_workspace_now(ws), Callable(), true,
-		"Closing all panes in the '%s' workspace" % ws_name, false)
+	_tab_coordinator.clear_workspace(idx)
 
-func _clear_workspace_now(ws: Dictionary):
-	if _workspaces.find(ws) == -1:
-		return
-	ws.tm.reset()
-	# A cleared workspace is no longer the profile it was built from, the same
-	# rule `_do_reset_now` applies to the active one.
-	ws["profile"] = ""
-	if ws.tm == _tm:
-		_active_profile = ""
-		_apply_active_workspace_view()
-	_save_workspaces_to_store()
-
-## The one workspace-row menu. Built per open and freed on close (the
-## `show_pane_actions_popup` pattern), so it always names the current directory.
+## Gated compatibility facade over `WorkspaceTabCoordinator`.
 func _on_workspace_menu(idx: int, source_btn: Button):
-	if idx < 0 or idx >= _workspaces.size():
-		return
-	var ws: Dictionary = _workspaces[idx]
-	var menu := PopupMenu.new()
-	menu.name = "WorkspaceActionsMenu"
-	var dir := str(ws.get("cwd", ""))
-	var dir_tip := "Working directory: %s" % (
-		dir if dir != "" else "default (the user's home directory)")
-	MenuItems.add(menu, Icons.PENCIL, "Rename Workspace",
-		"Rename '%s'" % str(ws.get("name", "")),
-		{"kind": "rename", "index": idx})
-	MenuItems.add(menu, Icons.FOLDER, "Set Directory", dir_tip,
-		{"kind": "cwd", "index": idx})
-	MenuItems.add(menu, Icons.DELETE, "Clear Workspace",
-		"Close every pane in '%s'" % str(ws.get("name", "")),
-		{"kind": "clear", "index": idx})
-	menu.index_pressed.connect(func(i: int):
-		var meta = menu.get_item_metadata(i)
-		menu.queue_free()
-		if not (meta is Dictionary):
-			return
-		var action: Dictionary = meta
-		var at := int(action.get("index", -1))
-		if at < 0 or at >= _workspaces.size():
-			return
-		match str(action.get("kind", "")):
-			"rename": _sidebar.begin_workspace_rename.call_deferred(at)
-			"cwd": _open_workspace_cwd_dialog(at)
-			"clear": _clear_workspace(at)
-	)
-	add_child(menu)
-	menu.position = source_btn.get_screen_position() + Vector2(0, source_btn.size.y)
-	menu.reset_size()
-	menu.popup()
-	menu.popup_hide.connect(menu.queue_free)
+	_tab_coordinator.on_workspace_menu(idx, source_btn)
 
+## Production facade for the sidebar rename action.
 func _rename_workspace(idx: int, new_name: String):
-	if _workspaces.is_empty() or idx < 0 or idx >= _workspaces.size():
-		return
-	var clean := WorkspaceStore.sanitize_name(new_name)
-	if _workspaces[idx].name == clean:
-		return  # no-op — also absorbs the duplicate blur/enter commit
-	_workspaces[idx].name = clean
-	_update_workspace_ui()
-	_save_workspaces_to_store()
+	_tab_coordinator.rename_workspace(idx, new_name)
 
-## Pick a workspace's default directory. It applies to terminals spawned
-## after the change — a freshly activated profile included — and never moves
-## a live shell, so the user's running work is untouched.
-func _open_workspace_cwd_dialog(idx: int):
-	if idx < 0 or idx >= _workspaces.size():
-		return
-	var ws: Dictionary = _workspaces[idx]
-	var dialog := AppDialog.picker(self, "Working directory for %s" % str(ws.get("name", "")),
-		FileDialog.FILE_MODE_OPEN_DIR)
-	var start := str(ws.get("cwd", ""))
-	if start == "":
-		start = PaneCwdStore.home_dir()
-	if start != "" and DirAccess.dir_exists_absolute(start):
-		dialog.current_dir = start
-	dialog.add_button("Use default", true, "default")
-	dialog.custom_action.connect(func(action: StringName):
-		if action == &"default":
-			_set_workspace_cwd(idx, "")
-			dialog.queue_free()
-	)
-	dialog.dir_selected.connect(func(dir: String):
-		_set_workspace_cwd(idx, dir)
-		dialog.queue_free()
-	)
-	dialog.canceled.connect(dialog.queue_free)
-	AppDialog.popup(dialog, 0.6)
-
+## Gated compatibility facade over `WorkspaceTabCoordinator`.
 func _set_workspace_cwd(idx: int, dir: String):
-	if idx < 0 or idx >= _workspaces.size():
-		return
-	var clean := WorkspaceStore.sanitize_cwd(dir)
-	if dir != "" and clean == "":
-		ToastManager.warn("That working directory is not a usable absolute path")
-		return
-	if clean != "" and not DirAccess.dir_exists_absolute(clean):
-		ToastManager.warn("Working directory does not exist: %s" % clean)
-		return
-	var ws: Dictionary = _workspaces[idx]
-	if str(ws.get("cwd", "")) == clean:
-		return
-	# A directory is a trust input only where the spawn is already untrusted:
-	# the plan keys this workspace will restore carry its directory (see
-	# `PaneTypes.tile_plan_key`), so a new directory is a plan the consent
-	# memory does not cover. A workspace whose tiles all run the default shell
-	# changes directory without a prompt — the accepted case.
-	var tiles := _session.gather_tiles_from(ws.tm)
-	if WorkspaceTrustGate.tiles_untrusted_without_consent(tiles, clean):
-		_trust.ask_workspace_cwd_change(
-			str(ws.get("name", "")), clean, tiles,
-			func(): _apply_workspace_cwd(idx, clean))
-		return
-	_apply_workspace_cwd(idx, clean)
-
-func _apply_workspace_cwd(idx: int, clean: String):
-	if idx < 0 or idx >= _workspaces.size():
-		return
-	var ws: Dictionary = _workspaces[idx]
-	if str(ws.get("cwd", "")) == clean:
-		return
-	ws["cwd"] = clean
-	_update_workspace_ui()
-	_save_workspaces_to_store()
-	if clean == "":
-		ToastManager.info("Workspace '%s' uses the default directory" % ws.name)
-	else:
-		ToastManager.info("Workspace '%s' starts new terminals in %s" % [ws.name, clean])
-
-# ═══════════════════════════════════════════════════════════════════════
-# Persistence
-# ═══════════════════════════════════════════════════════════════════════
+	_tab_coordinator.set_workspace_cwd(idx, dir)
 
 ## Production facade for `WorkspaceIpcHandlers` (profile save): active tiles.
 func _gather_tiles() -> Array[Dictionary]:
@@ -1159,225 +910,15 @@ func _save():
 	_save_workspaces_to_store()
 
 func _save_workspaces_to_store():
-	# Zero workspaces is a saved state too: the next launch restores the guide.
-	WorkspaceStore.save(_active, _session.all_layouts())
+	_tab_coordinator.save_to_store()
 
-# ── Workspace (tab set) lifecycle ─────────────────────────────────────
-
-func _init_workspaces():
-	_teardown_workspaces()
-	var store = WorkspaceStore.load()
-	var wss: Array = store.get("workspaces", [])
-	# No store and no legacy layout is a real state: a first run has no
-	# workspace and no pane, and the first pane the user creates makes the
-	# "Default" workspace. Only the legacy import synthesizes a workspace,
-	# because it is migrating a layout the user actually saved - and only a
-	# missing store migrates. An empty `wss` is also the saved "closed every
-	# workspace" state; importing there resurrected the old layout on every
-	# launch after a close-all.
-	if wss.is_empty() and not WorkspaceStore.has_store():
-		var legacy = WorkspaceStore.import_legacy_layout()
-		if not legacy.is_empty():
-			wss = [{"name": "Workspace 1", "layout": legacy}]
-	var entries: Array[Dictionary] = []
-	for entry in wss:
-		if not (entry is Dictionary):
-			continue
-		# `WorkspaceStore.load` mints an id for a store that predates the
-		# field; the legacy-import branch's synthesized entry has none, so it
-		# gets one here. Either way the workspace owns it from now on.
-		var entry_id := PaneTypes.sanitize_workspace_id(str(entry.get("id", "")))
-		if entry_id == "":
-			entry_id = PaneTypes.new_workspace_id()
-		entries.append({
-			"id": entry_id,
-			"name": WorkspaceStore.sanitize_name(str(entry.get("name", ""))),
-			"cwd": WorkspaceStore.sanitize_cwd(str(entry.get("cwd", ""))),
-			# Already sanitized by `WorkspaceStore.load`; the legacy-import
-			# branch's synthesized entry has no field and stays unknown.
-			"grid_unit": int(entry.get("grid_unit", 0)),
-			"layout": _tiles_from(entry.get("layout", [])),
-		})
-	var active: int = clampi(int(store.get("active", 0)), 0, maxi(entries.size() - 1, 0))
-
-	# A pane's own directory is keyed by workspace id, so an entry belonging to
-	# a workspace that no longer exists is dead weight: a hand-edited store, or
-	# a workspace closed while nothing pruned. This is the one place the window
-	# knows the complete surviving set.
-	var live_ids := PackedStringArray()
-	for entry in entries:
-		live_ids.append(str(entry.get("id", "")))
-	PaneCwdStore.retain_workspaces(live_ids)
-
-	# Workspace trust: warn if any saved shell differs from the configured
-	# default. Cancel keeps the layout but swaps untrusted shells out —
-	# every workspace is rebuilt with the default shell instead. The consent
-	# memory applies first: a tile whose exact spawn plan an approval covers
-	# does not count, so a workspace saved from an approved profile restores
-	# without re-asking.
-	var untrusted := _trust.untrusted_workspace_indices(entries)
-	if not untrusted.is_empty():
-		_trust.show_multi_trust_dialog(entries, active, untrusted, _build_workspaces)
-		return
-	_build_workspaces(entries, active)
-
-func _teardown_workspaces():
-	for ws in _workspaces:
-		ws.tm.reset()
-		if ws.grid != _session.home_grid:
-			ws.grid.queue_free()
-	_workspaces.clear()
-	# A re-restore (reset, import, the trust dialog's retry) primes again.
-	_layout.reset_primer()
-	# The home pair is the empty host. Resetting it here clears a workspace 0
-	# from an earlier restore and removes the window where `_tm`/`_grid` could
-	# point at a just-freed grid while the trust dialog is open.
-	_session.home_tm.reset()
-	_session.tm = _session.home_tm
-	_session.grid = _session.home_grid
-	_session.home_grid.visible = false
-	_session.home_grid.process_mode = Node.PROCESS_MODE_DISABLED
-	_apply_layout()
-
+## Gated compatibility facade over `WorkspaceTabCoordinator`.
 func _build_workspaces(entries: Array[Dictionary], active: int):
-	for i in entries.size():
-		var ws: Dictionary
-		var ws_cwd := str(entries[i].get("cwd", ""))
-		if i == 0:
-			ws = {"name": entries[i].get("name", "Workspace 1"),
-				"grid": _session.home_grid, "tm": _session.home_tm, "profile": "",
-				"id": str(entries[i].get("id", "")), "cwd": ws_cwd}
-		else:
-			ws = _new_workspace_container(
-				str(entries[i].get("name", "")), ws_cwd, str(entries[i].get("id", "")))
-		_workspaces.append(ws)
-		var layout: Array = entries[i].get("layout", [])
-		layout = TerminalManager.scale_layout(layout, int(entries[i].get("grid_unit", 0)))
-		_restore_into(ws, _tiles_from(layout))
-	_active = -1 if _workspaces.is_empty() \
-		else clampi(active, 0, _workspaces.size() - 1)
-	_apply_active_workspace_view()
+	_tab_coordinator.build_workspaces(entries, active)
 
+## Compatibility facade used by restore tests (test_pane_ceiling unchanged).
 func _restore_into(ws: Dictionary, tiles: Array[Dictionary]):
-	var tm: TerminalManager = ws.tm
-	tm.reset()
-	# Sanitize the whole set first: an id collision is a property of the set
-	# (and of the panes already live in other workspaces), and a companion may
-	# reference a terminal that appears later in the list. Resolving both
-	# before a body exists is what keeps the companion on its own terminal —
-	# renaming at attach time would leave it pointed at the other instance.
-	var plans: Array[Dictionary] = []
-	for td in tiles:
-		if not (td is Dictionary): continue
-		var st = PaneTypes.sanitize_tile(td, PaneTypes.GRID)
-		if st.is_empty(): continue
-		plans.append({"tile": st, "legacy_shell": td.get("shell", "")})
-	_session.resolve_tile_ids(plans)
-	# The window's ceiling, applied where a file's tile count is spent: this
-	# workspace's own panes were just reset, so the room is what the other
-	# workspaces leave. A layout or profile with more tiles than that restores
-	# the ones that fit and names the rest rather than starting a process per
-	# tile until the machine gives out.
-	var room := _session.live_pane_room()
-	var restored := 0
-	var skipped_by_limit := 0
-	var dropped_env: Array[String] = []
-	var dropped_settings: Array[String] = []
-	for plan_idx in plans.size():
-		if restored >= room:
-			skipped_by_limit = plans.size() - plan_idx
-			break
-		var plan: Dictionary = plans[plan_idx]
-		var st: Dictionary = plan["tile"]
-		var settings: Dictionary = st["settings"]
-		var type_name: String = st["type_name"]
-
-		# A file's settings went through the pane type's closed table; whatever
-		# it refused is named here once, so a typo or a crafted layout is
-		# visible instead of silently changing the pane.
-		for key in st.get("dropped", PackedStringArray()):
-			var label: String = str(settings.get("pane_name", type_name))
-			dropped_settings.append("%s: %s" % [label, PaneTypes._trust_text(str(key))])
-
-		# A file must not carry env. Legacy tiles may have one; it is dropped
-		# here — named in the notice, never adopted into the pane-env store,
-		# because adopting would launder a hostile file's payload into the
-		# trusted map. The pane's own env comes from PaneEnvStore at spawn.
-		var file_env := str(settings.get("shell_env", "")).strip_edges()
-		if file_env != "":
-			settings.erase("shell_env")
-			var label: String = str(settings.get("pane_name", type_name))
-			dropped_env.append("%s: %s" % [label, PaneTypes._trust_text(file_env)])
-
-		var body = tm.create_body(type_name)
-		if body == null: continue
-		body.apply_settings(settings)
-
-		# The workspace owns the directory; a tile cannot carry one. The pane's
-		# own override is read at attach (`apply_user_state`), and `spawn_cwd()`
-		# resolves the two at spawn. Every type that starts a child gets it,
-		# so a restored `cli_view` runs where its terminal neighbour does.
-		if "workspace_cwd" in body:
-			body.workspace_cwd = str(ws.get("cwd", ""))
-
-		# A terminal tile's program comes from `command` (a tool override such
-		# as "lazygit"), then `shell`, then the tile's legacy `shell` key, and
-		# falls back to the configured shell. `tile_program` is that one
-		# derivation; the spawn itself expands a `launch` line instead.
-		if type_name == "terminal":
-			var sh := PaneTypes.tile_program(
-				{"settings": settings, "shell": plan["legacy_shell"]},
-				SettingsManager.cfg_shell_command)
-			SettingsManager.apply_to_terminal(body)
-			body.shell_command = sh
-
-		var title = PaneTypes.ALL.get(type_name, {}).get("name", type_name)
-		var w = tm._build_wrapper_body(body, title)
-
-		_pane_lifecycle.attach_pane_into(ws, w, body)
-		tm.tiles.append({wrapper = w, col = st["col"], row = st["row"],
-			cspan = st["cspan"], rspan = st["rspan"]})
-		restored += 1
-	# A workspace's saved layout is the whole state: an empty one stays empty
-	# and `_apply_layout` shows the guide. There is no first-run seed.
-
-	if skipped_by_limit > 0:
-		ToastManager.warn(
-			"Restored %d of %d panes. %s"
-			% [restored, plans.size(), _pane_ceiling_refusal()], 8.0)
-
-	if not dropped_env.is_empty():
-		var shown := dropped_env.slice(0, 3)
-		var shown_ps := PackedStringArray()
-		for s in shown:
-			shown_ps.append(s)
-		var more := dropped_env.size() - shown.size()
-		var tail := ""
-		if more > 0:
-			tail = " (+%d more pane%s)" % [more, "s" if more > 1 else ""]
-		ToastManager.warn(
-			"Saved pane environment was dropped%s: %s. Files cannot supply environment — set it again in Pane Settings → Environment."
-			% [tail, ", ".join(shown_ps)], 8.0)
-
-	if not dropped_settings.is_empty():
-		var shown_settings := dropped_settings.slice(0, 3)
-		var shown_ps := PackedStringArray()
-		for s in shown_settings:
-			shown_ps.append(s)
-		var more_settings := dropped_settings.size() - shown_settings.size()
-		var tail_settings := ""
-		if more_settings > 0:
-			tail_settings = " (+%d more)" % more_settings
-		ToastManager.warn(
-			"Unsupported pane setting%s ignored in the saved layout%s: %s. A layout may only set the settings a pane saves; change the rest in Pane Settings."
-			% ["" if dropped_settings.size() == 1 else "s", tail_settings, ", ".join(shown_ps)], 8.0)
-
-func _tiles_from(raw: Array) -> Array[Dictionary]:
-	var out: Array[Dictionary] = []
-	for td in raw:
-		if td is Dictionary:
-			out.append(td)
-	return out
+	_tab_coordinator.restore_into(ws, tiles)
 
 # ═══════════════════════════════════════════════════════════════════════
 # GUI-157 gated compatibility facade: trust queries
@@ -1395,13 +936,6 @@ func _tiles_untrusted_without_consent(tiles: Array[Dictionary], cwd: String) -> 
 ## the active workspace directory from the live Session.
 func _profile_consented(profile: Dictionary) -> bool:
 	return _trust.profile_consented(profile)
-
-func _restore():
-	# Palette "load": reload the saved workspace set from disk. Every pane in
-	# every workspace is about to be destroyed, so all of them are asked.
-	_close_guard.ask_close_then(
-		_session.all_pane_bodies(), _init_workspaces, Callable(), true,
-		"Restoring the saved workspaces")
 
 # ═══════════════════════════════════════════════════════════════════════
 # Overlay keyboard ownership
@@ -1705,7 +1239,7 @@ func _execute_command(cmd: String):
 		"save command": _open_commands_settings()
 		"close all": _pane_lifecycle.reset()
 		"save": _save()
-		"load": _restore()
+		"load": _tab_coordinator.restore()
 
 ## A saved command (`user://commands.json`) is typed into the ACTIVE terminal
 ## pane and nowhere else: the text is the user's own words for the shell they
@@ -2704,7 +2238,7 @@ func _do_profile_activate(profile: Dictionary):
 ## panes, so that walk is skipped for the new-workspace branch.
 func _do_activate(profile: Dictionary, ask_running := true, open_in_new := false):
 	if open_in_new:
-		var fresh := _create_workspace_for_profile(profile)
+		var fresh := _tab_coordinator.create_workspace_for_profile(profile)
 		if fresh.is_empty():
 			return
 		_activate_now(fresh, profile)
@@ -2730,12 +2264,12 @@ func _activate_now(ws: Dictionary, profile: Dictionary):
 	for td in raw:
 		if td is Dictionary:
 			tiles.append(td)
-	_restore_into(ws, tiles)
+	_tab_coordinator.restore_into(ws, tiles)
 	ws["profile"] = str(profile.get("name", ""))
 	# Same refresh path as workspace switching: layout, pane list, titlebars,
 	# focus, and the profile accent, which is re-derived from `ws` (never
 	# carried across a switch).
-	_apply_active_workspace_view()
+	_tab_coordinator.apply_active_workspace_view()
 	ToastManager.info("Profile '%s' activated" % profile.get("name", ""))
 
 ## The sidebar's plugin-profile trash. The FFI removes the plugin record and

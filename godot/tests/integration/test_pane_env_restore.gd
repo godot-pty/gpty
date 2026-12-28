@@ -32,7 +32,7 @@ func _restore_one(settings: Dictionary) -> Control:
 		"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
 		"settings": settings,
 	}]
-	ws._restore_into(ws._workspaces[0], tiles)
+	ws._tab_coordinator.restore_into(ws._workspaces[0], tiles)
 	return ws._tm._find_body(ws._tm.tiles[0].wrapper)
 
 func test_a_saved_file_cannot_supply_env():
@@ -114,13 +114,13 @@ func test_a_collision_rename_copies_the_env_to_the_new_id():
 		"settings": {"type": "terminal", "pane_name": "Owned",
 			"attachment_id": "shared-term"},
 	}]
-	ws._restore_into(ws._workspaces[0], tiles)
+	ws._tab_coordinator.restore_into(ws._workspaces[0], tiles)
 	var first = ws._tm._find_body(ws._tm.tiles[0].wrapper)
 	assert_eq(first.attachment_id, "shared-term", "the first instance keeps the id")
 
-	ws._add_workspace()
+	ws._tab_coordinator.add_workspace()
 	var w2: Dictionary = ws._workspaces[1]
-	ws._restore_into(w2, tiles)
+	ws._tab_coordinator.restore_into(w2, tiles)
 	assert_eq(w2.tm.tiles.size(), 1, "the tile restores into the second workspace")
 	var renamed = w2.tm._find_body(w2.tm.tiles[0].wrapper)
 	assert_ne(renamed.attachment_id, "shared-term", "the duplicate is renamed")

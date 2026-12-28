@@ -164,7 +164,7 @@ func test_the_picker_asks_only_for_a_workspace_with_untrusted_tiles():
 	assert_eq(ws._workspaces.size(), 1)
 
 	# A workspace of default shells: the change is silent and persists.
-	ws._set_workspace_cwd(0, dir_a)
+	ws._tab_coordinator.set_workspace_cwd(0, dir_a)
 	assert_eq(_dialogs().size(), 0, "a plain workspace changes directory without a prompt")
 	assert_eq(str(ws._workspaces[0].get("cwd")), dir_a)
 	assert_eq(_stored_cwd(), dir_a, "the picked directory reaches the store")
@@ -175,7 +175,7 @@ func test_the_picker_asks_only_for_a_workspace_with_untrusted_tiles():
 	# program as `shell`.)
 	assert_not_null(ws._spawn_pane("terminal", {"shell_command": _other_shell()}))
 	await get_tree().process_frame
-	ws._set_workspace_cwd(0, dir_b)
+	ws._tab_coordinator.set_workspace_cwd(0, dir_b)
 	var dialogs := _dialogs()
 	assert_eq(dialogs.size(), 1, "an untrusted tile turns the change into a decision")
 	if dialogs.is_empty():
@@ -188,7 +188,7 @@ func test_the_picker_asks_only_for_a_workspace_with_untrusted_tiles():
 	assert_eq(str(ws._workspaces[0].get("cwd")), dir_a, "canceling keeps the current directory")
 	assert_eq(_stored_cwd(), dir_a, "canceling writes nothing")
 
-	ws._set_workspace_cwd(0, dir_b)
+	ws._tab_coordinator.set_workspace_cwd(0, dir_b)
 	var second := _dialogs()
 	assert_eq(second.size(), 1, "the directory change asks again")
 	if second.is_empty():
@@ -201,7 +201,7 @@ func test_the_picker_asks_only_for_a_workspace_with_untrusted_tiles():
 func test_a_picked_directory_persists_and_restores():
 	var dir := _temp_dir("persist")
 	var ws = await _make_workspace()
-	ws._set_workspace_cwd(0, dir)
+	ws._tab_coordinator.set_workspace_cwd(0, dir)
 	assert_eq(str(ws._workspaces[0].get("cwd")), dir)
 
 	# A fresh Workspace reads the store it wrote and starts its pane there.
@@ -216,7 +216,7 @@ func test_a_picked_directory_persists_and_restores():
 func test_a_profile_tile_cannot_carry_a_directory():
 	var dir := _temp_dir("profile")
 	var ws = await _make_workspace()
-	ws._apply_workspace_cwd(0, dir)
+	ws._tab_coordinator.apply_workspace_cwd(0, dir)
 
 	# Both the property name and a would-be settings key: neither is a tile
 	# field, so the workspace's directory is what reaches the pane.

@@ -66,7 +66,7 @@ func _restore(settings: Dictionary) -> Control:
 		"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
 		"settings": settings,
 	}]
-	ws._restore_into(ws._workspaces[0], tiles)
+	ws._tab_coordinator.restore_into(ws._workspaces[0], tiles)
 	return ws._tm._find_body(ws._tm.tiles[0].wrapper)
 
 ## The bundled faces, and no code executed.
@@ -107,7 +107,7 @@ func test_a_profile_tile_cannot_choose_a_font_to_load():
 	var profile := ProfileManager.find_profile("Exploit font")
 	assert_false(profile.is_empty(), "the profile must survive the store round-trip")
 	var ws := await _make_workspace()
-	ws._restore_into(ws._workspaces[0], profile.get("tiles", []))
+	ws._tab_coordinator.restore_into(ws._workspaces[0], profile.get("tiles", []))
 	var body = ws._tm._find_body(ws._tm.tiles[0].wrapper)
 	_assert_bundled(body)
 

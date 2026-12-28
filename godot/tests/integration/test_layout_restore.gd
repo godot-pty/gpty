@@ -74,7 +74,7 @@ func _make_workspace() -> Control:
 	# An empty saved workspace set now starts with none; this fixture operates
 	# on a workspace, so add the blank one it expects.
 	if ws._workspaces.is_empty():
-		ws._add_workspace()
+		ws._tab_coordinator.add_workspace()
 	return ws
 
 ## Restore `tiles` through the real restore path; return the rebuilt bodies in
@@ -89,7 +89,7 @@ func _restore(tiles: Array[Dictionary], cwd := "") -> Array:
 	WorkspaceStore.save(0, [])
 	var ws = await _make_workspace()
 	ws._workspaces[0]["cwd"] = cwd
-	ws._restore_into(ws._workspaces[0], tiles)
+	ws._tab_coordinator.restore_into(ws._workspaces[0], tiles)
 	var bodies := []
 	for t in ws._tm.tiles:
 		bodies.append(ws._tm._find_body(t.wrapper))
@@ -148,7 +148,7 @@ func test_restore_preserves_settings_and_geometry():
 	var loaded := _load_tiles()
 	WorkspaceStore.save(0, [])  # see `_restore`
 	var ws = await _make_workspace()
-	ws._restore_into(ws._workspaces[0], loaded)
+	ws._tab_coordinator.restore_into(ws._workspaces[0], loaded)
 	var tile = ws._tm.tiles[0]
 	var restored = ws._tm._find_body(tile.wrapper)
 
@@ -257,16 +257,16 @@ func test_set_workspace_cwd_persists_and_rejects_missing():
 	WorkspaceStore.save(0, [])
 	var ws = await _make_workspace()
 	var dir := OS.get_user_data_dir()
-	ws._set_workspace_cwd(0, dir)
+	ws._tab_coordinator.set_workspace_cwd(0, dir)
 	assert_eq(ws._workspaces[0].get("cwd"), dir)
 	var saved: Array = WorkspaceStore.load().get("workspaces", [])
 	assert_eq(saved[0].get("cwd"), dir, "the directory must reach the store")
 
-	ws._set_workspace_cwd(0, dir + "/gpty-missing-directory")
+	ws._tab_coordinator.set_workspace_cwd(0, dir + "/gpty-missing-directory")
 	assert_eq(ws._workspaces[0].get("cwd"), dir,
 		"a missing directory must not replace the current one")
 
-	ws._set_workspace_cwd(0, "")
+	ws._tab_coordinator.set_workspace_cwd(0, "")
 	assert_eq(ws._workspaces[0].get("cwd"), "", "Use default clears the directory")
 
 func test_restore_applies_workspace_cwd():
