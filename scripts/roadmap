@@ -511,17 +511,26 @@ def cmd_next(args):
     ledger = Ledger()
     pages = [ledger.page(args.chain)] if args.chain else ledger.chain_pages()
     area = ledger.check_area(args.area) if args.area else None
+    if args.release:
+        release_rows = [row for page in pages for row in page.rows
+                        if row.release and re.match(
+                            re.escape(args.release) + r'(?: - .*)?$', row.release)]
+        if not release_rows:
+            die(f'no rows under a `## {args.release} - ...` heading')
     found = []
     for page in pages:
         for row in page.rows:
             if row.status != '⬜' or (area and row.area != area):
+                continue
+            if args.release and not (row.release and re.match(
+                    re.escape(args.release) + r'(?: - .*)?$', row.release)):
                 continue
             found.append(row)
             if len(found) >= args.limit:
                 break
         if len(found) >= args.limit:
             break
-    if not found:
+    if not found and not args.json:
         die('no open row on the release chain')
     if args.json:
         print(json.dumps([{
@@ -1114,6 +1123,14 @@ def cmd_selftest(args):
                'next --chain names a page')
         expect(child(root, 'next', '--area', 'OTHER'), 1, 'no open row',
                'next --area filters the queue')
+        empty_area = child(root, 'next', '--area', 'OTHER', '--json')
+        expect(empty_area, 0, '[]', 'next --area --json returns an empty list')
+        if json.loads(empty_area.stdout) != []:
+            die('selftest: empty area JSON is not []')
+        expect(child(root, 'next', '--release', 'v0.0.0', '--json'), 0,
+               '"id": "TEST-1"', 'next --release filters the exact heading')
+        expect(child(root, 'next', '--release', 'v9.9.9', '--json'), 1,
+               'no rows under', 'next --release refuses an unknown heading')
         counted = child(root, 'stats', '--json')
         expect(counted, 0, '"rows": 3', 'stats --json carries the row count')
         data = json.loads(counted.stdout)
@@ -1194,6 +1211,8 @@ def cmd_selftest(args):
         expect(child(root, 'release-check', 'v0.0.0'), 0, 'all closed',
                'release-check passes with both rows closed')
         expect(child(root, 'next'), 1, 'no open row', 'next ends when the queue is empty')
+        expect(child(root, 'next', '--json'), 0, '[]',
+               'next --json succeeds when the queue is empty')
 
         malformed = os.path.join(root, 'malformed')
         fixture(malformed)
@@ -1548,6 +1567,7 @@ def main():
                    help='print up to N open rows (default 1)')
     p.add_argument('--chain', metavar='PAGE', help='one release chain page')
     p.add_argument('--area', metavar='AREA', help='one ID prefix, e.g. BUILD')
+    p.add_argument('--release', metavar='RELEASE', help='one exact release heading prefix')
     p.set_defaults(func=cmd_next)
     p = sub.add_parser('show', help='print a row and its detail section')
     p.add_argument('id', metavar='ID')

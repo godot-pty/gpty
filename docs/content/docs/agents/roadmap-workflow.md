@@ -33,11 +33,63 @@ Commits: 1a2b3c4, 5d6e7f8
 
 ## Queue rules
 
-- **The queue is the priority:** within a release, row order *is* the priority, and the first unchecked row (⬜) in the earliest unfinished release is the answer to "what's next" (`./scripts/roadmap next`). `next --limit N` lists more, `--chain PAGE` and `--area AREA` narrow the same query, and `--json` prints a list for a tool to read.
+- **The queue is the priority:** within a release, row order *is* the priority, and the first unchecked row (⬜) in the earliest unfinished release is the answer to "what's next" (`./scripts/roadmap next`). `next --limit N` lists more, `--chain PAGE`, `--release RELEASE` and `--area AREA` narrow the same query, and `--json` prints a list for a tool to read (empty is `[]`, exit 0).
 - **Open counts are data, not prose:** `ROADMAP.md`'s release-chain list carries each page's open count (`- planned, 114 open`). `./scripts/roadmap stats --write` writes it, `add`, `move` and `close` refresh it, and `./scripts/roadmap audit` fails a stale line.
 - **Release chain order:** open the chain pages in version order; `future.md` is never picked from.
 - **Read the record, not the page:** `./scripts/roadmap show <ID>` prints one row's section and its commits, and `next --json`/`stats --json` print data for a tool. Pasting a whole chain or detail page spends context on rows the task does not touch.
 - **No separate grouping:** no headings by origin or carry-over. Finished rows stay in place, and the changelog carries the user-facing release notes.
+
+## Factory rounds
+
+`scripts/factory` automates local roadmap sessions on the long-lived `dev` branch. It
+uses OMP's configured default model and is development tooling, not a gPTY runtime
+feature. It never opens or approves a PR, merges to `main`, or syncs `main` back into
+`dev`. Run `scripts/factory --help` for every limit; the common selections are:
+
+```bash
+scripts/factory --row PROJECT-20       # exactly one open row
+scripts/factory --release v0.8.12      # drain this release's open rows
+scripts/factory --area BUILD           # drain BUILD rows in roadmap priority order
+scripts/factory --rounds 0             # drain the selected scope, subject to budgets
+scripts/factory --dry-run              # local selection only; no fetch/model/OCR/writes
+scripts/factory --resume               # resume one interrupted round, then stop
+```
+
+The selectors are mutually exclusive; without one, global roadmap priority applies.
+`roadmap next --json --release RELEASE` and `--area AREA` are the machine selection
+interface, and an empty JSON selection is `[]` with exit 0. A round may pull related
+rows only where the lifecycle permits and within the selected scope. New findings
+still follow the thread rule; they are not relabelled to widen a factory selection.
+
+The driver owns the state machine and private artifacts under
+`TEMP/factory/<round-id>/`. A fresh worker plans, implements, commits, wraps up and
+runs a retro only for a concrete process finding. It performs the local half of
+`skill://gpty-session-close` and yields without pushing. The driver then runs hosted
+OCR over exactly `round_start_sha..HEAD`. Configure its provider/model with
+`--ocr-provider`/`--ocr-model` or `GPTY_OCR_PROVIDER`/`GPTY_OCR_MODEL`; local Basalt
+fallback is refused. OMP and OCR provider settings are separate, even when the same
+hosted model is desired. OCR timeout and token budgets are independent of OMP's cost
+cap because OCR reports do not expose dollar-cost telemetry.
+
+Every OCR finding is triaged before any fix. A triage-only worker records confirmed
+or unconfirmed dispositions with evidence in `ocr-triage.json`; per-scan copies
+preserve earlier evidence. Unconfirmed findings produce no code change. Each
+confirmed finding gets a fresh fix worker, one focused check and one commit. Only a
+confirmed fix triggers another OCR scan. Missing/failed OCR, an untriaged finding,
+an unresolved confirmed finding or an exhausted budget prevents the push.
+
+A completed round has a clean tree, signed descendant commits, closed selected rows
+and complete dispositions. The driver runs `scripts/pr push` once, fetches and
+requires `origin/dev == HEAD`; the pre-push hook owns the full gate, so there is no
+second hand-run `ci-check`. A round that changes the factory, hooks, CI/gate tooling
+or lifecycle skills stops after its verified push with `control plane changed;
+restart factory`.
+
+Every failure preserves the round state and artifacts. The next new invocation
+refuses an unfinished round; inspect the state, repair the environment or decision,
+then use `--resume`. Resume validates the original selector/base and current Git
+state, adopts a completed fix or landed push without repeating it, and never resets,
+cleans, stashes or discards work. One factory lock excludes concurrent writers.
 
 ## Priority ordering rules
 

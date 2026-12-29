@@ -1,0 +1,814 @@
+#!/usr/bin/env bash
+# Drive bounded roadmap rounds on dev with fresh OMP workers and hosted OCR.
+#
+# Usage: scripts/factory [--row ID | --release vX.Y.Z | --area AREA] [options]
+#        scripts/factory --resume
+#        scripts/factory selftest
+#
+# Selectors are mutually exclusive. The default is global roadmap priority.
+#   --row ID                 Run exactly this open roadmap row
+#   --release RELEASE        Drain open rows under this exact release heading
+#   --area AREA              Drain open rows with this roadmap ID prefix
+#   --rounds N               Completed rounds (default 1; 0 drains the selection)
+#   --max-cost USD           Per-OMP-process cost cap (default 25)
+#   --max-time DURATION      Per-OMP-process timeout (default 45m)
+#   --max-total-cost USD     Total measured OMP cost cap (default 100)
+#   --max-total-time DUR     Total factory runtime cap (default 8h)
+#   --max-ocr-rounds N       OCR scans per round (default 4)
+#   --ocr-provider NAME      Hosted OCR provider (or GPTY_OCR_PROVIDER)
+#   --ocr-model NAME         Hosted OCR model (or GPTY_OCR_MODEL)
+#   --ocr-timeout MINUTES    Per-OCR-pass timeout (default 15)
+#   --ocr-max-tokens N       Token cap reserved for each OCR pass (default 250000)
+#   --max-total-ocr-tokens N Total OCR token reservation cap (default 1000000)
+#   --resume                 Resume the interrupted round, then stop
+#   --dry-run                Print the selection and command without side effects
+#   -h, --help               Show this help
+#
+# Workers commit locally only. The driver triages every OCR finding before any
+# fix, runs one fresh fix worker per confirmed finding, and pushes exactly once
+# after all checks. Failures preserve TEMP/factory state for --resume.
+set -euo pipefail
+
+usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
+die() { printf 'factory: %s\n' "$*" >&2; exit 1; }
+fail_rc() { local rc=$1; shift; printf 'factory: %s\n' "$*" >&2; exit "$rc"; }
+need_cmd() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
+
+SELECTOR_KIND=global
+SELECTOR_VALUE=
+SELECTOR_GIVEN=0
+ROUNDS=1
+MAX_COST=25
+MAX_TIME=45m
+MAX_TOTAL_COST=100
+MAX_TOTAL_TIME=8h
+MAX_OCR_ROUNDS=4
+OCR_PROVIDER=${GPTY_OCR_PROVIDER:-}
+OCR_MODEL=${GPTY_OCR_MODEL:-}
+OCR_TIMEOUT=15
+OCR_MAX_TOKENS=250000
+MAX_TOTAL_OCR_TOKENS=1000000
+RESUME=0
+DRY_RUN=0
+ROOT=
+TEMP_ROOT=
+ACTIVE=
+LOCK_DIR=
+ROUND_DIR=
+STATE=
+ROUND_ID=
+START_SHA=
+ROWS_JSON='[]'
+CURRENT_SCAN=0
+FIX_INDEX=0
+COST_SPENT=0
+OCR_TOKENS_RESERVED=0
+TOTAL_COST_SPENT=0
+TOTAL_OCR_RESERVED=0
+OMP_STATUS=
+OMP_ROWS='[]'
+CONTROL_PLANE=0
+LOCK_OWNED=0
+
+set_selector() {
+    [ "$SELECTOR_GIVEN" -eq 0 ] && [ "$RESUME" -eq 0 ] || die 'row, release and area selectors are mutually exclusive'
+    SELECTOR_KIND=$1
+    SELECTOR_VALUE=$2
+    SELECTOR_GIVEN=1
+}
+
+require_value() {
+    [ "$#" -eq 2 ] && [ -n "$2" ] || die "$1 requires a value"
+    case $2 in -*) die "$1 requires a value" ;; esac
+}
+
+require_uint() {
+    case $1 in '' | *[!0-9]*) die "$2 must be a non-negative integer" ;; esac
+}
+
+require_positive_number() {
+    python3 - "$1" "$2" <<'PY' || exit 1
+import math
+import sys
+try:
+    value = float(sys.argv[1])
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError
+except ValueError:
+    print(f"factory: {sys.argv[2]} must be a positive number", file=sys.stderr)
+    raise SystemExit(1)
+PY
+}
+
+duration_seconds() {
+    python3 - "$1" <<'PY'
+import re
+import sys
+value = sys.argv[1]
+units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+pos = 0
+total = 0
+for match in re.finditer(r"(\d+)([smhd])", value):
+    if match.start() != pos:
+        break
+    total += int(match.group(1)) * units[match.group(2)]
+    pos = match.end()
+else:
+    if pos == len(value) and pos > 0 and total > 0:
+        print(total)
+        raise SystemExit(0)
+if value.isdigit() and int(value) > 0:
+    print(value)
+    raise SystemExit(0)
+print(f"factory: invalid duration: {value}", file=sys.stderr)
+raise SystemExit(1)
+PY
+}
+
+decimal_add() {
+    python3 - "$1" "$2" <<'PY'
+from decimal import Decimal
+import sys
+print(Decimal(sys.argv[1]) + Decimal(sys.argv[2]))
+PY
+}
+
+decimal_gt() {
+    python3 - "$1" "$2" <<'PY'
+from decimal import Decimal
+import sys
+raise SystemExit(0 if Decimal(sys.argv[1]) > Decimal(sys.argv[2]) else 1)
+PY
+}
+
+cleanup() {
+    if [ "$LOCK_OWNED" -eq 1 ] && [ -f "$LOCK_DIR/pid" ] && [ "$(cat "$LOCK_DIR/pid")" = "$$" ]; then
+        rm -rf "$LOCK_DIR"
+    fi
+}
+on_signal() { exit 130; }
+
+acquire_lock() {
+    mkdir -p "$TEMP_ROOT"
+    chmod 700 "$TEMP_ROOT"
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        die "another factory holds $LOCK_DIR"
+    fi
+    printf '%s\n' "$$" > "$LOCK_DIR/pid"
+    chmod 600 "$LOCK_DIR/pid"
+    LOCK_OWNED=1
+}
+
+json_write() {
+    local target=$1
+    shift
+    local tmp="$target.tmp.$$"
+    jq -n "$@" > "$tmp"
+    chmod 600 "$tmp"
+    mv "$tmp" "$target"
+}
+
+state_get() { jq -r "$1" "$STATE"; }
+state_update() {
+    local filter=$1
+    shift
+    local tmp="$STATE.tmp.$$"
+    jq "$filter" "$@" "$STATE" > "$tmp"
+    chmod 600 "$tmp"
+    mv "$tmp" "$STATE"
+    cp "$STATE" "$ACTIVE"
+    chmod 600 "$ACTIVE"
+}
+
+set_phase() {
+    state_update '.phase = $phase' --arg phase "$1"
+}
+
+save_metrics() {
+    state_update '.cost_spent = $cost | .ocr_tokens_reserved = $tokens' \
+        --argjson cost "$TOTAL_COST_SPENT" --argjson tokens "$TOTAL_OCR_RESERVED"
+}
+
+load_state() {
+    [ -f "$ACTIVE" ] || die 'no interrupted factory round to resume'
+    ROUND_ID=$(state_get '.round_id')
+    ROUND_DIR="$TEMP_ROOT/$ROUND_ID"
+    STATE="$ROUND_DIR/state.json"
+    [ -f "$STATE" ] || die "missing round state for $ROUND_ID"
+    cmp -s "$ACTIVE" "$STATE" || die 'active pointer and round state disagree'
+    START_SHA=$(state_get '.start_sha')
+    ROWS_JSON=$(state_get '.rows')
+    SELECTOR_KIND=$(state_get '.selector.kind')
+    SELECTOR_VALUE=$(state_get '.selector.value')
+    ROUNDS=1
+    MAX_COST=$(state_get '.limits.max_cost')
+    MAX_TIME=$(state_get '.limits.max_time')
+    MAX_TOTAL_COST=$(state_get '.limits.max_total_cost')
+    MAX_TOTAL_TIME=$(state_get '.limits.max_total_time')
+    MAX_OCR_ROUNDS=$(state_get '.limits.max_ocr_rounds')
+    OCR_PROVIDER=$(state_get '.ocr.provider')
+    OCR_MODEL=$(state_get '.ocr.model')
+    OCR_TIMEOUT=$(state_get '.ocr.timeout')
+    OCR_MAX_TOKENS=$(state_get '.ocr.max_tokens')
+    MAX_TOTAL_OCR_TOKENS=$(state_get '.ocr.max_total_tokens')
+    TOTAL_COST_SPENT=$(state_get '.cost_spent')
+    TOTAL_OCR_RESERVED=$(state_get '.ocr_tokens_reserved')
+    CURRENT_SCAN=$(state_get '.scan')
+    FIX_INDEX=$(state_get '.fix_index')
+}
+
+create_state() {
+    ROUND_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    ROUND_DIR="$TEMP_ROOT/$ROUND_ID"
+    mkdir -p "$ROUND_DIR/omp"
+    chmod 700 "$ROUND_DIR" "$ROUND_DIR/omp"
+    STATE="$ROUND_DIR/state.json"
+    START_SHA=$(git rev-parse HEAD)
+    json_write "$STATE" \
+        --arg version 1 --arg round_id "$ROUND_ID" --arg start_sha "$START_SHA" \
+        --arg kind "$SELECTOR_KIND" --arg value "$SELECTOR_VALUE" \
+        --argjson rows "$ROWS_JSON" --arg max_cost "$MAX_COST" --arg max_time "$MAX_TIME" \
+        --arg max_total_cost "$MAX_TOTAL_COST" --arg max_total_time "$MAX_TOTAL_TIME" \
+        --argjson max_ocr_rounds "$MAX_OCR_ROUNDS" --arg provider "$OCR_PROVIDER" \
+        --arg model "$OCR_MODEL" --argjson timeout "$OCR_TIMEOUT" \
+        --argjson max_tokens "$OCR_MAX_TOKENS" --argjson max_total_tokens "$MAX_TOTAL_OCR_TOKENS" \
+        '{
+          version: ($version | tonumber), round_id: $round_id, start_sha: $start_sha,
+          selector: {kind: $kind, value: $value}, rows: $rows,
+          phase: "implementation", scan: 0, fix_index: 0, fix_start_sha: "",
+          cost_spent: 0, ocr_tokens_reserved: 0,
+          limits: {max_cost: $max_cost, max_time: $max_time,
+                   max_total_cost: $max_total_cost, max_total_time: $max_total_time,
+                   max_ocr_rounds: $max_ocr_rounds},
+          ocr: {provider: $provider, model: $model, timeout: $timeout,
+                max_tokens: $max_tokens, max_total_tokens: $max_total_tokens}
+        }'
+    cp "$STATE" "$ACTIVE"
+    chmod 600 "$STATE" "$ACTIVE"
+    CURRENT_SCAN=0
+    FIX_INDEX=0
+    CONTROL_PLANE=0
+}
+
+select_row() {
+    local doc=() id
+    case $SELECTOR_KIND in
+        row)
+            [[ $SELECTOR_VALUE =~ ^[A-Z]+-[0-9]+$ ]] || die "invalid roadmap ID: $SELECTOR_VALUE"
+            scripts/roadmap show "$SELECTOR_VALUE" --json | \
+                jq -e '.id == $id and .status == "⬜"' --arg id "$SELECTOR_VALUE" >/dev/null \
+                || die "roadmap row is not open: $SELECTOR_VALUE"
+            id=$SELECTOR_VALUE
+            ;;
+        global)
+            doc=(--json)
+            ;;
+        release)
+            doc=(--json --release "$SELECTOR_VALUE")
+            ;;
+        area)
+            [[ $SELECTOR_VALUE =~ ^[A-Z]+$ ]] || die "area must be an uppercase roadmap ID prefix"
+            doc=(--json --area "$SELECTOR_VALUE")
+            ;;
+    esac
+    if [ "$SELECTOR_KIND" != row ]; then
+        local json
+        json=$(scripts/roadmap next "${doc[@]}") || die 'roadmap selection failed'
+        [ "$(jq 'length' <<<"$json")" -gt 0 ] || return 2
+        id=$(jq -r '.[0].id' <<<"$json")
+    fi
+    ROWS_JSON=$(jq -cn --arg id "$id" '[$id]')
+    printf 'factory: selected %s\n' "$id"
+}
+
+preflight_tools() {
+    local cmd
+    for cmd in git jq python3 gh omp ocr shasum; do need_cmd "$cmd"; done
+    [ -x scripts/pr ] || die 'scripts/pr is not executable'
+    [ -x scripts/roadmap ] || die 'scripts/roadmap is not executable'
+    [ -x scripts/ocr-review ] || die 'scripts/ocr-review is not executable'
+}
+
+preflight_ocr_config() {
+    [ -n "$OCR_PROVIDER" ] || die 'hosted OCR requires --ocr-provider or GPTY_OCR_PROVIDER'
+    [ -n "$OCR_MODEL" ] || die 'hosted OCR requires --ocr-model or GPTY_OCR_MODEL'
+    case $(printf '%s' "$OCR_PROVIDER" | tr '[:upper:]' '[:lower:]') in
+        basalt | ollama | local | lmstudio) die 'factory OCR must use a hosted provider, never Basalt/local fallback' ;;
+    esac
+}
+
+preflight_repo() {
+    [ "$(git branch --show-current)" = dev ] || die 'factory must run on dev'
+    [ -z "$(git status --porcelain)" ] || die 'worktree must be clean'
+    git fetch origin
+    [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/dev)" ] || die 'HEAD must equal origin/dev before a new round'
+    [ "$(gh pr list --base main --head dev --state open --json number --jq length)" = 0 ] \
+        || die 'dev has an open PR to main; wait for its merge'
+}
+
+check_total_time() {
+    local limit
+    limit=$(duration_seconds "$MAX_TOTAL_TIME")
+    [ "$SECONDS" -lt "$limit" ] || die "total time budget exhausted: $MAX_TOTAL_TIME"
+}
+
+remaining_total_seconds() {
+    local limit remaining
+    limit=$(duration_seconds "$MAX_TOTAL_TIME")
+    remaining=$((limit - SECONDS))
+    [ "$remaining" -gt 0 ] || die "total time budget exhausted: $MAX_TOTAL_TIME"
+    printf '%s\n' "$remaining"
+}
+
+omp_total_cost() {
+    omp stats --json | jq -r '.overall.totalCost // error("OMP totalCost missing")'
+}
+
+run_process() {
+    local timeout=$1 stdout=$2 stderr=$3
+    shift 3
+    local rc=0
+    python3 - "$timeout" "$stdout" "$stderr" "$@" <<'PY' || rc=$?
+import signal
+import subprocess
+import sys
+
+timeout = int(sys.argv[1])
+out_path, err_path = sys.argv[2:4]
+with open(out_path, "wb") as out, open(err_path, "wb") as err:
+    proc = subprocess.Popen(sys.argv[4:], stdout=out, stderr=err)
+    def forward(signum, _frame):
+        if proc.poll() is None:
+            proc.send_signal(signum)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, forward)
+    try:
+        rc = proc.wait(timeout=timeout or None)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        raise SystemExit(124)
+    if rc < 0:
+        raise SystemExit(128 - rc)
+    raise SystemExit(rc)
+PY
+    return "$rc"
+}
+
+validate_result() {
+    local file=$1
+    jq -e '
+      type == "object" and ((keys | sort) == (["blockers", "rows", "status"] | sort)) and
+      (.status == "done" or .status == "blocked") and
+      (.rows | type == "array" and all(.[]; type == "string" and test("^[A-Z]+-[0-9]+$"))) and
+      (.blockers | type == "array" and all(.[]; type == "string" and length > 0)) and
+      (if .status == "done" then (.blockers | length == 0)
+       else (.blockers | length > 0) end)
+    ' "$file" >/dev/null
+}
+
+run_omp() {
+    local phase=$1 prompt=$2 resume=${3:-0}
+    check_total_time
+    local remaining before after delta session_dir result stderr rc=0 seconds
+    remaining=$(python3 - "$MAX_TOTAL_COST" "$TOTAL_COST_SPENT" <<'PY'
+from decimal import Decimal
+import sys
+print(Decimal(sys.argv[1]) - Decimal(sys.argv[2]))
+PY
+)
+    decimal_gt "$MAX_COST" "$remaining" && die 'next OMP process cost reservation exceeds --max-total-cost'
+    before=$(omp_total_cost) || die 'could not read OMP cost statistics'
+    session_dir="$ROUND_DIR/omp/$phase"
+    mkdir -p "$session_dir"
+    chmod 700 "$session_dir"
+    result="$ROUND_DIR/$phase-result.json"
+    stderr="$ROUND_DIR/$phase.stderr.log"
+    seconds=$(duration_seconds "$MAX_TIME")
+    local remaining_seconds
+    remaining_seconds=$(remaining_total_seconds)
+    if [ "$seconds" -gt "$remaining_seconds" ]; then seconds=$remaining_seconds; fi
+    local args=(-p "$prompt" --auto-approve --wait-async
+        --output-schema "$ROOT/scripts/factory.schema.json" --session-dir "$session_dir"
+        --max-cost "$MAX_COST" --max-time "$MAX_TIME")
+    if [ "$resume" -eq 1 ] && [ -n "$(find "$session_dir" -type f -print -quit)" ]; then
+        args+=(--continue)
+    fi
+    printf 'factory: running OMP phase %s\n' "$phase"
+    run_process "$((seconds + 60))" "$result" "$stderr" omp "${args[@]}" || rc=$?
+    after=$(omp_total_cost) || die 'could not read OMP cost statistics after worker'
+    delta=$(python3 - "$before" "$after" <<'PY'
+from decimal import Decimal
+import sys
+print(max(Decimal(0), Decimal(sys.argv[2]) - Decimal(sys.argv[1])))
+PY
+)
+    TOTAL_COST_SPENT=$(decimal_add "$TOTAL_COST_SPENT" "$delta")
+    save_metrics
+    decimal_gt "$TOTAL_COST_SPENT" "$MAX_TOTAL_COST" && die 'measured OMP cost exceeds --max-total-cost'
+    [ "$rc" -eq 0 ] || fail_rc "$rc" "OMP phase $phase failed (exit $rc); state preserved for --resume"
+    validate_result "$result" || fail_rc 4 "OMP phase $phase returned an invalid result; state preserved"
+    OMP_STATUS=$(jq -r '.status' "$result")
+    OMP_ROWS=$(jq -c '.rows' "$result")
+    [ "$OMP_STATUS" = done ] || die "worker blocked: $(jq -r '.blockers | join("; ")' "$result")"
+}
+
+implementation_prompt() {
+    cat "$ROOT/scripts/factory-round.md"
+    printf '\nFactory round inputs:\n- Round: %s\n- Start SHA: %s\n- Selected rows: %s\n- Selector: %s %s\n' \
+        "$ROUND_ID" "$START_SHA" "$(jq -r 'join(", ")' <<<"$ROWS_JSON")" "$SELECTOR_KIND" "$SELECTOR_VALUE"
+    printf '%s\n' '- Yield only the requested schema after local close-out; the driver owns OCR and push.'
+}
+
+verify_rows_closed() {
+    local id doc
+    [ "$(jq 'length' <<<"$OMP_ROWS")" -gt 0 ] || die 'worker returned no roadmap rows'
+    jq -e --arg id "$(jq -r '.[0]' <<<"$ROWS_JSON")" 'index($id) != null' <<<"$OMP_ROWS" >/dev/null \
+        || die 'worker result omitted the selected row'
+    if [ "$SELECTOR_KIND" = row ] && [ "$(jq -c 'unique' <<<"$OMP_ROWS")" != "$(jq -c 'unique' <<<"$ROWS_JSON")" ]; then
+        die '--row scope does not permit adjacent rows'
+    fi
+    if [ "$SELECTOR_KIND" = area ]; then
+        jq -e --arg area "$SELECTOR_VALUE" 'all(.[]; startswith($area + "-"))' <<<"$OMP_ROWS" >/dev/null \
+            || die 'worker crossed the selected area scope'
+    fi
+    while IFS= read -r id; do
+        doc=$(scripts/roadmap show "$id" --json) || die "cannot read completed row $id"
+        jq -e '.status == "✅"' --arg id "$id" <<<"$doc" >/dev/null \
+            || die "roadmap row is not closed: $id"
+        if [ "$SELECTOR_KIND" = release ]; then
+            jq -e '.release == $release or (.release | startswith($release + " - "))' \
+                --arg release "$SELECTOR_VALUE" <<<"$doc" >/dev/null \
+                || die 'worker crossed the selected release scope'
+        fi
+    done < <(jq -r '.[]' <<<"$OMP_ROWS")
+    ROWS_JSON=$OMP_ROWS
+    state_update '.rows = $rows' --argjson rows "$ROWS_JSON"
+}
+
+verify_local_commits() {
+    local landed=${1:-}
+    [ -z "$(git status --porcelain)" ] || die 'worker left a dirty worktree'
+    [ "$(git rev-parse HEAD)" != "$START_SHA" ] || die 'worker produced no commits'
+    git merge-base --is-ancestor "$START_SHA" HEAD || die 'round HEAD is not a descendant of its start SHA'
+    if [ "$landed" = landed ]; then
+        [ "$(git rev-parse origin/dev)" = "$(git rev-parse HEAD)" ] || die 'origin/dev does not match the landed round'
+    else
+        [ "$(git rev-parse origin/dev)" = "$START_SHA" ] || die 'origin/dev moved before the driver push'
+    fi
+    local statuses
+    statuses=$(git log --format='%G?' "$START_SHA..HEAD")
+    [ -n "$statuses" ] || die 'round has no commits'
+    if grep -Ev '^[GU]$' <<<"$statuses" >/dev/null; then
+        die 'every round commit must have a good or unknown-validity signature'
+    fi
+}
+
+run_implementation() {
+    local resume=${1:-0}
+    set_phase implementation
+    run_omp implementation "$(implementation_prompt)" "$resume"
+    verify_local_commits
+    verify_rows_closed
+    set_phase ocr
+}
+
+finding_count() { jq 'length' "$ROUND_DIR/ocr-findings-$CURRENT_SCAN.json"; }
+
+run_ocr_scan() {
+    check_total_time
+    CURRENT_SCAN=$((CURRENT_SCAN + 1))
+    [ "$CURRENT_SCAN" -le "$MAX_OCR_ROUNDS" ] || die 'OCR repair-cycle budget exhausted'
+    local per_pass=$OCR_MAX_TOKENS passes=1 reserve
+    local report mirror combined stdout stderr timeout rc=0
+    if git diff --name-only --diff-filter=d "$START_SHA..HEAD" -- '*.gd' | grep -q .; then passes=2; fi
+    local available=$((MAX_TOTAL_OCR_TOKENS - TOTAL_OCR_RESERVED))
+    [ "$available" -ge "$passes" ] || die 'total OCR token budget exhausted'
+    reserve=$((per_pass * passes))
+    if [ "$available" -lt "$reserve" ]; then
+        per_pass=$((available / passes))
+        reserve=$((per_pass * passes))
+    fi
+    TOTAL_OCR_RESERVED=$((TOTAL_OCR_RESERVED + reserve))
+    state_update '.scan = $scan | .ocr_tokens_reserved = $tokens' \
+        --argjson scan "$CURRENT_SCAN" --argjson tokens "$TOTAL_OCR_RESERVED"
+    report="$ROUND_DIR/ocr-$CURRENT_SCAN.json"
+    mirror="$ROUND_DIR/ocr-$CURRENT_SCAN-gdscript.json"
+    combined="$ROUND_DIR/ocr-findings-$CURRENT_SCAN.json"
+    stdout="$ROUND_DIR/ocr-$CURRENT_SCAN.stdout.log"
+    stderr="$ROUND_DIR/ocr-$CURRENT_SCAN.stderr.log"
+    timeout=$((OCR_TIMEOUT * 60 * passes + 60))
+    local remaining_seconds
+    remaining_seconds=$(remaining_total_seconds)
+    if [ "$timeout" -gt "$remaining_seconds" ]; then timeout=$remaining_seconds; fi
+    printf 'factory: running hosted OCR scan %s\n' "$CURRENT_SCAN"
+    run_process "$timeout" "$stdout" "$stderr" scripts/ocr-review \
+        --from "$START_SHA" --to HEAD --provider "$OCR_PROVIDER" --model "$OCR_MODEL" \
+        --output "$report" --timeout "$OCR_TIMEOUT" --max-tokens-budget "$per_pass" || rc=$?
+    [ "$rc" -eq 0 ] || fail_rc "$rc" "hosted OCR failed; state preserved for --resume"
+    jq -e '.comments | type == "array"' "$report" >/dev/null || die 'OCR returned an invalid report'
+    jq '[.comments[] | {source: "main", finding: .}]' "$report" > "$combined.main"
+    if git diff --name-only --diff-filter=d "$START_SHA..HEAD" -- '*.gd' | grep -q .; then
+        jq -e '.comments | type == "array"' "$mirror" >/dev/null \
+            || die 'GDScript OCR mirror is missing or invalid'
+        jq '[.comments[] | {source: "gdscript", finding: .}]' "$mirror" > "$combined.mirror"
+        jq -s '.[0] + .[1]' "$combined.main" "$combined.mirror" > "$combined"
+        rm -f "$combined.mirror"
+    else
+        mv "$combined.main" "$combined"
+    fi
+    chmod 600 "$combined"
+    if [ "$(finding_count)" -eq 0 ]; then set_phase ready_push; else set_phase triage; fi
+}
+
+prepare_triage() {
+    local count i finding fingerprint tmp="$ROUND_DIR/triage-items.tmp"
+    count=$(finding_count)
+    : > "$tmp"
+    for ((i = 0; i < count; i++)); do
+        finding=$(jq -c ".[$i]" "$ROUND_DIR/ocr-findings-$CURRENT_SCAN.json")
+        fingerprint=$(printf '%s' "$finding" | shasum -a 256 | awk '{print $1}')
+        jq -cn --argjson index "$i" --arg fingerprint "$fingerprint" \
+            '{index: $index, fingerprint: $fingerprint, status: "pending", evidence: "", commit: ""}' >> "$tmp"
+    done
+    jq -s --argjson scan "$CURRENT_SCAN" '{scan: $scan, dispositions: .}' "$tmp" > "$ROUND_DIR/ocr-triage.json"
+    rm -f "$tmp"
+    chmod 600 "$ROUND_DIR/ocr-triage.json"
+}
+
+triage_prompt() {
+    cat <<EOF
+Triage every OCR finding before changing any code. Read $ROUND_DIR/ocr-findings-$CURRENT_SCAN.json and $ROUND_DIR/ocr-triage.json.
+Fill every pending disposition in ocr-triage.json in place, preserving index and fingerprint.
+Use status "confirmed" only with concrete code evidence that the finding is a real defect in this round.
+Use status "unconfirmed" when the evidence does not confirm a defect; record the investigation evidence.
+Every evidence string must be non-empty. Every commit stays empty. Do not edit source, tests, docs, or Git state.
+Do not ask questions. If a finding cannot be classified, yield status blocked with the exact decision needed.
+Yield {"status":"done","rows":[]," "blockers":[]} only after every finding has a confirmed or unconfirmed disposition.
+EOF
+}
+
+validate_triage() {
+    local file="$ROUND_DIR/ocr-triage.json" count i fingerprint finding
+    count=$(finding_count)
+    jq -e --argjson scan "$CURRENT_SCAN" --argjson count "$count" '
+      type == "object" and .scan == $scan and (.dispositions | type == "array" and length == $count) and
+      all(.dispositions[]; ((keys | sort) == (["commit", "evidence", "fingerprint", "index", "status"] | sort)) and
+        (.status == "confirmed" or .status == "unconfirmed") and
+        (.evidence | type == "string" and length > 0) and .commit == "")
+    ' "$file" >/dev/null || return 1
+    for ((i = 0; i < count; i++)); do
+        [ "$(jq -r ".dispositions[$i].index" "$file")" = "$i" ] || return 1
+        finding=$(jq -c ".[$i]" "$ROUND_DIR/ocr-findings-$CURRENT_SCAN.json")
+        fingerprint=$(printf '%s' "$finding" | shasum -a 256 | awk '{print $1}')
+        [ "$(jq -r ".dispositions[$i].fingerprint" "$file")" = "$fingerprint" ] || return 1
+    done
+}
+
+run_triage() {
+    local head
+    head=$(git rev-parse HEAD)
+    [ -f "$ROUND_DIR/ocr-triage.json" ] || prepare_triage
+    set_phase triage
+    run_omp "triage-$CURRENT_SCAN" "$(triage_prompt)"
+    [ "$(git rev-parse HEAD)" = "$head" ] || die 'triage-only worker created a commit'
+    [ -z "$(git status --porcelain)" ] || die 'triage-only worker changed the worktree'
+    validate_triage || die 'triage result is incomplete or does not match the OCR findings'
+    FIX_INDEX=0
+    state_update '.fix_index = 0'
+    set_phase fix
+}
+
+fix_prompt() {
+    cat <<EOF
+Fix exactly one confirmed OCR finding. Read disposition index $FIX_INDEX in $ROUND_DIR/ocr-triage.json and its matching finding in $ROUND_DIR/ocr-findings-$CURRENT_SCAN.json.
+The disposition evidence is the confirmation; do not reclassify it or fix any other finding.
+Make the smallest source fix, update directly affected tests and documentation, run the focused check, and create exactly one signed commit with the required Conventional Commit trailers.
+Do not push, open a PR, merge, close unrelated roadmap rows, or change the OCR report/triage artifacts.
+If the finding cannot be fixed safely, yield status blocked with the exact reason and leave the worktree clean.
+Yield {"status":"done","rows":[]," "blockers":[]} after the one commit and focused check.
+EOF
+}
+
+run_one_fix() {
+    local before after count
+    before=$(state_get '.fix_start_sha')
+    if [ -z "$before" ]; then
+        before=$(git rev-parse HEAD)
+        state_update '.fix_start_sha = $sha' --arg sha "$before"
+    fi
+    state_update '.fix_index = $index' --argjson index "$FIX_INDEX"
+    set_phase fix
+    if [ "$(git rev-parse HEAD)" = "$before" ]; then
+        run_omp "fix-$CURRENT_SCAN-$FIX_INDEX" "$(fix_prompt)"
+    else
+        printf 'factory: adopting the interrupted fix commit without repeating it\n'
+    fi
+    after=$(git rev-parse HEAD)
+    count=$(git rev-list --count "$before..$after")
+    [ "$count" = 1 ] || die "fix worker must create exactly one commit (got $count)"
+    [ -z "$(git status --porcelain)" ] || die 'fix worker left a dirty worktree'
+    jq --arg commit "$after" '.dispositions[$index].commit = $commit' \
+        --argjson index "$FIX_INDEX" "$ROUND_DIR/ocr-triage.json" > "$ROUND_DIR/ocr-triage.json.tmp"
+    mv "$ROUND_DIR/ocr-triage.json.tmp" "$ROUND_DIR/ocr-triage.json"
+    chmod 600 "$ROUND_DIR/ocr-triage.json"
+    state_update '.fix_start_sha = ""'
+}
+
+run_fixes() {
+    local status fixed=0
+    if jq -e 'any(.dispositions[]; .status == "confirmed" and .commit != "")' \
+        "$ROUND_DIR/ocr-triage.json" >/dev/null; then fixed=1; fi
+    while [ "$FIX_INDEX" -lt "$(finding_count)" ]; do
+        status=$(jq -r ".dispositions[$FIX_INDEX].status" "$ROUND_DIR/ocr-triage.json")
+        if [ "$status" = confirmed ] && [ -z "$(jq -r ".dispositions[$FIX_INDEX].commit" "$ROUND_DIR/ocr-triage.json")" ]; then
+            run_one_fix
+            fixed=1
+        fi
+        FIX_INDEX=$((FIX_INDEX + 1))
+        state_update '.fix_index = $index' --argjson index "$FIX_INDEX"
+    done
+    cp "$ROUND_DIR/ocr-triage.json" "$ROUND_DIR/ocr-triage-$CURRENT_SCAN.json"
+    chmod 600 "$ROUND_DIR/ocr-triage-$CURRENT_SCAN.json"
+    if [ "$fixed" -eq 1 ]; then set_phase ocr; else set_phase ready_push; fi
+}
+
+control_plane_changed() {
+    git diff --name-only "$START_SHA..HEAD" | while IFS= read -r path; do
+        case $path in
+            scripts/factory | scripts/factory-selftest | scripts/factory-round.md | scripts/factory.schema.json | \
+            scripts/pr | scripts/ci-check | scripts/ci-classes.env | scripts/classify-changes | \
+            scripts/tooling-smoke | scripts/gut-check | scripts/check-* | githooks/* | .github/workflows/* | .agents/skills/*)
+                printf 'changed\n'; break ;;
+        esac
+    done | grep -q changed
+}
+
+push_round() {
+    local head remote
+    head=$(git rev-parse HEAD)
+    remote=$(git rev-parse origin/dev)
+    if [ "$remote" != "$head" ]; then
+        verify_local_commits
+        check_total_time
+        printf 'factory: pushing completed round %s\n' "$ROUND_ID"
+        scripts/pr push
+        git fetch origin
+        remote=$(git rev-parse origin/dev)
+    else
+        printf 'factory: push already landed; verifying without a second push\n'
+    fi
+    [ "$remote" = "$head" ] || die 'origin/dev does not match the completed round HEAD'
+    if control_plane_changed; then CONTROL_PLANE=1; fi
+    set_phase done
+    rm -f "$ACTIVE"
+    printf 'factory: completed %s at %.40s\n' "$(jq -r 'join(", ")' <<<"$ROWS_JSON")" "$head"
+}
+
+run_round() {
+    local resume=${1:-0} phase
+    while true; do
+        phase=$(state_get '.phase')
+        case $phase in
+            implementation) run_implementation "$resume" ;;
+            ocr) run_ocr_scan ;;
+            triage) run_triage ;;
+            fix) run_fixes ;;
+            ready_push) push_round; break ;;
+            done) rm -f "$ACTIVE"; break ;;
+            *) die "unknown persisted phase: $phase" ;;
+        esac
+        resume=0
+    done
+}
+
+print_dry_run() {
+    local args=(omp -p '<generated factory worker prompt>' --auto-approve --wait-async
+        --output-schema scripts/factory.schema.json --session-dir TEMP/factory/ROUND/omp/implementation
+        --max-cost "$MAX_COST" --max-time "$MAX_TIME")
+    printf 'factory: dry-run; no fetch, model, OCR, lock, or repository mutation\n'
+    printf 'command:'
+    printf ' %q' "${args[@]}"
+    printf '\nOCR: scripts/ocr-review --from START_SHA --to HEAD --provider %q --model %q --timeout %q --max-tokens-budget %q\n' \
+        "$OCR_PROVIDER" "$OCR_MODEL" "$OCR_TIMEOUT" "$OCR_MAX_TOKENS"
+}
+
+main() {
+    local arg
+    while [ "$#" -gt 0 ]; do
+        arg=$1
+        case $arg in
+            --row | --release | --area | --rounds | --max-cost | --max-time | --max-total-cost | \
+            --max-total-time | --max-ocr-rounds | --ocr-provider | --ocr-model | --ocr-timeout | \
+            --ocr-max-tokens | --max-total-ocr-tokens)
+                require_value "$arg" "${2:-}"
+                case $arg in
+                    --row) set_selector row "$2" ;;
+                    --release) set_selector release "$2" ;;
+                    --area) set_selector area "$2" ;;
+                    --rounds) ROUNDS=$2 ;;
+                    --max-cost) MAX_COST=$2 ;;
+                    --max-time) MAX_TIME=$2 ;;
+                    --max-total-cost) MAX_TOTAL_COST=$2 ;;
+                    --max-total-time) MAX_TOTAL_TIME=$2 ;;
+                    --max-ocr-rounds) MAX_OCR_ROUNDS=$2 ;;
+                    --ocr-provider) OCR_PROVIDER=$2 ;;
+                    --ocr-model) OCR_MODEL=$2 ;;
+                    --ocr-timeout) OCR_TIMEOUT=$2 ;;
+                    --ocr-max-tokens) OCR_MAX_TOKENS=$2 ;;
+                    --max-total-ocr-tokens) MAX_TOTAL_OCR_TOKENS=$2 ;;
+                esac
+                shift 2 ;;
+            --resume) RESUME=1; shift ;;
+            --dry-run) DRY_RUN=1; shift ;;
+            selftest)
+                [ "$#" -eq 1 ] || die 'selftest takes no options'
+                local script_dir
+                script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+                exec "$script_dir/factory-selftest" ;;
+            -h | --help) usage; exit 0 ;;
+            *) printf 'factory: unknown option %s\n' "$arg" >&2; usage >&2; exit 2 ;;
+        esac
+    done
+    [ "$RESUME" -eq 0 ] || [ "$SELECTOR_GIVEN" -eq 0 ] || die '--resume uses the persisted selector'
+    [ "$RESUME" -eq 0 ] || [ "$DRY_RUN" -eq 0 ] || die '--resume and --dry-run are mutually exclusive'
+    require_uint "$ROUNDS" '--rounds'
+    require_uint "$MAX_OCR_ROUNDS" '--max-ocr-rounds'
+    require_uint "$OCR_TIMEOUT" '--ocr-timeout'
+    require_uint "$OCR_MAX_TOKENS" '--ocr-max-tokens'
+    require_uint "$MAX_TOTAL_OCR_TOKENS" '--max-total-ocr-tokens'
+    [ "$MAX_OCR_ROUNDS" -gt 0 ] && [ "$OCR_TIMEOUT" -gt 0 ] && [ "$OCR_MAX_TOKENS" -gt 0 ] \
+        && [ "$MAX_TOTAL_OCR_TOKENS" -gt 0 ] || die 'OCR limits must be positive'
+    require_positive_number "$MAX_COST" '--max-cost'
+    require_positive_number "$MAX_TOTAL_COST" '--max-total-cost'
+    duration_seconds "$MAX_TIME" >/dev/null
+    duration_seconds "$MAX_TOTAL_TIME" >/dev/null
+
+    ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die 'run inside the gpty repository'
+    cd "$ROOT"
+    TEMP_ROOT="$ROOT/TEMP/factory"
+    ACTIVE="$TEMP_ROOT/active.json"
+    LOCK_DIR="$TEMP_ROOT/lock"
+    STATE="$ACTIVE"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        select_row || exit 0
+        print_dry_run
+        exit 0
+    fi
+    preflight_tools
+    if [ "$RESUME" -eq 0 ]; then preflight_ocr_config; fi
+    umask 077
+    acquire_lock
+    trap cleanup EXIT
+    trap on_signal INT TERM HUP
+    export GPTY_OCR_PROVIDER="$OCR_PROVIDER" GPTY_OCR_MODEL="$OCR_MODEL"
+    export GPTY_OCR_TIMEOUT="$OCR_TIMEOUT" GPTY_OCR_MAX_TOKENS_BUDGET="$OCR_MAX_TOKENS"
+
+    if [ "$RESUME" -eq 1 ]; then
+        load_state
+        preflight_ocr_config
+        [ "$(git branch --show-current)" = dev ] || die 'factory must resume on dev'
+        [ -z "$(git status --porcelain)" ] || die 'worktree must be clean before --resume'
+        git fetch origin
+        [ "$(gh pr list --base main --head dev --state open --json number --jq length)" = 0 ] \
+            || die 'dev has an open PR to main; wait for its merge'
+        local remote
+        remote=$(git rev-parse origin/dev)
+        [ "$remote" = "$START_SHA" ] || [ "$remote" = "$(git rev-parse HEAD)" ] \
+            || die 'origin/dev changed outside the interrupted round'
+        export GPTY_OCR_PROVIDER="$OCR_PROVIDER" GPTY_OCR_MODEL="$OCR_MODEL"
+        export GPTY_OCR_TIMEOUT="$OCR_TIMEOUT" GPTY_OCR_MAX_TOKENS_BUDGET="$OCR_MAX_TOKENS"
+        run_round 1
+        [ "$CONTROL_PLANE" -eq 0 ] || printf 'factory: control plane changed; restart factory\n'
+        exit 0
+    fi
+
+    [ ! -e "$ACTIVE" ] || die 'an unfinished round exists; use --resume'
+    preflight_repo
+    local completed=0
+    while [ "$ROUNDS" -eq 0 ] || [ "$completed" -lt "$ROUNDS" ]; do
+        check_total_time
+        if ! select_row; then
+            if [ "$SELECTOR_KIND" = release ]; then
+                scripts/roadmap release-check "$SELECTOR_VALUE"
+            fi
+            printf 'factory: selected roadmap scope has no open rows\n'
+            break
+        fi
+        create_state
+        run_round
+        completed=$((completed + 1))
+        if [ "$CONTROL_PLANE" -eq 1 ]; then
+            printf 'factory: control plane changed; restart factory\n'
+            break
+        fi
+    done
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

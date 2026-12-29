@@ -4309,6 +4309,7 @@ check "check-conflict-markers deleted-file fixture" check_conflict_markers_delet
 # The PR tool's pure decision functions: the workflow split, the W==HEAD
 # refusal and the land refusals. No gh, no network.
 check "pr selftest" ./scripts/pr selftest
+check "factory selftest" ./scripts/factory selftest
 
 # BUILD-283: ledger schema validation, single-escaped reasons, package-version
 # reading, atomic writes with clean I/O diagnostics, missing-series delta reset,
@@ -11758,6 +11759,63 @@ SH
     fi
 }
 check "ocr-review sweep fixture" check_ocr_review_sweep_fixture
+
+check_ocr_review_budget_fixture() {
+    local base="$tmp/ocr-review-budget"
+    local repo="$base/repo" bin="$base/bin"
+    local home="$base/home" here="$PWD" out rc=0
+    rm -rf "$base"
+    mkdir -p "$repo" "$bin" "$home"
+    (
+        cd "$repo" || exit 1
+        git init -qb dev
+        git config user.email fixture@example.invalid
+        git config user.name fixture
+        printf 'base\n' > file.txt
+        git add -A && git commit -qm base
+        printf 'change\n' >> file.txt
+        git add -A && git commit -qm change
+    ) > "$base/git.log" 2>&1 || return 1
+    cat > "$bin/ocr" <<'SH'
+#!/bin/sh
+printf '%s ' "$@" >> "$OCR_ARGS_LOG"
+printf '\n' >> "$OCR_ARGS_LOG"
+out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --output) out=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+printf '{"comments":[]}\n' > "$out"
+SH
+    chmod +x "$bin/ocr"
+    : > "$base/args.log"
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" PATH="$bin:$PATH" OCR_ARGS_LOG="$base/args.log" \
+            "$here/scripts/ocr-review" --from HEAD~1 --to HEAD \
+            --provider hosted --model default --output "$base/report.json" \
+            --timeout 7 --max-tokens-budget 1234 2>&1
+    )" || rc=$?
+    [ "$rc" -eq 0 ] && jq -e '.comments == []' "$base/report.json" >/dev/null || {
+        printf 'OCR budget fixture failed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q -- '--timeout 7' "$base/args.log" && \
+        grep -q -- '--max-tokens-budget 1234' "$base/args.log" || {
+        printf 'OCR budget flags were not forwarded:\n%s\n' "$(cat "$base/args.log")"
+        return 1
+    }
+    rc=0
+    out="$(cd "$repo" && HOME="$home" "$here/scripts/ocr-review" \
+        --from HEAD~1 --timeout nope 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q -- '--timeout must be a non-negative integer' <<<"$out" || {
+        printf 'OCR accepted an invalid timeout (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+}
+check "ocr-review budget fixture" check_ocr_review_budget_fixture
 
 # A minimal release tree for release-prepare fixtures: seven workspace crates,
 # server.json, project.godot and both lockfiles, with stub cargo and git so the

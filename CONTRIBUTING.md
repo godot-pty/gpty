@@ -213,6 +213,12 @@ omp plugin link "$(pwd)/extensions/gpty-omp-events"
 # Fast checks only (fmt, workflow lint, clippy)
 ./scripts/ci-check --fast
 
+# Deterministic roadmap rounds on dev (hosted OCR configuration required).
+# Workers commit locally; the driver triages/fixes OCR findings and pushes once.
+./scripts/factory --help
+GPTY_OCR_PROVIDER=<hosted-provider> GPTY_OCR_MODEL=<model> ./scripts/factory --area BUILD
+./scripts/factory selftest           # isolated temp repos/stubs; no model or network
+
 # Terminal renderer cost (needs a display; see the script header).
 # BENCH_REPEAT=N runs the static modes N times and prints per-mode
 # min/median/max lines plus one machine-readable bench_json= line, so a

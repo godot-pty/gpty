@@ -48,8 +48,12 @@ gpty/
 │   ├── record-demo             # Sandboxed demo recorder: drives demo_director.gd + demo-compose
 │   ├── demo-compose            # Studio compositor + MP4/WebM/GIF/poster encoder (Pillow + ffmpeg)
 │   ├── ui-capture              # Deterministic viewport capture + focus/a11y/layout audits
-│   ├── roadmap                 # Roadmap ledger: next, show, next-id, close, rearea, stats, release-check
-│   ├── ocr-review              # Advisory OpenCodeReview diff/commit/staged review via local Basalt, .gd mirror
+│   ├── roadmap                 # Roadmap ledger: next/show JSON, filters, close, rearea, stats, release-check
+│   ├── factory                 # Deterministic dev rounds: OMP workers, hosted OCR, recovery, one push
+│   ├── factory-round.md        # Implementation worker's local-close-out protocol
+│   ├── factory-selftest        # Temp-repository/PATH-stub factory state-machine tests
+│   ├── factory.schema.json     # Strict implementation/triage/fix worker result schema
+│   ├── ocr-review              # OpenCodeReview diff/commit/staged review, hosted overrides, .gd mirror
 │   ├── ocr-triage              # Batch JSON triage through local Basalt (--input/--instructions/--output)
 │   ├── install-hooks           # Symlink githooks into .git/hooks/
 │   ├── install-cli             # Install a release bundle behind a stable PATH link
