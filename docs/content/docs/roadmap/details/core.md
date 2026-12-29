@@ -923,32 +923,37 @@ closed CORE-16.
 
 ## CORE-60
 
-**Kanban parses single-file boards without losing source spans** - v0.8.13 introduces local Markdown
-boards, but no parser or `.board` model exists under `crates/gpty-core/src`. The first safe slice is
-read-only: `kanban.rs` defines `BoardDoc`, `Column`, `Card`, field values, and byte/line spans for
-YAML frontmatter, `##` columns, task cards, indented bodies, inline fields, and links.
+**Kanban parses single-file boards without losing source spans** - shipped `gpty_core::kanban` with
+the versioned `board_version: 1` lexer and owning `BoardDoc`/`Column`/`Card` models. Frontmatter,
+headings, cards, indented bodies, fields, and inline links carry half-open UTF-8 byte spans plus
+inclusive one-based line spans; `to_source()` retains every original byte, including CRLF, comments,
+quoting, unknown fields, and arbitrary plain Markdown. Task markers provide
+open/in_progress/blocked/done defaults, explicit status overrides them, scalar duplicates keep the
+first value with bounded warnings, and strict Gregorian dates reject invalid input. `@assignee`,
+`#tag`, `!priority`, and `[key:value]` recognition excludes code spans, fenced code, complete inline
+links/images, and escaped sigils. Board `read_only` and independent `detail_edit: full | prose_only
+| read_only` policies are parsed into capabilities; unsupported versions and arbitrary non-board
+Markdown are not writable. No filesystem mutation, directory traversal, FFI, UI, or roadmap mapping
+is included.
 
-Specify and test one versioned lexer contract (`board_version: 1`): `@assignee`, `#tag`,
-`!priority`, and `[key:value]` metadata tokens are recognized only in card metadata positions
-outside code spans, fenced code, and link destinations; backslash escaping, token boundaries,
-inline-versus-link precedence, and literal sigils are normative in
-`docs/content/docs/agents/kanban-board-format.md`. Duplicate scalar fields and invalid ISO dates
-produce bounded warnings instead of silent last-write-wins or date guessing. Generic statuses are
-open, in_progress, blocked, and done. Unknown fields remain attached to raw spans, not merely a
-typed map that loses quoting/comments/order. Plain Markdown loads without frontmatter. Parse the
-frontmatter board `read_only: true` policy and independent closed `detail_edit: full | prose_only |
-read_only` policy into document capabilities. Board read-only and guarded detail-prose editing are
-separate capabilities. Arbitrary table-backed Markdown is not writable or implicitly converted.
+The shared corpus covers escaping, fences, link precedence, malformed YAML, unknown fields,
+independent policies, CRLF, UTF-8, plain Markdown, and the 64-diagnostic cap with overflow counting.
+`kanban_fixture_corpus_matches_contract_and_round_trips` round-trips every fixture;
+`kanban_spans_reproduce_their_exact_source_bytes_and_lines` validates span boundaries and exact
+field/link content. Fifteen unit tests cover calendar, policy, source-span, and malformed-input
+edges. Fuzz-found whitespace-only frontmatter slicing and reviewer-found link-offset, nested-policy,
+backtick, apostrophe, image, priority, blank-line, and scalar regressions all have named tests.
 
-Add `fuzz/fuzz_targets/kanban.rs` plus the shared `crates/gpty-core/tests/fixtures/kanban/` corpus
-for escaping, fences, links, malformed YAML, unknown fields, board read-only and independent
-detail-edit capabilities, CRLF, UTF-8 boundaries, and bounded diagnostics. This corpus is the
-cross-language conformance contract later exercised by the Python roadmap generator. Give
-`docs/content/docs/agents/kanban-board-format.md` the required title/weight front matter and add its
-AGENTS.md Guides-table row in the same change. Acceptance: `cargo test -p gpty-core kanban` proves
-parsed spans reproduce every untouched input byte exactly, the fuzz target has no panic/unbounded
-allocation, and `python3 scripts/docs-check` plus `./scripts/build-docs` accept the new normative
-page. No mutation, directory traversal, FFI, UI, or roadmap status mapping is in this row.
+Verification: `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --all-targets -- -D
+warnings`; `cargo test -p gpty-core kanban` (18 passed); `cargo test -p gpty-core vault` (64
+passed); `ASAN_OPTIONS=detect_odr_violation=0 cargo +nightly fuzz run kanban -- -max_total_time=5
+-max_len=65536 -timeout=10 -rss_limit_mb=2048` (179,663 runs, no crash); `python3
+scripts/docs-check` (270 Markdown files, 1,189 rows); `./scripts/build-docs` and `--check` (98
+documents, version 206c077cad5f753c). The normative page is
+`docs/content/docs/agents/kanban-board-format.md`, linked from AGENTS.md, and
+`fuzz/fuzz_targets/kanban.rs` is registered in the independent fuzz workspace.
+
+Commits: 2452757
 
 ## CORE-61
 
