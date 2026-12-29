@@ -7902,7 +7902,8 @@ check_ci_gdext_library_fixture() {
     local s_name arch src dst
     rm -rf "$root"
     mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/pathbin" "$root/tools"
-    cp scripts/ci-check scripts/ci-classes.env "$root/repo/scripts/"
+    cp scripts/ci-check scripts/ci-classes.env scripts/godot-select \
+        scripts/godot-version.json "$root/repo/scripts/"
     # Exercise the tolerant [libraries] parser with padded `=` spacing.
     sed 's/ = /   =   /' godot/gpty.gdextension >"$root/repo/godot/gpty.gdextension"
     local stub
@@ -7923,6 +7924,10 @@ SH
     # step must use the resolved binary instead of a literal PATH lookup.
     cat >"$root/tools/godot" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 printf '%s\n' "$*" >> "$GODOT_LOG"
 exit 0
 SH
@@ -7982,6 +7987,51 @@ SH
             return 1
         }
     done
+    # BUILD-369: with GODOT unset, a PATH godot reporting 4.8 resolves to the
+    # pinned 4.7.2 install under $HOME/.local/opt/godot-<pin>/, and ci-check
+    # imports with that binary instead of the PATH one.
+    mkdir -p "$root/home/.local/opt/godot-4.7.2"
+    cat >"$root/pathbin/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.8.0.stable.official.fixture\n'
+    exit 0
+fi
+printf 'path %s\n' "$*" >> "$SYSTEM_LOG"
+exit 1
+SH
+    cat >"$root/home/.local/opt/godot-4.7.2/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+printf 'pinned %s\n' "$*" >> "$GODOT_LOG"
+exit 0
+SH
+    chmod +x "$root/pathbin/godot" "$root/home/.local/opt/godot-4.7.2/godot"
+    : >"$root/cargo.log"
+    : >"$root/godot.log"
+    : >"$root/system.log"
+    rm -rf "$root/repo/godot/bin"
+    if ! out="$(env -u GODOT REPO="$root/repo" CI_CHECK_STAMP="$root/stamp" \
+            HOME="$root/home" FAKE_UNAME_S="Linux" FAKE_UNAME_M="x86_64" \
+            CARGO_LOG="$root/cargo.log" GODOT_LOG="$root/godot.log" \
+            SYSTEM_LOG="$root/system.log" PATHBIN="$root/pathbin" \
+            CI_BASH="$BASH" "$BASH" "$root/run-ci" 2>&1)"; then
+        printf 'ci-check gdext failed with GODOT unset and system 4.8:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q -- '--import' "$root/godot.log" || {
+        printf 'ci-check did not fall back to the pinned 4.7.2 for import:\n%s\n' \
+            "$(cat "$root/godot.log")"
+        return 1
+    }
+    if grep -q -- '--import' "$root/system.log" 2>/dev/null; then
+        printf 'ci-check ran the system 4.8 import instead of the pin:\n%s\n' \
+            "$(cat "$root/system.log")"
+        return 1
+    fi
 }
 check "ci-check gdext library fixture" check_ci_gdext_library_fixture
 
@@ -9031,14 +9081,18 @@ check_gut_check_fixture() {
     local repo="$base/repo"
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/godot/tests/unit" "$repo/godot/tests/integration"
-    cp scripts/gut-check "$repo/scripts/gut-check"
-    chmod +x "$repo/scripts/gut-check"
+    cp scripts/gut-check scripts/godot-select scripts/godot-version.json "$repo/scripts/"
+    chmod +x "$repo/scripts/gut-check" "$repo/scripts/godot-select"
     : >"$repo/godot/tests/unit/test_dup.gd"
     : >"$repo/godot/tests/unit/test_solo.gd"
     : >"$repo/godot/tests/integration/test_dup.gd"
     cat >"$base/fake-godot" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 if [ -n "${ARGS_FILE:-}" ]; then
     printf '%s\n' "$@" >> "$ARGS_FILE"
 fi
@@ -9118,8 +9172,8 @@ SH
     }
     local rootrepo="$base/root-repo"
     mkdir -p "$rootrepo/scripts" "$rootrepo/godot"
-    cp scripts/gut-check "$rootrepo/scripts/gut-check"
-    chmod +x "$rootrepo/scripts/gut-check"
+    cp scripts/gut-check scripts/godot-select scripts/godot-version.json "$rootrepo/scripts/"
+    chmod +x "$rootrepo/scripts/gut-check" "$rootrepo/scripts/godot-select"
     : >"$rootrepo/godot/test_root.gd"
     out="$(env ARGS_FILE="$base/args-root" GODOT="$base/fake-godot" \
         "$rootrepo/scripts/gut-check" -d godot -s test_root.gd 2>&1)" || {
@@ -9188,8 +9242,8 @@ check_gut_check_bench_compile_fixture() {
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/godot/tests/unit" "$repo/godot/tests/integration" \
         "$repo/godot/tests/bench"
-    cp scripts/gut-check "$repo/scripts/gut-check"
-    chmod +x "$repo/scripts/gut-check"
+    cp scripts/gut-check scripts/godot-select scripts/godot-version.json "$repo/scripts/"
+    chmod +x "$repo/scripts/gut-check" "$repo/scripts/godot-select"
     : >"$repo/godot/tests/unit/test_dup.gd"
     : >"$repo/godot/tests/bench/broken_bench.gd"
     # A fake-godot that reports a compile error and still exits 0: the
@@ -9197,6 +9251,10 @@ check_gut_check_bench_compile_fixture() {
     cat >"$base/fake-godot-markers" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 case "$*" in
     *--check-only*)
         printf 'SCRIPT ERROR: Compile Error: Identifier not found: PaneCwdStore\n'
@@ -9214,6 +9272,10 @@ SH
     cat >"$base/fake-godot-exit" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 case "$*" in
     *--check-only*) exit 1 ;;
 esac
@@ -9228,6 +9290,10 @@ SH
     cat >"$base/fake-godot-clean" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 case "$*" in
     *--check-only*) exit 0 ;;
 esac
@@ -9262,6 +9328,10 @@ SH
     cat >"$base/fake-godot-hostile" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 case "$*" in
     *--check-only*)
         printf 'SCRIPT ERROR: Compile Error: must not run here\n'
@@ -9318,6 +9388,134 @@ SH
     }
 }
 check "gut-check winpid translation" check_gut_check_winpid_fixture
+
+# BUILD-369: godot-select resolves the scripts/godot-version.json pin instead
+# of silently running a mismatched system godot; gut-check uses it with no
+# GODOT export, and explicit GODOT is validated.
+check_godot_select_fixture() {
+    local base="$tmp/godot-select"
+    local repo="$base/repo" out rc
+    local good="$base/good-godot" bad="$base/bad-godot"
+    local home="$base/home" empty_home="$base/home-empty" empty_path="$base/path-empty"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/godot/tests/unit" "$home/.local/opt/godot-4.7.2" \
+        "$empty_home" "$empty_path" "$base/bin-good" "$base/bin-bad"
+    cp scripts/godot-select scripts/godot-version.json scripts/gut-check "$repo/scripts/"
+    chmod +x "$repo/scripts/godot-select" "$repo/scripts/gut-check"
+    : >"$repo/godot/tests/unit/test_pin.gd"
+    cat >"$good" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+if [ -n "${GOOD_MARKER:-}" ]; then
+    printf 'used\n' >"$GOOD_MARKER"
+fi
+printf '* test_fake\n'
+printf -- '---- Run Summary ----\n'
+printf 'Scripts              1\n'
+printf 'Tests                1\n'
+printf -- '---- All tests passed! ----\n'
+SH
+    cat >"$bad" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.8.0.stable.official.fixture\n'
+    exit 0
+fi
+if [ -n "${BAD_MARKER:-}" ]; then
+    printf 'used\n' >"$BAD_MARKER"
+fi
+exit 1
+SH
+    chmod +x "$good" "$bad"
+    cp "$good" "$base/bin-good/godot"
+    cp "$bad" "$base/bin-bad/godot"
+    cp "$good" "$home/.local/opt/godot-4.7.2/godot"
+    chmod +x "$base/bin-good/godot" "$base/bin-bad/godot" "$home/.local/opt/godot-4.7.2/godot"
+
+    out="$(env GODOT="$good" PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>"$base/err")" || {
+        printf 'godot-select rejected a matching explicit GODOT:\n%s\n' "$(cat "$base/err")"
+        return 1
+    }
+    [ "$out" = "$good" ] || {
+        printf 'godot-select printed %s for explicit GODOT, want %s\n' "$out" "$good"
+        return 1
+    }
+    rc=0
+    out="$(env GODOT="$bad" PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q '4.8.0.stable.official.fixture' <<<"$out" \
+        || ! grep -q 'pins Godot 4.7.2' <<<"$out" \
+        || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'godot-select accepted or misreported a mismatched GODOT (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    out="$(env -u GODOT PATH="$base/bin-good" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>"$base/err")" || {
+        printf 'godot-select rejected a matching PATH godot:\n%s\n' "$(cat "$base/err")"
+        return 1
+    }
+    [ "$out" = "$base/bin-good/godot" ] || {
+        printf 'godot-select printed %s for PATH godot, want %s\n' "$out" "$base/bin-good/godot"
+        return 1
+    }
+    out="$(env -u GODOT PATH="$base/bin-bad" HOME="$home" \
+        "$BASH" "$repo/scripts/godot-select" 2>"$base/err")" || {
+        printf 'godot-select did not fall back to the pinned install:\n%s\n' "$(cat "$base/err")"
+        return 1
+    }
+    [ "$out" = "$home/.local/opt/godot-4.7.2/godot" ] || {
+        printf 'godot-select printed %s for the pinned fallback, want %s\n' \
+            "$out" "$home/.local/opt/godot-4.7.2/godot"
+        return 1
+    }
+    grep -q 'godot on PATH' "$base/err" && grep -q 'using pinned Godot 4.7.2' "$base/err" || {
+        printf 'godot-select fallback did not name the PATH mismatch and pin:\n%s\n' \
+            "$(cat "$base/err")"
+        return 1
+    }
+    rc=0
+    out="$(env -u GODOT PATH="$base/bin-bad" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q '4.8.0.stable.official.fixture' <<<"$out" \
+        || ! grep -q 'godot-4.7.2' <<<"$out" \
+        || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'godot-select did not refuse a mismatched PATH godot (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env -u GODOT PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>&1)" || rc=$?
+    if [ "$rc" -ne 3 ] || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'godot-select did not report no-Godot as exit 3 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    out="$(env -u GODOT PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" --help 2>&1)" || {
+        printf 'godot-select --help failed without a Godot install:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^Usage: scripts/godot-select' <<<"$out" || {
+        printf 'godot-select --help did not print usage:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env -u GODOT HOME="$home" PATH="$base/bin-bad:$PATH" \
+        GOOD_MARKER="$base/pinned.marker" BAD_MARKER="$base/system.marker" \
+        "$BASH" "$repo/scripts/gut-check" -s test_pin.gd 2>&1)" || {
+        printf 'gut-check failed with system 4.8 on PATH and no GODOT:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'gut-check: OK' <<<"$out" && grep -q 'using pinned Godot 4.7.2' <<<"$out" \
+        && [ -f "$base/pinned.marker" ] && [ ! -e "$base/system.marker" ] || {
+        printf 'gut-check did not run the pinned 4.7.2 stub exclusively:\n%s\n' "$out"
+        return 1
+    }
+}
+check "godot-select resolution fixture" check_godot_select_fixture
 
 # BUILD-207/208: the version becomes a path segment and comes from VERSION
 # metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.

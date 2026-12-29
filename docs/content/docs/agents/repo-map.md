@@ -40,6 +40,7 @@ gpty/
 │   ├── codeql-gate             # Fail unless every CodeQL analysis the diff needs ran
 │   ├── ci-gate                 # Fail unless every needed ci.yml job passed or was skipped
 │   ├── bot-token               # Mint the gpty-bot app installation token (--check for setup)
+│   ├── godot-select            # Resolve GODOT/PATH/pinned install against scripts/godot-version.json (BUILD-369)
 │   ├── pr                      # Push/open/wait/land a branch through the merge queue
 │   ├── git-askpass-token       # GIT_ASKPASS helper used by scripts/pr
 │   ├── build-wiki              # Pack docs/content/wiki into godot/knowledge.json

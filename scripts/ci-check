@@ -349,7 +349,16 @@ stamp_fingerprint() {
     printf 'pre-push=%s\n' "$(git hash-object githooks/pre-push 2>/dev/null || echo none)"
     printf 'rustc=%s\n' "$(rustc --version 2>/dev/null | head -1 || true)"
     printf 'cargo=%s\n' "$(cargo --version 2>/dev/null | head -1 || true)"
-    printf 'godot=%s\n' "$(command -v godot >/dev/null 2>&1 && godot --version 2>/dev/null | head -1 || echo none)"
+    printf 'godot-select=%s\n' "$(git hash-object scripts/godot-select 2>/dev/null || echo none)"
+    local godot_bin godot_ver
+    godot_bin="$("${BASH:-bash}" "$REPO_ROOT/scripts/godot-select" 2>/dev/null || true)"
+    godot_ver=""
+    if [[ -n "$godot_bin" ]]; then
+        godot_ver="$("$godot_bin" --version 2>/dev/null || true)"
+        godot_ver="${godot_ver%%$'\n'*}"
+        godot_ver="${godot_ver%$'\r'}"
+    fi
+    printf 'godot=%s\n' "${godot_ver:-none}"
 }
 
 tree_clean() {
@@ -1204,11 +1213,23 @@ prepare_godot_runtime() {
     GODOT_READY=1
     media_ready
     header "GDExtension runtime"
-    GODOT="${GODOT:-$(command -v godot 2>/dev/null || echo "")}"
-    if [[ -z "$GODOT" ]]; then
+    # godot-select enforces the scripts/godot-version.json pin: explicit GODOT
+    # is validated, a mismatched PATH godot resolves to the pinned install or
+    # fails fast, and only "no Godot anywhere" (exit 3) is a skip (BUILD-369).
+    local resolved rc=0
+    resolved="$("${BASH:-bash}" "$REPO_ROOT/scripts/godot-select")" || rc=$?
+    if (( rc == 3 )); then
+        GODOT=""
         skip_gate "godot not found — skipping the Godot tests"
         return 0
     fi
+    if (( rc != 0 )); then
+        GODOT=""
+        fail "Godot engine matches the scripts/godot-version.json pin (scripts/godot-select)"
+        check_failed
+        return 0
+    fi
+    GODOT="$resolved"
     echo "  Building GDExtension..."
     cargo build --locked -p gpty-gdext 2>&1 || {
         fail "gdext build"

@@ -34,7 +34,9 @@
 # static autoload reference in one is a compile error no other gate surfaces
 # (BUILD-186 - `switch_bench.gd` sat broken unseen).
 #
-# Requires godot on PATH; GODOT=<path> overrides.
+# Resolves Godot through scripts/godot-select: GODOT=<path> overrides but must
+# match the scripts/godot-version.json pin; otherwise PATH or the pinned
+# $HOME/.local/opt/godot-<version>/ install is used (BUILD-369).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -147,11 +149,9 @@ done
 
 # Checked after the argument parser so `--help` and unknown options work
 # without godot (the tooling-smoke help contract runs on hosts with no editor).
-GODOT="${GODOT:-$(command -v godot || true)}"
-if [[ -z "$GODOT" ]]; then
-    echo "gut-check: godot not found on PATH (set GODOT=<path>)" >&2
-    exit 1
-fi
+# godot-select enforces the scripts/godot-version.json pin, falls back to the
+# installed pinned binary, and fails fast with the install recipe (BUILD-369).
+GODOT="$("${BASH:-bash}" "$ROOT/scripts/godot-select")" || exit 1
 
 # The bench entry points compile under `-s` before the GUT run. Measured on
 # 4.7.2: `--check-only` exits 0 even when a dependency fails to compile (only
