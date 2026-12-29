@@ -6679,17 +6679,22 @@ cards, edit raw column names, reorder within a column, and drag or keyboard-move
 columns. The property editor supports generic open/in_progress/blocked/done status, priority/badges,
 assignees, tags, labels, and extensible typed dates without discarding unknown fields.
 
-All edits operate on the source-span model and return a fresh stamp/document. Optimistic updates
-roll back on refusal; conflicts leave the user's draft intact and offer reload/review rather than
-clobbering terminal edits. Raw-column drag/drop has a drop indicator and equivalent keyboard
-operation. Do not move files, infer virtual-lane mutations, edit detail bodies, or interpret roadmap
-statuses specially in this generic editor.
+All edits operate on the source-span model and return a fresh stamp/document. Use commit-then-apply:
+call IPC-55 first, leave the current model/selection/focus unchanged while the bounded synchronous
+write runs, and update the model only from the returned document/stamp after success. There is no
+optimistic mutation or rollback. Refusal/conflict leaves the displayed board unchanged and the
+user's draft intact, with reload/review offered instead of clobbering terminal edits. Raw-column
+drag/drop has a drop indicator and equivalent keyboard operation. Do not move files, infer
+virtual-lane mutations, edit detail bodies, or interpret roadmap statuses specially in this generic
+editor.
 
 Add model/GUT tests for every field, literal-sigil escaping, invalid dates, duplicate metadata
-warnings, keyboard and pointer moves, create/delete, conflict rollback, and untouched-source golden
-files through the real FFI. Verify unknown fields/comments/prose remain byte-identical outside
-touched spans. Acceptance: scoped Kanban tests and `cargo test -p gpty-gdext` pass, and a live smoke
-demonstrates save followed by terminal-side observation of the expected one-file change.
+warnings, keyboard and pointer moves, create/delete, success applying exactly the returned
+document/stamp, refusal leaving model and focus unchanged, conflict preserving drafts, and
+untouched-source golden files through the real FFI. Verify unknown fields/comments/prose remain
+byte-identical outside touched spans. Acceptance: scoped Kanban tests and `cargo test -p gpty-gdext`
+pass, and a live smoke demonstrates save followed by terminal-side observation of the expected
+one-file change.
 
 ## GUI-269
 
@@ -6699,17 +6704,24 @@ bounded section reads/writes and GUI-268 supplies card editing. Add the correspo
 linked section. Reuse CodeEdit, MarkdownView preview, MarkdownAnchors, ScrollHints, and the
 Wiki-style dirty-buffer leave guard rather than building another Markdown editor.
 
-Opening a card retains board/source identity and fragment. Save uses the loaded section stamp,
-leaves all bytes outside the section untouched, and returns conflict without replacing the dirty
-buffer. Closing, switching cards, reloading, or pane teardown with a dirty draft requires an
-explicit non-destructive choice. Large parent detail files are never loaded wholesale into GDScript.
+Opening a card retains board/source identity, fragment, and effective `detail_edit: full |
+prose_only | read_only` capability. Save uses the loaded section stamp and commit-then-apply: the
+backend writes first and the drawer replaces its clean model only from the returned section/stamp;
+there is no optimistic mutation or rollback. All bytes outside the section remain untouched.
+`prose_only` delegates protected-field enforcement to CORE-62 and displays that ID/title/provenance
+fields are domain-owned; `read_only` disables editing with an accessible explanation.
+Refusal/conflict leaves the current model and dirty draft intact. Closing, switching cards,
+reloading, or pane teardown with a dirty draft requires an explicit non-destructive choice. Large
+parent detail files are never loaded wholesale into GDScript. Roadmap activation is GUI-276;
 Wiki/Open-As routing and automatic polling are separate integrations.
 
-Add FFI fragment/error tests plus GUT coverage for clean open/save, preview, dirty navigation/close,
-conflicting external writes, focus return, and accessible editor/preview controls. Include a
-large-file fixture proving only the selected section crosses the FFI. Acceptance: scoped GUT, `cargo
-test -p gpty-gdext`, `check-ffi-surface`, and a live conflict smoke pass with no secondary file
-write or silent data loss.
+Add FFI fragment/error/policy tests plus GUT coverage for clean open/save, authoritative returned
+section/stamp application, refusal with unchanged model/draft, preview, dirty navigation/close,
+conflicting external writes, focus return, and accessible editor/preview/read-only controls. Include
+a large-file fixture proving only the selected section crosses the FFI and prose-only attack
+fixtures proving protected lines never reach staging. Acceptance: scoped GUT, `cargo test -p
+gpty-gdext`, `check-ffi-surface`, and a live conflict smoke pass with no secondary file write or
+silent data loss.
 
 ## GUI-270
 
@@ -6761,15 +6773,19 @@ Viewer.
 
 Extend `WorkspacePaneLifecycle.request_pane_into`
 (`godot/scenes/terminal/workspace_pane_lifecycle.gd:174`), not the Workspace root, with canonical
-single-file board identity for focus-or-spawn. Add WikiPane Open as Kanban and the detail drawer's
-Open in Wiki request using validated absolute/relative paths. Do not duplicate board
-detection/parsing in GDScript and do not add directory-board targets before CORE-63/GUI-273.
+single-file board identity for focus-or-spawn. Add WikiPane Open as Kanban using validated
+absolute/relative paths. The detail drawer offers Open in Wiki only when its effective capability is
+`detail_edit: full`; hide it for `prose_only` and `read_only`, because WikiPane/vault_note_write
+cannot enforce protected roadmap ID/title/Commits fields. The guarded drawer remains the Kanban
+editing surface for restricted details. Do not duplicate board detection/parsing in GDScript and do
+not add directory-board targets before CORE-63/GUI-273.
 
 Tests cover `.board` default/source routes, `.md` compatibility, canonical-path deduplication,
-requested-fragment navigation, Wiki handoffs, missing/escaping paths, keyboard activation, and
-preservation of media/system-open routes. Acceptance: scoped routing/Wiki/pane-lifecycle GUT plus
-live smoke proves one existing board is focused rather than duplicated and all prior routes remain
-intact. Update the affected user and repo-map documentation in the same row.
+requested-fragment navigation, full-policy Wiki handoffs, hidden restricted-policy Wiki handoffs,
+missing/escaping paths, keyboard activation, and preservation of media/system-open routes.
+Acceptance: scoped routing/Wiki/pane-lifecycle GUT plus live smoke proves one existing board is
+focused rather than duplicated, restricted details cannot bypass policy through the drawer, and all
+prior routes remain intact. Update the affected user and repo-map documentation in the same row.
 
 ## GUI-273
 
@@ -6784,36 +6800,42 @@ GUI-267, GUI-270, GUI-271, and GUI-272.
 Add the directory Open as Kanban target now that the backend exists; preserve existing FileTree
 directory navigation and Wiki-vault choices. Display root-index, frontmatter-grouped, and
 folder-per-lane boards in source/deterministic order, but keep all directory cards read-only in this
-slice. Custom grouping and virtual-lane field mutations are GUI-275; no file rename or link rewrite
-is offered here.
+slice. A persistent read-only indicator and accessible tooltip explain that folder-per-lane cards
+cannot be dragged because moving files can break links, and direct users to frontmatter `group_mode:
+field` for movable directory cards. Custom grouping and virtual-lane field mutations are GUI-275; no
+file rename or link rewrite is offered here.
 
 GUT covers breadcrumbs, cycles, deterministic grouping from the backend, job cancellation,
-clean/dirty external refresh, focus restoration, and accessible loading/error states. Integration
-tests cover directory routing and canonical focus. Measure navigation and refresh against the
-CORE-63 4,000-card fixture without constructing offscreen cards. Acceptance: scoped GUT/live smoke
-and the large-tree measurement pass with bounded loading and no card/file mutation.
+clean/dirty external refresh, focus restoration, accessible loading/error states, and the
+visible/screen-reader folder-lane read-only explanation. Integration tests cover directory routing
+and canonical focus. Measure navigation and refresh against the CORE-63 4,000-card fixture without
+constructing offscreen cards. Acceptance: scoped GUT/live smoke and the large-tree measurement pass
+with bounded loading and no card/file mutation.
 
 ## GUI-274
 
 **Kanban opens the projected gPTY roadmap read-only** - BUILD-372 establishes `roadmap/` as the sole
 writable domain source; GUI-273 supplies nested navigation and GUI-275 supplies view grouping. Add
 Open Project Roadmap when the workspace contains the canonical `roadmap/roadmap.board`, using
-canonical focus-or-spawn and the existing directory/card/detail views. Depends on BUILD-372,
-GUI-273, and GUI-275.
+canonical focus-or-spawn and the existing directory/card/detail views. This slice is read-only end
+to end; GUI-276 separately enables guarded detail-prose writes. Depends on BUILD-372, GUI-273, and
+GUI-275.
 
-Consume the parsed `read_only` capability already emitted by BUILD-371 and enforced by CORE-61/62
-and IPC-55; this GUI row adds no second policy mechanism. Hide/disable mutation controls and surface
-the backend's `read_only` refusal rather than merely relying on hidden buttons. Default presentation
-retains source row order because order is priority. The adapter displays open, done, dropped, and
-wontfix as four distinct states; it never translates dropped/wontfix into generic blocked or adds an
-in-progress roadmap state. Titles, IDs, detail evidence, commit provenance, and screenshot links
-remain intact. Optional view-only regrouping must not reorder or rewrite the source.
+Consume the board `read_only` and independent `detail_edit` capabilities emitted by BUILD-371 and
+enforced by CORE-61/62 and IPC-55. Hide/disable board and detail mutation controls and surface
+backend refusals rather than merely relying on hidden buttons. Default presentation retains source
+row order because order is priority. The adapter displays open, done, dropped, and wontfix as four
+distinct states; it never translates dropped/wontfix into generic blocked or adds an in-progress
+roadmap state. Titles, IDs, detail evidence, commit provenance, and screenshot links remain intact.
+Optional view-only regrouping must not reorder or rewrite the source.
 
-Tests cover exact status mapping, queue order, read-only FFI refusal, hidden mutation actions,
-detail/capture navigation, dropped versus wontfix fixtures, missing projection, and canonical focus
-identity. A live smoke opens the real roadmap through FileTree and the empty-state action and
-verifies no tile operation writes index/status/provenance files. Acceptance: scoped GUT/FFI tests
-and live smoke pass; roadmap audit and sync-docs `--check` remain clean after the session.
+Do not offer Open in Wiki for protected roadmap details in this slice; WikiPane cannot enforce
+either read-only or prose-only policy. Tests cover exact status mapping, queue order, read-only FFI
+refusal, hidden board/detail mutation actions, detail/capture navigation, dropped versus wontfix
+fixtures, missing projection, hidden Wiki handoff, and canonical focus identity. A live smoke opens
+the real roadmap through FileTree and the empty-state action and verifies no tile operation writes
+index/status/provenance/detail files. Acceptance: scoped GUT/FFI tests and live smoke pass; roadmap
+audit and sync-docs `--check` remain clean after the session.
 
 ## GUI-275
 
@@ -6828,10 +6850,12 @@ the load/group request rather than maintaining a second grouping implementation.
 
 Virtual-lane drag and keyboard moves update only the selected field in the card's existing file with
 its expected stamp; they never rename the file, derive a folder destination, or rewrite
-inbound/outbound links. Folder-per-lane boards and documents with the parsed `read_only` capability
-remain read-only. Multi-valued fields define exact add/remove semantics, unknown groups are
-deterministic, and conflicts preserve the draft/selection while offering review/reload. Generic
-statuses remain distinct from the later read-only roadmap adapter.
+inbound/outbound links. Use the same commit-then-apply contract as GUI-268: the model changes only
+from the document/stamp returned after a successful write, never optimistically. Folder-per-lane
+boards and documents with the parsed `read_only` capability remain read-only and retain GUI-273's
+accessible explanation. Multi-valued fields define exact add/remove semantics, unknown groups are
+deterministic, and refusal/conflict leaves the model unchanged while preserving the draft/selection
+for review/reload. Generic statuses remain distinct from the later read-only roadmap adapter.
 
 Add model/GUT tests for every precedence combination, built-in/custom field, multi-valued cards,
 unknown/empty groups, keyboard and pointer moves, malformed group_field, a read-only root with a
@@ -6839,3 +6863,31 @@ nested `read_only: false` child, conflict recovery, and untouched-source golden 
 the named field's source span changes and no file rename/link rewrite occurs. Acceptance: scoped GUT
 and real-FFI mutation tests pass for nested/frontmatter boards; navigation performance remains
 covered by GUI-273 and is not repeated as this row's acceptance.
+
+## GUI-276
+
+**Roadmap detail prose edits preserve domain-owned fields** - GUI-274 opens the projected roadmap
+read-only and CORE-62/IPC-55 expose the independent `detail_edit: prose_only` capability. Enable the
+existing section-sliced detail drawer for roadmap detail prose while keeping every index/board
+mutation read-only. This is the v0.8.13 slice that makes roadmap evidence editable in gPTY without
+bypassing structural domain rules. Depends on GUI-274 and CORE-62.
+
+The backend must reject changes to the `## AREA-N` heading, the exact `**Title** - ` prefix, every
+`Commits:` line, and any injected roadmap-ID heading before staging. Only prose after the title
+separator and elsewhere in the unique section is editable. Use commit-then-apply: CORE-62 returns
+the updated section/stamp and the drawer updates only after success; refusal/conflict leaves the
+draft and current model intact for review/reload. Index add/close/status/title/order operations
+remain exclusively in `scripts/roadmap` or another domain-aware tool. Terminal/editor use remains
+possible and is not a security boundary.
+
+Do not offer the detail drawer's Open in Wiki action for roadmap or other non-full detail policies:
+WikiPane/vault_note_write cannot enforce prose-only fields. Generic full-policy details retain that
+handoff through GUI-272. The guarded drawer is the supported Kanban edit path for roadmap prose;
+this row does not add WikiPane policy enforcement or roadmap index editing.
+
+Tests cover successful prose-only saves, commit-then-apply model updates, exact protected-line
+preservation, attempted ID/title-prefix/Commits/injected-heading edits, root-policy substitution,
+stale-stamp conflicts, hidden Open in Wiki, and unchanged index files. A live smoke edits roadmap
+detail prose in the drawer and verifies `roadmap audit` plus sync-docs `--check` remain clean.
+Acceptance: scoped GUT/FFI tests and live smoke pass, with no structural roadmap mutation or
+WikiPane bypass.

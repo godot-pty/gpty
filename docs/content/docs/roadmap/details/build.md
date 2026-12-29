@@ -6975,46 +6975,54 @@ the code extraction. Projection generation and writer cutover are separate rows.
 domain semantics and CORE-60/61 the board source model and byte-round-trip writer. Create the
 complete candidate `roadmap/` ledger: canonical `roadmap/roadmap.board`, chain `.board` files,
 details, and screenshots, plus deterministic `scripts/roadmap sync-docs` generation of `ROADMAP.md`
-and `docs/content/docs/roadmap/**`. Emit `board_version: 1` and `read_only: true` in the root and
-every chain board; linked details inherit the root policy. Depends on CORE-60, CORE-61, and
-BUILD-370. Do not switch existing writers or expose the projection in the GUI yet.
+and `docs/content/docs/roadmap/**`. Emit `board_version: 1`, `read_only: true`, and `detail_edit:
+prose_only` in the root and every chain board. Index rows and nested board cards are read-only;
+linked detail prose is guarded rather than read-only. Depends on CORE-60, CORE-61, and BUILD-370. Do
+not switch existing writers or expose the projection in the GUI yet.
 
 Define an explicit lossless adapter for `⬜`, `✅`, `🚫`, and `❌`; no in-progress state and no merged
 dropped/wontfix value. Preserve every ID, row position, title, detail section, commit list, reason,
-release heading/prose, Hugo title/weight, screenshot link, capability join, and generated-row byte
-cap. Generated Markdown tables omit presentation-only board tokens rather than allowing token text
-to break title limits. Add `roadmap/**` REUSE coverage when the new source files land.
+release heading/prose, Hugo title/weight, screenshot reference, section prose, and public link. Do
+not preserve historical generated-table whitespace, line wrapping, or other formatting quirks in
+`.board`: the normalized generator owns presentation. Cover hand-wrapped prose, varying table
+spacing, and `future.md`'s table without a preceding `##` release heading. Add the new `roadmap/**`
+REUSE coverage and generated-source notices in this row. GUI detail editing is limited by the
+prose-only contract; no Kanban index add/close/status/title/order operation is introduced.
 
-Acceptance is comparative, not visual: generated output matches every pre-existing target
-byte-for-byte; global ID-set/order/status/title/detail/provenance diffs are empty; next, stats,
-audit, and release-check results match the old ledger. Both Python and Rust exercise the shared
-`crates/gpty-core/tests/fixtures/kanban/` corpus, and Python-emitted boards must parse and
-byte-round-trip through CORE-60/61 before sync-docs succeeds. Golden fixtures include all statuses,
-the concrete sigil/escaping grammar, read-only policy, malformed IDs, title mismatch, stale mirrors,
-and drift refusal. Run the generator twice to prove determinism. Writer/CI cutover remains
-BUILD-372, so this row cannot strand the project on two writable ledgers.
+Acceptance is semantic and deterministic, not a byte comparison with pre-migration Hugo whitespace:
+empty global ID-set/order/status/title/detail/Commits diffs; identical next, stats, audit, and
+release-check results; clean `python3 scripts/docs-check` and `cd docs && hugo`; and a second
+generator run byte-identical to the first normalized output with zero drift. Both Python and Rust
+exercise the shared `crates/gpty-core/tests/fixtures/kanban/` corpus, and Python-emitted boards must
+parse and byte-round-trip through CORE-60/61 before sync-docs succeeds. Golden fixtures include all
+statuses, the concrete sigil/escaping grammar, read-only index/prose-only detail policy, malformed
+IDs, title mismatch, stale mirrors, and drift refusal. Writer/CI cutover remains BUILD-372, so this
+row cannot strand the project on two writable ledgers.
 
 ## BUILD-372
 
-**Roadmap writers and CI consume only the .board ledger** - BUILD-371 proves a complete byte-exact
-candidate projection. Switch `scripts/roadmap` and the shared domain library to mutate only
-`roadmap/`; generated Hugo/README files have no hand-edit path. Update docs-check, build-docs,
+**Roadmap writers and CI consume only the .board ledger** - BUILD-371 proves a semantically lossless
+deterministic candidate projection. Switch `scripts/roadmap` and the shared domain library to mutate
+only `roadmap/`; generated Hugo/README files have no hand-edit path. Update docs-check, build-docs,
 docs/setup.sh, check-capabilities, capability evidence paths, ci-classes, release/docs workflows,
 and affected guides together so every reader and gate names the same source of truth.
 
 `sync-docs` runs after domain mutations and in release/docs workflows; `--check` fails stale
 generated output before commit/CI. Preserve stable AREA-N links and all existing CLI
-commands/refusals. No Kanban status/title/close mutation is introduced. Existing CLI domain
+commands/refusals. No Kanban index status/title/close mutation is introduced. Existing CLI domain
 operations retain their validated staging/refusal behavior, but this row claims no new crash-atomic
 cross-file transaction: authoritative domain writes complete before deterministic regeneration,
-interruption leaves generated drift visible, and read-only Kanban never invokes those multi-file
-domain mutations.
+interruption leaves generated drift visible, and Kanban never invokes those multi-file domain
+mutations. Guarded detail-prose writes use CORE-62's one-file transaction and cannot alter index
+rows, ID headings, title prefixes, or Commits provenance.
 
-Repeat the complete pre/post evidence on the real repository: empty global
-ID/order/status/title/detail/provenance diffs, byte-identical generated targets, identical
-next/stats/audit/release-check results, valid capability evidence, and successful
-add/move/record/close dry-run fixtures. Re-run the shared Rust/Python `.board` conformance corpus
-after every domain-operation fixture so Python-written source still parses and round-trips through
-the Rust reader/writer. Acceptance: roadmap selftest/audit, docs-check, build-docs,
-check-capabilities, cross-language conformance, and sync drift tests pass. The projected board is
-ready for read-only dogfooding, but GUI activation remains GUI-274.
+Repeat the complete pre/post semantic evidence on the real repository: empty global
+ID/order/status/title/detail/Commits diffs, identical next/stats/audit/release-check results, valid
+capability evidence, successful add/move/record/close dry-run fixtures, clean docs-check and `cd
+docs && hugo`, and a second generator run byte-identical to the first normalized output. Do not
+require equality with historical generated whitespace or wrapping. Re-run the shared Rust/Python
+`.board` conformance corpus after every domain-operation fixture so Python-written source still
+parses and round-trips through the Rust reader/writer. Acceptance: roadmap selftest/audit,
+docs-check, Hugo build, build-docs, check-capabilities, cross-language conformance, and sync drift
+tests pass. The projected board is ready for read-only index browsing in GUI-274 and guarded
+detail-prose editing in GUI-276.

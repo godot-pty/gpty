@@ -936,18 +936,19 @@ inline-versus-link precedence, and literal sigils are normative in
 produce bounded warnings instead of silent last-write-wins or date guessing. Generic statuses are
 open, in_progress, blocked, and done. Unknown fields remain attached to raw spans, not merely a
 typed map that loses quoting/comments/order. Plain Markdown loads without frontmatter. Parse the
-frontmatter `read_only: true` policy into the document capabilities. Arbitrary table-backed Markdown
-is not writable or implicitly converted.
+frontmatter board `read_only: true` policy and independent closed `detail_edit: full | prose_only |
+read_only` policy into document capabilities. Board read-only and guarded detail-prose editing are
+separate capabilities. Arbitrary table-backed Markdown is not writable or implicitly converted.
 
 Add `fuzz/fuzz_targets/kanban.rs` plus the shared `crates/gpty-core/tests/fixtures/kanban/` corpus
-for escaping, fences, links, malformed YAML, unknown fields, read-only capabilities, CRLF, UTF-8
-boundaries, and bounded diagnostics. This corpus is the cross-language conformance contract later
-exercised by the Python roadmap generator. Give `docs/content/docs/agents/kanban-board-format.md`
-the required title/weight front matter and add its AGENTS.md Guides-table row in the same change.
-Acceptance: `cargo test -p gpty-core kanban` proves parsed spans reproduce every untouched input
-byte exactly, the fuzz target has no panic/unbounded allocation, and `python3 scripts/docs-check`
-plus `./scripts/build-docs` accept the new normative page. No mutation, directory traversal, FFI,
-UI, or roadmap status mapping is in this row.
+for escaping, fences, links, malformed YAML, unknown fields, board read-only and independent
+detail-edit capabilities, CRLF, UTF-8 boundaries, and bounded diagnostics. This corpus is the
+cross-language conformance contract later exercised by the Python roadmap generator. Give
+`docs/content/docs/agents/kanban-board-format.md` the required title/weight front matter and add its
+AGENTS.md Guides-table row in the same change. Acceptance: `cargo test -p gpty-core kanban` proves
+parsed spans reproduce every untouched input byte exactly, the fuzz target has no panic/unbounded
+allocation, and `python3 scripts/docs-check` plus `./scripts/build-docs` accept the new normative
+page. No mutation, directory traversal, FFI, UI, or roadmap status mapping is in this row.
 
 ## CORE-61
 
@@ -959,44 +960,65 @@ create-new parent containment and exclusive creation (`crates/gpty-core/src/vaul
 `crates/gpty-core/src/vault.rs:963`) into shared `pub(crate)` helpers instead of adding a second
 path-security implementation.
 
-Every operation revalidates the canonical root, relative path, regular-file type, and loaded
-`(mtime_ns, size)` stamp. Every mutation returns the closed `read_only` refusal before staging when
-either the target document or its owning root/index board declares `read_only`; the root/active
-identity comes from the bounded load result, and a nested child cannot re-enable writes with
-`read_only: false`. Rewrite only touched spans, preserve all unrelated bytes and the existing file
-mode, stage a hidden sibling temporary file, and rename exactly one file. A stamp mismatch returns
-conflict; staging/rename failure leaves the original intact. Do not force persistence-style
-owner-only modes onto shared project boards. There is deliberately no multi-file transaction or
-rollback.
+Every board operation revalidates the canonical root, relative path, regular-file type, and loaded
+`(mtime_ns, size)` stamp. Every board/index mutation returns the closed `read_only` refusal before
+staging when either the target board or its owning root/index board declares `read_only`; the
+root/active identity comes from the bounded load result, and a nested child cannot re-enable board
+writes with `read_only: false`. This board policy does not implicitly make linked detail prose
+read-only: CORE-62 applies the independent `detail_edit` capability, allowing the roadmap's
+read-only indexes and prose-only details. Rewrite only touched spans, preserve all unrelated bytes
+and the existing file mode, stage a hidden sibling temporary file, and rename exactly one file. A
+stamp mismatch returns conflict; staging/rename failure leaves the original intact. Do not force
+persistence-style owner-only modes onto shared project boards. There is deliberately no multi-file
+transaction or rollback.
 
 Add mutation golden tests proving unrelated bytes remain unchanged,
 conflict/symlink/non-regular-file refusal, create-new semantics, parser/mutation round trips, a
 read-only root with a nested `read_only: false` child, and fault injection at temporary write,
 permission copy, and rename. Cover Windows replacement behavior without weakening containment.
 Acceptance: `cargo test -p gpty-core kanban` and the scoped mutation fuzz run pass with no
-cross-file writes. Detail-section slicing and UI/FFI integration remain separate rows.
+cross-file writes. Detail-section policy and slicing are CORE-62; UI/FFI integration remain separate
+rows.
 
 ## CORE-62
 
 **Kanban detail sections use single-file guarded writes** - large roadmap detail pages should not be
 loaded or rewritten wholesale for one card. Building on CORE-61's shared path and one-file writer,
-add `detail_read` and `detail_write` to `crates/gpty-core/src/kanban.rs` for a board root, validated
-relative Markdown path, and optional fragment.
+add `detail_read(path, root, fragment)` and `detail_write(path, root, fragment, expected_stamp,
+replacement_section)` for root-relative Markdown linked by `detail: <path>#<fragment>`. Implement a
+Rust-side `BufReader`/`BufWriter` heading scanner and streaming replacement in `gpty-core::kanban`,
+reusing the vault's path/UTF-8 helpers where applicable rather than GDScript `TextRead`. Cap parent
+files at 64 MiB and returned/replacement sections at 2 MiB; validate UTF-8 across internal buffer
+boundaries and reject truncated/invalid sequences without lossy decoding. Return only the matching
+section, never the whole multi-megabyte parent to GDScript, and stream prefix/suffix bytes to the
+sibling temporary file during replacement.
 
 Resolve exactly one unique heading section, including its body but excluding the next
-same-or-higher-level heading. Return bounded section text, CRLF/source identity, its stamp, and the
-owning board's read-only capability. Writes splice only that section and recheck containment,
-regular-file type, fragment uniqueness, expected stamp, and the owning root/index board's
-`read_only` policy; a child cannot re-enable writes with `read_only: false`, and refusal occurs
-before staging. Missing, duplicate, ambiguous, escaping, or over-cap fragments return bounded
-errors. Renaming a card or detail title never implicitly updates another file; generated mirrors and
-roadmap title/status changes are outside this primitive.
+same-or-higher-level heading. Return bounded section text, CRLF/source identity, its stamp, and an
+effective `detail_edit: full | prose_only | read_only` capability derived from the owning root/index
+metadata. An explicit detail policy is independent of board/index `read_only`: the roadmap uses
+read-only indexes plus `prose_only` details; absent explicit detail metadata, a read-only
+target/root defaults details to read-only and a writable target defaults to full. A child cannot
+override the root's board or detail policy.
 
-Tests cover small and multi-megabyte documents, identical heading text at different levels,
-duplicate anchors, nested headings, CRLF, malformed UTF-8, external-edit conflicts, and proof that
-bytes before/after the section are unchanged. Acceptance: scoped `gpty-core` tests demonstrate
-bounded reads and one-file guarded replacement with no rollback or secondary write. GDExtension
-methods and the drawer UI are delivered separately.
+A `prose_only` write preserves the exact `## AREA-N` heading, the exact `**Title** - ` prefix, and
+every `Commits:` line; reject added, removed, modified, or reordered protected lines and any
+additional roadmap-ID heading before staging. Prose after the title separator and elsewhere in the
+section remains editable. All writes splice only that section and recheck containment, regular-file
+type, fragment uniqueness, expected stamp, and effective policy. Missing, duplicate, ambiguous,
+escaping, protected-field, or over-cap fragments return bounded errors. Renaming a card or detail
+title never implicitly updates another file; index/title/status/provenance domain mutations remain
+outside this primitive.
+
+Tests cover small and multi-megabyte documents with a target beyond the first 2 MiB,
+parent/section/replacement caps, UTF-8 sequences split across scanner buffers, identical heading
+text at different levels, duplicate anchors, nested headings, CRLF, malformed/truncated UTF-8,
+external-edit conflicts, every effective-policy combination, and proof that bytes before/after the
+section are unchanged. Attack tests attempt ID/title-prefix/Commits edits, injected ID headings,
+root-policy substitution, symlink escape, oversized replacement, and stale stamps. Acceptance:
+scoped `gpty-core` tests prove bounded streaming reads, guarded single-file replacement, and refusal
+without staging. The GUI exposes roadmap prose editing only in GUI-276; WikiPane is not a bypass or
+part of this primitive.
 
 ## CORE-63
 
@@ -1010,16 +1032,19 @@ Support an explicit root index board (`_board.board`, `_board.md`, or `roadmap.b
 deterministic discovery order), read-only folder-per-lane discovery, and frontmatter-grouped
 directories; the roadmap producer's canonical root is `roadmap/roadmap.board`. Return canonical
 board identity, relative links, source stamps, bounded warnings, graph edges for cycle-safe
-navigation, and the inherited `read_only` capability. A root policy cannot be re-enabled by a child
-`read_only: false`. Enforce aggregate files, total bytes, cards, depth, frontmatter/text sizes,
-queued results, and cancellation latency in addition to per-file limits. Validate optional
-board-metadata defaults `group_mode: column | field` and `group_field`; these are document defaults
-only, while GUI-275's pane settings supply an explicit override passed with the load/group request.
-Folder location is presentation only; this backend supplies no rename/move operation.
+navigation, the inherited board `read_only` capability, and the independent inherited `detail_edit`
+policy. A root board policy cannot be re-enabled by a child `read_only: false`, and a child cannot
+replace the root detail policy. Read-only board indexes can therefore still expose prose-only linked
+details. Enforce aggregate files, total bytes, cards, depth, frontmatter/text sizes, queued results,
+and cancellation latency in addition to per-file limits. Validate optional board-metadata defaults
+`group_mode: column | field` and `group_field`; these are document defaults only, while GUI-275's
+pane settings supply an explicit override passed with the load/group request. Folder location is
+presentation only; this backend supplies no rename/move operation.
 
 Tests cover symlink escape/cycles, duplicate canonical boards, deep/wide trees, aggregate-cap
-refusal, torn UTF-8, cancellation, stale job generations, external replacement, and deterministic
-ordering. Benchmark a representative 4,000-card tree for wall time, memory, result size, and
-cancellation. Acceptance: scoped Rust/FFI tests and the benchmark pass with responsive polling and
-no unbounded scan or worker-side Godot call. Nested navigation is GUI-273 and stable-path
-virtual-lane mutations are GUI-275.
+refusal, torn UTF-8, cancellation, stale job generations, external replacement, deterministic
+ordering, and independent board/detail policy inheritance. Benchmark a representative 4,000-card
+directory with bounded files/bytes and report scan time, poll latency, peak queued results, and
+cancellation latency. Acceptance: scoped Rust/FFI tests and the benchmark pass with responsive
+polling and no unbounded scan or worker-side Godot call. Nested navigation is GUI-273 and
+stable-path virtual-lane mutations are GUI-275.

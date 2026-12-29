@@ -979,22 +979,24 @@ Consequence inferred, not reproduced.
 
 **GptyKanban exposes bounded single-file board operations** - CORE-61 provides safe single-file
 operations, but GDScript cannot call them through the existing facets. Add
-`crates/gpty-gdext/src/kanban_api.rs` with a registered `GptyKanban` class and the
-stale-extension/error paths required for a new class. Follow `skill://gpty-public-surface`; this row
-adds no socket verb, CLI subcommand, or MCP tool.
+`crates/gpty-gdext/src/kanban_api.rs` with a registered `GptyKanban` class/facet,
+`ClassDB.instantiate` stale-extension handling, and the closed request parser.
 
 Export only the initial single-file surface: load, create, mutate, and check-stamps. Complex inputs
 use one JSON `GString`; outputs are bounded JSON with closed operation/error vocabularies, canonical
-root/active identity, source stamps, warnings, and the parsed `read_only` capability. Mutate accepts
-the canonical root/active identity returned by load and revalidates the owning root/index policy, so
-a caller cannot substitute another root or bypass an inherited refusal. `read_only` is a backend
-refusal vocabulary, not merely a UI hint. Payloads cannot select arbitrary paths outside the loaded
-board root. Preserve board content out of logs and bound all diagnostic strings. Synchronous work is
+root/active identity, source stamps, warnings, the parsed board `read_only` capability, and
+independent `detail_edit: full | prose_only | read_only` capability. Successful mutations return the
+authoritative updated document/stamp for commit-then-apply consumers. Mutate accepts the canonical
+root/active identity returned by load and revalidates the owning root/index policy, so a caller
+cannot substitute another root or bypass an inherited board refusal. These are backend refusal
+vocabularies, not merely UI hints. Payloads cannot select arbitrary paths outside the loaded board
+root. Preserve board content out of logs and bound all diagnostic strings. Synchronous work is
 limited to the single-file caps established by CORE-60/61; asynchronous directory jobs are not
 hidden in this API.
 
-Add Rust contract tests for malformed/unknown/oversized requests, every operation/error shape, path
-refusal, stale stamps, and `scripts/check-ffi-surface` coverage for every GDScript caller.
-Acceptance: `cargo test -p gpty-gdext`, `./scripts/check-ffi-surface`, and a stale-library smoke
-prove bounded answers and no dead call. Pane registration, detail exports, and directory loading
-remain dependent slices.
+Add Rust contract tests for malformed/unknown/oversized requests, every operation/error shape,
+path/root-policy refusal, stale stamps, independent board/detail capabilities, authoritative success
+payloads, and `scripts/check-ffi-surface` coverage for every GDScript caller. Acceptance: `cargo
+test -p gpty-gdext`, `./scripts/check-ffi-surface`, and a minimal GDScript instantiate/call smoke
+pass. Pane registration, directory jobs, and control-surface CLI/MCP methods are separate work; this
+is a private GUI facet, not a public orchestration API.

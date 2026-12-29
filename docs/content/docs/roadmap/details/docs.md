@@ -991,17 +991,18 @@ Commits: 5af9ca9
 **The v0.8.13 changelog and captures record Kanban boards** - the release needs user-facing evidence
 after the Godot 4.8 uplift and all Kanban slices land. Write the v0.8.13 changelog from the actual
 commit range, covering source-preserving boards, accessible virtualized views, safe
-editing/recovery, file routing, nested directories, and the read-only roadmap projection. Do not
-claim roadmap index editing, folder moves, multi-file atomicity, or orchestration.
+editing/recovery, file routing, nested directories, read-only roadmap indexes, and guarded roadmap
+detail-prose editing. Do not claim roadmap index/title/status/provenance editing, WikiPane policy
+enforcement, folder moves, multi-file atomicity, or orchestration.
 
 Capture the real bumped application through the release screenshot workflow: single-file board/list,
-card/detail editing, dense virtualized lanes, directory breadcrumbs, and the read-only gPTY roadmap.
-Include both themes where card/label contrast matters, run a vision sanity pass, and link the final
+card/detail editing, dense virtualized lanes, directory breadcrumbs with the folder-lane read-only
+explanation, and the gPTY roadmap with protected indexes and a guarded detail-prose edit. Include
+both themes where card/label contrast matters, run a vision sanity pass, and link the final
 screenshot references from the relevant roadmap details. Re-record after the version bump; never
 substitute GUT, a mock scene, or pre-uplift captures.
 
-Run the documented docs/wiki bundle gates and release cost checkpoint on the real build/hardware
-available, recording only observed figures. Acceptance: `python3 scripts/docs-check`,
-`./scripts/build-docs`, any required wiki bundle check, UI capture verification, and release
-preflight pass; the changelog and images match shipped behavior. Follow the normal release review
-pause and do not treat this documentation row as authorization to tag or publish.
+Acceptance: `python3 scripts/docs-check`, `./scripts/build-docs`, the release capture/vision checks,
+and the release runbook's preflight pass. Close only after the real screenshots and user-facing
+behavior are verified on the bumped build. The changelog records semantic/deterministic roadmap
+generation rather than historical whitespace preservation.
