@@ -6973,3 +6973,24 @@ build. Fix direction: route all three through `scripts/godot-select` (the Python
 it or share its pin check) so explicit `GODOT` is validated and a mismatched PATH binary resolves to
 `$HOME/.local/opt/godot-<pin>/` or fails fast with the install recipe; update the capture/demo/smoke
 stubs in `scripts/tooling-smoke` to answer `--version` with the pin and cover the fallback.
+
+
+**Implemented 2026-12-29.** `scripts/ui-capture` and `scripts/record-demo` now call
+`scripts/godot-select` before launching, and `scripts/smoke_pane_api.py` mirrors the selector in
+Python (`select_godot` reading `scripts/godot-version.json`, with a Windows-safe executable check)
+so the pwsh smoke needs no bash. Each validates an explicit `GODOT`, uses a matching `godot` on
+PATH, falls back to the pinned `$HOME/.local/opt/godot-4.7.2/` install (`godot`, `godot.exe`, the
+macOS app binary or `Godot_v*`), and refuses a mismatch with the `scripts/install-godot editor
+--dest DIR` recipe; the bash scripts propagate the selector's exit 1/3, and `--help`/invalid-state
+paths still need no engine. `scripts/tooling-smoke` updates the capture/demo fixture repos to carry
+`godot-select` + the pin and makes their godot stubs answer `--version` with the pin, adds
+`standalone Godot pin fixture` (pinned fallback for both bash entry points with system 4.8 on PATH
+and `GODOT` unset, mismatch refusal, explicit-`GODOT` refusal, no-engine exit 3), and extends
+`smoke_pane_api sweep fixture` with the Python resolver's explicit/PATH/pinned/refusal cases;
+`testing.md` and `repo-map.md` mirror the contract. Measured on a host with `/usr/bin/godot`
+4.8.stable: `bash -n` on the edited scripts, `python3 -m py_compile scripts/smoke_pane_api.py`,
+`./scripts/tooling-smoke` (the affected fixtures `ok`; its only red was the stale docs bundle before
+`./scripts/build-docs`), `./scripts/build-docs --check` and `python3 scripts/docs-check` pass; the
+smoke sweep fixture re-ran after the Windows executable-check edit.
+
+Commits: 4403288
