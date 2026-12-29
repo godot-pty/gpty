@@ -51,7 +51,11 @@
 //! dispatches what it has, then treats the next byte as the start of a new
 //! sequence — which may itself be `ESC ]`. The guard does the same, so an
 //! `ESC [` inside a string is a CSI that resumes normal parsing rather than
-//! payload the guard keeps counting.
+//! payload the guard keeps counting. `vte`'s Escape state stays open across
+//! the C0 controls it executes there (and DEL/high bytes it ignores), so
+//! `ESC C0* ]` opens an OSC too; the guard keeps its pending ESC across those
+//! bytes, or a NUL after ESC would hide the introducer and its payload from
+//! the sanitizer.
 
 /// Bytes an OSC string may accumulate before [`EscapeStringGuard`] forces it
 /// closed. Sized well above any legitimate title, hyperlink or colour
@@ -130,16 +134,18 @@ impl EscapeStringGuard {
                     start = i + 1;
                 }
             } else if self.pending_esc {
-                self.pending_esc = false;
                 if byte == b']' {
+                    self.pending_esc = false;
                     // Flush the introducer and buffer the payload from here.
                     sink(&bytes[start..=i]);
                     start = i + 1;
                     self.osc = Some(Vec::new());
-                } else if byte == 0x1b {
-                    // `ESC ESC ]` opens an OSC in `vte` too: the second ESC
-                    // starts a fresh escape sequence.
+                } else if vte_stays_in_escape(byte) {
+                    // `ESC C0* ]` and `ESC ESC ]` open an OSC in `vte` too:
+                    // controls in Escape state do not end the pending sequence.
                     self.pending_esc = true;
+                } else {
+                    self.pending_esc = false;
                 }
             } else if byte == 0x1b {
                 self.pending_esc = true;
@@ -166,6 +172,17 @@ impl EscapeStringGuard {
 /// parse see the payload without them.
 fn vte_ignores_in_osc(byte: u8) -> bool {
     matches!(byte, 0x00..=0x06 | 0x08..=0x17 | 0x19 | 0x1c..=0x1f)
+}
+
+/// Bytes `vte` 0.15.0's `advance_esc` leaves in the Escape state: C0 controls
+/// other than CAN/SUB, ESC itself, and the bytes no arm matches (DEL and
+/// `0x80..=0xff`). Every `0x20..=0x7e` byte either dispatches or changes state.
+fn vte_stays_in_escape(byte: u8) -> bool {
+    match byte {
+        0x18 | 0x1a => false,
+        0x1b => true,
+        _ => byte <= 0x1f || byte >= 0x7f,
+    }
 }
 
 /// Whether `slice` equals `expected` after dropping every byte `vte` ignores
@@ -391,6 +408,17 @@ mod tests {
         title.extend(std::iter::repeat_n(b'0', 51));
         title.push(0x07);
         assert_eq!(run_chunked(&title, 1024, 7), title);
+    }
+
+    /// The 2026-12-29 grid_feed crash puts C0 controls between ESC and `]`:
+    /// vte stays in Escape state and opens the OSC, but the old framing
+    /// dropped its pending ESC at the first C0 byte and skipped the rewrite.
+    #[test]
+    fn c0_controls_between_esc_and_bracket_still_open_the_osc() {
+        let input = b"\x1b\x09\x00\x00\x00\x00\x00\x00\x00]10;#00000000000000000000000000000000000000000000008;6m\x1b000000000\x07";
+        let expected = b"\x1b\x09\x00\x00\x00\x00\x00\x00\x00]10;#0;6m\x1b000000000\x07";
+        assert_eq!(run_chunked(input, 1024, 7), expected);
+        assert_eq!(run_chunked(input, 2048, 1), expected);
     }
 
     /// vte 0.15.0 `parse_legacy_color` panics on a `#` colour channel longer
