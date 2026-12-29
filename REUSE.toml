@@ -45,6 +45,7 @@ path = [
   "godot/**",
   "scripts/**",
   ".gitignore",
+  ".env.example",
   "AGENTS.md",
   "CLAUDE.md",
   "CHANGELOG.md",

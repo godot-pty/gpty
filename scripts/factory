@@ -24,6 +24,9 @@
 #   --dry-run                Print the selection and command without side effects
 #   -h, --help               Show this help
 #
+# The gitignored repo .env supplies defaults without being executed. Existing
+# environment values override it; CLI OCR options override both.
+#
 # Workers commit locally only. The driver triages every OCR finding before any
 # fix, runs one fresh fix worker per confirmed finding, and pushes exactly once
 # after all checks. Failures preserve TEMP/factory state for --resume.
@@ -698,8 +701,60 @@ print_dry_run() {
         "$OCR_PROVIDER" "$OCR_MODEL" "$OCR_TIMEOUT" "$OCR_MAX_TOKENS"
 }
 
+load_env_file() {
+    local file=${1-} line key value number=0
+    if [ -z "$file" ]; then
+        local script_dir
+        script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+        file="$script_dir/../.env"
+    fi
+    [ -f "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        number=$((number + 1))
+        line=${line%$'\r'}
+        line=${line#"${line%%[![:space:]]*}"}
+        line=${line%"${line##*[![:space:]]}"}
+        case "$line" in ''|'#'*) continue ;; esac
+        if [[ $line == export\ * ]]; then
+            line=${line#export }
+            line=${line#"${line%%[![:space:]]*}"}
+        fi
+        case "$line" in
+            *=*) ;;
+            *) die "$file line $number must be KEY=VALUE" ;;
+        esac
+        key=${line%%=*}
+        value=${line#*=}
+        key=${key%"${key##*[![:space:]]}"}
+        value=${value#"${value%%[![:space:]]*}"}
+        value=${value%"${value##*[![:space:]]}"}
+        case "$key" in
+            ''|[0-9]*|*[!A-Za-z_0-9]*) die "$file line $number has an invalid variable name" ;;
+        esac
+        case "$value" in
+            \"*\") value=${value#\"}; value=${value%\"} ;;
+            \'*\') value=${value#\'}; value=${value%\'} ;;
+        esac
+        # No eval or expansion: dollar signs, backticks and substitutions in
+        # values remain literal. An explicitly exported value wins over the file.
+        if ! printenv "$key" >/dev/null 2>&1; then
+            export "$key=$value"
+        fi
+    done < "$file"
+}
+
 main() {
     local arg
+    case "${1-}" in
+        selftest | -h | --help) ;;
+        *)
+            load_env_file
+            # These defaults were initialized before .env was read. Refresh them
+            # now; explicit CLI options below still take final precedence.
+            OCR_PROVIDER=${GPTY_OCR_PROVIDER-}
+            OCR_MODEL=${GPTY_OCR_MODEL-}
+            ;;
+    esac
     while [ "$#" -gt 0 ]; do
         arg=$1
         case $arg in

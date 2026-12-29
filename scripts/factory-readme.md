@@ -66,16 +66,34 @@ permissions; this is not a sandbox.
 OMP and OpenCodeReview have separate configuration. Setting OMP's default model
 does not configure OCR.
 
-For every new factory round, set both:
+Set both once in the repository's gitignored `.env` file:
 
 ```bash
-export GPTY_OCR_PROVIDER='<hosted-provider-name>'
-export GPTY_OCR_MODEL='<model-id>'
+cp .env.example .env
+chmod 600 .env
+$EDITOR .env
 ```
 
-Alternatively, pass `--ocr-provider` and `--ocr-model`. Command-line values take
-precedence for a new round. A resumed round reuses the provider, model, and limits
-persisted in its state file.
+```dotenv
+GPTY_OCR_PROVIDER=opencode-go
+GPTY_OCR_MODEL=deepseek-v4.1-flash
+OPENCODE_API_KEY=your-console-api-key
+```
+
+The factory loads `.env` automatically for normal runs and dry-runs. `.env`,
+`.env.local`, and other `.env.*` files are already gitignored; `.env.example` is the
+intentional tracked template. Keep the real file private and do not commit it.
+
+An existing exported environment value overrides `.env`; `--ocr-provider` and
+`--ocr-model` override both for a new round. A resumed round reuses the provider,
+model, and limits persisted in its state file. This precedence also means an
+explicitly exported empty variable wins over the file and then fails validation.
+
+The loader supports blank lines, whole-line `#` comments, `KEY=VALUE`, optional
+`export`, and matching single or double quotes. It does not execute the file,
+expand variables or command substitutions, or process inline comments/escape
+sequences. Use literal values; for example, `$` and backticks remain ordinary
+characters.
 
 The factory refuses empty provider/model values and the local provider names
 `basalt`, `ollama`, `local`, and `lmstudio`. It does not silently fall back to local
@@ -105,9 +123,14 @@ your OMP default, removing OMP's provider prefix and any effort suffix. For
 example, OMP's `opencode-go/deepseek-v4.1-flash:high` becomes OCR provider
 `opencode-go` and model `deepseek-v4.1-flash`.
 
+Put `OPENCODE_API_KEY=your-console-api-key` in `.env`; the factory exports it to
+OCR automatically. To test OCR standalone in your current shell, load that trusted
+local file once for this test:
+
 ```bash
-# Supply this through your secret manager or current shell; never commit it.
-export OPENCODE_API_KEY='<your-opencode-console-api-key>'
+set -a
+. ./.env
+set +a
 
 ocr config set custom_providers.opencode-go.url \
   'https://opencode.ai/inference/go/openai/v1'
@@ -118,9 +141,6 @@ ocr config set custom_providers.opencode-go.extra_headers \
   '{"User-Agent":"open-code-review/1.15","x-opencode-session":"gpty-factory-ocr"}'
 
 ocr llm test
-
-export GPTY_OCR_PROVIDER=opencode-go
-export GPTY_OCR_MODEL=deepseek-v4.1-flash
 ```
 
 OpenCode Go asks external clients to identify themselves and send a stable

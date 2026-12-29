@@ -231,7 +231,8 @@ invoke() {
     RC=0
     OUT=$(
         cd "$dir/repo" || exit 1
-        env PATH="$dir/bin:$PATH" REAL_GIT="$REAL_GIT" FIXTURE="$dir" HOME="$dir/home" \
+        env -u GPTY_OCR_PROVIDER -u GPTY_OCR_MODEL \
+            PATH="$dir/bin:$PATH" REAL_GIT="$REAL_GIT" FIXTURE="$dir" HOME="$dir/home" \
             OMP_SCENARIO="${OMP_SCENARIO:-success}" OCR_SCENARIO="${OCR_SCENARIO:-empty}" \
             OPEN_PR="${OPEN_PR:-0}" scripts/factory "$@" 2>&1
     ) || RC=$?
@@ -245,6 +246,21 @@ test_unknown_option() {
     invoke "$dir" --definitely-unknown
     [ "$RC" -eq 2 ] || fail "unknown option exited $RC: $OUT"
     [ ! -s "$dir/omp.log" ] || fail 'unknown option invoked OMP'
+}
+
+test_dotenv_only_round() {
+    local dir="$TMP/dotenv-only-round"
+    make_fixture "$dir"
+    cat > "$dir/repo/.env" <<'EOF'
+GPTY_OCR_PROVIDER=dotenv-hosted
+GPTY_OCR_MODEL=dotenv-model
+EOF
+    printf '.env\n' >> "$dir/repo/.git/info/exclude"
+    invoke "$dir" --row TEST-1
+    [ "$RC" -eq 0 ] || fail "dotenv-only round failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail "dotenv-only round did not push once: $OUT"
+    grep -q -- '--provider dotenv-hosted --model dotenv-model' "$dir/ocr.log" \
+        || fail 'dotenv provider/model did not reach OCR'
 }
 
 test_dry_run_inert() {
@@ -459,6 +475,32 @@ test_gdscript_mirror_required() {
     [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'missing GDScript OCR mirror was accepted'
 }
 
+test_dotenv_loading() {
+    (
+        source "$SOURCE_ROOT/scripts/factory"
+        local dir="$TMP/dotenv"
+        mkdir -p "$dir"
+        cat > "$dir/.env" <<'EOF'
+# Data only: quotes are stripped and existing environment values win.
+GPTY_OCR_PROVIDER=file-provider
+export OPENCODE_API_KEY='file-secret'
+GPTY_OCR_MODEL="file model"
+EOF
+        GPTY_OCR_MODEL=explicit-model
+        export GPTY_OCR_MODEL
+        unset GPTY_OCR_PROVIDER OPENCODE_API_KEY
+        load_env_file "$dir/.env"
+        [ "$GPTY_OCR_PROVIDER" = file-provider ] || fail 'dotenv provider was not loaded'
+        [ "$GPTY_OCR_MODEL" = explicit-model ] || fail 'dotenv overrode the environment'
+        [ "$OPENCODE_API_KEY" = file-secret ] || fail 'dotenv credential was not exported'
+        printf 'OPENCODE_API_KEY=$(touch %s)\n' "$dir/pwned" > "$dir/.env"
+        unset OPENCODE_API_KEY
+        load_env_file "$dir/.env"
+        [ "$OPENCODE_API_KEY" = "\$(touch $dir/pwned)" ] || fail 'dotenv value was expanded'
+        [ ! -e "$dir/pwned" ] || fail 'dotenv executed command substitution'
+    )
+}
+
 test_duration_and_time_budget() {
     (
         source "$SOURCE_ROOT/scripts/factory"
@@ -483,6 +525,7 @@ test_dirty_resume_refusal() {
 
 check 'unknown option' test_unknown_option
 check 'dry-run is inert' test_dry_run_inert
+check 'dotenv-only round reaches preflight and push' test_dotenv_only_round
 check 'empty OCR success and push' test_empty_success
 check 'unconfirmed disposition without fix' test_unconfirmed_disposition
 check 'confirmed finding one fix and rescan' test_confirmed_fix
@@ -502,6 +545,7 @@ check 'interrupted fix commit is adopted once' test_interrupted_fix_adoption
 check 'dirty resume refuses work' test_dirty_resume_refusal
 check 'GDScript mirror is mandatory' test_gdscript_mirror_required
 check 'duration parsing and total-time budget' test_duration_and_time_budget
+check 'dotenv loading and precedence' test_dotenv_loading
 
 [ "$FAILURES" -eq 0 ] || exit 1
 printf 'factory-selftest: all checks passed\n'
