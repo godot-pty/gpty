@@ -1400,8 +1400,14 @@ STUB
         [ "$qrc" -eq 3 ] || die "selftest: queue_state exited $qrc on a jq failure, want 3"
         grep -q 'jq exit' <<<"$qrc_out" \
             || die 'selftest: the jq failure diagnostic was lost'
+        [ "$(queue_text 3 '')" = unknown ] \
+            || die 'selftest: queue_state rc 3 did not map to unknown'
         [ "$(queue_text 1 '')" = unknown ] \
             || die 'selftest: an unexpected queue_state status did not map to unknown'
+        [ "$(queue_text 0 '')" = none ] \
+            || die 'selftest: an empty queue read did not map to none'
+        [ "$(queue_text 0 QUEUED)" = QUEUED ] \
+            || die 'selftest: a queue read lost its state text'
         # BUILD-342: merge_runs interpolates the PR number into the jq
         # program; a non-numeric argument is refused before gh runs.
         if ( merge_runs 'pr-1-x' ) >"$tmp/merge-bad.log" 2>&1; then
