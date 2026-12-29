@@ -15,6 +15,7 @@
 #   --max-total-cost USD     Total measured OMP cost cap (default 100)
 #   --max-total-time DUR     Total factory runtime cap (default 8h)
 #   --max-ocr-rounds N       OCR scans per round (default 4)
+#   --max-gate-repairs N     Fresh repair workers per round (default 1)
 #   --ocr-provider NAME      Hosted OCR provider (or GPTY_OCR_PROVIDER)
 #   --ocr-model NAME         Hosted OCR model (or GPTY_OCR_MODEL)
 #   --ocr-timeout MINUTES    Per-OCR-pass timeout (default 15)
@@ -46,6 +47,7 @@ MAX_TIME=45m
 MAX_TOTAL_COST=100
 MAX_TOTAL_TIME=8h
 MAX_OCR_ROUNDS=4
+MAX_GATE_REPAIRS=1
 OCR_PROVIDER=${GPTY_OCR_PROVIDER:-}
 OCR_MODEL=${GPTY_OCR_MODEL:-}
 OCR_TIMEOUT=15
@@ -64,6 +66,7 @@ START_SHA=
 ROWS_JSON='[]'
 CURRENT_SCAN=0
 FIX_INDEX=0
+GATE_REPAIRS=0
 COST_SPENT=0
 OCR_TOKENS_RESERVED=0
 TOTAL_COST_SPENT=0
@@ -209,6 +212,7 @@ load_state() {
     MAX_TOTAL_COST=$(state_get '.limits.max_total_cost')
     MAX_TOTAL_TIME=$(state_get '.limits.max_total_time')
     MAX_OCR_ROUNDS=$(state_get '.limits.max_ocr_rounds')
+    MAX_GATE_REPAIRS=$(state_get '.limits.max_gate_repairs // 1')
     OCR_PROVIDER=$(state_get '.ocr.provider')
     OCR_MODEL=$(state_get '.ocr.model')
     OCR_TIMEOUT=$(state_get '.ocr.timeout')
@@ -218,6 +222,7 @@ load_state() {
     TOTAL_OCR_RESERVED=$(state_get '.ocr_tokens_reserved')
     CURRENT_SCAN=$(state_get '.scan')
     FIX_INDEX=$(state_get '.fix_index')
+    GATE_REPAIRS=$(state_get '.gate_repairs // 0')
 }
 
 create_state() {
@@ -232,17 +237,19 @@ create_state() {
         --arg kind "$SELECTOR_KIND" --arg value "$SELECTOR_VALUE" \
         --argjson rows "$ROWS_JSON" --arg max_cost "$MAX_COST" --arg max_time "$MAX_TIME" \
         --arg max_total_cost "$MAX_TOTAL_COST" --arg max_total_time "$MAX_TOTAL_TIME" \
-        --argjson max_ocr_rounds "$MAX_OCR_ROUNDS" --arg provider "$OCR_PROVIDER" \
+        --argjson max_ocr_rounds "$MAX_OCR_ROUNDS" --argjson max_gate_repairs "$MAX_GATE_REPAIRS" \
+        --arg provider "$OCR_PROVIDER" \
         --arg model "$OCR_MODEL" --argjson timeout "$OCR_TIMEOUT" \
         --argjson max_tokens "$OCR_MAX_TOKENS" --argjson max_total_tokens "$MAX_TOTAL_OCR_TOKENS" \
         '{
           version: ($version | tonumber), round_id: $round_id, start_sha: $start_sha,
           selector: {kind: $kind, value: $value}, rows: $rows,
           phase: "implementation", scan: 0, fix_index: 0, fix_start_sha: "",
+          gate_repairs: 0, gate_start_sha: "",
           cost_spent: 0, ocr_tokens_reserved: 0,
           limits: {max_cost: $max_cost, max_time: $max_time,
                    max_total_cost: $max_total_cost, max_total_time: $max_total_time,
-                   max_ocr_rounds: $max_ocr_rounds},
+                   max_ocr_rounds: $max_ocr_rounds, max_gate_repairs: $max_gate_repairs},
           ocr: {provider: $provider, model: $model, timeout: $timeout,
                 max_tokens: $max_tokens, max_total_tokens: $max_total_tokens}
         }'
@@ -250,6 +257,7 @@ create_state() {
     chmod 600 "$STATE" "$ACTIVE"
     CURRENT_SCAN=0
     FIX_INDEX=0
+    GATE_REPAIRS=0
     CONTROL_PLANE=0
 }
 
@@ -652,17 +660,80 @@ control_plane_changed() {
     done | grep -q changed
 }
 
+gate_repair_prompt() {
+    cat <<EOF
+Diagnose and repair the failed pre-push gate for this factory round. Do not ask questions.
+Read the preserved command output in $ROUND_DIR/push-$GATE_REPAIRS.stdout.log and $ROUND_DIR/push-$GATE_REPAIRS.stderr.log and the detailed gate logs under $ROUND_DIR/ci-check-$GATE_REPAIRS/.
+First establish the failing mechanism from the logs and source. Do not rerun the reported slow failure merely to confirm it, and do not retry to fish for green.
+If it is a repository defect, make the smallest root-cause fix with directly affected tests and documentation. If it is unrelated to the selected row, file a new prioritized roadmap row with the evidence before fixing it. Create focused signed commits with the required Conventional Commit, Cause and Roadmap trailers, then close any row you completed with its ledger commit.
+Run only the focused failing test and its affected callers before yielding; the driver owns OCR and the next full pre-push gate.
+If the logs show an external, credential, network, or non-repository blocker, change nothing and yield status blocked with the exact action required. If you cannot establish a repository fix, leave the worktree clean and yield blocked.
+Do not push, open a PR, merge, amend or discard existing commits, weaken a test, suppress an error, or change unrelated code.
+Yield {"status":"done","rows":[]," "blockers":[]} only after at least one new commit and focused verification. List any newly completed roadmap rows in rows.
+EOF
+}
+
+run_gate_repair() {
+    local resume=${1:-0} before after
+    before=$(state_get '.gate_start_sha')
+    [ -n "$before" ] || die 'gate repair is missing its starting SHA'
+    set_phase gate_repair
+    if [ "$(git rev-parse HEAD)" = "$before" ]; then
+        run_omp "gate-repair-$GATE_REPAIRS" "$(gate_repair_prompt)" "$resume"
+    else
+        printf 'factory: adopting the interrupted gate-repair commits without repeating the worker\n'
+    fi
+    after=$(git rev-parse HEAD)
+    [ "$after" != "$before" ] || die 'gate-repair worker produced no commits'
+    git merge-base --is-ancestor "$before" "$after" || die 'gate-repair HEAD is not a descendant of the failed push HEAD'
+    [ -z "$(git status --porcelain)" ] || die 'gate-repair worker left a dirty worktree'
+    local id doc
+    while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        doc=$(scripts/roadmap show "$id" --json) || die "cannot read gate-repair row $id"
+        jq -e '.status == "✅"' --arg id "$id" <<<"$doc" >/dev/null \
+            || die "gate-repair roadmap row is not closed: $id"
+    done < <(jq -r '.[]' <<<"$OMP_ROWS")
+    ROWS_JSON=$(jq -cn --argjson existing "$ROWS_JSON" --argjson repaired "$OMP_ROWS" \
+        '$existing + $repaired | unique')
+    state_update '.rows = $rows | .gate_start_sha = ""' --argjson rows "$ROWS_JSON"
+    # The repair changed code after the previous OCR scan. Never push it without
+    # another hosted review of the complete round range.
+    set_phase ocr
+}
+
 push_round() {
-    local head remote
+    local head remote attempt rc=0 log_dir stdout stderr
     head=$(git rev-parse HEAD)
     remote=$(git rev-parse origin/dev)
     if [ "$remote" != "$head" ]; then
         verify_local_commits
         check_total_time
-        printf 'factory: pushing completed round %s\n' "$ROUND_ID"
-        scripts/pr push
+        attempt=$((GATE_REPAIRS + 1))
+        stdout="$ROUND_DIR/push-$attempt.stdout.log"
+        stderr="$ROUND_DIR/push-$attempt.stderr.log"
+        log_dir="$ROUND_DIR/ci-check-$attempt"
+        printf 'factory: pushing completed round %s (attempt %s)\n' "$ROUND_ID" "$attempt"
+        run_process "$(remaining_total_seconds)" "$stdout" "$stderr" \
+            env CI_CHECK_LOG_DIR="$log_dir" scripts/pr push || rc=$?
         git fetch origin
         remote=$(git rev-parse origin/dev)
+        if [ "$rc" -ne 0 ] && [ "$remote" != "$head" ]; then
+            if ! grep -Eq 'Some checks failed|Push blocked|FAIL [a-z]' "$stdout" "$stderr"; then
+                fail_rc "$rc" "push failed outside the local gate (exit $rc); see $stdout and $stderr"
+            fi
+            GATE_REPAIRS=$((GATE_REPAIRS + 1))
+            if [ "$GATE_REPAIRS" -gt "$MAX_GATE_REPAIRS" ]; then
+                state_update '.gate_repairs = $count' --argjson count "$GATE_REPAIRS"
+                fail_rc "$rc" "pre-push gate failed after the repair budget; logs preserved in $log_dir"
+            fi
+            state_update '.phase = "gate_repair" | .gate_repairs = $count | .gate_start_sha = $sha' \
+                --argjson count "$GATE_REPAIRS" --arg sha "$head"
+            printf 'factory: pre-push gate failed; logs preserved in %s; starting repair %s/%s\n' \
+                "$log_dir" "$GATE_REPAIRS" "$MAX_GATE_REPAIRS"
+            return 1
+        fi
+        [ "$rc" -eq 0 ] || [ "$remote" = "$head" ] || fail_rc "$rc" 'push failed; state preserved'
     else
         printf 'factory: push already landed; verifying without a second push\n'
     fi
@@ -682,7 +753,8 @@ run_round() {
             ocr) run_ocr_scan ;;
             triage) run_triage ;;
             fix) run_fixes ;;
-            ready_push) push_round; break ;;
+            gate_repair) run_gate_repair "$resume" ;;
+            ready_push) if push_round; then break; fi ;;
             done) rm -f "$ACTIVE"; break ;;
             *) die "unknown persisted phase: $phase" ;;
         esac
@@ -759,7 +831,7 @@ main() {
         arg=$1
         case $arg in
             --row | --release | --area | --rounds | --max-cost | --max-time | --max-total-cost | \
-            --max-total-time | --max-ocr-rounds | --ocr-provider | --ocr-model | --ocr-timeout | \
+            --max-total-time | --max-ocr-rounds | --max-gate-repairs | --ocr-provider | --ocr-model | --ocr-timeout | \
             --ocr-max-tokens | --max-total-ocr-tokens)
                 require_value "$arg" "${2:-}"
                 case $arg in
@@ -772,6 +844,7 @@ main() {
                     --max-total-cost) MAX_TOTAL_COST=$2 ;;
                     --max-total-time) MAX_TOTAL_TIME=$2 ;;
                     --max-ocr-rounds) MAX_OCR_ROUNDS=$2 ;;
+                    --max-gate-repairs) MAX_GATE_REPAIRS=$2 ;;
                     --ocr-provider) OCR_PROVIDER=$2 ;;
                     --ocr-model) OCR_MODEL=$2 ;;
                     --ocr-timeout) OCR_TIMEOUT=$2 ;;
@@ -794,6 +867,7 @@ main() {
     [ "$RESUME" -eq 0 ] || [ "$DRY_RUN" -eq 0 ] || die '--resume and --dry-run are mutually exclusive'
     require_uint "$ROUNDS" '--rounds'
     require_uint "$MAX_OCR_ROUNDS" '--max-ocr-rounds'
+    require_uint "$MAX_GATE_REPAIRS" '--max-gate-repairs'
     require_uint "$OCR_TIMEOUT" '--ocr-timeout'
     require_uint "$OCR_MAX_TOKENS" '--ocr-max-tokens'
     require_uint "$MAX_TOTAL_OCR_TOKENS" '--max-total-ocr-tokens'

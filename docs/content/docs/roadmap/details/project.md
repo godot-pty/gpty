@@ -383,3 +383,16 @@ PROJECT-20 and BUILD-369 without model, OCR, fetch, lock or repository mutation.
 hosted-provider factory round was run as part of these deterministic tests.
 
 Commits: 45c4f55, ddda4ba
+
+## PROJECT-21
+
+**Repair failed pre-push gates through a bounded factory phase** - A factory round reached
+`ready_push` with clean signed commits and completed hosted OCR, then `scripts/pr push` failed the
+parallel Rust suite. The driver preserved the round but offered only `--resume` against the
+unchanged tree, so a deterministic gate failure could never make progress unattended and
+`/tmp/gpty-ci-check` was outside the round's durable artifacts. Add a persisted `gate_repair` phase
+with a default budget of one fresh repair worker per round, require new descendant commits before
+any retry, rerun hosted OCR over the repaired range, and preserve each attempt's `CI_CHECK_LOG_DIR`
+under the round directory. Never retry an unchanged tree or classify an external/auth failure as a
+code repair. Add isolated fail-once, repeated-failure, no-commit, blocked-worker, resume-adoption,
+and log-preservation fixtures; document `--max-gate-repairs` and recovery. Cause: missed-call-site.

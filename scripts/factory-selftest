@@ -188,6 +188,19 @@ case "$prompt" in
         if [ "$scenario" = fix-exit3 ]; then exit 3; fi
         printf '{"status":"done","rows":[],"blockers":[]}\n'
         ;;
+    *'Diagnose and repair the failed pre-push gate'*)
+        if [ "$scenario" = gate-blocked ]; then
+            printf '{"status":"blocked","rows":[],"blockers":["external gate blocker"]}\n'
+            exit 0
+        fi
+        if [ "$scenario" != gate-no-commit ]; then
+            printf 'gate repair\n' >> file.txt
+            "$REAL_GIT" add -A
+            "$REAL_GIT" commit -qm 'fix(ci): repair fixture gate'
+        fi
+        if [ "$scenario" = gate-exit3 ]; then exit 3; fi
+        printf '{"status":"done","rows":["TEST-1"],"blockers":[]}\n'
+        ;;
     *) printf 'unknown worker prompt\n' >&2; exit 9 ;;
 esac
 SH
@@ -218,6 +231,21 @@ SH
 set -euo pipefail
 printf '%s\n' "$*" >> "$FIXTURE/pr.log"
 [ "${1:-}" = push ] || exit 98
+case ${PR_SCENARIO:-success} in
+    gate-fail-once | gate-fail-always)
+        if [ "${PR_SCENARIO}" = gate-fail-always ] || [ ! -f "$FIXTURE/gate-failed" ]; then
+            : > "$FIXTURE/gate-failed"
+            mkdir -p "${CI_CHECK_LOG_DIR:?missing CI log directory}"
+            printf 'test result: FAILED; fixture gate failure\n' > "$CI_CHECK_LOG_DIR/tests.log"
+            printf 'Some checks failed. Fix before pushing.\n' >&2
+            exit 1
+        fi
+        ;;
+    external-fail)
+        printf 'authentication failed\n' >&2
+        exit 2
+        ;;
+esac
 "$REAL_GIT" push origin dev
 SH
     chmod +x "$dir/bin/"* "$dir/repo/scripts/pr" "$dir/repo/scripts/factory" \
@@ -234,6 +262,7 @@ invoke() {
         env -u GPTY_OCR_PROVIDER -u GPTY_OCR_MODEL \
             PATH="$dir/bin:$PATH" REAL_GIT="$REAL_GIT" FIXTURE="$dir" HOME="$dir/home" \
             OMP_SCENARIO="${OMP_SCENARIO:-success}" OCR_SCENARIO="${OCR_SCENARIO:-empty}" \
+            PR_SCENARIO="${PR_SCENARIO:-success}" \
             OPEN_PR="${OPEN_PR:-0}" scripts/factory "$@" 2>&1
     ) || RC=$?
 }
@@ -513,6 +542,64 @@ test_duration_and_time_budget() {
     )
 }
 
+test_gate_repair_recovers() {
+    local dir="$TMP/gate-repair-success" round
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-repair invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "gate-repair round failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 2 ] || fail 'gate repair did not produce exactly two push attempts'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'gate-repair commits did not trigger a fresh OCR scan'
+    round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
+    [ -f "$round/ci-check-1/tests.log" ] || fail 'failed gate log was not preserved in the round'
+    [ "$("$REAL_GIT" -C "$dir/repo" rev-list --count HEAD~2..HEAD)" -eq 2 ] || fail 'gate repair did not add its own commit'
+}
+
+test_gate_failure_bounds() {
+    local dir="$TMP/gate-no-budget" round
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-always invoke "$dir" --row TEST-1 --max-gate-repairs 0 $(hosted)
+    [ "$RC" -ne 0 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'zero repair budget retried the gate'
+    if grep -q 'Diagnose and repair' "$dir/omp.log"; then fail 'zero repair budget invoked a worker'; fi
+    round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
+    [ -f "$round/ci-check-1/tests.log" ] || fail 'zero-budget failure lost gate logs'
+    dir="$TMP/gate-repeat-failure"
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-always OMP_SCENARIO=gate-repair invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ "$(wc -l < "$dir/pr.log")" -eq 2 ] || fail 'repeated gate failure exceeded its repair budget'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'repeated gate failure skipped repaired-diff OCR'
+    dir="$TMP/gate-external"
+    make_fixture "$dir"
+    PR_SCENARIO=external-fail invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 2 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'external push failure was retried'
+    if grep -q 'Diagnose and repair' "$dir/omp.log"; then fail 'external push failure invoked a repair worker'; fi
+}
+
+test_gate_repair_refusals() {
+    local dir="$TMP/gate-no-commit"
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-no-commit invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'no-commit repair retried the gate'
+    grep -q 'produced no commits' <<<"$OUT" || fail 'no-commit repair was not named'
+    dir="$TMP/gate-blocked"
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-blocked invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'blocked repair retried the gate'
+    grep -q 'external gate blocker' <<<"$OUT" || fail 'blocked repair reason was lost'
+}
+
+test_gate_repair_resume_adoption() {
+    local dir="$TMP/gate-resume"
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-exit3 invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 3 ] || fail "interrupted gate repair became $RC"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'interrupted gate repair pushed'
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-repair invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "gate-repair resume failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 2 ] || fail 'resumed gate repair did not push exactly once more'
+    [ "$(grep -c 'Diagnose and repair' "$dir/omp.log")" -eq 1 ] || fail 'resume repeated the completed gate-repair worker'
+    grep -q 'adopting the interrupted gate-repair commits' <<<"$OUT" || fail 'resume did not adopt the repair commit'
+}
+
 test_dirty_resume_refusal() {
     local dir="$TMP/dirty-resume"
     make_fixture "$dir"
@@ -542,6 +629,10 @@ check 'release and exact-row scope enforcement' test_scope_enforcement
 check 'cost, OCR-cycle and OCR-token budgets' test_budget_enforcement
 check 'pending triage refuses push' test_pending_triage_refusal
 check 'interrupted fix commit is adopted once' test_interrupted_fix_adoption
+check 'failed gate is repaired and rescanned' test_gate_repair_recovers
+check 'gate repair and external failure bounds' test_gate_failure_bounds
+check 'no-commit and blocked gate repairs refuse retry' test_gate_repair_refusals
+check 'interrupted gate repair is adopted once' test_gate_repair_resume_adoption
 check 'dirty resume refuses work' test_dirty_resume_refusal
 check 'GDScript mirror is mandatory' test_gdscript_mirror_required
 check 'duration parsing and total-time budget' test_duration_and_time_budget

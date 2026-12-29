@@ -271,7 +271,8 @@ scripts/factory selftest
 | `--max-time DURATION` | `45m` | Timeout passed to each OMP process. |
 | `--max-total-cost USD` | `100` | Total measured OMP cost across the invocation. OCR dollars are not included. |
 | `--max-total-time DURATION` | `8h` | Total factory wall-time budget, including OCR and push phases. |
-| `--max-ocr-rounds N` | `4` | Maximum OCR scans in one round, including rescans after confirmed fixes. |
+| `--max-ocr-rounds N` | `4` | Maximum OCR scans in one round, including rescans after confirmed fixes and gate repairs. |
+| `--max-gate-repairs N` | `1` | Fresh pre-push gate-repair workers per round. `0` disables repair; every retry requires new commits. |
 | `--ocr-provider NAME` | `GPTY_OCR_PROVIDER` | Hosted OCR provider. Required for a new round unless the environment supplies it. |
 | `--ocr-model NAME` | `GPTY_OCR_MODEL` | Hosted OCR model ID. Required for a new round unless the environment supplies it. |
 | `--ocr-timeout MINUTES` | `15` | Timeout passed to each OCR pass. A GDScript mirror is a second pass. |
@@ -322,10 +323,12 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
    no code change.
 8. **Rescan:** only a confirmed fix triggers another OCR scan. An all-clean or
    all-unconfirmed scan can proceed to push.
-9. **Push:** run `scripts/pr push` once. Its pre-push hook owns the full local
-   gate. Fetch and require `origin/dev == HEAD` afterward.
-10. **Continue or stop:** select another row if rounds remain. Stop after a round
-    that changed the factory or other control-plane files.
+9. **Push or bounded gate repair:** run `scripts/pr push`. Its pre-push hook owns
+   the full local gate. A recognized gate failure preserves its logs and starts a
+   fresh repair worker when budget remains. A retry requires new descendant
+   commits and another hosted OCR scan; an unchanged tree is never retried.
+10. **Verify:** fetch and require `origin/dev == HEAD`. Select another row if
+    rounds remain, or stop after a round that changed control-plane files.
 
 The worker cannot ask interactive questions. It yields `blocked` with the required
 human decision instead.
@@ -341,6 +344,20 @@ factory: control plane changed; restart factory
 
 It then stops so the next round uses the new driver, hooks, gates, workflows, or
 lifecycle skills. Restart with a new invocation after the verified push.
+
+### Pre-push gate failures
+
+Each push attempt has its own `push-N.stdout.log`, `push-N.stderr.log`, and
+`ci-check-N/` directory under the round. The driver recognizes an actual local
+gate failure from its output; an authentication, network, usage, or other external
+push failure stops without invoking a model.
+
+By default one fresh repair worker may inspect the failed gate, establish the
+mechanism, file a roadmap row for an unrelated defect, and create focused signed
+commits. The driver then runs hosted OCR over the complete repaired round before
+the next push. Set `--max-gate-repairs 0` to disable this, or a larger explicit
+bound when an unattended round may need more than one repair. Repeated failure
+after the budget stops at `ready_push`; resume never retries an unchanged tree.
 
 The factory does not merge `dev` to `main`. The initial `HEAD == origin/dev` check
 means local `dev` commits must be pushed before starting; it does not request a
@@ -370,8 +387,9 @@ scripts/factory --resume
 Resume uses the persisted selector, provider, model, and limits. It validates the
 original base and current Git state, continues an existing implementation session
 when available, adopts an already-created fix commit without duplicating it, and
-verifies an already-landed push without pushing again. It processes one
-interrupted round and then stops.
+verifies an already-landed push without pushing again. An interrupted gate-repair
+commit is adopted without repeating its worker and is scanned by OCR before push.
+It processes one interrupted round and then stops.
 
 A new invocation refuses to start while `TEMP/factory/active.json` exists. Do not
 delete state merely to bypass an unfinished round. If work must be abandoned,
@@ -393,6 +411,9 @@ inspect and resolve its commits and files deliberately first; there is no automa
 | `worker blocked: ...` | Read the exact blocker in the result JSON, resolve it, and resume. |
 | `OCR repair-cycle budget exhausted` | Inspect the latest findings and dispositions. The round is not pushed; recurring findings need diagnosis rather than automatic retries. |
 | `total OCR token budget exhausted` | The next reserved pass does not fit. Inspect actual reports and reservations; resume retains the original cap. |
+| `pre-push gate failed; logs preserved ...` | The driver is starting a bounded repair, or stopped because its repair budget is exhausted. Read the named `ci-check-N/` logs; do not rerun the unchanged tree merely to fish for green. |
+| `gate-repair worker produced no commits` | The repair returned done without changing HEAD, so no retry is permitted. Inspect its result and logs, resolve the issue, and resume. |
+| `push failed outside the local gate` | Credential, network, usage, or another non-gate failure. Repair that external cause; no repair worker is launched automatically. |
 | `origin/dev does not match ...` | Do not push manually around the driver. Inspect local/remote history and resume only after the expected base/head relationship is restored. |
 | `control plane changed; restart factory` | Expected successful stop. Start a new invocation to use the updated tooling. |
 
@@ -425,6 +446,9 @@ TEMP/factory/
     ├── ocr-N-gdscript.json        # GDScript mirror report, when applicable
     ├── ocr-findings-N.json        # Canonical findings used by the driver
     ├── ocr-triage-N.json          # Confirmed/unconfirmed dispositions plus evidence
+    ├── push-N.stdout.log          # Output for each push attempt
+    ├── push-N.stderr.log
+    ├── ci-check-N/                # Detailed pre-push gate logs for that attempt
     └── *.stdout.log / *.stderr.log
 ```
 
@@ -485,6 +509,8 @@ Before an unattended run:
       round's source diff.
 
 While running, watch the selected row, current phase, OCR scan/fix count, budget
-messages, the single push, and the final `origin/dev` verification. On any refusal,
+messages, push attempts and gate repairs, and the final `origin/dev` verification.
+A successful round may have more than one push attempt only after committed gate
+repairs and a fresh OCR pass. On any refusal,
 inspect the named artifact and use `--resume`; do not improvise a second cleanup or
 push path.
