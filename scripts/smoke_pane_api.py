@@ -326,7 +326,7 @@ def select_godot(pin: str, env: dict[str, str], path_value: str, home: Path) -> 
             version = _godot_binary_version(str(candidate))
             if version and matches(version):
                 origin = (
-                    f"godot on PATH ({path_bin}) reports {path_version}; "
+                    f"godot on PATH ({path_bin}) reports {path_version or 'no version'}; "
                     if path_bin
                     else ""
                 )

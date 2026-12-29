@@ -13022,20 +13022,25 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     good.chmod(0o755)
     bad.chmod(0o755)
+    broken = base / "broken-godot"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
 
     bin_good = base / "bin-good"
     bin_bad = base / "bin-bad"
+    bin_broken = base / "bin-broken"
     empty_path = base / "path-empty"
     home = base / "home"
     empty_home = base / "home-empty"
-    for directory in (bin_good, bin_bad, empty_path, empty_home):
+    for directory in (bin_good, bin_bad, bin_broken, empty_path, empty_home):
         directory.mkdir()
     pinned = home / ".local" / "opt" / "godot-4.7.2" / "godot"
     pinned.parent.mkdir(parents=True)
     shutil.copy(good, bin_good / "godot")
     shutil.copy(bad, bin_bad / "godot")
+    shutil.copy(broken, bin_broken / "godot")
     shutil.copy(good, pinned)
-    for binary in (bin_good / "godot", bin_bad / "godot", pinned):
+    for binary in (bin_good / "godot", bin_bad / "godot", bin_broken / "godot", pinned):
         binary.chmod(0o755)
 
     pin = module.godot_pin()
@@ -13055,6 +13060,11 @@ with tempfile.TemporaryDirectory() as tmp:
         chosen = module.select_godot(pin, {}, str(bin_bad), home)
     assert chosen == str(pinned), chosen
     assert "using pinned Godot 4.7.2" in stderr.getvalue(), stderr.getvalue()
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        chosen = module.select_godot(pin, {}, str(bin_broken), home)
+    assert chosen == str(pinned), chosen
+    assert "reports no version; using pinned Godot 4.7.2" in stderr.getvalue(), stderr.getvalue()
     for path_value, home_dir, needle in (
         (str(bin_bad), empty_home, "pins Godot 4.7.2"),
         (str(empty_path), empty_home, "no Godot on PATH"),
