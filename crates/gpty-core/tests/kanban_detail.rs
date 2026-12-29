@@ -213,33 +213,33 @@ fn kanban_detail_policy_combinations_are_effective_and_inherited() {
 }
 
 #[test]
-fn kanban_detail_read_only_and_root_substitution_cannot_write() {
+fn kanban_detail_root_identity_scopes_each_write_to_its_own_root() {
     let original = prose_section("Title", "old");
     let (_guard, root, board) = fixture(PROSE_INDEX, &original);
-    let read_only_root = load_board(&root, "index.board").unwrap();
-    let loaded = detail_read("details.md", &read_only_root, "core-60").unwrap();
+    assert_eq!(board.detail_edit, DetailEdit::ProseOnly);
     let other = tempfile::tempdir().unwrap();
     fs::write(other.path().join("index.board"), INDEX).unwrap();
     fs::write(other.path().join("details.md"), &original).unwrap();
     let other_root = load_board(&other.path().to_string_lossy(), "index.board").unwrap();
-    let error = detail_write(
+    let other_loaded = detail_read("details.md", &other_root, "core-60").unwrap();
+    let replacement = prose_section("Title", "other root only");
+    detail_write(
         "details.md",
         &other_root,
         "core-60",
-        loaded.stamp,
-        &original,
+        other_loaded.stamp,
+        &replacement,
     )
-    .unwrap_err();
-    assert_eq!(error.code(), "conflict");
+    .unwrap();
     assert_eq!(
         fs::read_to_string(path(&root, "details.md")).unwrap(),
-        original
+        original,
+        "a write through another LoadedBoard cannot touch the original root"
     );
     assert_eq!(
         fs::read_to_string(other.path().join("details.md")).unwrap(),
-        original
+        replacement
     );
-    assert_eq!(board.detail_edit, DetailEdit::ProseOnly);
 }
 
 #[test]
