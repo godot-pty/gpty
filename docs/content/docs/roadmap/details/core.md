@@ -995,43 +995,45 @@ Commits: f5fc53f
 
 ## CORE-62
 
-**Kanban detail sections use single-file guarded writes** - large roadmap detail pages should not be
-loaded or rewritten wholesale for one card. Building on CORE-61's shared path and one-file writer,
-add `detail_read(path, root, fragment)` and `detail_write(path, root, fragment, expected_stamp,
-replacement_section)` for root-relative Markdown linked by `detail: <path>#<fragment>`. Implement a
-Rust-side `BufReader`/`BufWriter` heading scanner and streaming replacement in `gpty-core::kanban`,
-reusing the vault's path/UTF-8 helpers where applicable rather than GDScript `TextRead`. Cap parent
-files at 64 MiB and returned/replacement sections at 2 MiB; validate UTF-8 across internal buffer
-boundaries and reject truncated/invalid sequences without lossy decoding. Return only the matching
-section, never the whole multi-megabyte parent to GDScript, and stream prefix/suffix bytes to the
-sibling temporary file during replacement.
+**Kanban detail sections use single-file guarded writes** - shipped `detail_read(path, root,
+fragment)` and `detail_write(path, root, fragment, expected_stamp, replacement_section)` in
+`gpty_core::kanban`. The `root` is a bounded `LoadedBoard`, supplying private canonical root
+identity and inherited policy rather than a caller-selected policy string. Target frontmatter can
+only restrict effective `detail_edit`; explicit detail policy remains independent of board/index
+read-only, while absent metadata defaults read-only targets to read-only and writable targets to
+full.
 
-Resolve exactly one unique heading section, including its body but excluding the next
-same-or-higher-level heading. Return bounded section text, CRLF/source identity, its stamp, and an
-effective `detail_edit: full | prose_only | read_only` capability derived from the owning root/index
-metadata. An explicit detail policy is independent of board/index `read_only`: the roadmap uses
-read-only indexes plus `prose_only` details; absent explicit detail metadata, a read-only
-target/root defaults details to read-only and a writable target defaults to full. A child cannot
-override the root's board or detail policy.
+The `BufReader` heading scanner skips closed frontmatter and fenced code, resolves
+documentation-style slugs, and returns exactly one section including nested content but excluding
+the next same-or-higher heading. Same-level duplicates return `duplicate_fragment`, cross-level
+collisions `ambiguous_fragment`, and missing/invalid fragments bounded errors. It scans the whole
+parent for uniqueness and strict UTF-8 validity but accumulates only the selected section. Parent
+files cap at 64 MiB, sections/replacements at 2 MiB, and fragments at 1024 bytes. `DetailSection`
+returns text, byte/line span, CRLF identity, target stamp, fragment, and effective policy.
 
-A `prose_only` write preserves the exact `## AREA-N` heading, the exact `**Title** - ` prefix, and
-every `Commits:` line; reject added, removed, modified, or reordered protected lines and any
-additional roadmap-ID heading before staging. Prose after the title separator and elsewhere in the
-section remains editable. All writes splice only that section and recheck containment, regular-file
-type, fragment uniqueness, expected stamp, and effective policy. Missing, duplicate, ambiguous,
-escaping, protected-field, or over-cap fragments return bounded errors. Renaming a card or detail
-title never implicitly updates another file; index/title/status/provenance domain mutations remain
+Writes recheck containment, regular-file type, fragment uniqueness, expected stamp, and policy
+before staging. The shared `file::atomic_replace_with` streaming helper copies prefix/suffix lines
+through `BufWriter`, splices only the selected span, preserves mode, rechecks stamp, and renames
+once; no second path-security or atomic-writer implementation exists. A required trailing LF/CRLF is
+restored before an adjacent heading and the section cap is rechecked. Full replacements may change
+the heading fragment without touching another file. `prose_only` preserves the exact `## AREA-N`
+heading, bold title prefix, and every `Commits:` line in order; added/removed/reordered provenance
+and slug-equivalent injected ID headings are refused before staging.
+
+Tests cover small sections, a target beyond 2 MiB with a streamed replacement and byte-identical
+prefix, parent/section/replacement caps, UTF-8 across scanner boundaries, malformed/truncated UTF-8,
+same/different-level duplicate anchors, nested headings, successful CRLF writes, conflicts, every
+policy combination, protected-field attacks, missing terminators, slug variants, symlink escapes,
+and replacement refusal without temporary files. Verification: `cargo fmt --all -- --check`; `cargo
+clippy -p gpty-core --all-targets -- -D warnings`; `cargo test -p gpty-core kanban` (51 passed,
+including 14 detail tests); `cargo test -p gpty-core vault` (64 passed);
+`ASAN_OPTIONS=detect_odr_violation=0 cargo +nightly fuzz run kanban -- -max_total_time=5
+-max_len=65536 -timeout=10 -rss_limit_mb=2048` (16,120 runs, no crash); `python3 scripts/docs-check`
+(270 Markdown files, 1,189 rows); `./scripts/build-docs` and `--check` (98 documents, version
+69c3d844db081efa). The normative guide is synchronized. GUI-276 and WikiPane integration remain
 outside this primitive.
 
-Tests cover small and multi-megabyte documents with a target beyond the first 2 MiB,
-parent/section/replacement caps, UTF-8 sequences split across scanner buffers, identical heading
-text at different levels, duplicate anchors, nested headings, CRLF, malformed/truncated UTF-8,
-external-edit conflicts, every effective-policy combination, and proof that bytes before/after the
-section are unchanged. Attack tests attempt ID/title-prefix/Commits edits, injected ID headings,
-root-policy substitution, symlink escape, oversized replacement, and stale stamps. Acceptance:
-scoped `gpty-core` tests prove bounded streaming reads, guarded single-file replacement, and refusal
-without staging. The GUI exposes roadmap prose editing only in GUI-276; WikiPane is not a bypass or
-part of this primitive.
+Commits: 9e36753
 
 ## CORE-63
 
