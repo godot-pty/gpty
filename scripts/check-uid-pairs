@@ -56,8 +56,27 @@ def git_env() -> dict[str, str]:
             if key not in _GIT_ENV_DROP}
 
 
+def display(path: str) -> str:
+    """A path safe to print on a strict-encoding stdout."""
+    return os.fsencode(path).decode("utf-8", "backslashreplace")
+
+
 def tracked_files(root: Path) -> list[str]:
     """The git index's paths, NUL-decoded."""
+    top = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        check=False,
+        env=git_env(),
+    )
+    if top.returncode != 0:
+        detail = top.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(detail or f"git rev-parse --show-toplevel exited {top.returncode}")
+    toplevel = Path(top.stdout.decode("utf-8", "replace").strip()).resolve()
+    if toplevel != root.resolve():
+        raise RuntimeError(
+            f"--root must be the repository toplevel ({toplevel}), got {root}"
+        )
     process = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached"],
         capture_output=True,
@@ -116,9 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     if missing or orphans:
         print("check-uid-pairs: every GDScript ships its .gd.uid sidecar")
         for path in missing:
-            print(f"  {path}: no tracked {path}.uid")
+            print(f"  {display(path)}: no tracked {display(path)}.uid")
         for path in orphans:
-            print(f"  {path}: orphan sidecar (no tracked {path[: -len('.uid')]})")
+            print(f"  {display(path)}: orphan sidecar (no tracked {display(path[: -len('.uid')])})")
         print(
             f"  {len(missing) + len(orphans)} problem(s): regenerate the missing sidecars with "
             f"'godot --headless --path godot --import' and stage them with the script; "
@@ -133,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
 def self_test() -> int:
     failures = 0
     checks = 0
+    infra_failed = False
 
     def expect(name: str, got, want) -> None:
         nonlocal failures, checks
@@ -191,11 +211,13 @@ def self_test() -> int:
         git = ["git", "-C", str(root)]
 
         def git_run(*args: str) -> bool:
+            nonlocal infra_failed
             try:
                 subprocess.run(git + list(args), check=True, capture_output=True,
                                env=git_env())
                 return True
             except (OSError, subprocess.CalledProcessError) as error:
+                infra_failed = True
                 expect(f"git {' '.join(args)} succeeded", str(error), "")
                 return False
 
@@ -233,6 +255,9 @@ def self_test() -> int:
             (1, True),
         )
 
+    if infra_failed:
+        print("check-uid-pairs selftest: git infrastructure failure", file=sys.stderr)
+        return 2
     if failures:
         print(f"check-uid-pairs selftest: {failures} failure(s) in {checks} checks")
         return 1

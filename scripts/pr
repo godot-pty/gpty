@@ -296,6 +296,19 @@ queue_state() {
     printf '%s\n' "$parsed"
 }
 
+# Map queue_state's exit status to the line's queue field: every non-zero
+# status other than 2 (bad PR number) is "unknown", never "none" (BUILD-366).
+queue_text() {
+    local rc=$1 queue=$2
+    if [ "$rc" -ne 0 ]; then
+        printf 'unknown\n'
+    elif [ -n "$queue" ]; then
+        printf '%s\n' "$queue"
+    else
+        printf 'none\n'
+    fi
+}
+
 merge_runs() {
     local pr=$1
     # BUILD-342: the PR number is interpolated into the jq program below;
@@ -338,12 +351,7 @@ wait_pr() {
             if [ "$qrc" -eq 2 ]; then
                 return 2
             fi
-            qtext=none
-            if [ "$qrc" -eq 3 ]; then
-                qtext=unknown
-            elif [ -n "$queue" ]; then
-                qtext=$queue
-            fi
+            qtext="$(queue_text "$qrc" "$queue")"
             printf 'pr: cannot read PR #%s after retries (queue=%s)\n' "$pr" "$qtext" >&2
             return 2
         fi
@@ -384,14 +392,9 @@ wait_pr() {
         if [ "$qrc" -eq 2 ]; then
             return 2
         fi
-        # BUILD-342: rc 3 means the queue state is unknown, not empty - the
-        # line says so and the loop keeps waiting on the PR itself.
-        qtext=none
-        if [ "$qrc" -eq 3 ]; then
-            qtext=unknown
-        elif [ -n "$queue" ]; then
-            qtext=$queue
-        fi
+        # BUILD-342/366: any failure status means the queue state is unknown,
+        # not empty - the line says so and the loop keeps waiting on the PR.
+        qtext="$(queue_text "$qrc" "$queue")"
         line="state=$state queue=$qtext"
         if [ "$line" != "$last" ]; then
             printf 'pr: %s\n' "$line"
@@ -1383,6 +1386,22 @@ STUB
         [ "$qrc" -eq 3 ] || die "selftest: queue_state exited $qrc on a gh failure, want 3"
         grep -q 'simulated auth failure' <<<"$qrc_out" \
             || die 'selftest: the gh failure diagnostic was lost'
+        # BUILD-366: a jq parse failure is also queue-state-unknown (rc 3),
+        # and every non-zero status other than 2 maps to unknown text.
+        local jq_fail_stub="$tmp/gh-jq-fail-stub"
+        mkdir -p "$jq_fail_stub"
+        cat >"$jq_fail_stub/gh" <<'STUB'
+#!/usr/bin/env bash
+printf 'not json\n'
+STUB
+        chmod +x "$jq_fail_stub/gh"
+        qrc=0
+        qrc_out=$( ( export PATH="$jq_fail_stub:$PATH"; queue_state 91 main owner name ) 2>&1 ) || qrc=$?
+        [ "$qrc" -eq 3 ] || die "selftest: queue_state exited $qrc on a jq failure, want 3"
+        grep -q 'jq exit' <<<"$qrc_out" \
+            || die 'selftest: the jq failure diagnostic was lost'
+        [ "$(queue_text 1 '')" = unknown ] \
+            || die 'selftest: an unexpected queue_state status did not map to unknown'
         # BUILD-342: merge_runs interpolates the PR number into the jq
         # program; a non-numeric argument is refused before gh runs.
         if ( merge_runs 'pr-1-x' ) >"$tmp/merge-bad.log" 2>&1; then

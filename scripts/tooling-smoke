@@ -4,13 +4,13 @@
 # Usage: scripts/tooling-smoke
 #
 # Run by scripts/ci-check's tooling class and full gate, and by the `docs` CI
-# job. It prints one `ok` line per check and the captured output of a failure;
-# exit 1 if any check failed.
+# job. It prints one `ok` line per check plus that check's captured output when
+# it printed any; exit 1 if any check failed.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 usage() {
-    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 case "${1:-}" in
@@ -235,10 +235,11 @@ dup_function_names() {
                 sub(/^[[:space:]]+/, "", t)
                 if (t ~ /^\{/) print pending
                 pending = ""
-            } else if ($0 ~ /^[[:space:]]*(function[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*$/) {
+            } else if ($0 ~ /^[[:space:]]*(function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]*\(\))?|[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\))[[:space:]]*$/) {
                 pending = $0
                 sub(/^[[:space:]]*(function[[:space:]]+)?/, "", pending)
                 sub(/[[:space:]]*\(\)[[:space:]]*$/, "", pending)
+                sub(/[[:space:]]+$/, "", pending)
                 next
             }
             if (name != "") {
@@ -282,9 +283,17 @@ nextline()
 { :; }
 nextline()
 { :; }
+function nextfn
+{ :; }
+function nextfn
+{ :; }
+# comment carrying <<'PY' must not start a heredoc body
+echo "<<'PY'"
+comment_dup() { :; }
+comment_dup() { :; }
 GEN
     dups="$(dup_function_names "$tmp/dup-copy.sh" || true)"
-    for expected in foo indented nextline; do
+    for expected in foo indented nextline nextfn comment_dup; do
         if ! grep -qx "$expected" <<<"$dups"; then
             printf 'the duplicate-function check missed %s (found: %s)\n' \
                 "$expected" "$dups"
@@ -685,6 +694,21 @@ PY
 }
 check "ocr-triage resume fixture" check_ocr_triage_resume_fixture
 
+# BUILD-366: self_test's git failures are an infrastructure error (exit 2),
+# not a traceback and not the exit 1 reserved for unpaired scripts.
+check_check_uid_pairs_missing_git_fixture() {
+    local base="$tmp/check-uid-pairs-nogit" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/empty"
+    out="$(env PATH="$base/empty" "$(type -P python3)" scripts/check-uid-pairs --self-test 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || grep -q 'Traceback' <<<"$out"; then
+        printf 'check-uid-pairs without git was not an exit-2 infra failure (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+}
+check "check-uid-pairs missing git fixture" check_check_uid_pairs_missing_git_fixture
+
 # The release gates and the cost date are contracts. The preflight's asset
 # check is fixture-driven; `--date` must ignore the caller's local clock (a
 # release page that names the local day while the ledger names the UTC one is
@@ -838,6 +862,18 @@ sbom_rc=0
 sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --note x 2>&1)" || sbom_rc=$?
 if [ "$sbom_rc" -ne 1 ] || ! grep -q 'no such stage directory' <<<"$sbom_out"; then
     printf 'FAIL bundle-sbom --note did not reach stage validation (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --note '' 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q -- '--note needs non-empty text' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom accepted an empty --note (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --note a --note b 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q -- '--note given more than once' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom accepted a duplicate --note (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
     fail=1
 fi
 
@@ -3413,21 +3449,26 @@ EOF
     if ! python3 - <<'PY'
 import importlib.machinery
 import importlib.util
+import os
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, "scripts")
 sys.argv = ["docs-check"]
-loader = importlib.machinery.SourceFileLoader("docs_check", "scripts/docs-check")
-spec = importlib.util.spec_from_file_location(
-    "docs_check", "scripts/docs-check", loader=loader)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod._DIR_CACHE.pop("crates", None)
-first = mod.list_dir("crates")
-first.append("MUTATED")
-assert "MUTATED" not in mod.list_dir("crates"), \
-    "list_dir cache corrupted by a caller mutation"
+with tempfile.TemporaryDirectory() as root:
+    os.makedirs(os.path.join(root, "crates"))
+    os.environ["DOCS_ROOT"] = root
+    loader = importlib.machinery.SourceFileLoader("docs_check", "scripts/docs-check")
+    spec = importlib.util.spec_from_file_location(
+        "docs_check", "scripts/docs-check", loader=loader)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._DIR_CACHE.pop("crates", None)
+    first = mod.list_dir("crates")
+    first.append("MUTATED")
+    assert "MUTATED" not in mod.list_dir("crates"), \
+        "list_dir cache corrupted by a caller mutation"
 import docs_rules
 assert docs_rules.heading_anchors(
     "## Hello World\n\n## Dup\n## Dup-1\n## Dup\n") == {
@@ -5012,6 +5053,8 @@ anti_aliasing=2
 GODOT
     printf 'class_name AaLeaf\n# SettingsManager\nvar _fake := "SettingsManager"\n' \
         >"$base/repo/godot/scenes/ui/aa_leaf.gd"
+    printf 'class_name SettingsManager\n' \
+        >"$base/repo/godot/scenes/ui/aa_named.gd"
     printf 'class_name ZzCoupled\nvar _sm: SettingsManager\n' \
         >"$base/repo/godot/scenes/ui/zz_coupled.gd"
     cat >"$base/bin/godot" <<'SH'
@@ -11210,7 +11253,10 @@ check_media_deps_windows_checks_fixture() {
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
         "$base/vcpkg/installed/x64-windows/bin" \
-        "$base/vcpkg/installed/x64-windows/share/ffmpeg"
+        "$base/vcpkg/installed/x64-windows/share/ffmpeg" \
+        "$base/vcpkg/ports/ffmpeg"
+    printf '{"name":"ffmpeg","version":"9.0.2"}\n' \
+        > "$base/vcpkg/ports/ffmpeg/vcpkg.json"
     cp scripts/media-deps "$repo/scripts/media-deps"
     printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$repo/crates/gpty-media/components.txt"
@@ -11301,7 +11347,10 @@ check_media_deps_sweep_fixture() {
     local h p1 p2 r1 r2 dead spec name want body
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
-        "$base/macbin" "$base/nohash" "$base/winbin" "$base/win/vcpkg"
+        "$base/macbin" "$base/nohash" "$base/winbin" "$base/win/vcpkg" \
+        "$base/win/vcpkg/ports/ffmpeg"
+    printf '{"name":"ffmpeg","version":"9.0.2"}\n' \
+        > "$base/win/vcpkg/ports/ffmpeg/vcpkg.json"
     cp scripts/media-deps "$repo/scripts/media-deps"
     printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$repo/crates/gpty-media/components.txt"
@@ -11802,7 +11851,7 @@ check "media-deps interrupt fixture" check_media_deps_interrupt_fixture
 # overwrites it; it installs whatever version the checkout's port json
 # carries.
 check_media_deps_vcpkg_baseline_fixture() {
-    local base="$tmp/media-deps-vcpkg" out rc port_v
+    local base="$tmp/media-deps-vcpkg" out rc port_v prior_head field
     local seed="$base/seed" repo="$base/repo"
     rm -rf "$base"
     mkdir -p "$base"
@@ -11826,7 +11875,7 @@ check_media_deps_vcpkg_baseline_fixture() {
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 : > "$root/vcpkg-invoked"
-v="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$root/ports/ffmpeg/vcpkg.json")"
+v="$(jq -r '.version // .["version-string"] // .["version-semver"] // .["version-date"] // empty' "$root/ports/ffmpeg/vcpkg.json")"
 mkdir -p "$root/installed/vcpkg" "$root/installed/x64-windows/bin" \
     "$root/installed/x64-windows/share/ffmpeg"
 printf 'Package: ffmpeg\nVersion: %s\nPort-Version: 3\n\n' "$v" \
@@ -11883,8 +11932,65 @@ STUB
             "$rc" "$out"
         return 1
     fi
-    # C: baseline set and fetchable -> pin, install 9.0.2, complete the prefix.
+    # A dirty checkout must be refused before any fetch/checkout moves it.
     git -C "$base/vcpkgroot" checkout -q master
+    printf '\n' >> "$base/vcpkgroot/ports/ffmpeg/vcpkg.json"
+    rm -f "$base/vcpkgroot/vcpkg-invoked"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixdirty" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] \
+        || ! grep -qF 'refusing to move a dirty vcpkg checkout' <<<"$out" \
+        || [ -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+        printf 'dirty-checkout case was not refused (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    git -C "$base/vcpkgroot" checkout -q -- ports/ffmpeg/vcpkg.json
+    [ -z "$(git -C "$base/vcpkgroot" status --porcelain --untracked-files=no)" ] || {
+        echo 'dirty-checkout fixture did not restore the manifest'
+        return 1
+    }
+
+    # A missing or malformed manifest dies instead of skipping the version guard.
+    rm -f "$base/vcpkgroot/vcpkg-invoked"
+    mv "$base/vcpkgroot/ports/ffmpeg/vcpkg.json" "$base/vcpkgroot/ports/ffmpeg/vcpkg.json.bak"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixmissing" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    mv "$base/vcpkgroot/ports/ffmpeg/vcpkg.json.bak" "$base/vcpkgroot/ports/ffmpeg/vcpkg.json"
+    if [ "$rc" -ne 1 ] || ! grep -qF 'cannot read' <<<"$out" \
+        || [ -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+        printf 'missing manifest case did not die (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    printf '{"name":"ffmpeg","version":\n' > "$base/vcpkgroot/ports/ffmpeg/vcpkg.json"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixmalformed" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    git -C "$base/vcpkgroot" checkout -q -- ports/ffmpeg/vcpkg.json
+    if [ "$rc" -ne 1 ] || ! grep -qF 'cannot parse' <<<"$out" \
+        || [ -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+        printf 'malformed manifest case did not die (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+
+    # C: baseline set and fetchable -> pin, install 9.0.2, complete the prefix,
+    # then restore the checkout's prior branch/HEAD.
+    git -C "$base/vcpkgroot" checkout -q master
+    prior_head="$(git -C "$base/vcpkgroot" rev-parse HEAD)"
+    rm -f "$base/vcpkgroot/vcpkg-invoked"
     rc=0
     out="$(env -u GITHUB_ENV -u GITHUB_PATH \
         PATH="$base/stubbin:$PATH" \
@@ -11897,20 +12003,51 @@ STUB
             "$rc" "$out"
         return 1
     fi
+    [ "$(git -C "$base/vcpkgroot" rev-parse HEAD)" = "$prior_head" ] \
+        && [ "$(git -C "$base/vcpkgroot" symbolic-ref -q --short HEAD)" = master ] || {
+        printf 'baseline pin did not restore the prior checkout (head=%s ref=%s)\n' \
+            "$(git -C "$base/vcpkgroot" rev-parse HEAD)" \
+            "$(git -C "$base/vcpkgroot" symbolic-ref -q --short HEAD || true)"
+        return 1
+    }
     port_v="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' \
         "$base/vcpkgroot/ports/ffmpeg/vcpkg.json")"
-    [ "$port_v" = 9.0.2 ] || {
-        printf 'baseline pin: checkout did not move (port json says %s)\n' "$port_v"
+    [ "$port_v" = 9.1 ] || {
+        printf 'baseline pin: restored checkout should carry 9.1 (says %s)\n' "$port_v"
         return 1
     }
     [ -e "$base/vcpkgroot/vcpkg-invoked" ] || {
         echo 'baseline pin: vcpkg never ran'
         return 1
     }
+    grep -q '^Version: 9.0.2$' "$base/vcpkgroot/installed/vcpkg/status" || {
+        echo 'baseline pin: vcpkg did not install the pinned 9.0.2 version'
+        return 1
+    }
     [ -f "$base/prefixC/bin/avcodec-61.dll" ] || {
         echo 'baseline pin: the prefix has no runtime DLLs'
         return 1
     }
+
+    # Every manifest version field spelling is read, not just version.
+    for field in version version-string version-semver version-date; do
+        printf '{"name":"ffmpeg","%s":"9.0.2"}\n' "$field" \
+            > "$base/vcpkgroot/ports/ffmpeg/vcpkg.json"
+        rm -f "$base/vcpkgroot/vcpkg-invoked"
+        rc=0
+        out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+            PATH="$base/stubbin:$PATH" \
+            GPTY_MEDIA_PREFIX="$base/prefix-$field" \
+            VCPKG_ROOT="$base/vcpkgroot" \
+            VCPKG_BASELINE= \
+            "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        git -C "$base/vcpkgroot" checkout -q -- ports/ffmpeg/vcpkg.json
+        if [ "$rc" -ne 0 ] || ! grep -qF 'FFmpeg 9.0.2 ready' <<<"$out" \
+            || [ ! -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+            printf 'manifest field %s was not read (rc=%s):\n%s\n' "$field" "$rc" "$out"
+            return 1
+        fi
+    done
 }
 check "media-deps vcpkg baseline fixture" check_media_deps_vcpkg_baseline_fixture
 
@@ -13876,20 +14013,20 @@ STUB
         printf 'a failing ss left sockets deletable:\n%s\n' "$out"
         return 1
     }
-    # BUILD-319: a listener path containing whitespace is reconstructed from
-    # the measured ss layout (path = fields 5..NF-3), not truncated at $5.
-    cat >"$bin/ss" <<STUB
-#!/bin/sh
-printf 'u_str LISTEN 0      1                            $base/tmp/gpty-ipc-42 sock.sock 3375482 * 0\n'
-STUB
+    # BUILD-319/366: a listener path containing tabs or repeated spaces is
+    # cut from the raw ss line (path = fields 5..NF-3), preserving every
+    # separator instead of collapsing them to single spaces.
+    local ws_sock="$base/tmp/gpty-ipc-42  two space"$'\t'"sock.sock"
+    printf '#!/bin/sh\nprintf "u_str LISTEN 0 1 %%s 3375482 * 0\\n" %s\n' \
+        "'$ws_sock'" > "$bin/ss"
     chmod +x "$bin/ss"
-    : >"$base/tmp/gpty-ipc-42 sock.sock"
+    : >"$ws_sock"
     out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$base/tmp" \
         "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)" || {
         printf 'clean --dry-run failed with a whitespace-path stub ss:\n%s\n' "$out"
         return 1
     }
-    grep 'skip (live)' <<<"$out" | grep -qF "$base/tmp/gpty-ipc-42 sock.sock" || {
+    grep 'skip (live)' <<<"$out" | grep -qF "$ws_sock" || {
         printf 'a whitespace-named live socket was not skipped whole:\n%s\n' "$out"
         return 1
     }
@@ -13923,6 +14060,25 @@ STUB
         printf 'the rc=1 lsof was treated as a detection failure:\n%s\n' "$out"
         return 1
     fi
+    # BUILD-366: an lsof error that also exits 1 must fail closed instead of
+    # reading as an empty listener list.
+    mkdir -p "$base/tmp-lsof-err"
+    : >"$base/tmp-lsof-err/gpty.sock"
+    cat >"$lsof_bin/lsof" <<'STUB'
+#!/bin/sh
+echo 'lsof: WARNING: can not stat() /proc/1/fd: Permission denied' >&2
+exit 1
+STUB
+    chmod +x "$lsof_bin/lsof"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$lsof_bin" TMPDIR="$base/tmp-lsof-err" \
+        "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)" || {
+        printf 'clean --dry-run failed with a failing lsof:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'lsof failed' <<<"$out" && [ -e "$base/tmp-lsof-err/gpty.sock" ] || {
+        printf 'a failing lsof was treated as no listeners:\n%s\n' "$out"
+        return 1
+    }
     # BUILD-319: macOS reports listener paths under the /private alias; the
     # normalization maps them onto the candidate spelling.
     local alias_dir

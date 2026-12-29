@@ -369,7 +369,7 @@ case "$MODE" in
                         }
                         return out
                     }
-                    { print strip($0) }
+                    { if ($0 ~ /^[[:space:]]*class_name[[:space:]]/) next; print strip($0) }
                 ' "$src")" || code=""
                 if [[ -n "$code" ]] \
                     && grep -qE "(^|[^A-Za-z0-9_])($autoload_names)([^A-Za-z0-9_]|$)" <<<"$code"; then

@@ -13,9 +13,10 @@ the executable, so a release needs no special build and this script parses no
 ELF, PE or Mach-O container. Workspace crates are skipped: they are the `gpty`
 package, not dependencies of it.
 
-`--note` stamps free text into `creationInfo.comment`: a degraded build that
-omits a target records the omission in the document itself instead of leaving
-the reduced scope unmarked (BUILD-360).
+`--note` stamps free text into `creationInfo.creatorComment` (the SPDX 2.3
+free-text field, tag-value `CreatorComment`): a degraded build that omits a
+target records the omission in the document itself instead of leaving the
+reduced scope unmarked (BUILD-360).
 
 <stage-dir> is the tree the release job assembles:
 
@@ -483,7 +484,7 @@ def build(
             "creators": ["Tool: gpty-bundle-sbom"],
             # A reduced build scope (a degraded night that omitted macOS, for
             # example) is stamped here so the document records what it covers.
-            **({"comment": note} if note is not None else {}),
+            **({"creatorComment": note} if note is not None else {}),
         },
         "packages": packages,
         "files": files,
@@ -562,14 +563,14 @@ def self_test() -> None:
         if again["documentNamespace"] == document["documentNamespace"]:
             fail("self-test: the namespace did not change with the content")
 
-        # The degraded-build note reaches creationInfo.comment, and a
-        # document built without one carries no comment key at all
-        # (BUILD-360).
+        # The degraded-build note reaches creationInfo.creatorComment, and a
+        # document built without one carries no creatorComment key at all
+        # (BUILD-360/BUILD-366).
         noted = build(work, "v0.0.0", note="macOS targets omitted")
-        if noted["creationInfo"].get("comment") != "macOS targets omitted":
-            fail("self-test: the note did not reach creationInfo.comment")
-        if "comment" in document["creationInfo"]:
-            fail("self-test: a document built without a note grew a comment")
+        if noted["creationInfo"].get("creatorComment") != "macOS targets omitted":
+            fail("self-test: the note did not reach creationInfo.creatorComment")
+        if "creatorComment" in document["creationInfo"]:
+            fail("self-test: a document built without a note grew a creatorComment")
 
         # The crate inventory: a third-party crate becomes a package with the
         # manifest's expression, and the workspace's own crates are skipped.
@@ -636,6 +637,8 @@ def self_test() -> None:
         # The production default discovers the workspace's own crates from
         # this checkout's crates/*/Cargo.toml; a build without the workspace
         # kwarg exercises that route and its glob/name parsing (BUILD-326).
+        if "gpty-core" not in workspace_crate_names():
+            fail("self-test: the workspace crate glob did not find gpty-core")
         defaulted = work / "default-crates.txt"
         defaulted.write_text(
             "serde v1.0.0|MIT\n"
@@ -714,10 +717,14 @@ def main(argv: list[str]) -> int:
         del rest[index : index + 2]
     note = None
     if "--note" in rest:
+        if rest.count("--note") > 1:
+            fail("--note given more than once")
         index = rest.index("--note")
         if index + 1 >= len(rest) or rest[index + 1].startswith("--"):
             fail("--note needs text")
         note = rest[index + 1]
+        if not note:
+            fail("--note needs non-empty text")
         del rest[index : index + 2]
     if len(rest) != 3:
         fail(

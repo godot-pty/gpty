@@ -245,8 +245,9 @@ def _kill_live_gate() -> None:
 def _on_signal(signum: int, frame: object) -> None:
     """Exit with the shell's convention (128+signum), gate group taken down.
 
-    os._exit keeps the handler deterministic; the buffered output of an
-    aborted run is dropped with it.
+    os._exit keeps the handler deterministic, so stdout/stderr are flushed
+    first: a block-buffered CI log pipe keeps every PASS/FAIL line printed
+    before the signal.
     """
     _kill_live_gate()
     try:
@@ -295,10 +296,10 @@ def run(cmd: list[str], timeout: float | None = None) -> tuple[bool, str]:
         except subprocess.TimeoutExpired:
             drained = None
         # The FAIL line carries the gate's partial output like every other
-        # failure: TimeoutExpired's streams hold the bytes read at the
-        # timeout, and the post-kill drain re-delivers them, so prefer the
-        # exception and fall back to the drain only when it carried nothing
-        # (BUILD-332). Bounded so a chatty gate cannot swamp the line.
+        # failure: CPython raises TimeoutExpired with its streams None on this
+        # path, so the post-kill drain is the primary source and the
+        # exception is preferred only when it did carry bytes (BUILD-332).
+        # Bounded so a chatty gate cannot swamp the line.
         partial = _decode_stream(exc.stdout) or _decode_stream(
             drained[0] if drained else None
         )

@@ -57,7 +57,7 @@ def load(path=LEDGER):
         data = json.loads(pathlib.Path(path).read_text())
     except FileNotFoundError:
         die(f"no ledger at {path}")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         die(f"cannot read {path}: {exc}")
     except json.JSONDecodeError as exc:
         die(f"{path} is not valid JSON: {exc}")
@@ -481,7 +481,7 @@ def main(argv):
     if record is not None:
         try:
             entry = json.loads(record.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             die(f"cannot read the measurement from {record}: {exc}")
         if not isinstance(entry, dict):
             die(f"{record} must be a JSON object with version, date and values")

@@ -38,8 +38,6 @@ from urllib.parse import unquote
 import docs_rules
 import roadmap_lib
 
-argparse.ArgumentParser(description=__doc__).parse_args()
-
 ROOT = os.environ.get('DOCS_ROOT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # What ships is what this gate judges. `TEMP*` is the scratch convention
 # `.gitignore` already ignores (blog drafts, forensics baselines); the walk sees
@@ -147,429 +145,435 @@ def stripped(path):
     return text
 
 
-FILES = markdown_files()
-ANCHORS = {}
-for _f in FILES:
-    _text = read(_f)
-    if _f not in _UNREADABLE_FILES:
-        ANCHORS[_f] = set(docs_rules.heading_anchors(_text))
-_EXTRA_ANCHORS = {}
+def main() -> None:
+    """Run the docs gate over ROOT."""
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    FILES = markdown_files()
+    ANCHORS = {}
+    for _f in FILES:
+        _text = read(_f)
+        if _f not in _UNREADABLE_FILES:
+            ANCHORS[_f] = set(docs_rules.heading_anchors(_text))
+    _EXTRA_ANCHORS = {}
 
 
-def anchors_of(path):
-    if path in ANCHORS:
-        return ANCHORS[path]
-    if path in _UNREADABLE_FILES:
-        return None
-    if path not in _EXTRA_ANCHORS:
-        if not os.path.isfile(os.path.join(ROOT, path)):
-            return None
-        text = read(path)
+    def anchors_of(path):
+        if path in ANCHORS:
+            return ANCHORS[path]
         if path in _UNREADABLE_FILES:
-            _EXTRA_ANCHORS[path] = None
-        else:
-            _EXTRA_ANCHORS[path] = set(docs_rules.heading_anchors(text))
-    return _EXTRA_ANCHORS[path]
+            return None
+        if path not in _EXTRA_ANCHORS:
+            if not os.path.isfile(os.path.join(ROOT, path)):
+                return None
+            text = read(path)
+            if path in _UNREADABLE_FILES:
+                _EXTRA_ANCHORS[path] = None
+            else:
+                _EXTRA_ANCHORS[path] = set(docs_rules.heading_anchors(text))
+        return _EXTRA_ANCHORS[path]
 
-# ── links and anchors ────────────────────────────────────────────────────
-link_re = re.compile(
-    r'''(?<!\!)\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))'''
-    r'''(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)'''
-)
-img_re = re.compile(
-    r'!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))'
-    r'(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*\)'
-)
-# target -> the pages linking it; the screenshot orphan check needs the reverse
-# of a link that resolved, which `bad()` alone cannot see.
-LINKED_BY = {}
-for f in FILES:
-    if f in _UNREADABLE_FILES:
-        continue
-    text = stripped(f)
-    for m in link_re.finditer(text):
-        url = m.group(1) or m.group(2)
-        if re.match(r'(https?:|mailto:)', url) or url.startswith('/') or '{{' in url:
+    # ── links and anchors ────────────────────────────────────────────────────
+    link_re = re.compile(
+        r'''(?<!\!)\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))'''
+        r'''(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)'''
+    )
+    img_re = re.compile(
+        r'!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))'
+        r'(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?\s*\)'
+    )
+    # target -> the pages linking it; the screenshot orphan check needs the reverse
+    # of a link that resolved, which `bad()` alone cannot see.
+    LINKED_BY = {}
+    for f in FILES:
+        if f in _UNREADABLE_FILES:
             continue
-        path, _, frag = url.partition('#')
-        target = os.path.normpath(os.path.join(os.path.dirname(f), path)).replace(os.sep, '/') if path else f
-        if path and (target == '..' or target.startswith('../') or os.path.isabs(target)):
-            bad(f, f'link escapes the repository: {url}')
+        text = stripped(f)
+        for m in link_re.finditer(text):
+            url = m.group(1) or m.group(2)
+            if re.match(r'(https?:|mailto:)', url) or url.startswith('/') or '{{' in url:
+                continue
+            path, _, frag = url.partition('#')
+            target = os.path.normpath(os.path.join(os.path.dirname(f), path)).replace(os.sep, '/') if path else f
+            if path and (target == '..' or target.startswith('../') or os.path.isabs(target)):
+                bad(f, f'link escapes the repository: {url}')
+                continue
+            if path:
+                LINKED_BY.setdefault(target, set()).add(f)
+            if path and not os.path.exists(os.path.join(ROOT, target)):
+                bad(f, f'link to missing file: {url}')
+            elif frag:
+                anchors = ANCHORS.get(target)
+                if anchors is None and target.endswith('.md'):
+                    anchors = anchors_of(target)
+                if anchors is not None and target not in _UNREADABLE_FILES \
+                    and unquote(frag) not in anchors:
+                    bad(f, f'link to missing anchor: {url}')
+        for m in img_re.finditer(text):
+            url = m.group(1) or m.group(2)
+            if not re.match(r'(https?:|/)', url):
+                img_target = os.path.normpath(
+                    os.path.join(os.path.dirname(f), url)).replace(os.sep, '/')
+                if img_target == '..' or img_target.startswith('../') or os.path.isabs(img_target):
+                    bad(f, f'image escapes the repository: {url}')
+                elif not os.path.exists(os.path.join(ROOT, img_target)):
+                    bad(f, f'image not found: {url}')
+            if url.startswith('/images/'):
+                static_target = os.path.normpath(
+                    os.path.join('docs/static/images', url[len('/images/'):])).replace(os.sep, '/')
+                if not static_target.startswith('docs/static/images/'):
+                    bad(f, f'image escapes docs/static/images/: {url}')
+                elif not os.path.exists(os.path.join(ROOT, static_target)):
+                    bad(f, f'image not found under docs/static/: {url}')
+
+    # ── evidence images: every issue-*.png is on a page ──────────────────────
+    # A capture saved for a row or a changelog entry is evidence; one no page
+    # references is an orphan (the caption was never added, or the page went away).
+    # Only `issue-*` is checked: the release and blog images are not evidence.
+    IMAGE_REFS = set()
+    for f in FILES:
+        if f in _UNREADABLE_FILES:
             continue
-        if path:
-            LINKED_BY.setdefault(target, set()).add(f)
-        if path and not os.path.exists(os.path.join(ROOT, target)):
-            bad(f, f'link to missing file: {url}')
-        elif frag:
-            anchors = ANCHORS.get(target)
-            if anchors is None and target.endswith('.md'):
-                anchors = anchors_of(target)
-            if anchors is not None and target not in _UNREADABLE_FILES \
-                and unquote(frag) not in anchors:
-                bad(f, f'link to missing anchor: {url}')
-    for m in img_re.finditer(text):
-        url = m.group(1) or m.group(2)
-        if not re.match(r'(https?:|/)', url):
-            img_target = os.path.normpath(
-                os.path.join(os.path.dirname(f), url)).replace(os.sep, '/')
-            if img_target == '..' or img_target.startswith('../') or os.path.isabs(img_target):
-                bad(f, f'image escapes the repository: {url}')
-            elif not os.path.exists(os.path.join(ROOT, img_target)):
-                bad(f, f'image not found: {url}')
-        if url.startswith('/images/'):
-            static_target = os.path.normpath(
-                os.path.join('docs/static/images', url[len('/images/'):])).replace(os.sep, '/')
-            if not static_target.startswith('docs/static/images/'):
-                bad(f, f'image escapes docs/static/images/: {url}')
-            elif not os.path.exists(os.path.join(ROOT, static_target)):
-                bad(f, f'image not found under docs/static/: {url}')
+        for m in img_re.finditer(stripped(f)):
+            IMAGE_REFS.add(os.path.basename((m.group(1) or m.group(2)).split('#', 1)[0]))
+    for name in list_dir('docs/static/images'):
+        if name.startswith('issue-') and name.endswith('.png') and name not in IMAGE_REFS:
+            bad(f'docs/static/images/{name}', 'evidence image is not referenced by any markdown page')
 
-# ── evidence images: every issue-*.png is on a page ──────────────────────
-# A capture saved for a row or a changelog entry is evidence; one no page
-# references is an orphan (the caption was never added, or the page went away).
-# Only `issue-*` is checked: the release and blog images are not evidence.
-IMAGE_REFS = set()
-for f in FILES:
-    if f in _UNREADABLE_FILES:
-        continue
-    for m in img_re.finditer(stripped(f)):
-        IMAGE_REFS.add(os.path.basename((m.group(1) or m.group(2)).split('#', 1)[0]))
-for name in list_dir('docs/static/images'):
-    if name.startswith('issue-') and name.endswith('.png') and name not in IMAGE_REFS:
-        bad(f'docs/static/images/{name}', 'evidence image is not referenced by any markdown page')
-
-# ── split-page indexes: root file <-> pages ──────────────────────────────
-for root_md, folder, fields in (
-    ('ROADMAP.md', 'roadmap', ('title', 'weight')),
-    ('CHANGELOG.md', 'changelog', ('title', 'date')),
-    ('AGENTS.md', 'agents', ('title', 'weight')),
-):
-    d = f'docs/content/docs/{folder}'
-    if root_md in _UNREADABLE_FILES:
-        continue
-    entries = list_dir(d)
-    if d in _UNREADABLE_DIRS:
-        continue
-    pages = sorted(p for p in entries if p.endswith('.md') and p != '_index.md')
-    linked = set(re.findall(r'\]\(' + re.escape(d) + r'/([^)#]+\.md)', read(root_md)))
-    for p in pages:
-        if p not in linked:
-            bad(root_md, f'does not link {d}/{p}')
-        if f'{d}/{p}' in _UNREADABLE_FILES:
+    # ── split-page indexes: root file <-> pages ──────────────────────────────
+    for root_md, folder, fields in (
+        ('ROADMAP.md', 'roadmap', ('title', 'weight')),
+        ('CHANGELOG.md', 'changelog', ('title', 'date')),
+        ('AGENTS.md', 'agents', ('title', 'weight')),
+    ):
+        d = f'docs/content/docs/{folder}'
+        if root_md in _UNREADABLE_FILES:
             continue
-        fm = roadmap_lib.front_matter(read(f'{d}/{p}'))
-        missing = [field for field in fields if not fm or field not in fm]
-        if missing:
-            bad(f'{d}/{p}', f'front matter needs {", ".join(fields)}')
+        entries = list_dir(d)
+        if d in _UNREADABLE_DIRS:
             continue
-        if folder == 'changelog':
-            try:
-                datetime.date.fromisoformat(fm['date'])
-            except ValueError:
-                bad(f'{d}/{p}', f"date is not YYYY-MM-DD: {fm['date']!r}")
-    for p in sorted(linked - set(pages)):
-        bad(root_md, f'links missing page {d}/{p}')
-    if not os.path.exists(os.path.join(ROOT, d, '_index.md')):
-        bad(d, '_index.md is missing (the section would not render the root file)')
+        pages = sorted(p for p in entries if p.endswith('.md') and p != '_index.md')
+        linked = set(re.findall(r'\]\(' + re.escape(d) + r'/([^)#]+\.md)', read(root_md)))
+        for p in pages:
+            if p not in linked:
+                bad(root_md, f'does not link {d}/{p}')
+            if f'{d}/{p}' in _UNREADABLE_FILES:
+                continue
+            fm = roadmap_lib.front_matter(read(f'{d}/{p}'))
+            missing = [field for field in fields if not fm or field not in fm]
+            if missing:
+                bad(f'{d}/{p}', f'front matter needs {", ".join(fields)}')
+                continue
+            if folder == 'changelog':
+                try:
+                    datetime.date.fromisoformat(fm['date'])
+                except ValueError:
+                    bad(f'{d}/{p}', f"date is not YYYY-MM-DD: {fm['date']!r}")
+        for p in sorted(linked - set(pages)):
+            bad(root_md, f'links missing page {d}/{p}')
+        if not os.path.exists(os.path.join(ROOT, d, '_index.md')):
+            bad(d, '_index.md is missing (the section would not render the root file)')
 
-# ── code citations in roadmap rows ───────────────────────────────────────
-# A row's proof is often a `path:line` reference, and nothing checked that the
-# file still exists: a rename or a move turned the evidence into an
-# unverifiable claim with every gate green. Existence is the honest test, not
-# line content - a line that moved is still useful evidence, while a deleted
-# subject is not. A bare basename is accepted when it names exactly one file;
-# an ambiguous one fails, and the fix is the repo path in the row.
-#
-# The answer is the repository's truth, so the index is `git ls-files`, never a
-# worktree walk: a built extension library or a fuzz run's output exists on the
-# machine that produced it and not in a clean checkout, which would let the
-# gate pass locally and fail in CI on the same commit (v0.8.3).
-# A pre-commit hook exports GIT_DIR/GIT_INDEX_FILE for the commit it validates;
-# with them set, `ls-files` answers for that index (a hunk-level commit's
-# synthetic one), not the tree this gate judges, and every path looks missing.
-# The test fixtures and scripts/check-secrets strip them for the same reason.
-GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-try:
-    REPO_FILES = [p for p in subprocess.run(
-        ['git', '-C', ROOT, 'ls-files', '-z'], check=True, env=GIT_ENV,
-        capture_output=True, text=True).stdout.split('\0') if p]
-except (OSError, subprocess.CalledProcessError) as exc:
-    print(f'docs-check: cannot list tracked paths with git: {exc}', file=sys.stderr)
-    sys.exit(2)
-REPO_FILE_SET = set(REPO_FILES)
-TRACKED_DIRS = set()
-for _f in REPO_FILES:
-    _parts = _f.split('/')[:-1]
-    for _i in range(1, len(_parts) + 1):
-        TRACKED_DIRS.add('/'.join(_parts[:_i]))
-BY_BASENAME = {}
-for f in REPO_FILES:
-    BY_BASENAME.setdefault(os.path.basename(f), []).append(f)
-CITATION = re.compile(
-    r'`([\w.+\-/]+\.(?:rs|gd|py|sh|ya?ml|md|toml|json|cfg|ts|js)):(\d+)(?:-\d+)?`')
+    # ── code citations in roadmap rows ───────────────────────────────────────
+    # A row's proof is often a `path:line` reference, and nothing checked that the
+    # file still exists: a rename or a move turned the evidence into an
+    # unverifiable claim with every gate green. Existence is the honest test, not
+    # line content - a line that moved is still useful evidence, while a deleted
+    # subject is not. A bare basename is accepted when it names exactly one file;
+    # an ambiguous one fails, and the fix is the repo path in the row.
+    #
+    # The answer is the repository's truth, so the index is `git ls-files`, never a
+    # worktree walk: a built extension library or a fuzz run's output exists on the
+    # machine that produced it and not in a clean checkout, which would let the
+    # gate pass locally and fail in CI on the same commit (v0.8.3).
+    # A pre-commit hook exports GIT_DIR/GIT_INDEX_FILE for the commit it validates;
+    # with them set, `ls-files` answers for that index (a hunk-level commit's
+    # synthetic one), not the tree this gate judges, and every path looks missing.
+    # The test fixtures and scripts/check-secrets strip them for the same reason.
+    GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    try:
+        REPO_FILES = [p for p in subprocess.run(
+            ['git', '-C', ROOT, 'ls-files', '-z'], check=True, env=GIT_ENV,
+            capture_output=True, text=True).stdout.split('\0') if p]
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f'docs-check: cannot list tracked paths with git: {exc}', file=sys.stderr)
+        sys.exit(2)
+    REPO_FILE_SET = set(REPO_FILES)
+    TRACKED_DIRS = set()
+    for _f in REPO_FILES:
+        _parts = _f.split('/')[:-1]
+        for _i in range(1, len(_parts) + 1):
+            TRACKED_DIRS.add('/'.join(_parts[:_i]))
+    BY_BASENAME = {}
+    for f in REPO_FILES:
+        BY_BASENAME.setdefault(os.path.basename(f), []).append(f)
+    CITATION = re.compile(
+        r'`([\w.+\-/]+\.(?:rs|gd|py|sh|ya?ml|md|toml|json|cfg|ts|js)):(\d+)(?:-\d+)?`')
 
 
-def check_citation(where, item):
-    for m in CITATION.finditer(item):
-        raw = m.group(1)
-        path = raw.removeprefix('./')
-        citation = m.group(0)[1:-1]
-        # A directory component - even `./` - makes this a repo path; only a
-        # bare basename is resolved against the unique-name index.
-        if '/' in raw:
-            if path not in REPO_FILE_SET:
+    def check_citation(where, item):
+        for m in CITATION.finditer(item):
+            raw = m.group(1)
+            path = raw.removeprefix('./')
+            citation = m.group(0)[1:-1]
+            # A directory component - even `./` - makes this a repo path; only a
+            # bare basename is resolved against the unique-name index.
+            if '/' in raw:
+                if path not in REPO_FILE_SET:
+                    bad(where, f'citation to missing file: {citation}')
+                continue
+            hits = BY_BASENAME.get(path, [])
+            if not hits:
                 bad(where, f'citation to missing file: {citation}')
-            continue
-        hits = BY_BASENAME.get(path, [])
-        if not hits:
-            bad(where, f'citation to missing file: {citation}')
-        elif len(hits) > 1:
-            bad(where, f'ambiguous citation {citation} ({len(hits)} files); '
-                       f'use a repo path, e.g. {hits[0]}')
+            elif len(hits) > 1:
+                bad(where, f'ambiguous citation {citation} ({len(hits)} files); '
+                           f'use a repo path, e.g. {hits[0]}')
 
-# ── repo paths named by the agent guide ─────────────────────────────────
-# A guide that names `crates/...`, `godot/...`, `scripts/...` or `docs/...`
-# is claiming the path exists. A rename turned that into a dead pointer with
-# every gate green (the plugin store moved into `crates/gpty-plugin` and the
-# guide kept the CLI path), so existence is checked the way a roadmap
-# citation is. Illustrative names and generated trees are skipped.
-GUIDE_PREFIXES = ('crates/', 'godot/', 'scripts/', 'docs/', 'dist/', 'fuzz/',
-                  'extensions/', 'githooks/')
-# Trees a clean checkout never carries: build output and run artifacts. A guide
-# names them as things a command produces, so their absence is not a dead
-# pointer - and their presence on the machine that built them is not evidence.
-GENERATED_TREES = ('dist', 'target', 'godot/bin', 'godot/.godot',
-                   'fuzz/artifacts', 'fuzz/target', 'docs/public',
-                   'docs/assets', 'docs/.cache', 'node_modules')
-GUIDE_TOKEN = re.compile(r'`([\w.+\-/]+)`')
-agent_dir = 'docs/content/docs/agents'
-guides = ['AGENTS.md'] + [
-    f'{agent_dir}/{p}' for p in list_dir(agent_dir) if p.endswith('.md')]
-for guide in guides:
-    if guide in _UNREADABLE_FILES:
-        continue
-    for m in GUIDE_TOKEN.finditer(read(guide)):
-        token = m.group(1).rstrip('/')
-        if not token.startswith(GUIDE_PREFIXES):
+    # ── repo paths named by the agent guide ─────────────────────────────────
+    # A guide that names `crates/...`, `godot/...`, `scripts/...` or `docs/...`
+    # is claiming the path exists. A rename turned that into a dead pointer with
+    # every gate green (the plugin store moved into `crates/gpty-plugin` and the
+    # guide kept the CLI path), so existence is checked the way a roadmap
+    # citation is. Illustrative names and generated trees are skipped.
+    GUIDE_PREFIXES = ('crates/', 'godot/', 'scripts/', 'docs/', 'dist/', 'fuzz/',
+                      'extensions/', 'githooks/')
+    # Trees a clean checkout never carries: build output and run artifacts. A guide
+    # names them as things a command produces, so their absence is not a dead
+    # pointer - and their presence on the machine that built them is not evidence.
+    GENERATED_TREES = ('dist', 'target', 'godot/bin', 'godot/.godot',
+                       'fuzz/artifacts', 'fuzz/target', 'docs/public',
+                       'docs/assets', 'docs/.cache', 'node_modules')
+    GUIDE_TOKEN = re.compile(r'`([\w.+\-/]+)`')
+    agent_dir = 'docs/content/docs/agents'
+    guides = ['AGENTS.md'] + [
+        f'{agent_dir}/{p}' for p in list_dir(agent_dir) if p.endswith('.md')]
+    for guide in guides:
+        if guide in _UNREADABLE_FILES:
             continue
-        if '<' in token or '*' in token or 'XXXXXX' in token:
-            continue
-        if any(token == tree or token.startswith(tree + '/')
-               for tree in GENERATED_TREES):
-            continue
-        if token not in REPO_FILE_SET and token not in TRACKED_DIRS:
-            bad(guide, f'path does not exist: {token}')
-
-# ── roadmap tables ───────────────────────────────────────────────────────
-AREAS = set(roadmap_lib.areas(ROOT))
-if not AREAS:
-    bad('ROADMAP.md', 'could not read the Area list from the opening text')
-seen = {}
-index_titles = {}
-index_status = {}
-seen_titles = {}
-rd = 'docs/content/docs/roadmap'
-rd_entries = list_dir(rd)
-rd_readable = rd not in _UNREADABLE_DIRS
-for p in rd_entries:
-    if not p.endswith('.md') or p == '_index.md':
-        continue
-    for n, line in enumerate(read(f'{rd}/{p}').split('\n'), 1):
-        if not line.startswith('| ') or re.match(r'^\| (Done|:?-)', line):
-            continue
-        where = f'{rd}/{p}:{n}'
-        if '![' in strip_code(line):
-            bad(where, 'image inside a table row (list it under "## Screenshots" instead)')
-        r = roadmap_lib.parse_row(line)
-        if not r:
-            bad(where, f'row is not `{roadmap_lib.ROW_SHAPE}`')
-            continue
-        status, rid, area_file, anchor, title = r
-        prefix = rid.split('-', 1)[0]
-        if prefix not in AREAS:
-            bad(where, f'unknown area prefix {prefix} in {rid}')
-        if area_file != prefix.lower() or anchor != rid.lower():
-            bad(where, f'link does not name the row: {rid}')
-        if rid in seen:
-            bad(where, f'ID duplicates {seen[rid]}')
-        seen[rid] = where
-        index_titles[rid] = title
-        index_status[rid] = status
-        if re.search(r'(?<!\\)\|', title):
-            bad(where, 'unescaped | inside the title')
-        if title in seen_titles:
-            bad(where, f'title duplicates {seen_titles[title]}: {title[:60]}')
-        seen_titles[title] = where
-title_rows = {title: rid for rid, title in index_titles.items()}
-
-details_dir = f'{rd}/details'
-detail_of = {}
-unreadable_detail_areas = set()
-details_ok = os.path.isdir(os.path.join(ROOT, details_dir))
-if not details_ok:
-    bad(details_dir, 'missing: every row needs a detail section')
-else:
-    for p in list_dir(details_dir):
-        if not p.endswith('.md'):
-            continue
-        where = f'{details_dir}/{p}'
-        if where in _UNREADABLE_FILES:
-            unreadable_detail_areas.add(p[:-3])
-            continue
-        text = read(where)
-        for n, size in roadmap_lib.long_lines(text):
-            bad(f'{where}:{n}', f'line is {size} bytes (cap {roadmap_lib.MAX_LINE})')
-        fm = roadmap_lib.front_matter(text)
-        for field in ('title', 'weight'):
-            if not fm or field not in fm:
-                bad(where, f'front matter needs {field}')
-        last = 0
-        for m in re.finditer(r'^## ([A-Z]+-\d+)$', text, re.M):
-            rid = m.group(1)
-            line_no = text.count('\n', 0, m.start()) + 1
-            end = text.find('\n## ', m.end())
-            end = len(text) if end < 0 else end
-            block = text[m.end():end].strip('\n')
-            at = f'{where}:{line_no}'
-            number = int(rid.split('-')[1])
-            if number <= last:
-                bad(at, f'section {rid} is out of numeric order')
-            last = number
-            if rid.split('-', 1)[0].lower() != p[:-3]:
-                bad(at, f'{rid} is in {p}; its prefix names the area file')
-            if rid in detail_of:
-                bad(at, f'section duplicates {detail_of[rid][0]}')
-            if rid not in seen:
-                if rd_readable:
-                    bad(at, f'{rid} has no index row')
+        for m in GUIDE_TOKEN.finditer(read(guide)):
+            token = m.group(1).rstrip('/')
+            if not token.startswith(GUIDE_PREFIXES):
                 continue
-            t = re.match(r'\*\*(.+?)\*\* - (\S.*)', block)
-            if not t:
-                bad(at, 'section must start with **Title** - text')
-            elif t.group(1) != index_titles[rid]:
-                bad(at, f'title differs from the index row: '
-                        f'{t.group(1)!r} != {index_titles[rid]!r}')
-            detail_of[rid] = (at, index_titles[rid])
-            check_citation(at, block)
-            detail_stripped = strip_code(block)
-            if '![' in detail_stripped:
-                bad(at, 'screenshot in a row detail (list it under the chain page\'s Screenshots)')
-            # Metadata is read from the code-stripped block: an example
-            # `Commits:` line inside a fence is not this row's record.
-            commits = [line for line in detail_stripped.split('\n')
-                       if roadmap_lib.COMMIT_LINE.match(line)]
-            trailing_commit = roadmap_lib.commit_line(detail_stripped)
-            status = index_status[rid]
-            if status == '✅':
-                if len(commits) != 1:
-                    bad(at, 'a closed row needs exactly one `Commits:` line')
-                elif trailing_commit is None:
-                    bad(at, "a closed row's `Commits:` line must be its last line")
-                elif not roadmap_lib.COMMIT_RE.match(commits[0]):
-                    bad(at, f'bad Commits line: {commits[0][:80]}')
-            elif status == '⬜':
-                if commits:
-                    bad(at, 'an open row must not carry a `Commits:` line')
-            elif status == '❌':
-                if commits:
-                    bad(at, "a won't-fix row must not carry a `Commits:` line")
-            elif status == '🚫':
-                if commits:
-                    bad(at, 'a dropped row must not carry a `Commits:` line')
-
-if details_ok:
-    for rid in sorted(set(seen) - set(detail_of)):
-        if rid.split('-', 1)[0].lower() in unreadable_detail_areas:
-            continue
-        bad(seen[rid], f'{rid} has no detail section')
-
-# ── roadmap screenshot pages ───────────────────────────────────────────
-# A capture is release-level evidence and often covers rows from several
-# areas, so it lives on its own page per chain; a queue page stays a list of
-# one-line index rows.
-for p in rd_entries:
-    if p.endswith('.md') and p != '_index.md' and f'{rd}/{p}' not in _UNREADABLE_FILES:
-        if re.search(r'(?m)^## Screenshots$', read(f'{rd}/{p}')):
-            bad(f'{rd}/{p}',
-                'screenshot sections live in screenshots/<page>.md, not on the queue page')
-shots_dir = f'{rd}/screenshots'
-if os.path.isdir(os.path.join(ROOT, shots_dir)):
-    for p in list_dir(shots_dir):
-        if not p.endswith('.md'):
-            continue
-        where = f'{shots_dir}/{p}'
-        if where in _UNREADABLE_FILES:
-            continue
-        text = read(where)
-        for n, size in roadmap_lib.long_lines(text):
-            bad(f'{where}:{n}', f'line is {size} bytes (cap {roadmap_lib.MAX_LINE})')
-        sources = LINKED_BY.get(where, set()) - {where}
-        if not any(not s.startswith(f'{shots_dir}/') for s in sources):
-            bad(where, 'screenshot page is not linked from any markdown page')
-        fm = roadmap_lib.front_matter(text)
-        for field in ('title', 'weight'):
-            if not fm or field not in fm:
-                bad(where, f'front matter needs {field}')
-        if not re.search(r'(?m)^## Screenshots$', text):
-            bad(where, 'screenshot page needs a `## Screenshots` section')
-        # A caption's row sentence is its citation: DOCS-53 converted 73
-        # captions to `ID · title` by script, and a later edit could silently
-        # drop the ID (`Small windows adapt instead of clipping`) or invent one.
-        for cap in re.finditer(r'(?m)^\*\*.*(?:\n(?!\s*\n).*)*', text):
-            row = re.search(r'\brows?:\s*(.*)', cap.group(0), re.S)
-            if not row:
+            if '<' in token or '*' in token or 'XXXXXX' in token:
                 continue
-            at = f'{where}:{text.count(chr(10), 0, cap.start()) + 1}'
-            sent = row.group(1)
-            stop = re.search(r'[.!?](?=\s|$)', sent)
-            if stop:
-                sent = sent[:stop.end()]
-            for span in re.finditer(r'\*\*([^*\n]+)\*\*|\*([^*\n]+)\*', sent):
-                inner = (span.group(1) or span.group(2)).strip()
-                rid = title_rows.get(inner)
-                if rid is None or sent[:span.start()].rstrip().endswith(f'{rid} ·'):
+            if any(token == tree or token.startswith(tree + '/')
+                   for tree in GENERATED_TREES):
+                continue
+            if token not in REPO_FILE_SET and token not in TRACKED_DIRS:
+                bad(guide, f'path does not exist: {token}')
+
+    # ── roadmap tables ───────────────────────────────────────────────────────
+    AREAS = set(roadmap_lib.areas(ROOT))
+    if not AREAS:
+        bad('ROADMAP.md', 'could not read the Area list from the opening text')
+    seen = {}
+    index_titles = {}
+    index_status = {}
+    seen_titles = {}
+    rd = 'docs/content/docs/roadmap'
+    rd_entries = list_dir(rd)
+    rd_readable = rd not in _UNREADABLE_DIRS
+    for p in rd_entries:
+        if not p.endswith('.md') or p == '_index.md':
+            continue
+        for n, line in enumerate(read(f'{rd}/{p}').split('\n'), 1):
+            if not line.startswith('| ') or re.match(r'^\| (Done|:?-)', line):
+                continue
+            where = f'{rd}/{p}:{n}'
+            if '![' in strip_code(line):
+                bad(where, 'image inside a table row (list it under "## Screenshots" instead)')
+            r = roadmap_lib.parse_row(line)
+            if not r:
+                bad(where, f'row is not `{roadmap_lib.ROW_SHAPE}`')
+                continue
+            status, rid, area_file, anchor, title = r
+            prefix = rid.split('-', 1)[0]
+            if prefix not in AREAS:
+                bad(where, f'unknown area prefix {prefix} in {rid}')
+            if area_file != prefix.lower() or anchor != rid.lower():
+                bad(where, f'link does not name the row: {rid}')
+            if rid in seen:
+                bad(where, f'ID duplicates {seen[rid]}')
+            seen[rid] = where
+            index_titles[rid] = title
+            index_status[rid] = status
+            if re.search(r'(?<!\\)\|', title):
+                bad(where, 'unescaped | inside the title')
+            if title in seen_titles:
+                bad(where, f'title duplicates {seen_titles[title]}: {title[:60]}')
+            seen_titles[title] = where
+    title_rows = {title: rid for rid, title in index_titles.items()}
+
+    details_dir = f'{rd}/details'
+    detail_of = {}
+    unreadable_detail_areas = set()
+    details_ok = os.path.isdir(os.path.join(ROOT, details_dir))
+    if not details_ok:
+        bad(details_dir, 'missing: every row needs a detail section')
+    else:
+        for p in list_dir(details_dir):
+            if not p.endswith('.md'):
+                continue
+            where = f'{details_dir}/{p}'
+            if where in _UNREADABLE_FILES:
+                unreadable_detail_areas.add(p[:-3])
+                continue
+            text = read(where)
+            for n, size in roadmap_lib.long_lines(text):
+                bad(f'{where}:{n}', f'line is {size} bytes (cap {roadmap_lib.MAX_LINE})')
+            fm = roadmap_lib.front_matter(text)
+            for field in ('title', 'weight'):
+                if not fm or field not in fm:
+                    bad(where, f'front matter needs {field}')
+            last = 0
+            for m in re.finditer(r'^## ([A-Z]+-\d+)$', text, re.M):
+                rid = m.group(1)
+                line_no = text.count('\n', 0, m.start()) + 1
+                end = text.find('\n## ', m.end())
+                end = len(text) if end < 0 else end
+                block = text[m.end():end].strip('\n')
+                at = f'{where}:{line_no}'
+                number = int(rid.split('-')[1])
+                if number <= last:
+                    bad(at, f'section {rid} is out of numeric order')
+                last = number
+                if rid.split('-', 1)[0].lower() != p[:-3]:
+                    bad(at, f'{rid} is in {p}; its prefix names the area file')
+                if rid in detail_of:
+                    bad(at, f'section duplicates {detail_of[rid][0]}')
+                if rid not in seen:
+                    if rd_readable:
+                        bad(at, f'{rid} has no index row')
                     continue
-                bad(at, f'caption cites the title {inner!r} without its row ID '
-                        f'(cite {rid} · {inner})')
-            for ref in re.finditer(r'([A-Z]+-\d+)\s*·', sent):
-                if ref.group(1) not in seen:
-                    bad(at, f'caption cites unknown row {ref.group(1)}')
+                t = re.match(r'\*\*(.+?)\*\* - (\S.*)', block)
+                if not t:
+                    bad(at, 'section must start with **Title** - text')
+                elif t.group(1) != index_titles[rid]:
+                    bad(at, f'title differs from the index row: '
+                            f'{t.group(1)!r} != {index_titles[rid]!r}')
+                detail_of[rid] = (at, index_titles[rid])
+                check_citation(at, block)
+                detail_stripped = strip_code(block)
+                if '![' in detail_stripped:
+                    bad(at, 'screenshot in a row detail (list it under the chain page\'s Screenshots)')
+                # Metadata is read from the code-stripped block: an example
+                # `Commits:` line inside a fence is not this row's record.
+                commits = [line for line in detail_stripped.split('\n')
+                           if roadmap_lib.COMMIT_LINE.match(line)]
+                trailing_commit = roadmap_lib.commit_line(detail_stripped)
+                status = index_status[rid]
+                if status == '✅':
+                    if len(commits) != 1:
+                        bad(at, 'a closed row needs exactly one `Commits:` line')
+                    elif trailing_commit is None:
+                        bad(at, "a closed row's `Commits:` line must be its last line")
+                    elif not roadmap_lib.COMMIT_RE.match(commits[0]):
+                        bad(at, f'bad Commits line: {commits[0][:80]}')
+                elif status == '⬜':
+                    if commits:
+                        bad(at, 'an open row must not carry a `Commits:` line')
+                elif status == '❌':
+                    if commits:
+                        bad(at, "a won't-fix row must not carry a `Commits:` line")
+                elif status == '🚫':
+                    if commits:
+                        bad(at, 'a dropped row must not carry a `Commits:` line')
 
-# ── site paths ───────────────────────────────────────────────────────────
-# The docs site is served from the domain root (docs/hugo.yaml baseURL), so a
-# leftover `/gpty/` prefix is invisible in the repo and fatal in production:
-# every stylesheet and script 404s and the page renders as unstyled text on
-# white. The github.io host is stale for the same reason once a custom domain
-# is set. Both are source-level mistakes (the moving to gpty.dev kept two
-# hardcoded card links and the old baseURL), so this reads the sources rather
-# than the built site - the build is not committed and would hide them anyway.
-SITE_TEXT_SUFFIXES = ('.md', '.gd', '.yaml', '.yml', '.json', '.sh', '.toml', '.cfg', '.html')
-STALE_PREFIX = re.compile(r'(?<![\w-])/gpty/')
-STALE_HOST = re.compile(r'godot-pty\.github\.io')
-for dirpath, dirnames, filenames in os.walk(ROOT):
-    rel_dir = rel(dirpath) + '/'
-    dirnames[:] = [d for d in dirnames
-                   if not (rel_dir + d + '/').startswith(SKIP_PREFIXES)
-                   and not (rel_dir + d + '/').startswith(('dist/', 'godot/bin/', 'godot/.godot/'))]
-    for name in filenames:
-        if not name.endswith(SITE_TEXT_SUFFIXES):
-            continue
-        path = rel(os.path.join(dirpath, name))
-        if path.startswith(SKIP_PREFIXES):
-            continue
-        text = read(path)
-        for n, line in enumerate(text.split('\n'), 1):
-            if STALE_HOST.search(line):
-                bad(f'{path}:{n}', 'names the old godot-pty.github.io host (the site is gpty.dev)')
-            if STALE_PREFIX.search(line):
-                bad(f'{path}:{n}', 'absolute site path starts with /gpty/ (the site is served from the root)')
+    if details_ok:
+        for rid in sorted(set(seen) - set(detail_of)):
+            if rid.split('-', 1)[0].lower() in unreadable_detail_areas:
+                continue
+            bad(seen[rid], f'{rid} has no detail section')
 
-# ── README ───────────────────────────────────────────────────────────────
-if re.search(r'gpty-v\d+\.\d+\.\d+-', read('README.md')):
-    bad('README.md', 'download file names hard-code a release version (use gpty-v<version>-...)')
+    # ── roadmap screenshot pages ───────────────────────────────────────────
+    # A capture is release-level evidence and often covers rows from several
+    # areas, so it lives on its own page per chain; a queue page stays a list of
+    # one-line index rows.
+    for p in rd_entries:
+        if p.endswith('.md') and p != '_index.md' and f'{rd}/{p}' not in _UNREADABLE_FILES:
+            if re.search(r'(?m)^## Screenshots$', read(f'{rd}/{p}')):
+                bad(f'{rd}/{p}',
+                    'screenshot sections live in screenshots/<page>.md, not on the queue page')
+    shots_dir = f'{rd}/screenshots'
+    if os.path.isdir(os.path.join(ROOT, shots_dir)):
+        for p in list_dir(shots_dir):
+            if not p.endswith('.md'):
+                continue
+            where = f'{shots_dir}/{p}'
+            if where in _UNREADABLE_FILES:
+                continue
+            text = read(where)
+            for n, size in roadmap_lib.long_lines(text):
+                bad(f'{where}:{n}', f'line is {size} bytes (cap {roadmap_lib.MAX_LINE})')
+            sources = LINKED_BY.get(where, set()) - {where}
+            if not any(not s.startswith(f'{shots_dir}/') for s in sources):
+                bad(where, 'screenshot page is not linked from any markdown page')
+            fm = roadmap_lib.front_matter(text)
+            for field in ('title', 'weight'):
+                if not fm or field not in fm:
+                    bad(where, f'front matter needs {field}')
+            if not re.search(r'(?m)^## Screenshots$', text):
+                bad(where, 'screenshot page needs a `## Screenshots` section')
+            # A caption's row sentence is its citation: DOCS-53 converted 73
+            # captions to `ID · title` by script, and a later edit could silently
+            # drop the ID (`Small windows adapt instead of clipping`) or invent one.
+            for cap in re.finditer(r'(?m)^\*\*.*(?:\n(?!\s*\n).*)*', text):
+                row = re.search(r'\brows?:\s*(.*)', cap.group(0), re.S)
+                if not row:
+                    continue
+                at = f'{where}:{text.count(chr(10), 0, cap.start()) + 1}'
+                sent = row.group(1)
+                stop = re.search(r'[.!?](?=\s|$)', sent)
+                if stop:
+                    sent = sent[:stop.end()]
+                for span in re.finditer(r'\*\*([^*\n]+)\*\*|\*([^*\n]+)\*', sent):
+                    inner = (span.group(1) or span.group(2)).strip()
+                    rid = title_rows.get(inner)
+                    if rid is None or sent[:span.start()].rstrip().endswith(f'{rid} ·'):
+                        continue
+                    bad(at, f'caption cites the title {inner!r} without its row ID '
+                            f'(cite {rid} · {inner})')
+                for ref in re.finditer(r'([A-Z]+-\d+)\s*·', sent):
+                    if ref.group(1) not in seen:
+                        bad(at, f'caption cites unknown row {ref.group(1)}')
 
-if problems:
-    print('\n'.join(problems))
-    print(f'\ndocs-check: {len(problems)} problem(s) in {len(FILES)} markdown files')
-    sys.exit(1)
-print(f'docs-check: OK ({len(FILES)} markdown files, {len(seen)} roadmap rows)')
+    # ── site paths ───────────────────────────────────────────────────────────
+    # The docs site is served from the domain root (docs/hugo.yaml baseURL), so a
+    # leftover `/gpty/` prefix is invisible in the repo and fatal in production:
+    # every stylesheet and script 404s and the page renders as unstyled text on
+    # white. The github.io host is stale for the same reason once a custom domain
+    # is set. Both are source-level mistakes (the moving to gpty.dev kept two
+    # hardcoded card links and the old baseURL), so this reads the sources rather
+    # than the built site - the build is not committed and would hide them anyway.
+    SITE_TEXT_SUFFIXES = ('.md', '.gd', '.yaml', '.yml', '.json', '.sh', '.toml', '.cfg', '.html')
+    STALE_PREFIX = re.compile(r'(?<![\w-])/gpty/')
+    STALE_HOST = re.compile(r'godot-pty\.github\.io')
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        rel_dir = rel(dirpath) + '/'
+        dirnames[:] = [d for d in dirnames
+                       if not (rel_dir + d + '/').startswith(SKIP_PREFIXES)
+                       and not (rel_dir + d + '/').startswith(('dist/', 'godot/bin/', 'godot/.godot/'))]
+        for name in filenames:
+            if not name.endswith(SITE_TEXT_SUFFIXES):
+                continue
+            path = rel(os.path.join(dirpath, name))
+            if path.startswith(SKIP_PREFIXES):
+                continue
+            text = read(path)
+            for n, line in enumerate(text.split('\n'), 1):
+                if STALE_HOST.search(line):
+                    bad(f'{path}:{n}', 'names the old godot-pty.github.io host (the site is gpty.dev)')
+                if STALE_PREFIX.search(line):
+                    bad(f'{path}:{n}', 'absolute site path starts with /gpty/ (the site is served from the root)')
+
+    # ── README ───────────────────────────────────────────────────────────────
+    if re.search(r'gpty-v\d+\.\d+\.\d+-', read('README.md')):
+        bad('README.md', 'download file names hard-code a release version (use gpty-v<version>-...)')
+
+    if problems:
+        print('\n'.join(problems))
+        print(f'\ndocs-check: {len(problems)} problem(s) in {len(FILES)} markdown files')
+        sys.exit(1)
+    print(f'docs-check: OK ({len(FILES)} markdown files, {len(seen)} roadmap rows)')
+
+if __name__ == "__main__":
+    main()
