@@ -740,11 +740,19 @@ the same turn. Consequence inferred, not reproduced.
 
 ## AGENT-48
 
-**Retry OMP only when an exiting child closes stdout before answering** - The 2026-12-29 factory
-pre-push gate passed `omp_session_respawns_after_child_exits` serially and failed it under default
-parallelism: the second turn emitted `omp stdout closed early` instead of `Done`.
-`OmpProcess::prompt` maps EOF to `BackendError::Message`, while the respawn guard recognizes only
-`BrokenPipe`; an exiting child can accept the prompt write and close stdout before producing a
-frame, so the turn is incorrectly terminal. Classify only pre-response EOF as child-gone and retry
-it once. EOF after any child frame must remain an error so a partially served prompt is never
-duplicated. Extend the existing lifecycle regression to pin the distinction. Cause: race.
+**Retry OMP only when an exiting child closes stdout before answering** - `BackendError::ChildGone`
+now covers EOF before any response frame as well as `BrokenPipe`. This closes the observed window
+where an exiting child accepts the prompt write, closes stdout before responding, and previously
+ended the turn with `omp stdout closed early` instead of receiving one fresh-child retry.
+`OmpProcess::prompt` tracks whether any response frame arrived; EOF after that point remains `omp
+stdout closed early`, so a partially served prompt is never replayed into another child. The backend
+README records the retry boundary.
+
+Verification: the new `omp_session_retries_eof_before_a_response` and
+`omp_session_does_not_replay_a_partial_response` regressions pass alongside the original respawn and
+closed-pipe tests under four test threads; `cargo test -p gpty-ai` passed 43 tests, `cargo clippy -p
+gpty-ai -- -D warnings` and `cargo fmt --all -- --check` passed, and `cargo test --workspace` passed
+738 tests (23 suites, two ignored) with default parallelism—the mode that failed the factory's
+pre-push gate.
+
+Commits: 9441964
