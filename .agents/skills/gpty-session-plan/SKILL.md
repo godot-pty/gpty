@@ -137,7 +137,9 @@ session's new commits (fall back to `--from origin/main` when `origin/dev` does 
 exist yet; a short-lived branch off `main` keeps `--from origin/main`) and triage
 every HIGH/CRITICAL finding (fix it or record the concrete reason); if `ocr` or the
 local Basalt endpoint is unavailable, say so out loud rather than skipping silently -
-the pre-commit hook is staged-only and advisory. **Explicit stop:** a session ends at
+the pre-commit hook is staged-only and advisory. This pre-close scan belongs to an
+interactive session; a `scripts/factory` worker yields after local close-out and its
+driver runs hosted OCR over the exact round range instead. **Explicit stop:** a session ends at
 the pushed branch - run `skill://gpty-feature-wrap-up` (expected before closing), then
 `skill://gpty-session-close` pushes with `scripts/pr push` and stops there. Never
 open the `dev→main` PR in the plan's last phase: that is `skill://gpty-merge`, called

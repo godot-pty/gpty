@@ -69,7 +69,9 @@ OCR over exactly `round_start_sha..HEAD`. Configure its provider/model with
 `--ocr-provider`/`--ocr-model` or `GPTY_OCR_PROVIDER`/`GPTY_OCR_MODEL`; local Basalt
 fallback is refused. OMP and OCR provider settings are separate, even when the same
 hosted model is desired. OCR timeout and token budgets are independent of OMP's cost
-cap because OCR reports do not expose dollar-cost telemetry.
+cap because OCR reports do not expose dollar-cost telemetry. The auto-approved worker
+is not a sandbox and hosted OCR receives the selected source diff; the trust boundary
+and credential rules live in [Security rules](security.md).
 
 Every OCR finding is triaged before any fix. A triage-only worker records confirmed
 or unconfirmed dispositions with evidence in `ocr-triage.json`; per-scan copies

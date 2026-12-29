@@ -120,7 +120,10 @@ drive every other pane" under Known limitations).
 ## What gPTY deliberately does not do
 
 - **No sandboxing.** A pane is a shell running as you, with your permissions. gPTY never claims
-  otherwise.
+  otherwise. The opt-in `scripts/factory` maintainer tool likewise runs auto-approved OMP workers
+  as your user, not in a sandbox; keeping pushes in its driver is process separation, not an OS
+  security boundary. Hosted OCR sends the selected source diff to the configured provider, so use
+  a provider and repository visibility appropriate for that disclosure.
 - **No OSC 52 clipboard access.** Terminal escape sequences cannot read or write your clipboard;
   `parser.rs` interprets exactly one OSC sequence (`gpty_state=`) and it changes a badge.
 - **No command execution from concept definitions.** A concept is data: a regex trigger, a stop
