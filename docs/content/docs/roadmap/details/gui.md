@@ -5230,34 +5230,54 @@ Commits: ceb932e
 
 ## GUI-209
 
-**The v0.8.10 catalog is pinned, measured, and captured** - the pre-v0.9 close-out. GUI-194's
-rail/sidebar width tween adds its own capture seam and the `settings-rail-width` state. Every effect
-and cue is reachable only through its table entry: `UiEffects.AMBIENT` carries `smoke` and `blueprint`
-with `budget_ms_1080p`/`budget_ms_4k`; `UiEffects.REACTIVE` carries all six shapes;
-`PaneTransitions.ANIMATIONS` carries `dissolve`. `effect_bench.gd` runs `smoke` and `blueprint` at
-1080p and 4K on Forward+ and Compatibility (the existing `Effect frame cost` invocations); record
-the raw baseline→effect (delta) cells in `docs/content/docs/agents/testing.md` and set animated
-budgets to 0.05 ms (the table's positive floor) and static to 0.
+**The v0.8.10 catalog is pinned, measured, and captured** - shipped 2026-12-29. The catalog is
+closed and its seams hold: `UiEffects.AMBIENT` carries the eleven ids (`smoke`, `fog`, `snow`,
+`rain`, `ember` animated; `blueprint` static join the original five), `UiEffects.REACTIVE` carries
+all six shapes (`tint`, `pulse`, `particles`, `edge_sweep`, `smoke_puff`, `corner_flare`) and
+`PaneTransitions.ANIMATIONS` carries `dissolve`; every new animated surface exposes its capture seam
+(`PaneEffects.pin`/`pin_cue`, `PaneTransitions.pin`, `UiMotion.pin_arrival`, `pin_agent_aura`,
+`pin_audio_scope`, `pin_divider_drag`, `pin_cursor_blink`, `pin_width_tween`).
 
-Pins and captures: every new animated surface has its seam (`PaneEffects.pin`, `pin_cue`,
-`PaneTransitions.pin`, `pin_arrival`, `pin_agent_aura`, `pin_audio_scope`, `pin_divider_drag`,
-`pin_cursor_blink`, `pin_width_tween`); `ui_capture.gd` adds only the v0.8.10 states
-`effect-gradient-static`, `effect-gradient-animated`, `effect-smoke`, `effect-fog`, `effect-snow`,
-`effect-rain`, `effect-ember`, `effect-blueprint`,
-`cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success`, `cue-corner-flare-warning`,
-`agent-aura-working`, `agent-aura-attention`, `reasoning-tools`, `reasoning-turn-live`,
-`inspector-thinking`, `media-audio`, `workspace-arrival`, `settings-rail-width`, `divider-drag`,
-`scrollback-hints`, `pane-dissolve`; the v0.8.8/v0.8.9 states belong to GUI-198/199.
-`scripts/ui-capture-check` passes every one.
+Measured 2026-12-29 with `effect_bench.gd` on the RTX 5070 Ti (Godot 4.7.2, 120 frames after 20
+warmup, median of three runs); the raw cells are recorded in `docs/content/docs/agents/testing.md`
+("Effect frame cost"): `smoke` (animated) 1080p Forward+ `197 -> 211 (14)` us, 4K Forward+ `195 ->
+374 (179)` us, 1080p Compatibility `214 -> 199 (0)` us, 4K Compatibility `217 -> 425 (208)` us;
+`blueprint` (static) 1080p Forward+ `219 -> 178 (0)` us, 4K Forward+ `193 -> 194 (1)` us, 1080p
+Compatibility `202 -> 196 (0)` us, 4K Compatibility `226 -> 212 (0)` us. Animated entries declare
+the table's 0.05 ms positive floor and static entries declare 0; the 208 us smoke 4K Compatibility
+cell is why smoke's 4K budget declares 0.2 ms (ember's 4K 0.1 ms is unchanged from GUI-223).
 
-Audits: `--audit-focus` and `--audit-accessibility` on the new surfaces report `unaccounted=0`,
-`unnamed=0`, `escape overlay ... closed=true`, and `reached == focusable` (except the known
-concept-editor first-member count); no `SCRIPT ERROR`. The screenshots page
-`docs/content/docs/roadmap/screenshots/v0.8.md` gains a `## v0.8.10 atmosphere and fluidity` section
-with `v0.8.10_<n>.png` images and captions naming each row and its numbered boxes.
-Hidden/minimized/Off: each new animated surface stops its clock under the same predicate as GUI-202
-(`_aura_allowed`) or `PaneEffects._sync_clock`; a test asserts no timer/redraw remains when the pane
-is hidden and Motion is Off.
+Captures: the 23 v0.8.10 states are staged in `godot/tests/bench/ui_capture.gd` and
+`scripts/ui-capture-check --unique <the 23 states> -- <the 23 states>` passes - every state's two
+runs are pixel-identical, perturbing `effect-gradient-static` changes only that state, all 253 pairs
+are distinct frames, and the unpinned-arrival control is refused. The screenshots page's `v0.8.10
+atmosphere and fluidity` section now carries the missing five images - `v0.8.10_19_media-audio`,
+`_20_settings-rail-width`, `_21_divider-drag`, `_22_scrollback-hints`, `_23_pane-dissolve` - with
+captions naming each row, and all 23 release images were re-captured from this pinned tree (earlier
+frames carried the unpinned focus border or a pre-tweak sidebar glyph). The capture harness's
+`_pin_focus_sweep` now pins each pane body's settled focus alpha (1.0 focused, 0.0 unfocused) for
+ordinary states, while a state's explicit `focus_sweep` fraction and the agent-aura states'
+border-off pin still win: a background capture run can be denied desktop window focus, which made
+the live focus border flake on `effect-blueprint` in the first check run.
+
+Audits: `--audit-focus` and `--audit-accessibility` over all 23 states report `unaccounted=0`,
+`unnamed=0`, `reached == focusable` (`39/39` on the effect, cue, aura, rail, scrollback and dissolve
+surfaces; `41/41` on reasoning, inspector and media; `42/42` on workspace-arrival; `47/47` on
+divider-drag), `escape overlay=SettingsPanel closed=true` on the two Settings states
+(`settings-rail-width`, `pane-dissolve`), and no `SCRIPT ERROR`.
+
+Hidden/minimized/Off: `test_a_hidden_pane_with_motion_off_keeps_the_animated_clock_stopped` proves
+`PaneEffects._sync_clock` stops the Timer on hide and stays stopped through Motion Off until visible
+and in motion again; `test_hiding_the_audio_scope_stops_the_redraw_clock` proves
+`AudioScope._sync_process` stops per-frame work when hidden; `test_hiding_resets_the_aura_phase`
+adds the hidden `_aura_allowed()` refusal beside the existing `_aura_gate`
+hidden/Motion-Off/minimized truth table. Scoped GUT: `test_pane_effects.gd` 36/36,
+`test_media_pane.gd` 29/29.
+
+Screenshot: *The v0.8.10 atmosphere and fluidity catalog*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 012f104, 98d18bb, fdfdb69
 
 ## GUI-210
 
