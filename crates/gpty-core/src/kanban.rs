@@ -7,6 +7,10 @@
 use std::collections::HashSet;
 use std::fmt;
 
+mod storage;
+
+pub use storage::*;
+
 /// Largest board source accepted by the version 1 parser.
 pub const MAX_BOARD_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum number of retained diagnostics. Overflow is counted separately.
@@ -1010,14 +1014,13 @@ fn sigil_token(source: &str, index: usize) -> Option<Token> {
         .position(|byte| byte.is_ascii_whitespace())
         .map_or(bytes.len(), |offset| index + 1 + offset);
     let raw = &source[index + 1..end];
-    if raw.is_empty()
-        || !raw.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b'_' | b'-')
-                || (matches!(kind, TokenKind::Assignee | TokenKind::Tag) && byte == b'.')
-                || (kind == TokenKind::Tag && byte == b'/')
-        })
-    {
+    let valid = match kind {
+        TokenKind::Assignee => valid_assignee(raw),
+        TokenKind::Tag => valid_tag(raw),
+        TokenKind::Priority => valid_priority(raw),
+        TokenKind::Bracket => unreachable!(),
+    };
+    if !valid {
         return None;
     }
     let key = match kind {
@@ -1091,6 +1094,20 @@ fn bracket_token(source: &str, index: usize) -> Option<Token> {
         value_start: colon + 1,
         value_end: close,
     })
+}
+
+fn valid_assignee(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+}
+
+fn valid_tag(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'/'))
 }
 
 fn valid_priority(value: &str) -> bool {

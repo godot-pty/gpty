@@ -20,10 +20,10 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::file;
 use crate::history::sanitize_fts_query;
 use crate::links;
 use crate::store::{open_with_recovery, restrict_to_owner, write_guard};
@@ -342,7 +342,7 @@ fn walk(dir: &Path, dir_real: &Path, rel: &Path, depth: usize, ctx: &mut WalkCtx
             ctx.notes.push(ScannedNote {
                 rel_path: slash_join(&child_rel),
                 abs_path: child.to_string_lossy().into_owned(),
-                mtime: mtime_nanos(&meta),
+                mtime: file::mtime_nanos(&meta),
                 size: meta.len() as i64,
             });
         }
@@ -360,14 +360,6 @@ fn slash_join(path: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn mtime_nanos(meta: &std::fs::Metadata) -> i64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
-        .unwrap_or(0)
 }
 
 /// Read a note the way the display path does: at most [`MAX_NOTE_BYTES`], with
@@ -406,7 +398,7 @@ pub struct NoteStamp {
 impl NoteStamp {
     fn of(meta: &std::fs::Metadata) -> Self {
         NoteStamp {
-            mtime: mtime_nanos(meta) / 1000,
+            mtime: file::mtime_nanos(meta) / 1000,
             size: meta.len() as i64,
         }
     }
@@ -449,6 +441,22 @@ pub enum NoteError {
     Io(String),
 }
 
+impl From<file::FsError> for NoteError {
+    fn from(error: file::FsError) -> Self {
+        match error {
+            file::FsError::BadRoot(root) => NoteError::BadVault(root),
+            file::FsError::BadPath(path) => NoteError::BadPath(path),
+            file::FsError::NotFound | file::FsError::NotRegular => NoteError::NotFound,
+            file::FsError::Exists => NoteError::Exists,
+            file::FsError::Conflict => NoteError::ChangedOnDisk,
+            file::FsError::Outside => NoteError::Outside,
+            file::FsError::TooLarge(size) => NoteError::TooLarge(size),
+            file::FsError::InvalidUtf8 => NoteError::Io("note is not UTF-8".to_string()),
+            file::FsError::Io(message) => NoteError::Io(message),
+        }
+    }
+}
+
 impl NoteError {
     /// The stable code the FFI answers for this error.
     pub fn code(&self) -> &'static str {
@@ -484,57 +492,13 @@ impl std::fmt::Display for NoteError {
     }
 }
 
-/// Longest vault-relative path accepted (a note path, not a filesystem path).
-const MAX_REL_PATH_BYTES: usize = 1024;
-
 /// Resolve `rel_path` under `root`, enforcing the walk's own vocabulary: a
 /// relative path of ordinary components, none of them hidden, whose last one
-/// is `.md`. The shape rule is what makes `..` unrepresentable — a note path
-/// can only name something the walk would have listed.
+/// is `.md`. The shared helper makes `..` unrepresentable.
 fn note_path(root: &str, rel_path: &str) -> Result<std::path::PathBuf, NoteError> {
-    let root_path = Path::new(root);
-    if !root_path.is_absolute() || !root_path.is_dir() {
-        return Err(NoteError::BadVault(root.to_string()));
-    }
-    if rel_path.is_empty() || rel_path.len() > MAX_REL_PATH_BYTES {
-        return Err(NoteError::BadPath(rel_path.to_string()));
-    }
-    let rel = Path::new(rel_path);
-    let mut last: Option<String> = None;
-    for component in rel.components() {
-        let std::path::Component::Normal(name) = component else {
-            return Err(NoteError::BadPath(rel_path.to_string()));
-        };
-        let name = name.to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            return Err(NoteError::BadPath(rel_path.to_string()));
-        }
-        last = Some(name);
-    }
-    let Some(last) = last else {
-        return Err(NoteError::BadPath(rel_path.to_string()));
-    };
-    if !has_md_extension(&last) {
-        return Err(NoteError::BadPath(rel_path.to_string()));
-    }
-    Ok(root_path.join(rel))
-}
-
-/// Resolve one note path, symlinks followed, and require the result to stay
-/// inside the vault root.
-///
-/// This is the containment rule a read, a save and the walk share: a file the
-/// vault does not contain is not a note of the vault, whichever verb reaches
-/// for it. A path that no longer resolves answers [`NoteError::NotFound`]; a
-/// vault whose own root does not resolve answers [`NoteError::BadVault`].
-fn resolve_inside(root: &str, path: &Path) -> Result<PathBuf, NoteError> {
-    let real = std::fs::canonicalize(path).map_err(|_| NoteError::NotFound)?;
-    let root_real =
-        std::fs::canonicalize(root).map_err(|_| NoteError::BadVault(root.to_string()))?;
-    if !real.starts_with(&root_real) {
-        return Err(NoteError::Outside);
-    }
-    Ok(real)
+    let root = file::root_path(root)?;
+    let rel = file::relative_path(rel_path, &["md"])?;
+    Ok(root.join(rel))
 }
 
 /// Load one note of a vault for the editor: the text at the display path's
@@ -548,7 +512,7 @@ fn resolve_inside(root: &str, path: &Path) -> Result<PathBuf, NoteError> {
 /// `File::open`, which would block the GUI thread the FFI runs on.
 pub fn read_vault_note(root: &str, rel_path: &str) -> Result<NoteContent, NoteError> {
     let path = note_path(root, rel_path)?;
-    let real = resolve_inside(root, &path)?;
+    let real = file::resolve_inside(root, &path)?;
     let meta = std::fs::metadata(&real).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
         return Err(NoteError::NotFound);
@@ -587,7 +551,7 @@ pub fn write_vault_note(
         return Err(NoteError::TooLarge(content.len()));
     }
     let path = note_path(root, rel_path)?;
-    let real = resolve_inside(root, &path)?;
+    let real = file::resolve_inside(root, &path)?;
     let meta = std::fs::metadata(&real).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
         return Err(NoteError::NotFound);
@@ -597,26 +561,9 @@ pub fn write_vault_note(
     {
         return Err(NoteError::ChangedOnDisk);
     }
-    let Some(dir) = real.parent() else {
-        return Err(NoteError::Io(
-            "the note has no parent directory".to_string(),
-        ));
-    };
-    let tmp = dir.join(format!(".gpty-note-{:016x}.tmp", temp_suffix()));
-    if let Err(e) = std::fs::write(&tmp, content) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(NoteError::Io(format!("writing {}: {e}", tmp.display())));
-    }
-    // Keep the note's own mode: the temp file was created with the process
-    // umask, and a vault may be shared or deliberately readable by others.
-    if let Err(e) = std::fs::set_permissions(&tmp, meta.permissions()) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(NoteError::Io(format!("setting the note's mode: {e}")));
-    }
-    if let Err(e) = std::fs::rename(&tmp, &real) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(NoteError::Io(format!("replacing {}: {e}", real.display())));
-    }
+    file::atomic_replace(&real, content.as_bytes(), move |current| {
+        expected.is_none_or(|expected| NoteStamp::of(current) == expected)
+    })?;
     let meta =
         std::fs::metadata(&real).map_err(|e| NoteError::Io(format!("stamping the note: {e}")))?;
     Ok(NoteStamp::of(&meta))
@@ -644,25 +591,8 @@ pub fn create_vault_note(
             "{rel_path}: its directory does not exist"
         )));
     };
-    ensure_directory_inside(root, dir, rel_path)?;
-    let mut file = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(NoteError::Exists),
-        Err(e) => {
-            return Err(NoteError::Io(format!("creating {}: {e}", path.display())));
-        }
-    };
-    use std::io::Write as _;
-    if let Err(e) = file.write_all(content.as_bytes()) {
-        drop(file);
-        let _ = std::fs::remove_file(&path);
-        return Err(NoteError::Io(format!("writing {}: {e}", path.display())));
-    }
-    drop(file);
+    file::ensure_directory_inside(root, dir, rel_path)?;
+    file::create_new(&path, content.as_bytes())?;
     let meta =
         std::fs::metadata(&path).map_err(|e| NoteError::Io(format!("stamping the note: {e}")))?;
     Ok(NoteStamp::of(&meta))
@@ -710,18 +640,8 @@ pub fn rename_vault_note(root: &str, rel_path: &str, new_rel_path: &str) -> Resu
             "{new_rel_path}: its directory does not exist"
         )));
     };
-    ensure_directory_inside(root, dir, new_rel_path)?;
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)
-    {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(NoteError::Exists),
-        Err(e) => {
-            return Err(NoteError::Io(format!("claiming {}: {e}", dest.display())));
-        }
-    }
+    file::ensure_directory_inside(root, dir, new_rel_path)?;
+    file::create_new(&dest, &[])?;
     if let Err(e) = std::fs::rename(&path, &dest) {
         let _ = std::fs::remove_file(&dest);
         return Err(if e.kind() == std::io::ErrorKind::NotFound {
@@ -957,38 +877,6 @@ fn rewrite_links(
 
 /// Require `dir` (a path under `root`) to exist and resolve inside the vault.
 ///
-/// `rel_path` only shapes the refusal's message: the caller names the note it
-/// was trying to reach, and a missing directory is a path problem, not a
-/// store failure.
-fn ensure_directory_inside(root: &str, dir: &Path, rel_path: &str) -> Result<(), NoteError> {
-    let root_real =
-        std::fs::canonicalize(root).map_err(|_| NoteError::BadVault(root.to_string()))?;
-    let dir_real = std::fs::canonicalize(dir)
-        .map_err(|_| NoteError::BadPath(format!("{rel_path}: its directory does not exist")))?;
-    if !dir_real.is_dir() {
-        return Err(NoteError::BadPath(format!(
-            "{rel_path}: its directory is not a directory"
-        )));
-    }
-    if !dir_real.starts_with(&root_real) {
-        return Err(NoteError::Outside);
-    }
-    Ok(())
-}
-
-/// 64 bits of process-local randomness for the temp name: time nanos mixed
-/// with the pid and a per-process counter — the same rule the plugin store's
-/// temp files follow. The name is not a secret; it only has to be
-/// unpredictable to another local writer.
-fn temp_suffix() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos() as u64 | d.as_secs() << 32);
-    nanos ^ (std::process::id() as u64) << 16 ^ COUNTER.fetch_add(1, Ordering::Relaxed)
-}
-
 /// Drop the trailing bytes of an incomplete UTF-8 sequence so a body cut at
 /// the cap does not end on a replacement glyph (the display path's
 /// `TextRead._decode_utf8_prefix` does the same thing in GDScript).
@@ -1186,7 +1074,7 @@ pub fn write_scratch(
         "text": text,
     })
     .to_string();
-    let tmp = parent.join(format!(".gpty-scratch-{:016x}.tmp", temp_suffix()));
+    let tmp = parent.join(format!(".gpty-scratch-{:016x}.tmp", file::temp_suffix()));
     if let Err(e) = std::fs::write(&tmp, document) {
         let _ = std::fs::remove_file(&tmp);
         return Err(NoteError::Io(format!("writing {}: {e}", tmp.display())));

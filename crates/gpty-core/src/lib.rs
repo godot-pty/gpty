@@ -59,6 +59,7 @@ pub mod concept;
 pub mod engine;
 pub mod escstring;
 pub mod events;
+mod file;
 pub mod hardening;
 pub mod history;
 pub mod kanban;
