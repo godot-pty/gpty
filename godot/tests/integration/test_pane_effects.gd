@@ -453,6 +453,8 @@ func test_hiding_resets_the_aura_phase():
 	_probe._aura_phase = 0.5
 	_probe._aura_accum = 0.02
 	_probe.hide()
+	_probe._badge_state = "working"
+	assert_false(_probe._aura_allowed(), "a hidden pane allows no aura redraw")
 	assert_eq(_probe._aura_phase, 0.0, "hiding resets the phase")
 	assert_eq(_probe._aura_accum, 0.0, "and the accumulator")
 	_probe.show()
@@ -521,6 +523,25 @@ func test_motion_off_stops_the_animated_clock():
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	SettingsManager.settings_changed.emit()
 	assert_false(_probe._effects._timer.is_stopped(), "turning it back on restarts it")
+
+## Hidden/minimized/Off: a hidden pane holds no animated clock either, and
+## Motion Off keeps it stopped when the pane comes back (GUI-209).
+func test_a_hidden_pane_with_motion_off_keeps_the_animated_clock_stopped():
+	_seed_cache(2, 4)
+	_apply("smoke", UiEffects.FULL)
+	await _mount_probe()
+	_probe._effects._sync_clock()
+	assert_false(_probe._effects._timer.is_stopped(), "the clock runs while visible")
+	_probe.hide()
+	assert_true(_probe._effects._timer.is_stopped(), "hiding the pane stops the clock")
+	SettingsManager.cfg_motion = UiMotion.OFF
+	SettingsManager.settings_changed.emit()
+	_probe.show()
+	assert_true(_probe._effects._timer.is_stopped(),
+		"showing it under Motion Off leaves the clock stopped")
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	SettingsManager.settings_changed.emit()
+	assert_false(_probe._effects._timer.is_stopped(), "visible and in motion restarts it")
 
 ## A cue at Off keeps its state perceivable without motion: one still border in
 ## the cue's own tone for its hold, no fade and no particle burst.

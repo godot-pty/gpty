@@ -196,6 +196,17 @@ func test_pausing_the_audio_stops_the_scope_redraw():
 	pane._toggle_pause()
 	assert_true(pane._scope.is_processing(), "resume restarts the clock")
 
+func test_hiding_the_audio_scope_stops_the_redraw_clock():
+	var scope := AudioScope.new()
+	add_child_autofree(scope)
+	scope.set_playing(true)
+	assert_true(scope.is_processing(), "a playing visible scope runs its clock")
+	scope.hide()
+	assert_false(scope.is_processing(), "a hidden scope costs no per-frame work")
+	scope.show()
+	assert_true(scope.is_processing(), "showing it restores the clock")
+	scope.set_playing(false)
+
 func test_pin_audio_scope_freezes_the_waveform():
 	var pane := _make_pane()
 	var p := PackedFloat32Array()
