@@ -6728,69 +6728,59 @@ Commits: 76bea6f
 
 ## BUILD-366
 
-**The 2026-12-24 sweep OCR review's medium findings** - confirmed medium findings from the session
-review of the BUILD sweep (`TEMP/ocr-review-dev-20261224-110107.json`, open-code-review v1.14.15 on
-basalt Qwen4-35B-A3B, 43 files, 53 comments: 3 high - fixed in the same session - 17 medium, 33
-low). Each claim was read against the cited code; consequences inferred unless reproduced. Listed
-for batch fixing, medium first:
+**The 2026-12-24 sweep OCR review's medium findings** - re-verified all 17 medium comments from
+`TEMP/ocr-review-dev-20261224-110107.json` against current `dev` and closed the remaining ones;
+medium-first list:
 
-- `scripts/media-deps:385` [medium/bug] the version probe is best-effort (`2>/dev/null || true`)
-and reads only `version`/`version-string`: a missing jq, an unparsable `ports/ffmpeg/vcpkg.json` or
-a `version-semver`/`version-date` manifest silently skips the baseline pin and lets the install
-build the wrong FFmpeg. Die when jq is absent or the manifest cannot be read, and read all four
-version fields (a manifest carries exactly one of `version`, `version-string`, `version-semver` or
-`version-date`).
-- `scripts/media-deps:392` [medium/bug] the baseline pin moves `$VCPKG_ROOT` irreversibly (a
-shared checkout has `--depth 1` fetch + detached checkout with no record of the prior ref);
-record/save the previous HEAD and restore or refuse when the checkout is not detached/clean.
+- `scripts/media-deps` version probe: `vcpkg_port_version()` now requires jq and a
+readable manifest (missing or malformed `ports/ffmpeg/vcpkg.json` dies instead of skipping the pin)
+and reads all four manifest version fields (`version`, `version-string`, `version-semver`,
+`version-date`); the configure step builds its `--enable-decoder/demuxer/parser` flags from
+`COMPONENT_KEYS` instead of hardcoded variables.
+- `scripts/media-deps` baseline pin: refuses a dirty vcpkg checkout, records the
+prior HEAD/ref, restores it on exit via the cleanup trap, and re-reads the pinned port version
+before `vcpkg install` so a baseline that still carries the wrong FFmpeg dies fast.
+- `scripts/check-uid-pairs` self-test: git `OSError`/`CalledProcessError` is an
+infrastructure failure returning exit 2 (no traceback, no collision with exit 1); also enforces
+`--root` is the repository toplevel and prints non-UTF-8 paths safely.
+- `scripts/release-preflight` signal flush was already fixed by `47dd215`; the stale
+rationale comment now describes the post-kill drain as the primary partial-output source.
+- `scripts/accessibility-probe` role-probe cap was already fixed by `f10214f`.
+- `scripts/ui-capture` coupling probe: inline comments and string literals were
+already stripped; the `class_name` declaration line is now excluded too, and the coupling fixture
+carries a class named after the autoload.
+- `scripts/ocr-triage`: checkpoint writes outside the model-call retry scope and the
+task-fingerprint `.meta.json` resume contract were already fixed (`6b60fed`, `4ca29fe`).
+- `scripts/pr`: `wait_pr` maps every non-zero `queue_state` status other than rc 2
+to `queue=unknown` in both the read-retry and poll blocks through a shared `queue_text` helper; the
+self-test covers a jq parse failure and rc 1 mapping. `cmd_status` already propagated rc 3
+(`4ca29fe`).
+- `scripts/bundle-sbom`: the degraded-build note now lands in SPDX 2.3
+`creationInfo.creatorComment` (docstring and self-test updated); `--note` rejects an empty value and
+a duplicate flag; the self-test asserts the workspace crate glob found `gpty-core`.
+- `scripts/clean`: ss listener paths are cut verbatim from the raw row so tabs and
+repeated spaces survive comparison; lsof rc 1 is accepted as empty only with no stdout/stderr,
+otherwise fails closed. Fixtures pin a tab/two-space path and an lsof error with rc 1.
+- `scripts/tooling-smoke` heredoc scan was already fixed by `4ca29fe` (`heredoc_tag`
+ignores comments and quoted strings); the fixture now pins a comment carrying `<<'PY'` plus a quoted
+string before a real duplicate pair.
+- `scripts/gut-check` error markers were already aligned with the engine wording
+(`4ca29fe`); the bench fixture emits `Failed loading resource`.
+- `scripts/docs-check` wraps its scan in `main()` behind `if __name__ ==
+"__main__"`; the tooling-smoke module contract loads it with a temporary `DOCS_ROOT` and proves
+importing runs no scan.
+- Folded cheap lows: `render-cost-chart` catches `UnicodeDecodeError`, the
+tooling-smoke `--help` header describes the ok-line output and emits both lines, and the
+duplicate-function scan recognises `function name` headers whose brace is on the next line.
 
-- `scripts/check-uid-pairs:179` [medium/bug] the docstring promises exit 2 for a git/layout
-failure, but `self_test()`'s end-to-end part calls git with `check=True` unwrapped: a missing `git`
-raises a traceback instead of the documented exit 2.
-- `scripts/release-preflight:251` [medium/bug] the SIGTERM/SIGINT handler calls `os._exit()`,
-which skips flushing: under a block-buffered CI log pipe every PASS line printed so far is dropped.
-Flush `sys.stdout`/`sys.stderr` before `os._exit`.
-- `scripts/accessibility-probe:352` [medium/bug] keeping `role_probe` on for a non-UnknownMethod
-failure removes the one-refusal cap and the warning is unbounded across the interface walk;
-bound/summarize the warning (e.g. count once, cap lines).
-- `scripts/ui-capture:338` [medium/bug] the coupling test strips only whole-line comments, so a
-token match inside an inline comment or string satisfies "this class's code uses an autoload". Scan
-comment-stripped code or anchor on a member reference.
-- `scripts/ocr-triage:229` [medium/bug] `write_results()` runs inside the model-call `try` whose
-`except (OSError, ValueError)` treats a checkpoint-write failure (disk full, read-only dir) as a
-model failure and may blindly retry; write the checkpoint outside the call's exception scope or
-distinguish write errors.
-- `scripts/ocr-triage:115` [medium/bug] `--resume` accepts any prior JSON array whose entries
-carry `id_key`; nothing ties it to the same `--input` (an entry already carries a different
-schema/prompt version). At minimum require every resumed entry's id to exist (already checked) and
-document/validate the expected shape or record a fingerprint of the input/instructions.
-- `scripts/pr:387` [medium/bug] `wait_pr` maps only `qrc -eq 2`/`-eq 3`; any other non-zero rc
-from `queue_state` falls through to the empty-queue branch. Treat every non-zero rc as unknown.
-- `scripts/pr:273` [medium/bug] `cmd_status` still calls `queue_state ... || true`, so the new
-rc 3 "queue state unknown" is reported as `none`; propagate it like `wait_pr`.
-- `scripts/bundle-sbom:484` [medium/bug] `comment` is not a field of SPDX 2.3's `CreationInfo`;
-the spec-defined place for free text is `creationInfo.creatorComment` (tag-value `CreatorComment`).
-The existing `--note` self-test pins the wrong key.
-- `scripts/clean:105` [medium/bug] the path reconstruction joins `$5..NF-3` with single spaces,
-while awk splits on spaces and tabs and never rebuilds the original separators. Use a
-separator-preserving reconstruction (e.g. `match`/`substr`) or document the limitation and reject
-tabs.
-- `scripts/clean:114` [medium/bug] lsof's exit status 1 means "an error occurred" as well as
-"nothing matched"; accepting rc 1 as an empty listener list can treat a real detection failure as
-"no live listeners" and remove live sockets. Distinguish by output/err or drop the lsof fallback
-when ss is missing.
-- `scripts/tooling-smoke:223` [medium/bug] the heredoc scan matches `<<TAG` anywhere on a line,
-including comments and quoted strings (the file's own comment at :2352 carries `<<'PY'`). Skip
-matches in comments/strings or anchor to unquoted shell heredoc positions.
-- `scripts/gut-check:165` [medium/bug] the third compile-failure marker is `Failed to load
-script` while Godot reports `ERROR: Failed loading resource: res://...` for a failed script load
-(the fixture's fake-godot emits the former). Match both wordings and pin the engine wording in the
-fixture.
-- `scripts/tooling-smoke:3386` [medium/bug] the contract block `exec_module`s `scripts/docs-check`,
-which has no `__main__` guard: importing runs the whole scan (subprocess `git` calls and
-`sys.exit`). Guard docs-check's main body or run it as a subprocess in the fixture.
+Tests: `scripts/bundle-sbom --self-test`, `scripts/check-uid-pairs --self-test` (plus the
+tooling-smoke missing-git fixture), `scripts/release-preflight --selftest`, `scripts/pr selftest`,
+`python3 scripts/docs-check`, and the tooling-smoke `media-deps vcpkg baseline` / `media-deps
+Windows checks` / `media-deps sweep` / `ui-capture probe coupling` / `clean` / `shell duplicate
+functions` / `docs-check rules` fixtures all pass. The remaining 33 low findings stay in the same
+report.
 
-The 33 low findings remain in the same report; fold whichever are cheap into this row.
+Commits: 6135102
 
 ## BUILD-367
 
