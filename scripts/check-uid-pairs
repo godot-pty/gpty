@@ -129,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         tracked = tracked_files(root)
     except (OSError, RuntimeError) as error:
-        print(f"check-uid-pairs: git ls-files failed: {error}", file=sys.stderr)
+        print(f"check-uid-pairs: git query failed: {error}", file=sys.stderr)
         return 2
     missing, orphans = pair_problems(tracked)
     if missing or orphans:
