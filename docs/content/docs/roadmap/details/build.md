@@ -6864,6 +6864,8 @@ convention, `$HOME/.local/opt/godot-<version>/`) or fail fast with a message nam
 system 4.8 on PATH and no GODOT export, the gate uses 4.7.2 (or refuses with the install recipe);
 `tooling-smoke` covers the resolution.
 
+Commits: 967a984
+
 ## BUILD-370
 
 **Roadmap domain mutations share one validation library** - `scripts/roadmap` currently combines CLI
@@ -6941,3 +6943,17 @@ parses and round-trips through the Rust reader/writer. Acceptance: roadmap selft
 docs-check, Hugo build, build-docs, check-capabilities, cross-language conformance, and sync drift
 tests pass. The projected board is ready for read-only index browsing in GUI-274 and guarded
 detail-prose editing in GUI-276.
+
+## BUILD-373
+
+**Standalone Godot entry points bypass the version pin** - filed 2026-12-29 while closing BUILD-369.
+`scripts/godot-select` now pins `gut-check` and `ci-check` to `scripts/godot-version.json` (4.7.2),
+and ci-check hands its resolved `GODOT` to the capture, demo and smoke steps, but bare invocations
+of `scripts/ui-capture:44`, `scripts/record-demo:34` and `scripts/smoke_pane_api.py:269` still take
+`GODOT` or `command -v godot` unchecked. On a host whose system Godot is 4.8 (measured 2026-12-29:
+`/usr/bin/godot` reports `4.8.stable.arch_linux.6b1d9928d`) a standalone capture, demo recording or
+live smoke silently runs the mismatched engine, so direct runs can write evidence from the wrong
+build. Fix direction: route all three through `scripts/godot-select` (the Python caller can invoke
+it or share its pin check) so explicit `GODOT` is validated and a mismatched PATH binary resolves to
+`$HOME/.local/opt/godot-<pin>/` or fails fast with the install recipe; update the capture/demo/smoke
+stubs in `scripts/tooling-smoke` to answer `--version` with the pin and cover the fallback.
