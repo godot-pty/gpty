@@ -274,9 +274,11 @@ queue_state() {
     # is not "no queue entry" - each stage's stderr is captured and reported
     # bounded, and the function returns 3 so the wait loop can say the queue
     # state is unknown instead of advising on a stale read.
+    # gh 2.108 rejects a GraphQL variable that the query declares but never
+    # references; the PR filter is applied by jq below, not by GraphQL.
     raw=$(gh api graphql \
-        -f query='query($owner: String!, $name: String!, $base: String!, $pr: Int!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $base) { entries(first: 50) { nodes { position state pullRequest { number } } } } } }' \
-        -f owner="$owner" -f name="$name" -f base="$base" -F pr="$pr" \
+        -f query='query($owner: String!, $name: String!, $base: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $base) { entries(first: 50) { nodes { position state pullRequest { number } } } } } }' \
+        -f owner="$owner" -f name="$name" -f base="$base" \
         2>"$tmp/queue-gh.err") || rc=$?
     if [ "$rc" -ne 0 ]; then
         printf 'pr: queue lookup failed (gh exit %s): %s\n' "$rc" \
@@ -1304,9 +1306,9 @@ STUB
         [ "$(jq -r '.ok' <<<"$stub_doc")" = true ] \
             || die 'selftest: build_checks_doc did not read the required set as pass'
 
-        # BUILD-277: the queue query passes owner/name/base/pr as GraphQL
+        # BUILD-277: the queue query passes owner/name/base as GraphQL
         # variables and the jq filter receives the PR number as an argument;
-        # a non-numeric PR is refused before gh runs.
+        # declaring an unused $pr variable is rejected by gh 2.108.
         local queue_stub="$tmp/queue-stub" queue_log="$tmp/queue.log"
         mkdir -p "$queue_stub"
         cat >"$queue_stub/gh" <<'STUB'
@@ -1315,12 +1317,16 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_QUEUE_LOG"
 [ "$1" = api ] && [ "$2" = graphql ] || exit 1
 shift 2
-owner="" base="" pr=""
+owner="" base=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -f)
             case "$2" in
-                query=*'$owner'*'$name'*'$base'*'$pr'*) ;;
+                query=*'$owner'*'$name'*'$base'*)
+                    case "$2" in
+                        *'$pr'*) printf 'query declares unused $pr: %s\n' "$2" >&2; exit 1 ;;
+                    esac
+                    ;;
                 query=*) printf 'query not parameterized: %s\n' "$2" >&2; exit 1 ;;
                 owner=*) owner=${2#*=} ;;
                 name=*) ;;
@@ -1334,15 +1340,16 @@ while [ $# -gt 0 ]; do
                 owner) owner=${2#*=} ;;
                 name) ;;
                 base) base=${2#*=} ;;
-                pr) pr=${2#*=} ;;
+                pr) printf 'unexpected pr variable: %s\n' "$2" >&2; exit 1 ;;
+                *) printf 'unexpected -F arg: %s\n' "$2" >&2; exit 1 ;;
             esac
             shift 2
             ;;
         *) printf 'unexpected arg: %s\n' "$1" >&2; exit 1 ;;
     esac
 done
-[ "$owner" = '1234' ] && [ "$base" = 'main"x' ] && [ "$pr" = 91 ] || {
-    printf 'variables lost: owner=%s base=%s pr=%s\n' "$owner" "$base" "$pr" >&2
+[ "$owner" = '1234' ] && [ "$base" = 'main"x' ] || {
+    printf 'variables lost: owner=%s base=%s\n' "$owner" "$base" >&2
     exit 1
 }
 printf '%s\n' '{"data":{"repository":{"mergeQueue":{"entries":{"nodes":[{"state":"QUEUED","pullRequest":{"number":91}},{"state":"DONE","pullRequest":{"number":92}}]}}}}}'
