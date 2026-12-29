@@ -6864,6 +6864,22 @@ convention, `$HOME/.local/opt/godot-<version>/`) or fail fast with a message nam
 system 4.8 on PATH and no GODOT export, the gate uses 4.7.2 (or refuses with the install recipe);
 `tooling-smoke` covers the resolution.
 
+
+**Implemented 2026-12-29.** New `scripts/godot-select` reads the version pin in
+`scripts/godot-version.json`, validates an explicit `GODOT` and a PATH `godot` (the first
+`--version` token must equal the pin or start with `<pin>.`), falls back to the pinned
+`$HOME/.local/opt/godot-<pin>/` install (`godot`, `godot.exe`, the macOS app binary or `Godot_v*`),
+and fails with the install recipe when a binary mismatches and no pinned install exists (exit 1) or
+reports no engine anywhere (exit 3, which is the only case `ci-check` skips on). `gut-check` and
+`ci-check`'s `prepare_godot_runtime` call it, and `ci-check`'s stamp records the resolved engine
+plus the selector's blob hash. `scripts/tooling-smoke` covers the resolution in `godot-select
+resolution fixture` (explicit/PATH/pinned cases, refusals and gut-check end to end with system 4.8
+on PATH and `GODOT` unset) and the updated gut/gdext fixtures' stubs report the pin. Measured: `env
+-u GODOT ./scripts/gut-check -s test_app_dialog.gd` (22 tests) and `test_wiki_pane.gd` (110 tests)
+pass on pinned 4.7.2 with `/usr/bin/godot` at 4.8 on PATH; `./scripts/tooling-smoke` passed.
+Follow-up f02437b fixed the mismatch failure text and added the selector and pin to the factory
+control plane.
+
 Commits: 967a984
 
 ## BUILD-370
