@@ -311,6 +311,15 @@ These are load-bearing guards. Reports that require removing one of them should 
   `link_weights.json`: an unregistered root could otherwise fill that store and, at its vault cap,
   evict the user's own entries. The native handlers read an in-process mirror of the list, and a GUT
   test asserts the mirror and the store agree.
+- **Vault and Kanban writes share file containment**: `gpty_core::file` is the single canonical-containment,
+  exclusive-create, strict-read, and atomic-replacement boundary for vault notes, Kanban boards, and
+  Markdown detail sections. A board writer receives a bounded `LoadedBoard`, so its canonical root
+  identity and inherited policy cannot be substituted by caller-supplied metadata. Board/index
+  `read_only` is inherited; independent `detail_edit` policy only becomes more restrictive. Reads and
+  writes require contained regular files and a matching modification stamp; replacement uses one
+  hidden sibling temporary, preserves the existing file mode, rechecks the stamp, and renames once.
+  Board files cap at 16 MiB; detail parents cap at 64 MiB and selected sections at 2 MiB. These are
+  file-containment and loss-prevention guards, not an OS sandbox or a multi-file transaction.
 - **Agent backends are bounded readers (v0.7.1)**: both process backends (`omp`, `cli`) read their
   child's stdout through one bounded line reader (`gpty_ai::frame`), so a backend that streams bytes
   without a newline cannot grow the GUI for the turn timeout, and a single OMP answer is capped at

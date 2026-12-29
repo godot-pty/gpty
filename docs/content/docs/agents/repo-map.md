@@ -82,6 +82,9 @@ gpty/
 │   │       ├── scheme.rs       # Colour-scheme import: native JSON, Alacritty, iTerm2, Base16, legacy CSV
 │   │       ├── store.rs        # Shared SQLite store plumbing: write lock, damaged-file recovery
 │   │       ├── vault.rs        # SQLite + FTS5 vault index (wiki pane's notes and search)
+│   │       ├── file.rs         # Shared canonical containment, strict reads, exclusive create, atomic replace
+│   │       ├── kanban.rs       # Versioned lossless board lexer and public Kanban models
+│   │       ├── kanban/         # Guarded single-board mutations and streaming detail sections
 │   │       ├── agent_state.rs  # AgentState: the three-tier, display-only agent detection model
 │   │       ├── links.rs        # Wikilink parse/resolve (pure); the vault store owns when they run
 │   │       ├── lock.rs         # lock_or_warn: a poisoned lock skips the work, never aborts
@@ -164,7 +167,7 @@ gpty/
 │   └── gpty-omp-events/        # Explicit OMP plugin; dormant unless GPTY_EVENT_* is set
 ├── fuzz/                       # cargo-fuzz workspace: its own lockfile, not a repository member
 │   ├── Cargo.toml              # targets + pinned deps; `cargo +nightly fuzz run <target>`
-│   ├── fuzz_targets/           # grid_feed, line_parser, ipc_request, vault_links, markdown, ai_frame, media_probe
+│   ├── fuzz_targets/           # grid_feed, line_parser, ipc_request, vault_links, kanban, markdown, ai_frame, media_probe
 │   └── corpus/                 # committed seeds; libFuzzer's 40-hex discoveries are gitignored
 └── godot/                      # Godot 4.7 project
     ├── project.godot
