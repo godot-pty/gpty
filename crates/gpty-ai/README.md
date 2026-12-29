@@ -21,6 +21,14 @@ Network / harness I/O lives here on tokio - Godot only polls envelopes.
 | OpenAI-compatible HTTP | Planned | Same session API |
 | Other harnesses (ACP, `omp -p`) | Planned | Thin adapters |
 
+### OMP process lifecycle
+
+A dead OMP child is replaced before the next prompt. A broken pipe or an EOF
+before any response frame also gets one fresh-child retry: an exiting child can
+accept the write and close stdout between the liveness probe and the response.
+Once any response frame has arrived, EOF is terminal instead; replaying that
+partial prompt into another child could serve it twice.
+
 ### Stderr and logs
 
 A backend child is a third-party program, so its stderr is program output:
