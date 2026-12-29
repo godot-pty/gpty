@@ -641,6 +641,7 @@ control_plane_changed() {
     git diff --name-only "$START_SHA..HEAD" | while IFS= read -r path; do
         case $path in
             scripts/factory | scripts/factory-selftest | scripts/factory-round.md | scripts/factory.schema.json | \
+            scripts/godot-select | scripts/godot-version.json | \
             scripts/pr | scripts/ci-check | scripts/ci-classes.env | scripts/classify-changes | \
             scripts/tooling-smoke | scripts/gut-check | scripts/check-* | githooks/* | .github/workflows/* | .agents/skills/*)
                 printf 'changed\n'; break ;;

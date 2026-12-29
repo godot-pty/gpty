@@ -1225,7 +1225,7 @@ prepare_godot_runtime() {
     fi
     if (( rc != 0 )); then
         GODOT=""
-        fail "Godot engine matches the scripts/godot-version.json pin (scripts/godot-select)"
+        fail "Godot engine does not match the scripts/godot-version.json pin (scripts/godot-select)"
         check_failed
         return 0
     fi
