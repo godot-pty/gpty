@@ -18,7 +18,7 @@ pub struct BoardStamp {
 }
 
 impl BoardStamp {
-    fn of(metadata: &std::fs::Metadata) -> Self {
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Self {
         BoardStamp {
             mtime_ns: file::mtime_nanos(metadata),
             size: metadata.len(),
@@ -36,7 +36,7 @@ pub struct LoadedBoard {
     pub path: String,
     pub read_only: bool,
     pub detail_edit: DetailEdit,
-    root: String,
+    pub(crate) root: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,11 @@ pub enum BoardError {
     ReadOnly,
     NotBoard,
     InvalidOperation(String),
+    BadFragment,
+    MissingFragment,
+    DuplicateFragment,
+    AmbiguousFragment,
+    ProtectedField,
     Io(String),
 }
 
@@ -71,6 +76,11 @@ impl BoardError {
             BoardError::ReadOnly => "read_only",
             BoardError::NotBoard => "not_board",
             BoardError::InvalidOperation(_) => "invalid_operation",
+            BoardError::BadFragment => "bad_fragment",
+            BoardError::MissingFragment => "missing_fragment",
+            BoardError::DuplicateFragment => "duplicate_fragment",
+            BoardError::AmbiguousFragment => "ambiguous_fragment",
+            BoardError::ProtectedField => "protected_field",
             BoardError::Io(_) => "io",
         }
     }
@@ -115,6 +125,11 @@ impl fmt::Display for BoardError {
             BoardError::InvalidOperation(message) | BoardError::Io(message) => {
                 write!(formatter, "{message}")
             }
+            BoardError::BadFragment => write!(formatter, "invalid detail fragment"),
+            BoardError::MissingFragment => write!(formatter, "detail heading not found"),
+            BoardError::DuplicateFragment => write!(formatter, "duplicate detail heading"),
+            BoardError::AmbiguousFragment => write!(formatter, "ambiguous detail heading"),
+            BoardError::ProtectedField => write!(formatter, "protected detail field changed"),
         }
     }
 }
@@ -234,20 +249,6 @@ fn is_board(doc: &BoardDoc) -> bool {
             .iter()
             .any(|field| field.key == "board_version")
     }) || doc.columns.iter().any(|column| !column.cards.is_empty())
-}
-
-trait RestrictDetail {
-    fn most_restrictive(self, other: DetailEdit) -> DetailEdit;
-}
-
-impl RestrictDetail for DetailEdit {
-    fn most_restrictive(self, other: DetailEdit) -> DetailEdit {
-        match (self, other) {
-            (DetailEdit::ReadOnly, _) | (_, DetailEdit::ReadOnly) => DetailEdit::ReadOnly,
-            (DetailEdit::ProseOnly, _) | (_, DetailEdit::ProseOnly) => DetailEdit::ProseOnly,
-            _ => DetailEdit::Full,
-        }
-    }
 }
 
 /// Create the starter board without replacing any existing directory entry.

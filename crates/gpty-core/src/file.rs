@@ -178,6 +178,25 @@ pub(crate) fn atomic_replace<F>(
 where
     F: Fn(&Metadata) -> bool + Copy,
 {
+    atomic_replace_with(real, stamp_matches, |temporary, output| {
+        output
+            .write_all(content)
+            .map_err(|error| FsError::Io(format!("writing {}: {error}", temporary.display())))
+    })
+}
+
+/// Streaming form of [`atomic_replace`]. The callback writes the complete
+/// temporary output; all containment, stamp, mode, cleanup, and rename steps
+/// remain owned by this one helper.
+pub(crate) fn atomic_replace_with<F, W>(
+    real: &Path,
+    stamp_matches: F,
+    write: W,
+) -> Result<(), FsError>
+where
+    F: Fn(&Metadata) -> bool + Copy,
+    W: FnOnce(&Path, &mut dyn Write) -> Result<(), FsError>,
+{
     let metadata = regular_metadata(real)?;
     if !stamp_matches(&metadata) {
         return Err(FsError::Conflict);
@@ -196,11 +215,9 @@ where
         drop(file);
         return Err(error);
     }
-    if let Err(error) = file.write_all(content) {
-        return Err(FsError::Io(format!(
-            "writing {}: {error}",
-            temporary.display()
-        )));
+    if let Err(error) = write(&temporary, &mut file) {
+        drop(file);
+        return Err(error);
     }
     drop(file);
     check_fault(WriteFault::PermissionCopy)?;

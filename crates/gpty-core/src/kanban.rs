@@ -7,8 +7,10 @@
 use std::collections::HashSet;
 use std::fmt;
 
+mod detail;
 mod storage;
 
+pub use detail::*;
 pub use storage::*;
 
 /// Largest board source accepted by the version 1 parser.
@@ -78,6 +80,14 @@ pub enum DetailEdit {
 }
 
 impl DetailEdit {
+    pub fn most_restrictive(self, other: DetailEdit) -> DetailEdit {
+        match (self, other) {
+            (DetailEdit::ReadOnly, _) | (_, DetailEdit::ReadOnly) => DetailEdit::ReadOnly,
+            (DetailEdit::ProseOnly, _) | (_, DetailEdit::ProseOnly) => DetailEdit::ProseOnly,
+            _ => DetailEdit::Full,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             DetailEdit::Full => "full",
