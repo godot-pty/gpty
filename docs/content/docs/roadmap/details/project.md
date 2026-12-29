@@ -341,3 +341,110 @@ then one rule in `docs/content/docs/agents/testing.md` with a named seam test pe
 Acceptance: the convention lands as a testing.md rule with the seam tests it names, registered so
 editing them runs them, or this section records why no shared invariant exists and what targeted
 tests cover the members instead.
+
+## PROJECT-20
+
+**The session lifecycle runs as a deterministic factory loop on dev** - originally filed in BUILD on
+2026-12-15, moved to PROJECT-20 and rescoped after maintainer review on 2026-12-28. A roadmap
+session still requires a human to start OMP and repeat the lifecycle: session-plan selects and
+plans, roadmap-task implements and closes rows, feature-wrap-up audits the fallout, session-retro
+handles concrete process findings, OCR reviews the session range, and session-close pushes. The
+factory is repository development tooling launched from a terminal (including a gPTY pane); it is
+not an application feature and requires no Godot, Rust, pane, IPC, MCP, CLI or GDExtension surface.
+
+Scope is deliberately narrower than the original proposal. Every run uses the long-lived `dev`
+branch, and every completed round ends with one verified push to `origin/dev`, where nightly builds
+can expose regressions. The factory never opens or approves a PR, merges to `main`, or syncs
+`origin/main` back into `dev`; those remain separate maintainer-called operations. OMP always uses
+the user's configured default model: there is no factory model override. All model sessions are
+fresh `omp -p` processes, so no round depends on transcript history.
+
+Selection is explicit and bounded. With no selector, use global roadmap priority. `--row AREA-N`
+runs exactly that row, without silently adding adjacent work. `--release vX.Y.Z` drains the open
+rows under that exact release heading. `--area BUILD` (or any valid roadmap area such as PROJECT)
+drains open rows in roadmap priority order whose ID prefix matches that area. The selectors are
+mutually exclusive; `--rounds N` limits completed rounds, with zero meaning until the selected queue
+is empty or a budget/stop condition fires. Re-read the ledger after every verified push. Newly
+discovered work follows the existing thread rule and priority placement; it must not be reclassified
+into an explicit row, release or area merely to expand the factory's scope. Extend `roadmap next
+--json` with the required release/area filtering and make an empty selection return `[]` with exit 0
+(human-readable `next` keeps its existing failure). Reuse `roadmap release-check` for release
+completion rather than parsing Markdown in the factory.
+
+The driver is a state machine, not a prompt around an open-ended shell loop. Initial preflight
+requires the repository root, a clean worktree on `dev`, a fetched `HEAD == origin/dev`, no open
+`dev` to `main` PR, no live factory lock or unfinished round, all required tools, a usable hosted
+OCR configuration, and positive remaining budgets. Use an atomic lock and `umask 077`; persist the
+round state and artifacts under `TEMP/factory/<round-id>/`, including selector, selected rows, start
+SHA, current phase, OMP session directory, OCR reports and triage dispositions. A second writer,
+detached HEAD, wrong branch, dirty tree, unpushed local commits, unavailable hosted OCR or invalid
+state refuses before a model starts.
+
+The implementation phase invokes fresh OMP with `--auto-approve --wait-async --output-schema`,
+per-round time/cost bounds and a short `scripts/factory-round.md` prompt that references the
+canonical skills instead of copying them. Its ordered local steps are: plan the selected row set;
+implement each row through roadmap-task with its tests, trailers and commits; run feature-wrap-up;
+run session-retro only for a concrete process finding (repeated gate failure, unclear contract,
+tooling defect, context loss, avoidable rework or measured cost problem), otherwise record it as
+skipped; then yield a strict `{status, rows, blockers}` result with `status` in `done|blocked`.
+Headless workers never ask questions: a required human decision is `blocked` with the exact reason.
+Workers make local commits only and never push, open a PR, approve or merge. Git, the ledger and
+process exit codes are authoritative; model-reported commits, branches or pushes are not accepted as
+evidence.
+
+OCR is a separate deterministic phase after wrap-up/retro commits. The driver runs
+`scripts/ocr-review` over exactly `round_start_sha..HEAD` using an explicitly configured hosted
+provider/model, exported to workers so staged OCR uses the same hosted path. OMP's default and OCR's
+provider configuration are separate CLI settings; use the same hosted model when their identifiers
+are compatible, but never silently fall back to the local Basalt server. An unavailable provider,
+invalid report or OCR failure blocks the push. When findings exist, a fresh OMP triage/fix session
+uses the same configured default model as implementation. Triage completes before any fix: every raw
+finding receives a recorded disposition. Unconfirmed findings, with the investigation evidence, are
+logged to `TEMP/factory/<round-id>/ocr-triage.json`; confirmed findings enter a fix queue. Fix
+confirmed findings one at a time: reproduce or inspect the cited path, make the smallest source fix,
+update directly affected tests/docs, run the focused check, commit that fix, then advance to the
+next finding. Do not batch several confirmed findings into an unreviewable repair commit or change
+code for an unconfirmed finding. No finding may remain untriaged and no confirmed finding may remain
+unresolved. After the fix queue drains, rerun hosted OCR over the complete session range; any new
+confirmed finding enters the same bounded loop. Exhausting the repair-cycle, time or cost bound
+stops before push and preserves the state for recovery. OCR has its own timeout and cost accounting
+because OMP's per-session cap does not cover OpenCodeReview API usage.
+
+Push is the driver's only remote mutation. After OCR, require a clean worktree, the expected round
+base, a HEAD strictly ahead of that base, signed commits, valid roadmap trailers/ledger state, all
+selected rows closed (or an explicit blocked outcome), and the complete OCR disposition record. Run
+`scripts/pr push` exactly once for the completed round; its pre-push hook owns the full gate, so the
+factory must not hand-run another full `ci-check`. Verify `origin/dev == HEAD` before reporting
+success or selecting more work. A round that changed `scripts/factory*`, its prompt or schema,
+hooks, CI/gate tooling, or lifecycle skills may commit and push, but the factory then stops with
+`control plane changed; restart factory` rather than combining an old running driver with new
+on-disk policy. There is no PR/merge phase.
+
+Recovery is explicit. Every model, OCR, test, schema, budget, lock or push failure exits non-zero,
+preserves the worktree/artifacts and records the failed phase; never reset, clean, stash, discard,
+retry to fish for green, or start another row over an unfinished round. `--resume` is the only way
+to continue: validate the persisted selector/base/phase and current Git state, then resume that
+deterministic phase or its recorded OMP session. A fresh invocation without `--resume` refuses an
+unfinished round. `--dry-run` prints the selected row and shell-quoted command without invoking a
+model, network operation or repository mutation.
+
+Implementation: add `scripts/factory` (bash 3.2-compatible, `set -euo pipefail`, sourceable pure
+helpers, leading-comment help and unknown-option exit 2), `scripts/factory-round.md` and a strict
+`scripts/factory.schema.json`; register every one in `TOOLING_PATTERNS` and add `check "factory
+selftest" ./scripts/factory selftest` to `scripts/tooling-smoke`. Update the local versus remote
+halves in `skill://gpty-session-close`, the factory usage/recovery contract in
+`docs/content/docs/agents/roadmap-workflow.md`, and the command list in `CONTRIBUTING.md`; rebuild
+`godot/docs.json`. The gPTY application stays unchanged.
+
+Acceptance: temp-repository and PATH-stub selftests, with no real OMP/GitHub/network calls or
+sleeps, prove global/row/release/area selection, exact scope, empty-queue success, round limits and
+ledger re-reading; all preflight refusals happen before OMP; hosted OCR has no Basalt fallback; OCR
+runs after wrap-up/retro over the exact session range; triage precedes fixes, unconfirmed findings
+produce TEMP evidence only, confirmed findings produce individual fix commits and focused checks,
+and unresolved/unavailable OCR never pushes; malformed JSON, schema exit 4, cost exit 3, generic
+model failure and signals preserve resumable state; resume rejects a changed base or dirty tree;
+exactly one push occurs per completed round and `origin/dev` must match HEAD; no test path
+opens/approves/merges a PR or syncs `main`; control-plane changes stop after their verified push;
+dry-run is inert; OCR and model budgets stop the loop. `./scripts/roadmap selftest`,
+`./scripts/factory selftest`, `./scripts/tooling-smoke`, `python3 scripts/docs-check`,
+`./scripts/roadmap audit` and `./scripts/build-docs --check` pass.
