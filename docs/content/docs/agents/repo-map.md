@@ -51,6 +51,7 @@ gpty/
 │   ├── roadmap                 # Roadmap ledger: next/show JSON, filters, close, rearea, stats, release-check
 │   ├── factory                 # Deterministic dev rounds: OMP workers, hosted OCR, recovery, one push
 │   ├── factory-round.md        # Implementation worker's local-close-out protocol
+│   ├── factory-readme.md       # Factory setup, options, safety, artifacts and recovery guide
 │   ├── factory-selftest        # Temp-repository/PATH-stub factory state-machine tests
 │   ├── factory.schema.json     # Strict implementation/triage/fix worker result schema
 │   ├── ocr-review              # OpenCodeReview diff/commit/staged review, hosted overrides, .gd mirror

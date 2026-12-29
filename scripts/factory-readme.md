@@ -1,0 +1,470 @@
+# Factory operator guide
+
+`scripts/factory` runs bounded gPTY roadmap sessions on the long-lived `dev`
+branch. It is maintainer tooling that can be launched from any terminal, including
+a gPTY pane; it is not part of the gPTY application.
+
+A successful round selects roadmap work, runs a fresh OMP implementation worker,
+closes the selected rows locally, triages hosted OCR findings, fixes each confirmed
+finding in its own commit, and pushes `dev` exactly once. The factory never opens
+or approves a PR, merges to `main`, or synchronizes `main` back into `dev`.
+
+**Every successful round is published to `origin/dev` and can therefore reach the
+nightly build without a separate human review.** Use the budgets and selectors to
+bound what you are willing to publish.
+
+## 1. Prerequisites
+
+Run from inside the gPTY repository. The driver requires these commands on `PATH`:
+
+- `git`, `jq`, `python3`, `gh`, `omp`, `ocr`, and `shasum`.
+- The repository's executable `scripts/pr`, `scripts/roadmap`, and
+  `scripts/ocr-review` helpers.
+- The tools those helpers use, including `curl` and `openssl` for GitHub App
+  authentication.
+- Network access to the hosted model provider, the OCR provider, and GitHub.
+
+Bash 3.2-compatible syntax is used, but all listed external commands must still be
+installed on the host.
+
+You also need:
+
+1. An OMP installation with a working default model and provider credentials.
+2. A separately configured **hosted** OCR provider and model.
+3. GitHub authentication suitable for `scripts/pr push`.
+4. Git commit signing and a DCO identity configured for the repository.
+
+Use a dedicated, clean checkout for unattended runs. Do not edit the same checkout
+from another agent or interactive session while the factory is running.
+
+## 2. Configure OMP
+
+The factory does not accept an OMP model option. Each worker inherits OMP's
+configured default model. Confirm the default and available models with:
+
+```bash
+omp models
+omp config list --scope global
+```
+
+The factory reads cumulative cost from:
+
+```bash
+omp stats --json
+```
+
+That command must work before a round starts. Avoid running unrelated OMP sessions
+concurrently when exact factory cost accounting matters: the driver measures the
+change in OMP's global total during each worker, so concurrent usage can be counted
+in the factory's total.
+
+Workers run with `--auto-approve`. They can execute commands with your user's
+permissions; this is not a sandbox.
+
+## 3. Configure hosted OCR
+
+OMP and OpenCodeReview have separate configuration. Setting OMP's default model
+does not configure OCR.
+
+For every new factory round, set both:
+
+```bash
+export GPTY_OCR_PROVIDER='<hosted-provider-name>'
+export GPTY_OCR_MODEL='<model-id>'
+```
+
+Alternatively, pass `--ocr-provider` and `--ocr-model`. Command-line values take
+precedence for a new round. A resumed round reuses the provider, model, and limits
+persisted in its state file.
+
+The factory refuses empty provider/model values and the local provider names
+`basalt`, `ollama`, `local`, and `lmstudio`. It does not silently fall back to local
+Basalt OCR. An unavailable hosted provider stops the round before the push.
+
+The provider must also exist in OCR's own configuration, normally
+`~/.opencodereview/config.json`, with working credentials. Use OCR's interactive
+setup for a built-in provider:
+
+```bash
+ocr config provider
+ocr config model
+ocr llm test
+```
+
+The factory still requires `GPTY_OCR_PROVIDER` and `GPTY_OCR_MODEL` even when OCR
+has a configured default.
+
+### Using the default OMP model through OpenCode Go
+
+OCR has no built-in `opencode-go` provider. Configure it once as an
+OpenAI-compatible custom provider. Obtain an OpenCode Console API key; OMP's
+existing sign-in is not automatically available to OCR.
+
+The example below uses `deepseek-v4.1-flash`. Replace it with the model ID from
+your OMP default, removing OMP's provider prefix and any effort suffix. For
+example, OMP's `opencode-go/deepseek-v4.1-flash:high` becomes OCR provider
+`opencode-go` and model `deepseek-v4.1-flash`.
+
+```bash
+# Supply this through your secret manager or current shell; never commit it.
+export OPENCODE_API_KEY='<your-opencode-console-api-key>'
+
+ocr config set custom_providers.opencode-go.url \
+  'https://opencode.ai/inference/go/openai/v1'
+ocr config set custom_providers.opencode-go.protocol openai
+ocr config set custom_providers.opencode-go.api_key_cmd \
+  'printenv OPENCODE_API_KEY'
+ocr config set custom_providers.opencode-go.extra_headers \
+  '{"User-Agent":"open-code-review/1.15","x-opencode-session":"gpty-factory-ocr"}'
+
+ocr llm test
+
+export GPTY_OCR_PROVIDER=opencode-go
+export GPTY_OCR_MODEL=deepseek-v4.1-flash
+```
+
+OpenCode Go asks external clients to identify themselves and send a stable
+`x-opencode-session` header. The example header is a stable factory identifier;
+use a different value for a separate factory installation if desired.
+
+References:
+
+- [OpenCode Go](https://opencode.ai/docs/console/go/)
+- [Console API keys and base URLs](https://opencode.ai/docs/console/harnesses#base-urls)
+
+### OCR credentials and source disclosure
+
+Hosted OCR sends the selected source diff to the configured provider. Use a
+provider whose data handling is appropriate for this repository. OCR reports and
+worker output can contain source text; the factory stores them privately under the
+gitignored `TEMP/factory/` directory.
+
+## 4. Configure GitHub pushes
+
+The driver pushes through `scripts/pr push`, never raw `git push`. This preserves
+the required bot-last-pusher behavior and invokes the pre-push gate.
+
+The GitHub App helper uses:
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `GPTY_BOT_PRIVATE_KEY` | Usually | Path to the app PEM, or the PEM itself. If unset, `~/.config/gpty/gpty-bot.pem` is used. |
+| `GPTY_BOT_APP_ID` | No | App ID; the repository helper has its own default. |
+| `GPTY_BOT_REPO` | No | `owner/repo`; defaults to `godot-pty/gpty`. |
+
+The conventional PEM file must be readable by you and should have mode `0600`.
+Check the app configuration without printing a token:
+
+```bash
+scripts/bot-token --check
+gh auth status
+```
+
+Maintainer `gh` authentication is needed for repository checks and the exceptional
+workflow-push split handled by `scripts/pr`. Do not replace the driver's credential
+handling with a personal-token push.
+
+Every worker commit must have a valid or unknown-validity cryptographic signature
+and the repository's required DCO/roadmap trailers. Confirm your normal Git commit
+and signing setup works before starting an unattended run.
+
+## 5. Quick start
+
+Inspect selection without fetching, creating a lock, calling a model, or writing
+repository state:
+
+```bash
+scripts/factory --dry-run
+scripts/factory --dry-run --area BUILD
+scripts/factory --dry-run --row BUILD-369
+```
+
+Dry-run checks selection, not provider credentials or availability.
+
+Run one round using global roadmap priority:
+
+```bash
+scripts/factory
+```
+
+Common bounded invocations:
+
+```bash
+# Exactly one open row; adjacent rows are not pulled into its scope.
+scripts/factory --row PROJECT-20
+
+# One BUILD round.
+scripts/factory --area BUILD --rounds 1
+
+# Drain BUILD rows, subject to all budgets and stop conditions.
+scripts/factory --area BUILD --rounds 0
+
+# Drain one exact release heading.
+scripts/factory --release v0.8.12 --rounds 0
+
+# Override hosted OCR for this new round and tighten the budgets.
+scripts/factory --area PROJECT \
+  --ocr-provider opencode-go \
+  --ocr-model deepseek-v4.1-flash \
+  --rounds 2 \
+  --max-cost 15 \
+  --max-total-cost 50 \
+  --max-time 30m \
+  --max-total-time 3h
+```
+
+## 6. Selection semantics
+
+Selectors are mutually exclusive:
+
+| Selector | Behavior |
+| --- | --- |
+| None | Use global roadmap priority: the first open row in the earliest unfinished release. |
+| `--row ID` | Run exactly this open row. Closed, nonexistent, or malformed IDs are refused. Adjacent rows may not be added. |
+| `--release RELEASE` | Select open rows under this exact release heading, in ledger order. This is not a version range. |
+| `--area AREA` | Select open rows whose IDs have this uppercase area prefix, using global roadmap priority. Examples: `BUILD`, `PROJECT`. |
+
+In global, release, and area modes, a worker may pull in related rows only where
+the lifecycle rules permit and only inside the selected scope. Newly discovered
+findings still follow the normal roadmap thread rule; they are not relabelled just
+to widen the factory's selection.
+
+`--rounds` counts completed roadmap rounds, not commits or OCR findings. The
+default is one. `--rounds 0` keeps going until the selected scope has no open rows
+or another stop condition fires. The ledger is read again for each new round.
+
+A release scope is complete when no unchecked rows remain. Rows already marked
+done, obsolete, or declined are terminal and do not keep the factory running.
+
+## 7. Options and defaults
+
+```text
+scripts/factory [--row ID | --release RELEASE | --area AREA] [options]
+scripts/factory --resume
+scripts/factory selftest
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--rounds N` | `1` | Completed rounds. `0` drains the selected scope. |
+| `--max-cost USD` | `25` | Cost cap passed to each OMP process: implementation, triage, and every individual fix. |
+| `--max-time DURATION` | `45m` | Timeout passed to each OMP process. |
+| `--max-total-cost USD` | `100` | Total measured OMP cost across the invocation. OCR dollars are not included. |
+| `--max-total-time DURATION` | `8h` | Total factory wall-time budget, including OCR and push phases. |
+| `--max-ocr-rounds N` | `4` | Maximum OCR scans in one round, including rescans after confirmed fixes. |
+| `--ocr-provider NAME` | `GPTY_OCR_PROVIDER` | Hosted OCR provider. Required for a new round unless the environment supplies it. |
+| `--ocr-model NAME` | `GPTY_OCR_MODEL` | Hosted OCR model ID. Required for a new round unless the environment supplies it. |
+| `--ocr-timeout MINUTES` | `15` | Timeout passed to each OCR pass. A GDScript mirror is a second pass. |
+| `--ocr-max-tokens N` | `250000` | Token budget reserved for each OCR pass. |
+| `--max-total-ocr-tokens N` | `1000000` | Total OCR token reservation across an invocation. |
+| `--resume` | Off | Resume the unfinished round recorded in `TEMP/factory/active.json`, then stop. |
+| `--dry-run` | Off | Print selection and representative commands without side effects. |
+| `selftest` | — | Run isolated factory integration tests with temporary repositories and stubs. |
+| `-h`, `--help` | — | Print the concise built-in option summary. |
+
+Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, and
+`d` units, such as `90s`, `45m`, `1h30m`, or `1d`.
+
+### Budget details
+
+- Each new OMP process must fit its full `--max-cost` reservation inside the
+  remaining `--max-total-cost` budget. This is deliberately conservative.
+- OCR token accounting is also reservation-based. A round touching `.gd` files
+  reserves a main pass and a GDScript mirror pass. The next scan is refused when
+  the remaining reservation cannot support it.
+- OCR's JSON report does not provide dollar-cost telemetry. Use
+  `--ocr-max-tokens` and `--max-total-ocr-tokens` for OCR limits;
+  `--max-total-cost` covers measured OMP spend only.
+- The remaining total wall-time budget can shorten a child process's outer
+  timeout. If OCR reaches its internal or outer timeout, increase the appropriate
+  limit after inspecting the logs rather than hiding the failure with retries.
+- `--resume` restores the original selector and limits from persisted state; it is
+  not a way to raise a failed round's budgets. Start a new invocation only after
+  the interrupted round has been resolved.
+
+## 8. What one round does
+
+1. **Preflight:** require `dev`, a clean worktree, `HEAD == origin/dev`, no open
+   `dev` to `main` PR, working tools, and hosted OCR configuration.
+2. **Lock and state:** create a per-checkout lock and a private round directory.
+3. **Implementation:** start a fresh OMP worker with the configured default model.
+   The worker plans, implements, tests, commits, closes roadmap rows, updates
+   documentation bundles, and performs feature wrap-up. A retrospective runs only
+   for a concrete process finding.
+4. **Local verification:** the driver, not the model, verifies clean Git state,
+   signed descendant commits, selected-row closure, and scope compliance.
+5. **Hosted OCR:** scan exactly `round_start_sha..HEAD`. GDScript changes receive
+   the additional mirror review.
+6. **Triage:** a separate worker classifies every finding as confirmed or
+   unconfirmed and records evidence before any fix is allowed.
+7. **Confirmed fixes:** each confirmed finding gets a fresh worker, the smallest
+   source fix, a focused check, and exactly one commit. Unconfirmed findings cause
+   no code change.
+8. **Rescan:** only a confirmed fix triggers another OCR scan. An all-clean or
+   all-unconfirmed scan can proceed to push.
+9. **Push:** run `scripts/pr push` once. Its pre-push hook owns the full local
+   gate. Fetch and require `origin/dev == HEAD` afterward.
+10. **Continue or stop:** select another row if rounds remain. Stop after a round
+    that changed the factory or other control-plane files.
+
+The worker cannot ask interactive questions. It yields `blocked` with the required
+human decision instead.
+
+## 9. Push and control-plane behavior
+
+A completed round is pushed even when it changes the factory itself. After such a
+round, the driver prints:
+
+```text
+factory: control plane changed; restart factory
+```
+
+It then stops so the next round uses the new driver, hooks, gates, workflows, or
+lifecycle skills. Restart with a new invocation after the verified push.
+
+The factory does not merge `dev` to `main`. The initial `HEAD == origin/dev` check
+means local `dev` commits must be pushed before starting; it does not request a
+`main` merge. If an open `dev` to `main` PR already exists, normal branch-freeze
+policy applies: wait for that PR to merge or close before using the factory.
+
+## 10. Failures and recovery
+
+The factory never resets, cleans, stashes, discards, force-pushes, or amends away
+work to recover. A failed or interrupted round leaves its state and artifacts for
+inspection.
+
+Inspect the active round:
+
+```bash
+jq . TEMP/factory/active.json
+ls -la "TEMP/factory/$(jq -r .round_id TEMP/factory/active.json)"
+```
+
+Repair the environment or make the requested human decision, ensure the worktree
+is clean, then run:
+
+```bash
+scripts/factory --resume
+```
+
+Resume uses the persisted selector, provider, model, and limits. It validates the
+original base and current Git state, continues an existing implementation session
+when available, adopts an already-created fix commit without duplicating it, and
+verifies an already-landed push without pushing again. It processes one
+interrupted round and then stops.
+
+A new invocation refuses to start while `TEMP/factory/active.json` exists. Do not
+delete state merely to bypass an unfinished round. If work must be abandoned,
+inspect and resolve its commits and files deliberately first; there is no automatic
+`abort` or discard operation.
+
+### Common messages
+
+| Message or condition | Meaning and action |
+| --- | --- |
+| `HEAD must equal origin/dev before a new round` | Local and remote `dev` differ. If ahead with intended commits, publish them through `scripts/pr push`. If behind, fast-forward with normal Git workflow. If diverged, inspect and reconcile manually. A `main` merge is not implied. |
+| `worktree must be clean` | Commit or deliberately remove uncommitted tracked and untracked files outside ignored scratch directories. The factory will not clean them for you. |
+| `factory must run on dev` | Switch your dedicated checkout to `dev`. |
+| `dev has an open PR to main` | Respect the branch freeze; wait for merge or close the PR before starting. |
+| `an unfinished round exists; use --resume` | Inspect `TEMP/factory/active.json` and resume; do not start another round over it. |
+| `another factory holds .../lock` | Another driver is active in this checkout, or a previous process left a stale lock. Check the recorded PID before considering stale-lock cleanup. |
+| `hosted OCR requires ...` | Set both `GPTY_OCR_PROVIDER` and `GPTY_OCR_MODEL`, or pass their command-line equivalents. |
+| `factory OCR must use a hosted provider` | Replace the local/Basalt provider with a hosted OCR configuration. |
+| `worker blocked: ...` | Read the exact blocker in the result JSON, resolve it, and resume. |
+| `OCR repair-cycle budget exhausted` | Inspect the latest findings and dispositions. The round is not pushed; recurring findings need diagnosis rather than automatic retries. |
+| `total OCR token budget exhausted` | The next reserved pass does not fit. Inspect actual reports and reservations; resume retains the original cap. |
+| `origin/dev does not match ...` | Do not push manually around the driver. Inspect local/remote history and resume only after the expected base/head relationship is restored. |
+| `control plane changed; restart factory` | Expected successful stop. Start a new invocation to use the updated tooling. |
+
+### Locks and signals
+
+The lock is per repository checkout and is held through OCR, push, and completion.
+Normal exit and handled signals remove a lock owned by that process. Interrupting
+a run preserves round state and forwards termination to the active child where
+possible.
+
+After an uncatchable termination such as `kill -9`, a stale lock can remain. Check
+`TEMP/factory/lock/pid` and verify that no factory process is still running before
+manually removing only the stale lock directory. Keep the round state for
+`--resume`.
+
+## 11. Artifacts and logs
+
+Each round has a UTC timestamp/PID directory:
+
+```text
+TEMP/factory/
+├── active.json                    # Pointer/state for the unfinished round
+├── lock/                          # Per-checkout mutex while running
+└── <round-id>/
+    ├── state.json                 # Versioned selector, phase, base, and budgets
+    ├── implementation-result.json # Strict worker result
+    ├── implementation.stderr.log  # Worker diagnostics
+    ├── omp/                       # Resumable per-phase OMP sessions
+    ├── ocr-N.json                 # Main hosted OCR report
+    ├── ocr-N-gdscript.json        # GDScript mirror report, when applicable
+    ├── ocr-findings-N.json        # Canonical findings used by the driver
+    ├── ocr-triage-N.json          # Confirmed/unconfirmed dispositions plus evidence
+    └── *.stdout.log / *.stderr.log
+```
+
+`N` is the OCR scan number. Temporary triage/fix working files use the same round
+directory. Round directories and OMP sessions are mode `0700`; state and reports
+are mode `0600` where the driver creates them. `TEMP/` is gitignored, so these
+artifacts are not committed.
+
+Treat the logs as potentially sensitive source-bearing data. Do not paste complete
+reports or credentials into public issues. Use the round ID and specific finding
+references when asking for help.
+
+## 12. Exit status
+
+| Status | Meaning |
+| --- | --- |
+| `0` | Requested rounds completed, the selected scope was empty/drained, or a resumed round completed. A control-plane restart message can accompany success after a verified push. |
+| `1` | General refusal, blocked worker, invalid repository state, budget exhaustion, or failed verification. State is preserved where a round was active. |
+| `2` | Command-line usage error. |
+| `3` | OMP's per-process cost cap was reached. |
+| `4` | OMP failed structured-output/schema validation. |
+| `124` | A driver's outer child-process timeout expired. |
+| Other nonzero | Propagated OMP, OCR, GitHub, or push failure where applicable. |
+
+A zero exit means the requested factory operation finished; it does not mean a PR
+was opened or `main` changed.
+
+## 13. Verification without a live factory round
+
+```bash
+scripts/factory --help
+scripts/factory --dry-run --area BUILD
+scripts/factory selftest
+```
+
+The selftest uses temporary repositories and PATH stubs for OMP, OCR, and GitHub.
+It makes no live model or network calls and does not push this repository. The
+repository tooling gate also runs it:
+
+```bash
+scripts/tooling-smoke
+```
+
+## 14. Operational checklist
+
+Before an unattended run:
+
+- [ ] `dev` is checked out, clean, signed-commit capable, and equal to `origin/dev`.
+- [ ] No open `dev` to `main` PR is freezing the branch.
+- [ ] No other agent or editor will mutate this checkout.
+- [ ] `omp stats --json` works and the intended default model is selected.
+- [ ] `ocr llm test` succeeds with the hosted provider.
+- [ ] `GPTY_OCR_PROVIDER` and `GPTY_OCR_MODEL` are set for a new round.
+- [ ] `scripts/bot-token --check` and `gh auth status` succeed.
+- [ ] The selector and all cost/time/token limits match what may be published to
+      nightly without another review.
+- [ ] You understand that the worker is auto-approved and hosted OCR receives the
+      round's source diff.
+
+While running, watch the selected row, current phase, OCR scan/fix count, budget
+messages, the single push, and the final `origin/dev` verification. On any refusal,
+inspect the named artifact and use `--resume`; do not improvise a second cleanup or
+push path.

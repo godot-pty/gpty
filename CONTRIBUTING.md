@@ -215,6 +215,7 @@ omp plugin link "$(pwd)/extensions/gpty-omp-events"
 
 # Deterministic roadmap rounds on dev (hosted OCR configuration required).
 # Workers commit locally; the driver triages/fixes OCR findings and pushes once.
+# See scripts/factory-readme.md for setup, options, safety and recovery.
 ./scripts/factory --help
 GPTY_OCR_PROVIDER=<hosted-provider> GPTY_OCR_MODEL=<model> ./scripts/factory --area BUILD
 ./scripts/factory selftest           # isolated temp repos/stubs; no model or network

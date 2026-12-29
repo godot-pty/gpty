@@ -44,7 +44,9 @@ Commits: 1a2b3c4, 5d6e7f8
 `scripts/factory` automates local roadmap sessions on the long-lived `dev` branch. It
 uses OMP's configured default model and is development tooling, not a gPTY runtime
 feature. It never opens or approves a PR, merges to `main`, or syncs `main` back into
-`dev`. Run `scripts/factory --help` for every limit; the common selections are:
+`dev`. The [factory operator guide](../../../../scripts/factory-readme.md) covers
+credentials, hosted OCR setup, every option, budgets, artifacts and recovery. Run
+`scripts/factory --help` for the concise limit summary; the common selections are:
 
 ```bash
 scripts/factory --row PROJECT-20       # exactly one open row
