@@ -95,7 +95,7 @@ func _seed_defaults_once():
 	save_profiles()
 
 ## Where a profile was loaded from. Every dict `get_all_profiles()` answers
-## carries one as `_origin`, and the consent gate (`Workspace._profile_consented`)
+## carries one as `_origin`, and the consent gate (`WorkspaceTrustGate.profile_consented`)
 ## branches on that stamp and nothing else — never on fields inside the
 ## profile, which a file can write.
 const ORIGIN_PLUGIN := "plugin"
@@ -353,7 +353,7 @@ func _plugin_profile_exists(p_name: String) -> bool:
 ## and the order `find_profile` resolves a `profileLoad` name in.
 ##
 ## This is also the one place that knows provenance, so it stamps `_origin` on
-## every entry: it is what `Workspace._profile_consented` branches on, and a
+## every entry: it is what `WorkspaceTrustGate.profile_consented` branches on, and a
 ## dict that did not come through here (a hand-written profile, a test fixture)
 ## has no stamp and is treated as user content.
 func get_all_profiles() -> Array[Dictionary]:

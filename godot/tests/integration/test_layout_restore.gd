@@ -2,7 +2,7 @@ extends GutTest
 # Integration tests: layout save/restore cycle.
 #
 # A layout is gathered from live panes, written through WorkspaceStore, read
-# back, and rebuilt by the *real* `Workspace._restore_into` — the function the
+# back, and rebuilt by the *real* `WorkspaceTabCoordinator.restore_into` — the function the
 # app restores through. The assertions are about the panes that come out of
 # it. (This file used to replay the restore logic inside the test bodies and
 # assert on the replay, which keeps passing when the real path changes.)
@@ -74,7 +74,7 @@ func _make_workspace() -> Control:
 	# An empty saved workspace set now starts with none; this fixture operates
 	# on a workspace, so add the blank one it expects.
 	if ws._workspaces.is_empty():
-		ws._add_workspace()
+		ws._tab_coordinator.add_workspace()
 	return ws
 
 ## Restore `tiles` through the real restore path; return the rebuilt bodies in
@@ -82,14 +82,14 @@ func _make_workspace() -> Control:
 ##
 ## The store is cleared first: `Workspace._ready` restores its own entry, and a
 ## tile naming a non-default program would stop there on the trust dialog
-## (leaving `_workspaces` empty) — this test is about `_restore_into`, so it
+## (leaving `_workspaces` empty) — this test is about `WorkspaceTabCoordinator.restore_into`, so it
 ## starts from a plain workspace. A store with no workspaces is a real saved
 ## state, so `_make_workspace` adds the blank workspace this needs.
 func _restore(tiles: Array[Dictionary], cwd := "") -> Array:
 	WorkspaceStore.save(0, [])
 	var ws = await _make_workspace()
 	ws._workspaces[0]["cwd"] = cwd
-	ws._restore_into(ws._workspaces[0], tiles)
+	ws._tab_coordinator.restore_into(ws._workspaces[0], tiles)
 	var bodies := []
 	for t in ws._tm.tiles:
 		bodies.append(ws._tm._find_body(t.wrapper))
@@ -148,7 +148,7 @@ func test_restore_preserves_settings_and_geometry():
 	var loaded := _load_tiles()
 	WorkspaceStore.save(0, [])  # see `_restore`
 	var ws = await _make_workspace()
-	ws._restore_into(ws._workspaces[0], loaded)
+	ws._tab_coordinator.restore_into(ws._workspaces[0], loaded)
 	var tile = ws._tm.tiles[0]
 	var restored = ws._tm._find_body(tile.wrapper)
 
@@ -219,7 +219,7 @@ func test_save_profile_dialog_keeps_the_launch_line():
 	assert_not_null(ws._spawn_pane("code_viewer"), "and a non-terminal tile")
 	term.launch = "omp update && exec omp"
 
-	ws._save_current_as_profile()
+	ws._profile_coordinator.save_current_as_profile()
 	var dialog: ConfirmationDialog = null
 	for child in ws.get_children():
 		if child is ConfirmationDialog:
@@ -257,16 +257,16 @@ func test_set_workspace_cwd_persists_and_rejects_missing():
 	WorkspaceStore.save(0, [])
 	var ws = await _make_workspace()
 	var dir := OS.get_user_data_dir()
-	ws._set_workspace_cwd(0, dir)
+	ws._tab_coordinator.set_workspace_cwd(0, dir)
 	assert_eq(ws._workspaces[0].get("cwd"), dir)
 	var saved: Array = WorkspaceStore.load().get("workspaces", [])
 	assert_eq(saved[0].get("cwd"), dir, "the directory must reach the store")
 
-	ws._set_workspace_cwd(0, dir + "/gpty-missing-directory")
+	ws._tab_coordinator.set_workspace_cwd(0, dir + "/gpty-missing-directory")
 	assert_eq(ws._workspaces[0].get("cwd"), dir,
 		"a missing directory must not replace the current one")
 
-	ws._set_workspace_cwd(0, "")
+	ws._tab_coordinator.set_workspace_cwd(0, "")
 	assert_eq(ws._workspaces[0].get("cwd"), "", "Use default clears the directory")
 
 func test_restore_applies_workspace_cwd():
@@ -323,7 +323,7 @@ func test_a_junk_layout_restores_nothing_instead_of_inventing_a_pane():
 
 # ── Per-tile command field (ecosystem presets) ─────────────────────────
 # Profile data is untrusted: the restore path runs `command`/`shell` through
-# sanitize_shell. These drive the real `_restore_into` and read the spawned
+# sanitize_shell. These drive the real `WorkspaceTabCoordinator.restore_into` and read the spawned
 # pane's `shell_command`, so a change to the real command > shell > default
 # order — or to where sanitising happens — fails here.
 
@@ -364,7 +364,7 @@ func test_oversized_command_falls_back_to_shell_default():
 		"an oversized command must not reach the spawned pane")
 
 func test_the_command_length_cap_is_1024_exactly():
-	# The boundary lives in sanitize_shell, which `_restore_into` calls. It is
+	# The boundary lives in sanitize_shell, which `WorkspaceTabCoordinator.restore_into` calls. It is
 	# asserted on the function rather than through a pane because a pane given
 	# a 1024-character program name tries to spawn it, and that is an engine
 	# error the test would then have to expect.

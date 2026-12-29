@@ -42,7 +42,11 @@ func test_off_draws_an_arrival_in_one_frame():
 	var tw := UiMotion.arrive(node, UiMotion.ARRIVAL_MS, UiMotion.ARRIVAL_RISE_PX)
 	assert_null(tw, "there is nothing to run")
 	assert_eq(node.modulate, Color.WHITE, "the surface is already final")
-	assert_false(node.has_meta(UiMotion.ARRIVAL_META), "no arrival was recorded")
+	assert_true(node.has_meta(UiMotion.ARRIVAL_META),
+		"the instant arrive records the settled final frame")
+	var record: Dictionary = node.get_meta(UiMotion.ARRIVAL_META)
+	assert_almost_eq(float(record["to"]), 1.0, 0.001,
+		"the record names the settled alpha a later ramp restores")
 
 func test_an_arrival_fades_from_transparent_to_the_nodes_own_alpha():
 	var node := _target()
@@ -146,6 +150,42 @@ func test_off_dismisses_in_one_frame():
 	assert_false(node.visible)
 	assert_eq(calls[0], 1)
 	assert_almost_eq(node.modulate.a, 0.0, 0.001)
+
+func test_first_off_dismiss_records_settled_and_later_arrive_restores_alpha():
+	SettingsManager.cfg_motion = UiMotion.OFF
+	var node := _target()
+	assert_null(UiMotion.dismiss(node), "Off hides in one frame")
+	assert_false(node.visible)
+	assert_almost_eq(node.modulate.a, 0.0, 0.001)
+	assert_true(node.has_meta(UiMotion.ARRIVAL_META),
+		"the instant hide records the settled colour even on a first dismiss")
+	var record: Dictionary = node.get_meta(UiMotion.ARRIVAL_META)
+	assert_almost_eq((record["rgb"] as Color).a, 1.0, 0.001,
+		"the settled colour keeps the pre-hide alpha, not the fade's zero")
+	assert_almost_eq(float(record["to"]), 0.0, 0.001)
+
+	node.visible = true
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	var ramp := UiMotion.arrive(node)
+	assert_not_null(ramp)
+	var arrived: Dictionary = node.get_meta(UiMotion.ARRIVAL_META)
+	assert_almost_eq(float(arrived["to"]), 1.0, 0.001,
+		"a later arrive targets the settled alpha, not the latched zero")
+	await wait_seconds(0.25)
+	assert_almost_eq(node.modulate.a, 1.0, 0.001, "the surface is opaque again")
+
+func test_first_off_arrive_records_settled():
+	SettingsManager.cfg_motion = UiMotion.OFF
+	var node := _target()
+	assert_null(UiMotion.arrive(node))
+	assert_eq(node.modulate, Color.WHITE)
+	assert_true(node.has_meta(UiMotion.ARRIVAL_META),
+		"the instant arrive records the settled colour even on a first arrival")
+	var record: Dictionary = node.get_meta(UiMotion.ARRIVAL_META)
+	assert_eq(record["rgb"], Color.WHITE)
+	assert_almost_eq(float(record["from"]), 1.0, 0.001)
+	assert_almost_eq(float(record["to"]), 1.0, 0.001)
+	assert_null(record["tween"])
 
 func test_an_arrival_after_a_dismiss_is_visible_again():
 	var node := _target()

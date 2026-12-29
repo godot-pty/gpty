@@ -2250,10 +2250,18 @@ temporarily adding a duplicate of an unskipped crate to a crate's dev-dependenci
 and the temporary change is reverted.
 
 **Implemented 2026-11-27.** `deny.toml` sets `multiple-versions = "deny"` and
-`multiple-versions-include-dev = true`; seven `[[bans.skip]]` entries pin the recorded upstream
-versions with their parent/removal comments. `cargo deny check bans` is green. Proof: adding
-`hashbrown = "=0.14.5"` as a dev-dependency produced `found 2 duplicate entries for crate
+`multiple-versions-include-dev = true`; seven `[[bans.skip]]` entries pinned the recorded upstream
+versions with their parent/removal comments at closure. `cargo deny check bans` is green. Proof:
+adding `hashbrown = "=0.14.5"` as a dev-dependency produced `found 2 duplicate entries for crate
 'hashbrown'` and exit 2; reverting the manifest and lockfile returned it to green.
+
+**Extended 2026-12-27.** Dependabot PR #175 (tokio 1.54.2 -> 1.55.0) moved tokio to
+`windows-link 0.101.0` directly while libloading 0.8.9, parking_lot_core 0.9.12 and windows-sys
+0.61.2 still resolved `windows-link 0.2.1`, failing the bans check on the bump. No released parent
+crosses yet (parking_lot_core 0.10.0 and libloading 0.9.1 still require `windows-link 0.2`;
+windows-sys 0.101.0 pairs with 0.101 but its parents are on 0.61), so `deny.toml` gained the eighth
+skip, `=0.2.1`, with its parents and removal condition (PR #178, commit 23fecdb); `cargo-deny` is
+green on #175.
 
 Commits: 84be075, 18e42af, f830b0d, 95a0db5
 
@@ -3842,6 +3850,8 @@ a reader seeing a concurrent writer's value after 1.29us while the writer held t
 (readers bypass the writer-only lock); 2s of concurrent env churn survived on glibc, the UB
 consequence is non-deterministic.
 
+Commits: 4061293, 6f100df
+
 ## BUILD-184
 
 **Halt switch_bench on _fail and gate the final exit code** - `_fail()`
@@ -3856,6 +3866,8 @@ the non-halting continuation and its wasted work after a failure. Fix: set a `_f
 `_fail()` and check it after each await (or return immediately from the failure sites) so the run
 stops instead of seeding/measuring further. Gate: run with `SWITCH_REPS=abc` and assert no seeding
 follows the FAIL line.
+
+Commits: a48151c, 2671427
 
 ## BUILD-185
 
@@ -3872,6 +3884,8 @@ which can stage work and perform writes before the next await. Fix: set a `_fail
 `_fail()` and check it after each awaited pin/settle so staging stops immediately while exit 2 stays
 honoured.
 
+Commits: 006e633, 381d881
+
 ## BUILD-186
 
 **Run switch_bench under -s without the A11y compile trap** - `godot --headless --path godot -s
@@ -3885,6 +3899,8 @@ loads A11y dynamically (`load("res://scenes/ui/accessibility.gd")`). No script o
 switch_bench (grep of `scripts/` and `.github/`), so it is broken unseen. Fix: read the autoload at
 runtime (`root.get_node("A11y").force_enabled = 1`) or use the `_a11y_script()` pattern, and add a
 headless compile smoke for the bench entry points. Found 2026-12-15 while reproducing BUILD-184/185.
+
+Commits: a0165a1, 2671427, fa46d0e
 
 ## BUILD-187
 
@@ -3901,6 +3917,8 @@ discovery at runtime. Recipe: Cross-compile gpty-gdext for x86_64-unknown-linux-
 inspect the emitted binary's rpath, which will be @loader_path instead of $ORIGIN. Consequence
 inferred, not reproduced.
 
+Commits: aa3e86c, 3e12912
+
 ## BUILD-188
 
 **Stop demo_director after _fail so the exit code is not overwritten** - in
@@ -3915,6 +3933,8 @@ observe the run continue to exit 0. OCR sweep 2026-12-14 (local Qwen4-35B-A3B, n
 identifier), triaged 2026-12-15 by direct read; consequence inferred, not reproduced. Follow-up of
 closed DOCS-71.
 
+Commits: 6fd5326, ebb0653
+
 ## BUILD-189
 
 **Only record frame metadata after FileAccess.open succeeds** - `godot/tests/bench/demo_director.gd:351`
@@ -3927,6 +3947,8 @@ _frames_meta and bump _frame_idx outside the `if f != null:` block at 352, so a 
 FileAccess.open still yields a timeline entry for a PPM that was never written. Recipe: Make the
 frames output directory read-only so FileAccess.open at line 351 returns null, then inspect
 timeline.json for entries with no matching frame file. Consequence inferred, not reproduced.
+
+Commits: b52741b, ebb0653
 
 ## BUILD-190
 
@@ -3942,6 +3964,8 @@ should be `tallied` (the damage-sync count that matches the accumulation), not `
 sync_work_us/tallied; the divisor at line 124 includes the excluded initial sync and understates the
 mean. Consequence inferred, not reproduced.
 
+Commits: ad57c39, 5a4ee95
+
 ## BUILD-191
 
 **Reject zero BENCH_FRAMES instead of indexing an empty sample list** - `godot/tests/bench/effect_bench.gd:101`
@@ -3955,6 +3979,8 @@ warmup` (99), leaving `samples` empty and sorted[0] at line 103 out of range. Re
 effect_bench with BENCH_FRAMES=0 and observe the index-out-of-range error at line 103 before quit().
 Consequence inferred, not reproduced.
 
+Commits: 513d55d, 42a0ff1
+
 ## BUILD-192
 
 **Remove the duplicated BENCH_KIB paragraph from markdown_bench** - `godot/tests/bench/markdown_bench.gd:16`
@@ -3963,6 +3989,8 @@ header, above the headless/display note). Keeping two copies means edits to the 
 to be made twice; drop this second copy. Verified 2026-12-15: Lines 16 and 25 are verbatim
 duplicates of the BENCH_KIB usage paragraph in the same header block; the second copy is redundant
 and must be edited in tandem with the first. Consequence inferred, not reproduced.
+
+Commits: 46af156, 249e11a
 
 ## BUILD-193
 
@@ -3978,6 +4006,8 @@ missing id, keeping the id-validation contract; extend the `scripts/tooling-smok
 already runs `ocr-triage --help` to cover resume. Found 2026-12-15 during the OCR medium/low triage
 session.
 
+Commits: 1df3c3e, 6b60fed
+
 ## BUILD-194
 
 **A `.gd` commit without its `.uid` sidecar passes every local gate** - found 2026-12-15 during
@@ -3992,6 +4022,8 @@ main. Today 338 tracked `.gd` files all have their `.gd.uid`, with one orphan
 test-guards check) that fails an added/changed `.gd` without its `.gd.uid` and names orphan
 sidecars, run it in `ci-check` fast/full and the commit hook, register it in the gate tables, and
 clean or justify the orphan.
+
+Commits: dc8e871, 16102c5
 
 ## BUILD-195
 
@@ -5881,6 +5913,8 @@ breaks the cold Windows build today. Fix direction: pin the vcpkg FFmpeg port/ba
 reconcile `VERSION`, the Linux/macOS pins and the license/SBOM records on the new version) and
 verify the `windows` job on a cold vcpkg cache.
 
+Commits: bb4c643
+
 ## BUILD-309
 
 **scripts/build mis-parses two-component engine versions** - measured 2026-12-16:
@@ -6118,6 +6152,8 @@ against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 91689e7
+
 ## BUILD-320
 
 **`scripts/ci-check`: 2 verified sweep findings (2 medium, 0 low)** - confirmed medium/low findings
@@ -6131,6 +6167,8 @@ against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 7d341e8
+
 ## BUILD-321
 
 **`scripts/check-conflict-markers`: 1 verified sweep finding (1 medium, 0 low)** - confirmed
@@ -6141,6 +6179,8 @@ each claim verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: 571a0d2
 
 ## BUILD-322
 
@@ -6155,6 +6195,8 @@ verified against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 9f9f1cf
+
 ## BUILD-323
 
 **`scripts/demo-compose`: 1 verified sweep finding (1 medium, 0 low)** - confirmed medium/low
@@ -6165,6 +6207,8 @@ verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: 0abc604
 
 ## BUILD-324
 
@@ -6195,6 +6239,8 @@ verified against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 7148c47
+
 ## BUILD-326
 
 **`scripts/bundle-sbom`: 3 verified sweep findings (2 medium, 1 low)** - confirmed medium/low
@@ -6208,6 +6254,8 @@ verified against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 76bea6f
+
 ## BUILD-327
 
 **`scripts/accessibility-probe`: 2 verified sweep findings (2 medium, 0 low)** - confirmed
@@ -6220,6 +6268,8 @@ each claim verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: f10214f
 
 ## BUILD-328
 
@@ -6235,6 +6285,8 @@ verified against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 9b5c125
+
 ## BUILD-329
 
 **`scripts/gut-check`: 1 verified sweep finding (1 medium, 0 low)** - confirmed medium/low findings
@@ -6247,6 +6299,8 @@ against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: fa46d0e
+
 ## BUILD-330
 
 **`scripts/install-godot`: 2 verified sweep findings (1 medium, 1 low)** - confirmed medium/low
@@ -6258,6 +6312,8 @@ verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: 8542d3d
 
 ## BUILD-331
 
@@ -6272,6 +6328,8 @@ verified against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 5c0b3f3
+
 ## BUILD-332
 
 **`scripts/release-preflight`: 2 verified sweep findings (1 medium, 1 low)** - confirmed medium/low
@@ -6283,6 +6341,8 @@ verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: 47dd215
 
 ## BUILD-333
 
@@ -6296,6 +6356,8 @@ verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: 1ce9299
 
 ## BUILD-334
 
@@ -6311,6 +6373,8 @@ against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 93090ba
+
 ## BUILD-335
 
 **`scripts/backfill-cost-history`: 1 verified sweep finding (1 medium, 0 low)** - confirmed
@@ -6321,6 +6385,8 @@ each claim verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: 4dcf13c
 
 ## BUILD-336
 
@@ -6349,6 +6415,8 @@ against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: 0b4c737
 
 ## BUILD-338
 
@@ -6393,6 +6461,8 @@ verified against the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: 39f5924
+
 ## BUILD-341
 
 **`scripts/render-capabilities`: 2 verified sweep findings (0 medium, 2 low)** - confirmed
@@ -6404,6 +6474,8 @@ each claim verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: c268216
 
 ## BUILD-342
 
@@ -6418,6 +6490,8 @@ the current file), listed for batch fixing:
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
 
+Commits: ac436b4
+
 ## BUILD-343
 
 **`scripts/ci-classes.env`: 1 verified sweep finding (0 medium, 1 low)** - confirmed medium/low
@@ -6428,6 +6502,8 @@ verified against the current file), listed for batch fixing:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. Fix
 top-down, one member per commit where independent; reproduce the failure mode before changing code.
+
+Commits: cd8dda0
 
 ## BUILD-344
 
@@ -6455,6 +6531,8 @@ Qwen4-35B-A3B; mechanisms verified against the current code), clustered for a fo
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced. The
 pinning fixture now uses a stub `RenamedMotion` class.
 
+Commits: 780a6e6
+
 ## BUILD-346
 
 **`scripts/media-deps`: 1 confirmed low review finding (0 medium, 1 low)** - confirmed low finding
@@ -6464,6 +6542,8 @@ Qwen4-35B-A3B; mechanism verified against the current code), filed for a follow-
 - :52 [low/maintainability] `validate_components` hardcodes the key alternation `(decoders|demuxers|parsers)` while `component()` and the configure step read `DECODERS`, `DEMUXERS` and `PARSERS` separately. Adding or renaming a component key needs edits in several places, and a stale alternation reports an "unexpected line" instead of the intended key error. Derive the accepted keys and the three component calls from one list.
 
 Mechanism verified against the cited code; consequence inferred.
+
+Commits: 9190434
 
 ## BUILD-347
 
@@ -6475,6 +6555,8 @@ Qwen4-35B-A3B; mechanism verified against the current code), filed for a follow-
 
 Mechanism verified: the helpers are copied in `scripts/docs-check` and `scripts/build-docs`;
 consequence inferred.
+
+Commits: 4412104
 
 ## BUILD-348
 
@@ -6489,6 +6571,8 @@ Fix: derive help from the leading comment block, reject unknown options with exi
 or ocr setup, and remove `scripts/ocr-review` from `help_exempt` so the derived help contract covers
 it. Test: the generic help and unknown-option loops in `scripts/tooling-smoke`.
 
+Commits: 9b5c125
+
 ## BUILD-349
 
 **`scripts/clean` exits 1 instead of 2 for an unknown option** - found 2026-12-18 while auditing the
@@ -6499,6 +6583,8 @@ a parse error is distinguishable from a gate finding. `scripts/clean` is current
 
 Fix: use the parse-error path (exit 2) for the unknown-argument branch and remove `scripts/clean`
 from `help_exempt`; test via the generic unknown-option loop in `scripts/tooling-smoke`.
+
+Commits: 91689e7
 
 ## BUILD-350
 
@@ -6513,6 +6599,8 @@ follow-up fix:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 37b61bf
+
 ## BUILD-351
 
 **`scripts/ui-capture-check`: 2 confirmed low review findings (0 medium, 2 low)** - confirmed low
@@ -6525,6 +6613,8 @@ clustered for a follow-up fix:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 469c141
+
 ## BUILD-352
 
 **`scripts/install-cli`: 2 confirmed low review findings (0 medium, 2 low)** - confirmed low
@@ -6536,6 +6626,8 @@ clustered for a follow-up fix:
 - :296 [low/maintainability] After the early non-symlink `current` refusal, the later branch's `!FORCE` path is unreachable for a stable path (only `--force` replaces); reduce the block to the `FORCE` replacement or document the race guard.
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+Commits: 13169cf
 
 ## BUILD-353
 
@@ -6550,6 +6642,8 @@ clustered for a follow-up fix:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 26f6f9d
+
 ## BUILD-354
 
 **`scripts/media-deps`: trailing component whitespace reaches FFmpeg flags** - confirmed low finding
@@ -6560,6 +6654,8 @@ for a follow-up fix:
 - :63 [low/bug] The strict components parser strips a trailing CR but never trims surrounding whitespace from the value, so trailing spaces or tabs after a component list still reach FFmpeg verbatim in `--enable-*` arguments. Trim the value or reject stray trailing whitespace with a clear diagnostic.
 
 Mechanism verified against the cited code; consequence inferred.
+
+Commits: 9190434
 
 ## BUILD-355
 
@@ -6578,6 +6674,8 @@ follow-up fix:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 3735b47
+
 ## BUILD-356
 
 **`scripts/docs-check`: 4 confirmed low review findings (0 medium, 4 low)** - confirmed low findings
@@ -6592,6 +6690,8 @@ clustered for a follow-up fix:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 4412104
+
 ## BUILD-357
 
 **`scripts/pr push`'s maintainer leg leaks `GPTY_GIT_TOKEN_FILE` into `tooling-smoke`** - reproduced
@@ -6602,6 +6702,8 @@ Each member: mechanism verified against the cited code; consequence inferred unl
 - Trigger conditions: `scripts/pr push` with a maintainer leg (newest workflow-touching commit not yet on the remote) AND a push range classifying `tooling` or `code` (the full gate runs tooling-smoke; the docs-only class does not, which is why the earlier `--fast`/docs runs passed).
 - Workaround used: push the workflow commit over HTTPS with a throwaway `GIT_ASKPASS` script that reads a 0600 token file directly (no `GPTY_*` exported, so the hook environment is clean), then push the remaining non-workflow commit with `scripts/pr push` (bot leg) or `--reclaim` for the last-pusher rule.
 - Fix: clear inherited credential variables (`env -u GPTY_GIT_TOKEN -u GPTY_BOT_TOKEN -u GPTY_GIT_TOKEN_FILE -u GPTY_BOT_TOKEN_FILE …`) in the askpass fixture (and audit sibling fixtures for the same assumption), with a regression case that sets `GPTY_GIT_TOKEN_FILE` in the outer environment and runs the fixture; additionally consider having `scripts/pr` namespace the maintenance token instead of reusing the helper's public variable.
+
+Commits: 3735b47
 
 ## BUILD-358
 
@@ -6619,6 +6721,8 @@ follow-up fix:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 3735b47
+
 ## BUILD-359
 
 **`scripts/media-deps`: 2 confirmed review findings (1 medium, 1 low)** - confirmed findings from
@@ -6630,6 +6734,8 @@ follow-up fix:
 - :64 [low/maintainability] `validate_components` skips only whole-line `#` comments and passes the captured value verbatim, so an inline comment (`decoders=h264 # ...`) survives into the configure flags (trailing whitespace is BUILD-354); reject or strip it in the parser.
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+Commits: 9190434
 
 ## BUILD-360
 
@@ -6643,6 +6749,8 @@ clustered for a follow-up fix:
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 0508bd6, c51c684
+
 ## BUILD-361
 
 **`crates/gpty-core/src/escstring.rs`: `osc_len` duplicates the `osc` payload length (0 medium, 1 low)** - confirmed
@@ -6652,6 +6760,8 @@ open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against th
 - :76 [low/maintainability] `osc_len: Option<usize>` and `osc: Vec<u8>` encode the same fact (a string is open plus how many payload bytes it holds); every exit path has to keep both in sync, and `term::feed_parser`'s out-of-band parser reset makes a divergence easy to introduce. Model open state and payload as one `osc: Option<Vec<u8>>`.
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+Commits: c30aefa
 
 ## BUILD-362
 
@@ -6663,6 +6773,8 @@ open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against th
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 469c141
+
 ## BUILD-363
 
 **`scripts/bot-token`: `chmod` is missing from the prerequisite list (0 medium, 1 low)** - confirmed
@@ -6672,6 +6784,8 @@ open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against th
 - :38 [low/maintainability] `chmod` is used by the config-header code (`chmod 600 "$AUTH_CONFIG"`) but the prerequisite loop gates only `tr`, `rm`, `dirname` and `stat`; add it so the exit-3 contract covers every external command the script invokes.
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+Commits: 26f6f9d
 
 ## BUILD-364
 
@@ -6683,6 +6797,8 @@ open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against th
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
 
+Commits: 4412104
+
 ## BUILD-365
 
 **`scripts/bundle-sbom`: the ANSI strip matches only SGR sequences (0 medium, 1 low)** - confirmed
@@ -6692,3 +6808,213 @@ open-code-review v1.14.15 on basalt Qwen4-35B-A3B; mechanism verified against th
 - :145 [low/maintainability] `ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")` strips SGR only; any other CSI sequence leaked into the cargo tree inventory (`\x1b[2K`, `\x1b[?25l`) survives, makes `CRATE_LINE` fail, and turns the release into a hard "unreadable crate inventory line" failure. Match any CSI terminator.
 
 Each member: mechanism verified against the cited code; consequence inferred unless reproduced.
+
+Commits: 76bea6f
+
+## BUILD-366
+
+**The 2026-12-24 sweep OCR review's medium findings** - confirmed medium findings from the session
+review of the BUILD sweep (`TEMP/ocr-review-dev-20261224-110107.json`, open-code-review v1.14.15 on
+basalt Qwen4-35B-A3B, 43 files, 53 comments: 3 high - fixed in the same session - 17 medium, 33
+low). Each claim was read against the cited code; consequences inferred unless reproduced. Listed
+for batch fixing, medium first:
+
+- `scripts/media-deps:385` [medium/bug] the version probe is best-effort (`2>/dev/null || true`)
+and reads only `version`/`version-string`: a missing jq, an unparsable `ports/ffmpeg/vcpkg.json` or
+a `version-semver`/`version-date` manifest silently skips the baseline pin and lets the install
+build the wrong FFmpeg. Die when jq is absent or the manifest cannot be read, and read all four
+version fields (a manifest carries exactly one of `version`, `version-string`, `version-semver` or
+`version-date`).
+- `scripts/media-deps:392` [medium/bug] the baseline pin moves `$VCPKG_ROOT` irreversibly (a
+shared checkout has `--depth 1` fetch + detached checkout with no record of the prior ref);
+record/save the previous HEAD and restore or refuse when the checkout is not detached/clean.
+
+- `scripts/check-uid-pairs:179` [medium/bug] the docstring promises exit 2 for a git/layout
+failure, but `self_test()`'s end-to-end part calls git with `check=True` unwrapped: a missing `git`
+raises a traceback instead of the documented exit 2.
+- `scripts/release-preflight:251` [medium/bug] the SIGTERM/SIGINT handler calls `os._exit()`,
+which skips flushing: under a block-buffered CI log pipe every PASS line printed so far is dropped.
+Flush `sys.stdout`/`sys.stderr` before `os._exit`.
+- `scripts/accessibility-probe:352` [medium/bug] keeping `role_probe` on for a non-UnknownMethod
+failure removes the one-refusal cap and the warning is unbounded across the interface walk;
+bound/summarize the warning (e.g. count once, cap lines).
+- `scripts/ui-capture:338` [medium/bug] the coupling test strips only whole-line comments, so a
+token match inside an inline comment or string satisfies "this class's code uses an autoload". Scan
+comment-stripped code or anchor on a member reference.
+- `scripts/ocr-triage:229` [medium/bug] `write_results()` runs inside the model-call `try` whose
+`except (OSError, ValueError)` treats a checkpoint-write failure (disk full, read-only dir) as a
+model failure and may blindly retry; write the checkpoint outside the call's exception scope or
+distinguish write errors.
+- `scripts/ocr-triage:115` [medium/bug] `--resume` accepts any prior JSON array whose entries
+carry `id_key`; nothing ties it to the same `--input` (an entry already carries a different
+schema/prompt version). At minimum require every resumed entry's id to exist (already checked) and
+document/validate the expected shape or record a fingerprint of the input/instructions.
+- `scripts/pr:387` [medium/bug] `wait_pr` maps only `qrc -eq 2`/`-eq 3`; any other non-zero rc
+from `queue_state` falls through to the empty-queue branch. Treat every non-zero rc as unknown.
+- `scripts/pr:273` [medium/bug] `cmd_status` still calls `queue_state ... || true`, so the new
+rc 3 "queue state unknown" is reported as `none`; propagate it like `wait_pr`.
+- `scripts/bundle-sbom:484` [medium/bug] `comment` is not a field of SPDX 2.3's `CreationInfo`;
+the spec-defined place for free text is `creationInfo.creatorComment` (tag-value `CreatorComment`).
+The existing `--note` self-test pins the wrong key.
+- `scripts/clean:105` [medium/bug] the path reconstruction joins `$5..NF-3` with single spaces,
+while awk splits on spaces and tabs and never rebuilds the original separators. Use a
+separator-preserving reconstruction (e.g. `match`/`substr`) or document the limitation and reject
+tabs.
+- `scripts/clean:114` [medium/bug] lsof's exit status 1 means "an error occurred" as well as
+"nothing matched"; accepting rc 1 as an empty listener list can treat a real detection failure as
+"no live listeners" and remove live sockets. Distinguish by output/err or drop the lsof fallback
+when ss is missing.
+- `scripts/tooling-smoke:223` [medium/bug] the heredoc scan matches `<<TAG` anywhere on a line,
+including comments and quoted strings (the file's own comment at :2352 carries `<<'PY'`). Skip
+matches in comments/strings or anchor to unquoted shell heredoc positions.
+- `scripts/gut-check:165` [medium/bug] the third compile-failure marker is `Failed to load
+script` while Godot reports `ERROR: Failed loading resource: res://...` for a failed script load
+(the fixture's fake-godot emits the former). Match both wordings and pin the engine wording in the
+fixture.
+- `scripts/tooling-smoke:3386` [medium/bug] the contract block `exec_module`s `scripts/docs-check`,
+which has no `__main__` guard: importing runs the whole scan (subprocess `git` calls and
+`sys.exit`). Guard docs-check's main body or run it as a subprocess in the fixture.
+
+The 33 low findings remain in the same report; fold whichever are cheap into this row.
+
+## BUILD-367
+
+**Eleven tooling scripts still sit outside the help/exit-2 contract** - measured in the 2026-12-24
+defect review (v0.8.9..HEAD, 269 fixes, 60.3% of 446 commits): `scripts/tooling-smoke`'s derived
+help contract exempts 18 scripts (`help_exempt`, scripts/tooling-smoke:5701). Probing the exempt
+check scripts with `--definitely-not-an-option` on 2026-12-24: `scripts/check-capabilities`,
+`scripts/check-conflict-markers`, `scripts/check-ffi-surface`, `scripts/check-test-guards` and
+`scripts/check-theme-tokens` ignore it, run the default check and exit 0 - a typo'd CI invocation
+passes silently; `scripts/check-log-hygiene` and `scripts/check-macos-minos` exit 2 on an unknown
+option but answer `--help` with exit 2. The mechanism is the BUILD-349 one (91689e7): an invocation
+error that reaches neither the user nor the gate.
+
+Fix direction: the seven check scripts adopt the house Python pattern
+(`scripts/audit-probes.py:884`: `print(__doc__)` for `-h`/`--help`, exit 2 with a named message for
+unknown arguments, existing flags like `--selftest` preserved) and leave `help_exempt`; the derived
+contract then asserts them. Eleven remain: `scripts/accessibility-probe`, `scripts/build`,
+`scripts/bundle-media`, `scripts/bundle-sbom`, `scripts/install-hooks`, `scripts/lint-workflows`,
+`scripts/mcp-registry`, `scripts/media-deps`, `scripts/screenshot-gpty`,
+`scripts/smoke_pane_api.py`, `scripts/ui-sandbox`. Each either adopts the contract and leaves the
+list, or is classified in it as a sourced library/harness with a one-line reason. Read the argument
+parsing of the side-effectful scripts (build, bundle-media, bundle-sbom, media-deps,
+screenshot-gpty, ui-sandbox, accessibility-probe) before probing them - never a junk-argument
+invocation that does work.
+
+Acceptance: `help_exempt` holds only classified exceptions, and the derived contract asserts every
+adopted script's `--help` (exit 0, non-empty usage, non-blank first line) and unknown-option exit 2.
+The derivation already forces every new shebang script to be checked or classified, so the list can
+only shrink; the gate is `./scripts/tooling-smoke` (the `tooling` step of `scripts/ci-check`).
+
+Progress 2026-12-24: dd92a33 adopted the contract for the seven check scripts
+(check-capabilities, check-conflict-markers, check-ffi-surface, check-log-hygiene,
+check-macos-minos, check-test-guards, check-theme-tokens) and removed their exemptions;
+probes rc 0/2, tooling-smoke exit 0 (299 checks). Eleven scripts remain.
+
+## BUILD-368
+
+**fix-forensics' no-test metric misses the tooling harness** - measured 2026-12-24 (defect review,
+default `--no-test` range): 65 of 72 fixes "touched no test path", but `TEST_PATH`
+(scripts/fix-forensics:77) matches only `tests/` dirs and `*_test.*` files - not
+`scripts/tooling-smoke`, where the tooling fixes land their regression fixtures (22 of the
+v0.8.9..HEAD range's fixes touched it, the top hotspot). A fix that added a fixture to the harness
+is reported as test-less, so the metric undercounts exactly the class of fix this release range is
+made of. `skill://gpty-defect-review` frames the rate as context, not a target - but a context
+figure that mislabels the harness is wrong, not imprecise.
+
+Fix direction: add `scripts/tooling-smoke` to `TEST_PATH` as an exact-path alternative (the harness
+is one file with inline fixtures, not a `tests/` dir), and name it in the `--no-test` docstring so
+the definition is discoverable. Do not widen further without a measured instance:
+`scripts/ui-capture-check` and the bench harnesses are gates whose fixes are gate fixes; whether
+their inline assertions count is the row's open question, answered by re-running `--no-test` and
+reading the delta, not by guessing.
+
+Acceptance: a fix commit that touches `scripts/tooling-smoke` counts as touched-test; `--no-test`
+re-run over the same 100-commit range reports the corrected figure beside the old 65/72 in this
+section; `python3 scripts/fix-forensics --check --since v0.8.9` still exits 0.
+
+## BUILD-369
+
+**The GUT gate silently runs a mismatched system Godot when GODOT is unset** - filed 2026-12-24
+after GUI-264/GUI-265 were misfiled as defects: the defect-review session's pre-push gate ran with
+system Godot 4.8, and the two failures it reported are the documented 4.8-only GUT failures
+(testing.md's GUT-gate bullet names `test_app_dialog` and `test_wiki_pane`; both pass on the pinned
+4.7.2). `scripts/gut-check:148` resolves `GODOT="${GODOT:-$(command -v godot)}"` and never compares
+the resolved binary against `scripts/godot-version.json` (pin 4.7.2), so a gate run without the
+export silently tests the wrong engine and its failures read as code defects. Fix direction:
+gut-check (and ci-check's GUT step) reads the pin; when the resolved binary's `--version`
+major.minor differs, auto-resolve the installed pinned binary (`scripts/install-godot`'s dest
+convention, `$HOME/.local/opt/godot-<version>/`) or fail fast with a message naming
+`scripts/install-godot editor --dest DIR`; never silently run the wrong engine. Acceptance: with
+system 4.8 on PATH and no GODOT export, the gate uses 4.7.2 (or refuses with the install recipe);
+`tooling-smoke` covers the resolution.
+
+## BUILD-370
+
+**Roadmap domain mutations share one validation library** - `scripts/roadmap` currently combines CLI
+transport with ledger parsing and mutation, while the `.board` projection will need the same
+invariants without invoking a subprocess for each operation. Extract lossless ledger reads and
+validated domain operations into `scripts/roadmap_lib.py`, leaving the CLI as a thin adapter. This
+is a behavior-preserving prerequisite, not a storage migration.
+
+One implementation must own stable IDs, exact open/done/dropped/wontfix states, row-order priority,
+title/detail agreement, commit provenance, Hugo metadata, open counts, release selection, 768-byte
+limits, and audit/release-check validation. Preserve all current command output and error/refusal
+behavior. Do not add an in-progress status, map dropped and wontfix together, move detail sections
+between areas, or let a future UI close/edit index rows without domain authorization.
+
+Expand `scripts/roadmap selftest` and library fixtures for every status, malformed references,
+duplicate IDs, title mismatch, provenance, counts, and ordering. Record before/after JSON/output
+parity for next, stats, audit, and release-check on the real ledger. Acceptance: the selftest,
+`./scripts/roadmap audit`, and `python3 scripts/docs-check` pass with no queue/detail diff beyond
+the code extraction. Projection generation and writer cutover are separate rows.
+
+## BUILD-371
+
+**Roadmap .board projection reproduces every existing Hugo source** - BUILD-370 supplies shared
+domain semantics and CORE-60/61 the board source model and byte-round-trip writer. Create the
+complete candidate `roadmap/` ledger: canonical `roadmap/roadmap.board`, chain `.board` files,
+details, and screenshots, plus deterministic `scripts/roadmap sync-docs` generation of `ROADMAP.md`
+and `docs/content/docs/roadmap/**`. Emit `board_version: 1` and `read_only: true` in the root and
+every chain board; linked details inherit the root policy. Depends on CORE-60, CORE-61, and
+BUILD-370. Do not switch existing writers or expose the projection in the GUI yet.
+
+Define an explicit lossless adapter for `⬜`, `✅`, `🚫`, and `❌`; no in-progress state and no merged
+dropped/wontfix value. Preserve every ID, row position, title, detail section, commit list, reason,
+release heading/prose, Hugo title/weight, screenshot link, capability join, and generated-row byte
+cap. Generated Markdown tables omit presentation-only board tokens rather than allowing token text
+to break title limits. Add `roadmap/**` REUSE coverage when the new source files land.
+
+Acceptance is comparative, not visual: generated output matches every pre-existing target
+byte-for-byte; global ID-set/order/status/title/detail/provenance diffs are empty; next, stats,
+audit, and release-check results match the old ledger. Both Python and Rust exercise the shared
+`crates/gpty-core/tests/fixtures/kanban/` corpus, and Python-emitted boards must parse and
+byte-round-trip through CORE-60/61 before sync-docs succeeds. Golden fixtures include all statuses,
+the concrete sigil/escaping grammar, read-only policy, malformed IDs, title mismatch, stale mirrors,
+and drift refusal. Run the generator twice to prove determinism. Writer/CI cutover remains
+BUILD-372, so this row cannot strand the project on two writable ledgers.
+
+## BUILD-372
+
+**Roadmap writers and CI consume only the .board ledger** - BUILD-371 proves a complete byte-exact
+candidate projection. Switch `scripts/roadmap` and the shared domain library to mutate only
+`roadmap/`; generated Hugo/README files have no hand-edit path. Update docs-check, build-docs,
+docs/setup.sh, check-capabilities, capability evidence paths, ci-classes, release/docs workflows,
+and affected guides together so every reader and gate names the same source of truth.
+
+`sync-docs` runs after domain mutations and in release/docs workflows; `--check` fails stale
+generated output before commit/CI. Preserve stable AREA-N links and all existing CLI
+commands/refusals. No Kanban status/title/close mutation is introduced. Existing CLI domain
+operations retain their validated staging/refusal behavior, but this row claims no new crash-atomic
+cross-file transaction: authoritative domain writes complete before deterministic regeneration,
+interruption leaves generated drift visible, and read-only Kanban never invokes those multi-file
+domain mutations.
+
+Repeat the complete pre/post evidence on the real repository: empty global
+ID/order/status/title/detail/provenance diffs, byte-identical generated targets, identical
+next/stats/audit/release-check results, valid capability evidence, and successful
+add/move/record/close dry-run fixtures. Re-run the shared Rust/Python `.board` conformance corpus
+after every domain-operation fixture so Python-written source still parses and round-trips through
+the Rust reader/writer. Acceptance: roadmap selftest/audit, docs-check, build-docs,
+check-capabilities, cross-language conformance, and sync drift tests pass. The projected board is
+ready for read-only dogfooding, but GUI activation remains GUI-274.

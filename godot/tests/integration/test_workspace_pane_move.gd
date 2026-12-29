@@ -41,7 +41,7 @@ func _source() -> Dictionary:
 	return _ws._workspaces[0]
 
 func _spawn(type_name: String, opts := {}) -> Control:
-	var body = _ws._spawn_pane(type_name, opts, false)
+	var body = _ws._pane_lifecycle.spawn_pane(type_name, opts, false)
 	assert_not_null(body, "spawning a %s pane must work" % type_name)
 	return body
 
@@ -82,13 +82,13 @@ func test_terminal_moves_with_its_reasoning_follower():
 	var src_id := term.get_instance_id()
 	var follower_id := follower.get_instance_id()
 
-	_ws._move_panes_to(term, str(target.name))
+	_ws._pane_lifecycle.move_panes_to(term, str(target.name))
 
 	assert_eq(term.get_instance_id(), src_id, "the terminal must be the same node")
 	assert_eq(follower.get_instance_id(), follower_id, "the follower must be the same node")
-	assert_false(_ws._workspace_for_body(term).is_empty(), "the terminal must have a workspace")
-	assert_eq(_ws._workspace_for_body(term).tm, target.tm, "the terminal must move")
-	assert_eq(_ws._workspace_for_body(follower).tm, target.tm,
+	assert_false(_ws._session.workspace_for_body(term).is_empty(), "the terminal must have a workspace")
+	assert_eq(_ws._session.workspace_for_body(term).tm, target.tm, "the terminal must move")
+	assert_eq(_ws._session.workspace_for_body(follower).tm, target.tm,
 		"the follower must move with it")
 	assert_eq(target.tm.tiles.size(), 2, "both panes must land in the target")
 	_close(target)
@@ -102,7 +102,7 @@ func test_move_keeps_the_pty_alive():
 	var child_alive := bool(_status(term).get("child_alive", false))
 	var target := _target()
 
-	var refusal: String = _ws._move_panes_into([term], _source(), target)
+	var refusal: String = _ws._pane_lifecycle.move_panes_into([term], _source(), target)
 
 	assert_eq(refusal, "", "the move must succeed")
 	assert_eq(str(term._terminal.get_terminal_session_id()), session,
@@ -117,7 +117,7 @@ func test_moved_grid_tiles_the_grid():
 	follower.apply_settings({"source_attachment_id": str(term.attachment_id)})
 	var target := _target()
 
-	_ws._move_panes_to(term, str(target.name))
+	_ws._pane_lifecycle.move_panes_to(term, str(target.name))
 
 	var cells := {}
 	for t in target.tm.tiles:
@@ -145,21 +145,21 @@ func test_full_grid_refuses_and_moves_nothing():
 	var src_before := _geometry(_source().tm)
 	var dst_before := _geometry(target.tm)
 
-	var refusal: String = _ws._move_panes_into([term], _source(), target)
+	var refusal: String = _ws._pane_lifecycle.move_panes_into([term], _source(), target)
 
 	assert_string_contains(refusal, "full", "the refusal must say the grid is full")
 	assert_eq(_geometry(_source().tm), src_before, "a refusal must not touch the source")
 	assert_eq(_geometry(target.tm), dst_before, "a refusal must not touch the target")
 	assert_true(is_instance_valid(term), "a refused move must not free the pane")
-	assert_eq(_ws._workspace_for_body(term).tm, _source().tm,
+	assert_eq(_ws._session.workspace_for_body(term).tm, _source().tm,
 		"the pane must still be in its source workspace")
 	target.tm.tiles = saved
-	_ws._kill_now(term)
+	_ws._pane_lifecycle.kill_now(term)
 	_close(target)
 
 func test_moved_label_is_unique_in_target():
 	var target := _target()
-	var resident: Control = _ws._spawn_pane_into(target, "terminal", {}, false)
+	var resident: Control = _ws._pane_lifecycle.spawn_pane_into(target, "terminal", {}, false)
 	assert_not_null(resident, "the target must get a terminal")
 	assert_eq(str(resident.pane_label), "T1", "labels restart per workspace")
 	var term := _spawn("terminal")
@@ -167,7 +167,7 @@ func test_moved_label_is_unique_in_target():
 	# Force the collision a real reused label produces.
 	term.pane_label = "T1"
 
-	var refusal: String = _ws._move_panes_into([term], _source(), target)
+	var refusal: String = _ws._pane_lifecycle.move_panes_into([term], _source(), target)
 
 	assert_eq(refusal, "", "the move must succeed")
 	var seen := {}
@@ -193,10 +193,10 @@ func test_active_pane_does_not_follow_a_move():
 	_ws._switch_workspace(0)
 	_ws.activate_pane(term)
 
-	var refusal: String = _ws._move_panes_into([term], _source(), target)
+	var refusal: String = _ws._pane_lifecycle.move_panes_into([term], _source(), target)
 
 	assert_eq(refusal, "", "the move must succeed")
-	assert_eq(_ws._workspace_for_body(term).tm, target.tm, "the pane must move")
+	assert_eq(_ws._session.workspace_for_body(term).tm, target.tm, "the pane must move")
 	assert_ne(_ws._tm.last_body, term,
 		"the active workspace must not remember a pane it no longer owns")
 	assert_eq(_ws._tm.last_body, resident,
@@ -209,17 +209,17 @@ func test_moved_pane_requests_into_its_current_workspace():
 	var tree := _spawn("file_tree")
 	var target := _target()
 
-	var refusal: String = _ws._move_panes_into([tree], _source(), target)
+	var refusal: String = _ws._pane_lifecycle.move_panes_into([tree], _source(), target)
 	assert_eq(refusal, "", "the move must succeed")
-	var before: int = _ws._pane_bodies(target).size()
+	var before: int = _ws._session.pane_bodies(target).size()
 
 	tree.request_pane.emit("code_viewer", {})
 	await get_tree().process_frame
 	await get_tree().process_frame
 
-	assert_eq(_ws._pane_bodies(target).size(), before + 1,
+	assert_eq(_ws._session.pane_bodies(target).size(), before + 1,
 		"the requested pane must land beside the pane that asked")
-	for body in _ws._pane_bodies(target):
+	for body in _ws._session.pane_bodies(target):
 		assert_eq(str(body._pane_type()), "code_viewer" if body != tree else "file_tree",
 			"the target holds the viewer and the tree")
 	_close(target)
@@ -228,12 +228,12 @@ func test_badge_resumes_after_a_move():
 	var term := _spawn("terminal")
 	var target := _target()
 
-	var refusal: String = _ws._move_panes_into([term], _source(), target)
+	var refusal: String = _ws._pane_lifecycle.move_panes_into([term], _source(), target)
 	assert_eq(refusal, "", "the move must succeed")
-	assert_false(_ws._agent_state_primed.has(term.get_instance_id()),
+	assert_false(_ws._event_router._agent_state_primed.has(term.get_instance_id()),
 		"a moved pane must be re-primed in its new workspace")
 	await get_tree().process_frame
-	assert_true(_ws._agent_state_primed.has(term.get_instance_id()),
+	assert_true(_ws._event_router._agent_state_primed.has(term.get_instance_id()),
 		"the scan must settle the pane again")
 
 	term.agent_state_changed.emit("working")
@@ -246,7 +246,7 @@ func test_badge_resumes_after_a_move():
 
 func test_move_notes():
 	var target := _target()
-	var resident: Control = _ws._spawn_pane_into(target, "terminal", {}, false)
+	var resident: Control = _ws._pane_lifecycle.spawn_pane_into(target, "terminal", {}, false)
 	assert_not_null(resident, "the target must hold another terminal")
 	var term := _spawn("terminal")
 	var follower := _spawn("reasoning")
@@ -254,19 +254,19 @@ func test_move_notes():
 	var inspector := _spawn("inspector")
 	inspector.set("auto_run", true)
 
-	var alone: Array = _ws._move_notes([follower], target)
+	var alone: Array = _ws._pane_lifecycle.move_notes([follower], target)
 	assert_eq(alone.size(), 1, "a follower moved alone must be reported")
 	assert_string_contains(alone[0], "observe nothing")
 	assert_string_contains(alone[0], str(term.attachment_id))
 
-	var refusal: String = _ws._move_panes_into([term, follower], _source(), target)
+	var refusal: String = _ws._pane_lifecycle.move_panes_into([term, follower], _source(), target)
 	assert_eq(refusal, "", "the move must succeed")
-	assert_eq(_ws._move_notes([term, follower], target), [],
+	assert_eq(_ws._pane_lifecycle.move_notes([term, follower], target), [],
 		"a follower moved with its source needs no note")
 
-	var inspector_notes: Array = _ws._move_notes([inspector], target)
+	var inspector_notes: Array = _ws._pane_lifecycle.move_notes([inspector], target)
 	assert_eq(inspector_notes.size(), 1, "an auto-run Inspector must be reported")
 	assert_string_contains(inspector_notes[0], "auto-runs")
 
-	_ws._kill_now(inspector)
+	_ws._pane_lifecycle.kill_now(inspector)
 	_close(target)

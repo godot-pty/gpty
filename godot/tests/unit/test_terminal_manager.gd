@@ -88,7 +88,7 @@ func test_kill_removes_tile():
 	assert_eq(_tm.tiles.size(), 0, "tiles should be empty after kill")
 
 # "Close the last pane" is a Workspace path, not a TerminalManager one: the
-# shortcut and the palette call `Workspace._kill_last`, which resolves
+# shortcut and the palette call `WorkspacePaneLifecycle.kill_last`, which resolves
 # `last_body` and goes through the pane's close ask like every other kill.
 
 # ── Reset ──────────────────────────────────────────────────────────────
@@ -649,7 +649,7 @@ func test_a_dropped_manager_frees_its_drag():
 func test_wiring_a_workspace_does_not_pin_its_manager():
 	var tm := TerminalManager.new()
 	var ws := Workspace.new()  # never added to the tree: `_ready` does not run
-	ws._wire_tm(tm)
+	ws._layout.wire_tm(tm, {"on_layout": ws._apply_layout})
 	var alive: WeakRef = weakref(tm)
 	ws.free()
 	tm = null

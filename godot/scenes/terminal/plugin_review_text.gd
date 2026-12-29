@@ -170,7 +170,7 @@ static func concept_effect_text(entry: Dictionary) -> String:
 ## What a profile's tiles would start, as one capped line.
 ##
 ## This is the line that makes the review informed consent rather than a name:
-## a profile the user approves here is one `_profile_consented` later activates
+## a profile the user approves here is one `WorkspaceTrustGate.profile_consented` later activates
 ## at the pinned revision, and the programs are what the Workspace Trust plan
 ## key is derived from. A summary without it (an older CLI, a plugin whose
 ## tiles are pure geometry) says so instead of showing nothing.

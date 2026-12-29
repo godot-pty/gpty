@@ -109,7 +109,7 @@ static func dispatch_request(ws, req: Dictionary) -> Array:
 		if w_pattern == "" or w_pattern.length() > 1024:
 			return [_answer(id, false, bad_param("Invalid wait pattern")["error"])]
 		var w_timeout = clampi(int(params.get("timeout_ms", 10000)), 100, 60000)
-		ws._pending_waits[str(id)] = {
+		ws._ipc_bridge.pending_waits[str(id)] = {
 			"attachment_id": w_body.attachment_id,
 			"pattern": w_pattern,
 			"deadline_ms": Time.get_ticks_msec() + w_timeout,
@@ -183,10 +183,10 @@ static func dispatch_request(ws, req: Dictionary) -> Array:
 		var pv_start: String = pv_body.request_graph()
 		if pv_start != "":
 			return [_answer(id, false, refused(pv_start)["error"])]
-		ws._hold_graph_answer(int(id), pv_body, pv_remaining)
+		ws._ipc_bridge.hold_graph_answer(int(id), pv_body, pv_remaining)
 		return []
 	if method == "pluginInstall":
-		ws._show_plugin_review(int(id), params, int(req.get("timeout_ms", 0)))
+		ws._ipc_bridge.show_plugin_review(int(id), params, int(req.get("timeout_ms", 0)))
 		return []
 	var result = ws._handle_ipc_method(method, params)
 	if result is Dictionary and result.has("error"):
@@ -202,7 +202,7 @@ static func dispatch_request(ws, req: Dictionary) -> Array:
 	# (restored, never shown) terminal starts would answer a settings call with
 	# "Pane 'X' never started".
 	if result is Dictionary and result.has("pane_id") \
-			and method in ["newPane", "paneRun"] and ws._hold_pane_answer(int(id), result):
+			and method in ["newPane", "paneRun"] and ws._ipc_bridge.hold_pane_answer(int(id), result):
 		return []
 	return [_answer(id, true, result)]
 

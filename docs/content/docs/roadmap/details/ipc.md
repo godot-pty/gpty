@@ -974,3 +974,27 @@ batch takes the join-plus-`.text` rebuild (227), the exact cost the doc at 219-2
 avoids. Recipe: Stream more than MAX_LINES (4000) lines into a CLI View pane, then observe each
 further batch re-joining all lines and reassigning _editor.text instead of using insert_text.
 Consequence inferred, not reproduced.
+
+## IPC-55
+
+**GptyKanban exposes bounded single-file board operations** - CORE-61 provides safe single-file
+operations, but GDScript cannot call them through the existing facets. Add
+`crates/gpty-gdext/src/kanban_api.rs` with a registered `GptyKanban` class and the
+stale-extension/error paths required for a new class. Follow `skill://gpty-public-surface`; this row
+adds no socket verb, CLI subcommand, or MCP tool.
+
+Export only the initial single-file surface: load, create, mutate, and check-stamps. Complex inputs
+use one JSON `GString`; outputs are bounded JSON with closed operation/error vocabularies, canonical
+root/active identity, source stamps, warnings, and the parsed `read_only` capability. Mutate accepts
+the canonical root/active identity returned by load and revalidates the owning root/index policy, so
+a caller cannot substitute another root or bypass an inherited refusal. `read_only` is a backend
+refusal vocabulary, not merely a UI hint. Payloads cannot select arbitrary paths outside the loaded
+board root. Preserve board content out of logs and bound all diagnostic strings. Synchronous work is
+limited to the single-file caps established by CORE-60/61; asynchronous directory jobs are not
+hidden in this API.
+
+Add Rust contract tests for malformed/unknown/oversized requests, every operation/error shape, path
+refusal, stale stamps, and `scripts/check-ffi-surface` coverage for every GDScript caller.
+Acceptance: `cargo test -p gpty-gdext`, `./scripts/check-ffi-surface`, and a stale-library smoke
+prove bounded answers and no dead call. Pane registration, detail exports, and directory loading
+remain dependent slices.

@@ -15,6 +15,7 @@ description: "Review GDScript changes in gPTY against Godot 4.7+ language traps,
 4. **Persistence & Paths:** Managers extend `BasePersistenceManager` (`_read_file`/`_write_file`, typed `_as_*` loaders, 0600 atomic writes — never inline `FileAccess.open()` or `.tres`/`.res` on user paths). Real filesystem checks use `BasePersistenceManager.is_real_absolute_path()`, not `String.is_absolute_path()` (which is true for `res://`/`user://`).
 5. **FFI & Logging:** Pass untyped `Array` across `gdext`, never `Array[Dictionary]`; serialize complex `#[func]` inputs as JSON `GString`. Never log terminal/pane content above `debug`.
 6. **Scrollbars & Focus:** Scrollable panes attach `ScrollHints`; disabled toolbar buttons set `focus_mode = FOCUS_NONE`; mouse-only `FOCUS_NONE` buttons declare `KeyboardFocus.declare_mouse_only(...)`.
+7. **Workspace decomposition (`scripts/check-workspace-extraction`):** `workspace.gd` is the composition root plus gated/production facade; new workspace behaviour belongs in the owning `workspace_*` coordinator. The gate holds the 13 coordinator line/function ceilings, a 1,247-line `workspace.gd` cap and its exact 99-function allowlist; changing an allowlisted function or a budget is a deliberate ratchet update, never silent growth.
 
 ## 2. Godot 4.7+ Language & Typing Traps
 

@@ -7,8 +7,16 @@
 //! that has no bundle beside it.
 
 fn main() {
-    #[cfg(target_os = "linux")]
-    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
-    #[cfg(target_os = "macos")]
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path");
+    // Build scripts compile for the *host*, so `#[cfg(target_os)]` here would
+    // pick the build machine, not the cargo target: cross-compiling would
+    // stamp the wrong rpath into the target's binary. Cargo hands the target's
+    // configuration to build scripts as `CARGO_CFG_*` variables instead.
+    match std::env::var("CARGO_CFG_TARGET_OS")
+        .unwrap_or_default()
+        .as_str()
+    {
+        "linux" => println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN"),
+        "macos" => println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path"),
+        _ => {}
+    }
 }

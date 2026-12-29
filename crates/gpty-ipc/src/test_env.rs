@@ -3,11 +3,15 @@
 //!
 //! Cargo runs one binary's tests on parallel threads, and the environment is
 //! process-global: an unlocked set/remove pair races every other test reading
-//! the same variable (a real `ci-check` parallel run failed this way). Every
-//! module that mutates the environment in tests goes through this lock, and
-//! the guards restore the previous value on drop — including on panic, so a
-//! failing test cannot leak its value into the rest of the run. (AGENTS.md:
-//! shared static state in integration tests.)
+//! the same variable (a real `ci-check` parallel run failed this way). The
+//! lock serialises whoever holds it, so the invariant is only real when
+//! *readers* hold it too — a test that merely reads the environment, by
+//! calling `default_socket_path`, `IpcClient::new`, or any other env-reading
+//! function, takes [`lock`] directly for the duration of the call.
+//! Serialising the writers alone would leave those readers racing the
+//! set/remove pair. The guards restore the previous value on drop —
+//! including on panic, so a failing test cannot leak its value into the rest
+//! of the run. (AGENTS.md: shared static state in integration tests.)
 
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -29,8 +33,9 @@ impl EnvVar {
     pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
         let lock = lock();
         let previous = std::env::var_os(key);
-        // SAFETY: the lock makes this the only test touching the variable,
-        // and the guard restores it on drop.
+        // SAFETY: the shared lock makes this the only test touching the
+        // variable — readers hold it too (see the module docs) — and the
+        // guard restores it on drop.
         unsafe { std::env::set_var(key, value) };
         Self {
             key,
@@ -74,8 +79,9 @@ impl EnvVars {
         let mut previous = Vec::with_capacity(changes.len());
         for (key, value) in changes {
             previous.push((*key, std::env::var_os(key)));
-            // SAFETY: the guard makes this the only test touching these
-            // variables, and it restores them on drop.
+            // SAFETY: the shared lock makes this the only test touching
+            // these variables — readers hold it too (see the module docs) —
+            // and the guard restores them on drop.
             unsafe {
                 match value {
                     Some(value) => std::env::set_var(key, value),

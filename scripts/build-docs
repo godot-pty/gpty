@@ -36,6 +36,8 @@ import tempfile
 from collections import deque
 from urllib.parse import unquote
 
+import docs_rules
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REAL_ROOT = os.path.realpath(ROOT)
 OUT = os.path.join(ROOT, "godot", "docs.json")
@@ -53,8 +55,6 @@ MAX_PATH_BYTES = 1024
 # the badge's link, never a document - and the image's own source is matched by
 # the separate image rule the site's link checker owns.
 LINK = re.compile(r'(?<!!)\[([^\]]*)\]\(([^)\s]+)(\s+"[^"]*")?\)')
-FENCE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
-ATX = re.compile(r'^#{1,6} (.+)$')
 SUMMARY = re.compile(r'^\s*<summary>(.*)</summary>\s*$')
 DIV_TAG = re.compile(r'</?div\b[^>]*>', re.IGNORECASE)
 
@@ -100,88 +100,6 @@ def exists(path):
     except OSError as error:
         fail(f"{path}: cannot inspect: {error}")
     return stat.S_ISREG(mode)
-
-
-def slug(heading):
-    # Keep in step with `scripts/docs-check`'s `slug`: it is the site's anchor
-    # rule, and a fragment it accepted is the one this script must translate.
-    h = re.sub(r'`', '', heading.strip().lower())
-    h = re.sub(r'[^\w\- ]', '', h)
-    return h.replace(' ', '-')
-
-
-def code_spans(line):
-    """CommonMark code-span ranges on one line.
-
-    A span opens with a run of N backticks and closes at the next run of
-    exactly N backticks; an unmatched run is literal text. The runs are
-    collected once and matched through a per-length next-run table, keeping
-    the scan linear even on a long line of unmatched runs.
-    """
-    runs = []
-    index = 0
-    length = len(line)
-    while index < length:
-        if line[index] != "`":
-            index += 1
-            continue
-        run_end = index
-        while run_end < length and line[run_end] == "`":
-            run_end += 1
-        runs.append((index, run_end))
-        index = run_end
-    next_by_length = {}
-    next_same = [None] * len(runs)
-    for run_index in range(len(runs) - 1, -1, -1):
-        run_len = runs[run_index][1] - runs[run_index][0]
-        next_same[run_index] = next_by_length.get(run_len)
-        next_by_length[run_len] = run_index
-    spans = []
-    run_index = 0
-    while run_index < len(runs):
-        close_index = next_same[run_index]
-        if close_index is None:
-            run_index += 1
-            continue
-        spans.append((runs[run_index][0], runs[close_index][1]))
-        run_index = close_index + 1
-    return spans
-
-
-def fence_open(line):
-    """The `(char, length)` of a fence this line opens, or None."""
-    match = FENCE.match(line)
-    if not match:
-        return None
-    run = match.group(1)
-    # A backtick run's info string must not contain a backtick (CommonMark).
-    if run[0] == '`' and '`' in line[match.end():]:
-        return None
-    return (run[0], len(run))
-
-
-def lines_of(text):
-    """`(line, in_code)` pairs, code meaning a fence or an inline span.
-
-    Mirrors `MarkdownAnchors`: a closing fence run is at least as long as its
-    opener, and a line inside a fence is literal text. Inline spans follow the
-    CommonMark backtick-run rule so a document that quotes `[text](path.md)` as
-    an example must not grow a link from it.
-    """
-    fence = None
-    for line in text.split("\n"):
-        if fence is not None:
-            trimmed = line.strip()
-            if len(trimmed) >= fence[1] and trimmed == fence[0] * len(trimmed):
-                fence = None
-            yield line, True
-            continue
-        opened = fence_open(line)
-        if opened is not None:
-            fence = opened
-            yield line, True
-            continue
-        yield line, code_spans(line)
 
 
 def transform(text):
@@ -257,7 +175,7 @@ def resolve(dest, doc):
 def links_of(path, text):
     """Every repo Markdown path this document links to, in reading order."""
     found = []
-    for line, coded in lines_of(text):
+    for line, coded in docs_rules.lines_of(text):
         if coded is True:
             continue
         spans = coded
@@ -270,39 +188,10 @@ def links_of(path, text):
     return found
 
 
-def anchors_of(text):
-    """`slug -> heading text` for a document's ATX headings outside code.
-
-    Duplicate headings take GitHub's `-1`, `-2`, ... suffixes; a literal
-    heading that already owns a suffixed slug keeps it and the duplicate moves
-    on to the next free suffix.
-    """
-    out = {}
-    used = set()
-    seen = {}
-    for line, coded in lines_of(text):
-        if coded is True:
-            continue
-        match = ATX.match(line)
-        if not match:
-            continue
-        heading = match.group(1).strip()
-        base = slug(heading)
-        candidate = base
-        suffix = seen.get(base, 0)
-        while candidate in used:
-            suffix += 1
-            candidate = f"{base}-{suffix}"
-        seen[base] = suffix
-        used.add(candidate)
-        out[candidate] = heading
-    return out
-
-
 def rewrite(text, doc, docs, anchors):
     """Point every internal Markdown link at the bundle's own scheme."""
     out = []
-    for line, coded in lines_of(text):
+    for line, coded in docs_rules.lines_of(text):
         if coded is True:
             out.append(line)
             continue
@@ -382,7 +271,8 @@ def payload():
             if len(texts) > MAX_DOCS:
                 fail(f"more than {MAX_DOCS} documents")
             queue.append(target)
-    anchors = {path: anchors_of(text) for path, text in texts.items()}
+    anchors = {path: docs_rules.heading_anchors(text)
+               for path, text in texts.items()}
     docs = []
     total = 0
     for path in sorted(texts):

@@ -51,7 +51,20 @@ godot/
         │   ├── shortcut_manager.gd
         │   └── update_checker.gd
         ├── terminal/            # Core terminal logic
-        │   ├── workspace.gd     # Grid layout, workspace tabs, sidebar, profiles, concept routing
+        │   ├── workspace.gd     # Composition root + gated/production facade (Godot virtuals, theme/chrome/status, shortcuts, history)
+        │   ├── workspace_session.gd # Canonical workspaces/active/home grid+TM, pane queries, identity/rekey, target resolution
+        │   ├── workspace_layout_coordinator.gd # Empty guide, tile layout, dividers, restored-workspace primer, transitions
+        │   ├── workspace_trust_gate.gd # Plan consent, Workspace Trust dialogs, plugin review/expiry, profile replacement
+        │   ├── workspace_close_guard.gd # Running/unsaved close walks, quit/restart flows and restart-command helpers
+        │   ├── workspace_pane_lifecycle.gd # Spawn/request/attach/kill/swap/reset/move, followers/menu, active search
+        │   ├── workspace_ipc_bridge.gd # IPC drain/answers, pane waits, held pane starts, deferred graph answers, startup shutdown
+        │   ├── workspace_tab_coordinator.gd # Tab create/switch/close/clear/rename/cwd, WorkspaceStore save/load/build/restore
+        │   ├── workspace_profile_coordinator.gd # Profile save/activate/rename/delete/uninstall and accent updates
+        │   ├── workspace_focus_coordinator.gd # Pane activation/focus cache, toolbar rings, overlay stack/panels, raw-input policy
+        │   ├── workspace_command_coordinator.gd # Command palette lifecycle/dispatch and saved-command target/refusal/delivery
+        │   ├── workspace_sidebar_coordinator.gd # Sidebar build/signals/lists/mode/flyout/effect
+        │   ├── workspace_event_router.gd # Agent event routing/observer priming, concept/orphan routing and flashes
+        │   ├── workspace_performance_controller.gd # FPS/background/vsync/low-processor/screen watch/renderer report
         │   ├── ipc_handlers.gd  # WorkspaceIpcHandlers - IPC/pane-API method dispatch
         │   ├── terminal_pane.gd # Control-based renderer, keyboard, selection
         │   ├── terminal_fonts.gd # Byte-only font loader (a data path never reaches load())

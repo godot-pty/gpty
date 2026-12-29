@@ -120,6 +120,12 @@ Shape (the v0.8.8 close-out plan is the reference):
   of `scripts/pr push` is the full gate (`skill://commit` owns it), and a hand run
   before the push makes the hook run it again (measured 2026-12-15: three full
   `ci-check` runs in one session, ~5 minutes each).
+- **Verify the measurement's precondition, not just its command** - a timing or
+  cold-cache row plans the probe that proves the condition held (the cache actually
+  missed, the user dir was fresh, the process really started without the env var): a
+  warm cache served to a dispatch on `dev` left a "cold" vcpkg run proving nothing
+  (measured 2026-12-24, BUILD-308; trap in `pitfalls-platform-ci.md`).
+
 - **Assumptions & contingencies** - the fallbacks chosen now so the session does not
   re-litigate them at 3 a.m.
 
@@ -184,6 +190,19 @@ alongside its result before deleting them - the join re-runs each
 evidence-producing command (measured 2026-12-15: three reproduction agents
 deleted their temp tests per contract, and two had to recover them from their
 transcripts before the join could re-run).
+Before fanning out a `tasks[]` batch, confirm the local model endpoint its agents
+use is serving (start per `AGENTS.local.md`); a dead endpoint shows up only as
+children retrying for minutes (measured 2026-12-24). A wave's commits pass the
+pre-commit `--fast` gate, which includes the `tooling` step (`tooling-smoke`):
+when a row edits a script whose fixtures `tooling-smoke` exercises, the batch that
+owns those fixtures lands in the same wave - else every commit attempt is rejected
+after minutes (measured 2026-12-24: sixteen wave-1 commits queued behind a wave-2
+fixture update).
+While a `tasks[]` batch runs, never emit a status-only turn: pair each completion's
+todo update and state probe with the next real call or `wait` (measured 2026-12-24:
+0.97 tool calls per request over 244 main requests at a 267k mean prompt - every
+solo bookkeeping round re-sends the whole context).
+
 
 ## 8. Acceptance for this skill
 

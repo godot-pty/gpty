@@ -1,7 +1,7 @@
 extends OverlayPanel
 class_name CommandPalette
 ## The Ctrl+Shift+P command list. UI only: it names a command and
-## `Workspace._execute_command` runs it, so the palette cannot reach a pane or a
+## `WorkspaceCommandCoordinator._execute_command` runs it, so the palette cannot reach a pane or a
 ## store by itself.
 ##
 ## Being an `OverlayPanel` is what gives it the keyboard half of the overlay

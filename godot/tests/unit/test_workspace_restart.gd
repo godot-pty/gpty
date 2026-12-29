@@ -5,10 +5,8 @@ extends GutTest
 # predecessor-pid wait that keeps the child from booting over the live
 # parent's stores, the user-arg forwarding and the --gpty-restart marker.
 
-const WorkspaceScript := preload("res://scenes/terminal/workspace.gd")
-
-## The exact preamble the builder emits on Unix/macOS; `workspace.gd`'s
-## `_wait_preamble()` and `scripts/smoke_pane_api.py`'s handoff case name the
+## The exact preamble the builder emits on Unix/macOS; `WorkspaceCloseGuard.wait_preamble()`
+## and `scripts/smoke_pane_api.py`'s handoff case name the
 ## same string - change one, these two refuse.
 const WAIT := (
 	"sleep 1; i=0; while kill -0 \"$1\" 2>/dev/null; do "
@@ -18,7 +16,7 @@ const WAIT := (
 
 func _build(os_name: String, exe: String, appimage: String, user_args: Array,
 		pid := "4242") -> Array:
-	return WorkspaceScript._restart_command_for(os_name, exe, appimage, user_args, pid)
+	return WorkspaceCloseGuard.restart_command_for(os_name, exe, appimage, user_args, pid)
 
 func _split(cmd: Array, want_args: int) -> Dictionary:
 	assert_eq(cmd.size(), 2, "the handoff is [program, args]")

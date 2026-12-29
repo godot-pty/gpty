@@ -13,8 +13,8 @@ set -euo pipefail
 # not tied to a distro's FFmpeg soname. Why LGPLv3 and no GPL: every decoder
 # we need is LGPL; dynamic linking keeps the license obligations simple.
 #
-# Windows uses vcpkg's FFmpeg (the version follows the vcpkg baseline;
-# ffmpeg-the-third supports 5.1–9.0) rather than the source tarball. The
+# Windows uses vcpkg's FFmpeg pinned to the same release as the Unix tarballs
+# (ffmpeg-the-third supports 5.1–9.0) rather than the source tarball. The
 # runtime allowlist in src/lib.rs still gates which demuxers/codecs may run,
 # but the Windows build carries a wider set of internal codecs than the
 # minimal Unix build — the release-packaging item tracks narrowing it.
@@ -22,12 +22,16 @@ set -euo pipefail
 # Environment:
 #   GPTY_MEDIA_PREFIX  install prefix (default: dist/ffmpeg/<platform>-<arch>)
 #   VCPKG_ROOT         Windows only: vcpkg checkout used to build FFmpeg
+#   VCPKG_BASELINE     Windows only: vcpkg release tag to pin the checkout to
+#                      when its ffmpeg port no longer carries VERSION (default:
+#                      2026.10.16; set empty to disable the fallback)
 #
 # After a build the script writes `<prefix>/env.sh` and, in GitHub Actions,
 # appends FFMPEG_DIR/PKG_CONFIG_PATH/LD_LIBRARY_PATH/PATH to the job env.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="9.0.2"
+VCPKG_BASELINE="${VCPKG_BASELINE-2026.10.16}"
 SHA256="8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
 COMPONENTS="$REPO_ROOT/crates/gpty-media/components.txt"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
@@ -39,17 +43,33 @@ die()  { printf "${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
 
 [ -f "$COMPONENTS" ] || die "missing $COMPONENTS"
 
-# Every non-comment line is a top-level key=value line: a continuation line
-# or stray text must fail rather than silently contributing a partial value.
+# One key list drives validation, extraction and the configure step, so
+# adding or renaming a component key is a single edit (BUILD-346).
+COMPONENT_KEYS=(decoders demuxers parsers)
+
+# The components.txt grammar mirrors crates/gpty-media/tests/build_recipe.rs
+# exactly, which strips the `key=` prefix: no whitespace around the `=`, a
+# `#` inside a value is refused rather than passed to the --enable-* flags,
+# and whole-line `#` comments and blank lines are skipped. A continuation
+# line or stray text must fail here rather than silently contributing a
+# partial value or panicking the Rust recipe test (BUILD-346/354/359).
 validate_components() {
-    local line n=0
+    local line n=0 key alternation=""
+    for key in "${COMPONENT_KEYS[@]}"; do
+        alternation="${alternation:+$alternation|}$key"
+    done
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
         line=${line%$'\r'}
         case "$line" in
             ''|'#'*) continue ;;
         esac
-        if [[ "$line" =~ ^(decoders|demuxers|parsers)[[:space:]]*= ]]; then
+        if [[ "$line" =~ ^($alternation)= ]]; then
+            case "$line" in
+                *'#'*)
+                    die "components.txt:$n: inline comment (comments must occupy their own line): $line"
+                    ;;
+            esac
             continue
         fi
         die "components.txt:$n: unexpected line (expected key=value or # comment, no continuation lines): $line"
@@ -57,28 +77,50 @@ validate_components() {
 }
 
 component() {
-    local key=$1 line count=0 value=""
+    local key=$1 line count=0 value="" rest="" elem="" out="" more=1
     while IFS= read -r line || [ -n "$line" ]; do
         line=${line%$'\r'}
-        if [[ "$line" =~ ^$key[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+        if [[ "$line" == "$key="* ]]; then
             count=$((count + 1))
-            value="${BASH_REMATCH[1]}"
+            value="${line#*=}"
         fi
     done < "$COMPONENTS"
     if [ "$count" -eq 0 ]; then
         die "components.txt is missing a $key line"
     elif [ "$count" -gt 1 ]; then
         die "components.txt defines $key more than once"
-    elif [ -z "$value" ]; then
+    fi
+    # Trim the value and every comma element the way build_recipe.rs trims
+    # them, so stray whitespace never reaches the --enable-* flags; an empty
+    # element is a typo, not a separator to swallow.
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [ -z "$value" ]; then
         die "components.txt has an empty $key value"
     fi
-    printf '%s\n' "$value"
+    rest="$value"
+    while [ "$more" -eq 1 ]; do
+        case "$rest" in
+            *,*) elem="${rest%%,*}"; rest="${rest#*,}" ;;
+            *) elem="$rest"; more=0 ;;
+        esac
+        elem="${elem#"${elem%%[![:space:]]*}"}"
+        elem="${elem%"${elem##*[![:space:]]}"}"
+        [ -n "$elem" ] || die "components.txt has an empty element in the $key value: $value"
+        out="${out:+$out,}$elem"
+    done
+    printf '%s\n' "$out"
 }
 
 validate_components
-DECODERS="$(component decoders)"
-DEMUXERS="$(component demuxers)"
-PARSERS="$(component parsers)"
+for key in "${COMPONENT_KEYS[@]}"; do
+    # Capture before printf -v: the assignment keeps set -e honest, so a die
+    # inside the command substitution fails the script instead of filling the
+    # variable with empty output. tr keeps the uppercasing portable (macOS's
+    # system bash is 3.2 and has no ${key^^}).
+    value="$(component "$key")"
+    printf -v "$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')" '%s' "$value"
+done
 
 case "$(uname -s)" in
     Linux*) PLATFORM="linux" ;;
@@ -331,11 +373,32 @@ if [ "$PLATFORM" = "windows" ]; then
     step "FFmpeg $VERSION via vcpkg"
     [ -n "${VCPKG_ROOT:-}" ] || die "set VCPKG_ROOT (or use the Windows CI job) to build media deps"
     VCPKG_PREFIX="$VCPKG_ROOT/installed/x64-windows"
-    # The GitHub runner's vcpkg checkout is older than the current registry and
-    # cannot resolve a manifest `builtin-baseline` commit (its history has no
-    # versions/baseline.json for that commit). Use the checkout's baseline and
-    # enforce the FFmpeg version below; the port revision is packaging, not the
-    # compatibility or licensing contract.
+    # Classic mode (`vcpkg install ffmpeg:x64-windows`) has no `@version`
+    # selector, so the install builds whatever the checkout's ports tree
+    # carries. When the runner image moves the ffmpeg port past the pin (9.1
+    # after a 20-minute source build, BUILD-308), a cold cache installs the
+    # wrong version and the status guard below refuses it. Pin the checkout
+    # to VCPKG_BASELINE - the pinned newest vcpkg release whose ports/ffmpeg
+    # still carries $VERSION - before installing. The default lives here next
+    # to VERSION; an explicit empty VCPKG_BASELINE disables it and dies with
+    # the expected version up front instead of building the wrong one for
+    # twenty minutes.
+    port_version=""
+    if [ -f "$VCPKG_ROOT/ports/ffmpeg/vcpkg.json" ]; then
+        command -v jq >/dev/null 2>&1 \
+            || die "jq is required to read $VCPKG_ROOT/ports/ffmpeg/vcpkg.json for the FFmpeg version guard"
+        port_version="$(jq -r '.version // .["version-string"] // empty' \
+            "$VCPKG_ROOT/ports/ffmpeg/vcpkg.json")"
+    fi
+    if [ -n "$port_version" ] && [ "$port_version" != "$VERSION" ]; then
+        [ -n "${VCPKG_BASELINE:-}" ] \
+            || die "vcpkg's ffmpeg port is $port_version, expected $VERSION; set VCPKG_BASELINE to the vcpkg release tag whose ports/ffmpeg carries $VERSION"
+        step "Pinning vcpkg to $VCPKG_BASELINE (its ffmpeg port carries $port_version, not $VERSION)"
+        git -C "$VCPKG_ROOT" fetch --depth 1 origin "$VCPKG_BASELINE" \
+            || die "cannot fetch vcpkg baseline $VCPKG_BASELINE into $VCPKG_ROOT"
+        git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD \
+            || die "cannot check out vcpkg baseline $VCPKG_BASELINE in $VCPKG_ROOT"
+    fi
     "$VCPKG_ROOT/vcpkg" install ffmpeg:x64-windows
     status_file="$VCPKG_ROOT/installed/vcpkg/status"
     [ -f "$status_file" ] \

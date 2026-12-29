@@ -12,6 +12,15 @@ extends GutTest
 
 const GRID := PaneTypes.GRID
 
+## A stand-in manager for refresh(): the tiles it reads and the limits it asks.
+class MockTm:
+	extends RefCounted
+	signal divider_drag_moved(axis: String, line: int)
+	signal divider_drag_finished()
+	var tiles: Array = []
+	func divider_limits(_axis: String, _line: int) -> Dictionary:
+		return {"ok": true}
+
 func _tile(col: int, row: int, cspan: int, rspan: int) -> Dictionary:
 	return {"col": col, "row": row, "cspan": cspan, "rspan": rspan}
 
@@ -81,6 +90,26 @@ func test_a_short_segment_maps_to_its_own_stretch():
 	assert_almost_eq(rect.size.x, (GRID - 35) * 1200.0 / GRID, 0.01,
 		"the band ends with the panes it separates")
 
+func test_the_drag_badge_formats_the_ratio_and_grid():
+	var layer := DividerHandles.new(null)
+	add_child_autofree(layer)
+	layer.pin_divider_drag(50, 80, 24)
+	assert_true(layer._drag_badge.visible, "the staged badge is shown")
+	assert_eq(layer._drag_badge_label.text, "50 %  ·  80×24")
+	assert_gt(layer._drag_badge.size.x, 0.0, "the badge gets a laid-out width")
+	assert_gt(layer._drag_badge.size.y, 0.0, "the badge gets a laid-out height")
+	layer.pin_divider_drag(25, 0, 0)
+	assert_eq(layer._drag_badge_label.text, "25 %",
+		"no terminal under the pointer shows the ratio only")
+
+func test_the_drag_badge_is_hidden_when_not_dragging_and_no_tab_stop():
+	var layer := DividerHandles.new(null)
+	add_child_autofree(layer)
+	assert_false(layer._drag_badge.visible, "the badge starts hidden")
+	assert_eq(layer._drag_badge.focus_mode, Control.FOCUS_NONE, "the badge is not a tab stop")
+	assert_eq(layer._drag_badge.mouse_filter, Control.MOUSE_FILTER_IGNORE)
+	assert_eq(layer._drag_badge_label.focus_mode, Control.FOCUS_NONE)
+
 func test_the_hover_band_ramps_and_off_is_instant():
 	SettingsManager.cfg_motion = UiMotion.SUBTLE
 	var layer := DividerHandles.new(null)
@@ -107,4 +136,33 @@ func test_the_hover_band_ramps_and_off_is_instant():
 	assert_eq(layer._hover_alpha[0], 1.0, "Off writes the band final")
 	layer._set_hover(0, false)
 	assert_eq(layer._hover_alpha[0], 0.0, "and clears it in one call")
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+
+func test_a_segment_change_under_the_pointer_rearms_the_hover():
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+	var tm := MockTm.new()
+	tm.tiles = [
+		{"col": 0, "row": 0, "cspan": 30, "rspan": GRID},
+		{"col": 30, "row": 0, "cspan": 30, "rspan": GRID},
+	]
+	var host := Control.new()
+	host.size = Vector2(1200, 600)
+	add_child_autofree(host)
+	var layer := DividerHandles.new(tm)
+	host.add_child(layer)
+	layer.refresh()
+	layer._set_hover(0, true)
+	await wait_seconds(0.15)
+	assert_almost_eq(layer._hover_alpha[0], 1.0, 0.001, "the band ramps in")
+	# Shift the divider while the pointer stays on slot 0: mouse_entered never
+	# re-fires, so the band must re-arm rather than blank (GUI-256).
+	tm.tiles = [
+		{"col": 0, "row": 0, "cspan": 40, "rspan": GRID},
+		{"col": 40, "row": 0, "cspan": 20, "rspan": GRID},
+	]
+	layer.refresh()
+	assert_eq(layer._hovered, 0, "the pointer is still over slot 0")
+	await wait_seconds(0.15)
+	assert_almost_eq(layer._hover_alpha[0], 1.0, 0.001,
+		"the band re-arms instead of staying blank under a stationary pointer")
 	SettingsManager.cfg_motion = UiMotion.SUBTLE

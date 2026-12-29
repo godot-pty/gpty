@@ -32,7 +32,7 @@ against the same ids, and `githooks/commit-msg` accepts only these values in a
 
 ## What catches each class today
 
-Six classes have a mechanical control. Seven have only prose, and one has a
+Seven classes have a mechanical control. Six have only prose, and one has a
 review tool that is not a gate. That distribution is the point of this page: a
 class in the right-hand column is caught by whoever remembers the earlier fix.
 
@@ -40,12 +40,12 @@ class in the right-hand column is caught by whoever remembers the earlier fix.
 |---|---|---|
 | `one-fact-two-copies` | `scripts/check-ffi-surface`; the seam tests in `crates/gpty-cli/src/commands/mcp.rs` and `crates/gpty-cli/src/commands/wire.rs`; the markdown-cap test in `crates/gpty-gdext/src/markdown.rs`; `scripts/check-capabilities`; `the_grid_caps_are_declared_once` in `crates/gpty-gdext/src/lib.rs` | |
 | `unbounded` | the escape-string bound test in `crates/gpty-core/tests/escape_string_bound.rs`; the `MAX_REQUEST_LEN` frame cap in `crates/gpty-ipc/src/server.rs`; `a_child_that_stops_reading_refuses_input_instead_of_growing_the_queue` in `crates/gpty-core/src/engine.rs` | |
-| `gate-lies` | `scripts/ci-check`'s fail-closed SKIP, `scripts/gut-check`'s output gate, and `scripts/check-test-guards` for an index on a call's result | |
+| `gate-lies` | `scripts/ci-check`'s fail-closed SKIP, `scripts/gut-check`'s output gate, and `scripts/check-test-guards` for an index on a call's result; `scripts/tooling-smoke`'s check selftests and negative fixtures, and its derived `bash -n`/help/exit-2 contracts | |
 | `doc-drift` | `scripts/docs-check` | |
 | `platform-parity` | the `windows` and `macos` jobs in `.github/workflows/ci.yml`; the BSD cross-check in `scripts/ci-check` | |
 | `input-ownership` | `scripts/ui-capture --audit-focus`; `KeyboardFocus.declare_mouse_only` / `declare_group_arrow_only` in `godot/scenes/ui/keyboard_focus.gd` | |
 | `untrusted-input` | | review tool only: `scripts/audit-probes.py` |
-| `missed-call-site` | | [pitfalls.md](pitfalls.md#missed-call-site) |
+| `missed-call-site` | `scripts/tooling-smoke`'s derived help/exit-2 contract (tooling siblings; BUILD-367 tracks the exemption burn-down) | [pitfalls.md](pitfalls.md#missed-call-site) |
 | `silent-failure` | | [pitfalls.md](pitfalls.md#silent-failure), `docs/content/docs/agents/testing.md` |
 | `stale-state` | | [pitfalls.md](pitfalls.md#stale-state) |
 | `race` | | [pitfalls.md](pitfalls.md#race), `docs/content/docs/agents/testing.md` |

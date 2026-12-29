@@ -26,7 +26,7 @@ If it takes a file/directory path: name the export var **exactly** the settings 
 
 **A scrolling body gets the shared chevrons.** `ui/scroll_hints.gd` (`ScrollHints.attach(self, body[, up_name, down_name])`, then `bind_bar(body.get_v_scroll_bar())` for a `ScrollContainer`/`TextEdit`/`RichTextLabel`, `bind_tree(tree)` for a `Tree`, or `bind_custom(...)` for a surface with no `Range` behind it) is the one scroll affordance: each chevron shows only while its direction has content, and the pair steps clear of a bound scrollbar's column. Do not build a second scroll button — the terminal's old bespoke one is the pattern this replaced. `gdscript.md` carries the full convention.
 
-If it is a companion that should follow a terminal's agent state, implement `agent_state_source_id()` (return the observed terminal's `attachment_id`) and `on_agent_state_changed(state)`: `workspace.gd` dispatches it (primed once when the pane enters the tree, then on every change) and both methods are display-only — never feed a decision, action, capture, or IPC.
+If it is a companion that should follow a terminal's agent state, implement `agent_state_source_id()` (return the observed terminal's `attachment_id`) and `on_agent_state_changed(state)`: `WorkspaceEventRouter` dispatches it (primed once when the pane enters the tree, then on every change) and both methods are display-only — never feed a decision, action, capture, or IPC.
 
 ## 3. Rust mirrors
 

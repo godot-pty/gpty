@@ -20,8 +20,11 @@ more `=` at line start are a legal Markdown setext heading underline
 (`godot/addons/gut/LICENSE.md` has one). A conflict block always carries
 its `<<<<<<<` and `>>>>>>>` ends, so matching those two (plus the diff3
 base) catches every block without that false positive. Binary files (a NUL
-in the first 8 KiB) are skipped; files that cannot be read or are not
-valid UTF-8 are reported as problems rather than silently passing.
+in the first 8 KiB) are skipped; a path that is tracked but absent from
+the work tree - an unstaged delete - is skipped too, because a file that
+is not there carries no markers. Files that are present but cannot be
+read or are not valid UTF-8 are reported as problems rather than
+silently passing.
 
 A line that legitimately shows markers - a docs example inside a fence -
 says so as a leading comment token (or bare leading token) on the line
@@ -41,6 +44,7 @@ Reads only; never writes.
 import os
 import re
 import subprocess
+import stat
 import sys
 from pathlib import Path
 
@@ -95,6 +99,15 @@ def violations(text: str) -> list[tuple[int, str]]:
 
 
 def main() -> int:
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if sys.argv[1:]:
+        print(
+            f"check-conflict-markers: unknown argument(s): {' '.join(sys.argv[1:])}",
+            file=sys.stderr,
+        )
+        return 2
     try:
         paths = candidate_files()
     except (OSError, RuntimeError) as error:
@@ -106,7 +119,14 @@ def main() -> int:
     for path in sorted(paths):
         rel = display(path)
         try:
-            if path.is_symlink() or path.is_dir():
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                # Tracked but absent from the work tree (an unstaged delete):
+                # a file that is not there carries no markers. A present but
+                # unstattable file is reported below.
+                continue
+            if path.is_symlink() or stat.S_ISDIR(info.st_mode):
                 continue
             with path.open("rb") as handle:
                 head = handle.read(8192)

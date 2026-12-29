@@ -247,6 +247,20 @@ const STATES := {
 			"settings": {"type": "terminal", "attachment_id": "capture-scrollback",
 				"shell_args": ["-c", "seq 1 300; sleep 600"]}},
 	]},
+	# The scrollback edge shadow (GUI-207): a scrolled terminal shows the soft
+	# gradient on the edges with hidden content, the chevrons settled.
+	"scrollback-hints": {"size": Vector2i(1280, 760), "open": "scrollback-return", "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60,
+			"settings": {"type": "terminal", "attachment_id": "capture-scrollback-hints",
+				"shell_args": ["-c", "seq 1 300; sleep 600"]}},
+	]},
+	# Audio-only media's waveform (GUI-204): the scope is pinned to a fixed peak
+	# frame and the pane paused at zero, so the shot never depends on a decode.
+	"media-audio": {"size": Vector2i(1280, 760), "tiles": [
+		{"col": 0, "row": 0, "cspan": 60, "rspan": 60,
+			"settings": {"type": "media", "attachment_id": "capture-media-audio",
+				"file_path": AUDIO_FIXTURE}}],
+		"audio_scope": true},
 	# The scrollbar column: the Terminal tab's content is taller than the card,
 	# so its ScrollContainer must show a real bar with a thumb inside a track
 	# (row *Every scrollable surface has a 0 px scrollbar*). The 150 %
@@ -301,6 +315,11 @@ const STATES := {
 	# column*).
 	"settings-rail-icons": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "System", "settings": {"cfg_settings_rail": 1}},
+	# The Settings rail mid-width-ramp at 50 % (GUI-194): the rail folds from
+	# text to icons over the arrival language, pinned so the shot is the curve.
+	"settings-rail-width": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "settings", "tab": "System",
+		"settings": {"cfg_motion": 2}, "rail_width": 0.5},
 	# The top of Appearance: the three atmosphere presets, the app link-map
 	# theme row and the appearance mode (GUI-196; the Aurora preset was retired).
 	"settings-atmosphere": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
@@ -311,6 +330,13 @@ const STATES := {
 		"open": "settings", "tab": "Appearance", "scroll_to": "MotionTitle",
 		"settings": {"cfg_motion": 2, "cfg_pane_animation": {"create": "pop"}},
 		"preview_motion": ["create", 0.2]},
+	# A pane mid-dissolve at 50 % (GUI-208): the shipped runner's noise veil on
+	# the Settings sample, pinned so the shot is the curve; the create picker
+	# lists Dissolve.
+	"pane-dissolve": {"size": DEFAULT_SIZE, "panes": 1,
+		"open": "settings", "tab": "Appearance", "scroll_to": "MotionTitle",
+		"settings": {"cfg_motion": 2, "cfg_pane_animation": {"create": "dissolve"}},
+		"preview_motion": ["create", 0.5]},
 	# Aurora at Full with scope both (row *The Effects and Reactive rows never
 	# show what they play*): the sample and the sidebar strip, pinned.
 	"settings-preview-effect": {"size": DEFAULT_SIZE, "panes": 1,
@@ -676,6 +702,10 @@ const STATES := {
 	# reflowed and the margin beside it is the terminal's own background.
 	"resize-drag": {"size": DEFAULT_SIZE, "tiles": RESIZE_TILES,
 		"open": "resize-drag", "keep_pointer": true},
+	# The divider drag badge (GUI-206): the split a drag is about to commit,
+	# staged at the half-way line with the left pane's fitted grid.
+	"divider-drag": {"size": DEFAULT_SIZE, "tiles": RESIZE_TILES,
+		"divider_drag": 50},
 	# The Commands tab with two seeded commands: the list, the Insert/Run hint
 	# each row carries, and the eight-tab bar that has to hold it. The entries
 	# are written through the store's own API, so the image cannot show a state
@@ -734,8 +764,8 @@ const STATES := {
 		{"col": 30, "row": 30, "cspan": 30, "rspan": 30,
 			"settings": {"type": "terminal", "attachment_id": "capture-work-4"}},
 	]},
-	# The restart consent card (GUI-190): one busy pane staged through the
-	# capture-only seam `stage_restart_dialog` - the real `_ask_running_then`
+	# The restart consent card (GUI-190): one busy pane staged through
+	# `WorkspaceCloseGuard.stage_restart_dialog` - the real `_ask_running_then`
 	# grammar answering "Restart anyway", with nothing spawned or quit behind
 	# it. The row's capture; GUI-199 recaptures it at the release build.
 	"restart-dialog": {"size": DEFAULT_SIZE, "panes": 1, "open": "restart-dialog",
@@ -937,6 +967,9 @@ const UNTRUSTED_TILE := {
 ## state cannot compute a path and `TextRead` refuses a `res://` scheme, so a
 ## tile names this token and `_seed_workspace` substitutes the written path.
 const VIEWER_FIXTURE := "@viewer-fixture"
+## A committed audio fixture (the media crate's flac) for the audio-only media
+## state; resolved to an absolute path the media backend accepts.
+const AUDIO_FIXTURE := "@audio-fixture"
 ## How long a signature must stay unchanged before the state counts as settled.
 const SETTLE_MS := 250
 ## Upper bound on waiting for a state to settle, so a stuck pane fails the run
@@ -955,6 +988,11 @@ var _store: Node = null
 ## The graph view a state pinned for its photo; cleared right after the image
 ## read so no run leaves the capture pin latched (GUI-222).
 var _pinned_graph: Control = null
+## Set by `_fail` and checked after every staging call and await in `_run`:
+## `quit(2)` is honoured at the next suspension point, so without the checks
+## the synchronous work in between - further pins, perturbation, the capture -
+## would still run (BUILD-185).
+var _failed := false
 
 
 func _initialize() -> void:
@@ -1019,10 +1057,14 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	_settings.apply_ui_scale()
 	_settings.apply_appearance()
 	_seed_workspace(state)
+	if _failed:
+		return
 
 	_workspace = load("res://scenes/main.tscn").instantiate()
 	root.add_child(_workspace)
 	await _settle_window(size)
+	if _failed:
+		return
 	# The scale the window actually got. `ui-scale-125-800x500` exists to prove
 	# the cap, and only a number can say which scale the image shows.
 	print("ui_capture: window=%dx%d ui_scale requested=%d%% applied=%d%%" % [
@@ -1033,30 +1075,57 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	# first-launch state keeps the app's own focus — that behaviour is audited.
 	if int(state.get("panes", 0)) > 0 or not state.get("tiles", []).is_empty() \
 			or not state.get("workspaces", []).is_empty():
-		var bodies: Array = _workspace._pane_bodies(_workspace._active_workspace())
+		var bodies: Array = _workspace._session.pane_bodies(_workspace._session.active_workspace())
 		if not bodies.is_empty():
 			_workspace.activate_pane(bodies[0])
 	await _settle()
+	if _failed:
+		return
 	if not await _apply_state(state_name, state):
+		return
+	# `_apply_state` reports its own failures by returning false, but `_click`'s
+	# null-control guard fails without telling it - the flag is the only record
+	# that the run is already dead.
+	if _failed:
 		return
 	_pin_empty_guide(state)
 	_pin_arrivals(state)
 	_pin_focus_sweep(state)
 	_pin_backdrops(state)
 	_pin_effects(state)
+	if _failed:
+		return
+	await _pin_audio_scope(state)
+	if _failed:
+		return
 	_pin_preview(state)
+	if _failed:
+		return
+	_pin_width_tween(state)
+	if _failed:
+		return
 	_pin_chrome(state)
+	if _failed:
+		return
 	_pin_carets()
 
 	if args.get("perturb", "") == state_name:
 		_perturb(state_name)
+		if _failed:
+			return
 
 	await _wait_toasts()
+	if _failed:
+		return
 	await _settle()
+	if _failed:
+		return
 	_workspace._status_bar.freeze_readouts()
 	# Freeze last, then settle again: the pinned readout must not be the last
 	# thing to change the pixels.
 	await _settle()
+	if _failed:
+		return
 	# A hover is the subject of `resize-hover`: parking the pointer would erase
 	# exactly the state being captured.
 	if not state.get("keep_pointer", false):
@@ -1093,6 +1162,8 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 
 	if args.get("hold", false):
 		_write_ready(str(args.get("ready", "")), state_name, size)
+		if _failed:
+			return
 		print("ui_capture: ready state=%s size=%dx%d" % [state_name, size.x, size.y])
 		while true:
 			await process_frame
@@ -1100,6 +1171,8 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 
 	if args.get("unpinned_arrival", false):
 		_start_unpinned_arrival()
+		if _failed:
+			return
 
 	# A settings surface is not done staging until every visible label draws
 	# its text (GUI-229): the sliver class passed the pixel-repeat gate for a
@@ -1179,6 +1252,56 @@ func _pin_effects(state: Dictionary) -> void:
 		if cue is Dictionary and body.has_method("pin_effect_cue"):
 			body.pin_effect_cue(str(cue.get("shape", "")), str(cue.get("tone", "")))
 
+## The audio waveform is pinned, never decoded for the shot: the media pane is
+## paused at zero (so the transport and time label are still) and the scope holds
+## a fixed peak frame (GUI-204). A state that names `audio_scope` with no media
+## pane, or whose media never reports a duration (a missing/unreadable fixture
+## leaves the pane on its error card), fails the run instead of photographing it.
+func _pin_audio_scope(state: Dictionary) -> void:
+	if not state.get("audio_scope", false):
+		return
+	var pinned := false
+	for tile in _workspace._tm.tiles:
+		var body = _workspace._tm._find_body(tile.wrapper)
+		if body == null or not body.has_method("pin_audio_scope"):
+			continue
+		# Pause first so a short fixture cannot finish mid-shot; the backend still
+		# reports its duration while paused, so the time label settles to 0:00 / len.
+		if not body._paused:
+			body._toggle_pause()
+		var ready := false
+		for _i in 300:
+			if not is_instance_valid(body):
+				break
+			if body._duration_us > 0:
+				ready = true
+				break
+			await _wait_frames(1)
+		if not ready:
+			_fail("the audio-scope state's media never reported a duration")
+			return
+		# The backend can open after the first pause attempt; pause once it is
+		# live (and restart-then-pause when a short clip already finished).
+		for _try in 2:
+			if body._paused:
+				break
+			body._toggle_pause()
+		if not body._paused:
+			_fail("the audio-scope state's media pane could not be paused")
+			return
+		body._seek_to(0)
+		await _wait_frames(2)
+		if not is_instance_valid(body):
+			_fail("the audio-scope state's media pane went away while staging")
+			return
+		var peaks := PackedFloat32Array()
+		peaks.resize(96)
+		for b in 96:
+			peaks[b] = 0.25 + 0.6 * absf(sin(float(b) * 0.35))
+		body.pin_audio_scope(peaks)
+		pinned = true
+	if not pinned:
+		_fail("the audio-scope state needs a media pane")
 
 ## Feed synthetic agent envelopes into the first Reasoning pane through its
 ## real `receive_agent_event` API, wait wall time for the coalesced Markdown
@@ -1269,6 +1392,19 @@ func _stage_inspector_state(state: Dictionary) -> bool:
 		body.pin_arrival_at(body._display, float(state["inspector_arrival"]))
 	return true
 
+## The Settings rail mid-width-ramp (GUI-194): toggle the rail so the width
+## tween starts, then freeze it at the state's fraction.
+func _pin_width_tween(state: Dictionary) -> void:
+	if not state.has("rail_width"):
+		return
+	var panel = _workspace._settings_panel
+	if panel == null:
+		_fail("the rail-width state needs the Settings card open")
+		return
+	panel._toggle_rail_mode()
+	if not panel.pin_width_tween(float(state["rail_width"])):
+		_fail("the rail-width state had no width ramp to pin")
+
 ## Freeze the Settings sample and/or the sidebar host for a reproducible state.
 ## A preview pin without an open Settings card is a state-table mistake, not a
 ## picture of anything, so it fails loudly.
@@ -1290,7 +1426,7 @@ func _pin_preview(state: Dictionary) -> void:
 		panel._preview.play_effect()
 		panel._preview.pin_effect()
 	if state.get("sidebar_effect", false):
-		_workspace.pin_sidebar_effect()
+		_workspace._sidebar_coordinator.pin_effect()
 
 
 ## Pin the chrome ramps that are meant to be visible at their final frame, so a
@@ -1322,6 +1458,17 @@ func _pin_chrome(state: Dictionary) -> void:
 		layer.pin_hover(0, float(state["divider_hover"]))
 	elif layer._hovered >= 0:
 		layer.pin_hover(layer._hovered, 1.0)
+	if state.has("divider_drag"):
+		if layer._segments.is_empty():
+			_fail("the state names a divider drag but the grid has no divider")
+			return
+		var cr := Vector2i.ZERO
+		var body = _workspace._tm._find_body(_workspace._tm.tiles[0].wrapper)
+		if body != null and body.has_method("preview_grid_size"):
+			cr = body.preview_grid_size(body.size)
+		layer.pin_divider_drag(int(state["divider_drag"]), cr.x, cr.y)
+	elif layer._drag_badge.visible:
+		layer.pin_badge()
 
 
 ## GUI-222: a text field's caret blinks on the engine clock, and the terminal
@@ -1463,8 +1610,24 @@ func _resolve_seed_tiles(tiles: Array) -> Array:
 		if str(tile_settings.get("file_path", "")) == VIEWER_FIXTURE:
 			tile_settings["file_path"] = _write_viewer_fixture()
 			copy["settings"] = tile_settings
+		if str(tile_settings.get("file_path", "")) == AUDIO_FIXTURE:
+			tile_settings["file_path"] = _audio_fixture_path()
+			copy["settings"] = tile_settings
 		resolved.append(copy)
 	return resolved
+
+## The committed audio fixture's absolute path, checked readable before the
+## media pane opens it: a missing asset fails the run instead of capturing the
+## pane's error card.
+func _audio_fixture_path() -> String:
+	var path := ProjectSettings.globalize_path("res://").path_join(
+		"../crates/gpty-media/tests/fixtures/flac.flac").simplify_path()
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		_fail("the audio fixture is not readable: %s" % path)
+		return ""
+	file.close()
+	return path
 
 ## Approve the seeded tiles' spawn plans under a capture-owned name. A state may
 ## seed a tile that starts something other than the default shell (one prints
@@ -1644,7 +1807,7 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 				await _wait_frames(2)
 			await _click(rail_btn)
 			await _wait_frames(3)
-			var flyout: Control = _workspace._sidebar_flyout
+			var flyout: Control = _workspace._sidebar_coordinator._sidebar_flyout
 			if flyout == null or not flyout.visible:
 				_fail("clicking the %s icon did not open its flyout" % flyout_id)
 				return false
@@ -1835,7 +1998,9 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			# There is no in-app install button: the CLI sends the summary and
 			# this is the handler's own seam (the IPC dispatch lands here). The
 			# dialog is the surface; nothing is installed in a capture.
-			_workspace._show_plugin_review(1, _plugin_review_params(), 60000)
+			_workspace._trust.show_plugin_review(1, _plugin_review_params(), 60000,
+				func(id: int, ok: bool, payload: String) -> void:
+					_workspace.send_ipc_answer.call(id, ok, payload))
 			await _wait_frames(3)
 			if _dialog_titled(_workspace, "Plugin Install Review") == null:
 				_fail("the plugin install review did not open")
@@ -1867,7 +2032,7 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			# The reported path: several busy panes in one workspace and the
 			# workspace closed, so the card carries the intro and one line per
 			# pane - the longest text the app wraps in a dialog.
-			var work_bodies: Array = _workspace._pane_bodies(_workspace._active_workspace())
+			var work_bodies: Array = _workspace._session.pane_bodies(_workspace._session.active_workspace())
 			if work_bodies.size() < 4:
 				_fail("the running-work state needs four panes (got %d)" % work_bodies.size())
 				return false
@@ -1932,7 +2097,7 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 			if not restart_body.has_running_work():
 				_fail("the restart-dialog pane never reported a foreground job")
 				return false
-			_workspace.stage_restart_dialog()
+			_workspace._close_guard.stage_restart_dialog()
 			await _wait_frames(4)
 			if _dialog_titled(_workspace, "Stop running processes?") == null:
 				_fail("the restart consent card did not open")
@@ -2763,8 +2928,7 @@ func _short_path(node: Node) -> String:
 func _capture(state_name: String, out_dir: String) -> bool:
 	var focused: Control = _workspace._tm.last_body
 	if _is_terminal(focused):
-		focused._cursor_visible = true
-		focused.queue_redraw()
+		focused.pin_cursor_blink(1.0)
 	await process_frame
 	if not _assert_arrivals_settled():
 		return false
@@ -2889,5 +3053,6 @@ func _parse_args(raw: PackedStringArray) -> Dictionary:
 	return out
 
 func _fail(message: String) -> void:
+	_failed = true
 	printerr("ui_capture: " + message)
 	quit(2)

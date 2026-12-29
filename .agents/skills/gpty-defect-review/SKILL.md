@@ -34,6 +34,11 @@ control, not a summary.
   one rule would have caught all three; if yes, the rule is the control.
 - The no-test rate is context, not a target. A fix that needs no test (a
   wording change, a packaging pin) is still a fix.
+- A control's exemption list is a claim too: probe it dynamically (exit codes
+  captured without a pipe). An exempt script that silently accepts a bad
+  invocation is a gate-lies hole - five checks exited 0 on an unknown option
+  behind `help_exempt` (BUILD-367, 2026-12-24); grep for `--help` misses
+  half-adopted scripts.
 
 ## Decide
 

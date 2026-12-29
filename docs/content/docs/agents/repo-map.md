@@ -32,7 +32,9 @@ gpty/
 │   ├── ci-changes              # The changes job's BASE..HEAD bits, via classify-changes
 │   ├── tooling-smoke           # bash -n / py_compile / backfill / secret-scan / pr selftest
 │   ├── check-secrets           # Refuse credential formats in the git index (ci-check --fast)
+│   ├── check-uid-pairs         # Fail a .gd without its .gd.uid sidecar (ci-check --fast)
 │   ├── check-ui-widgets        # Fail a control built outside UiWidgets (ci-check --fast)
+│   ├── check-workspace-extraction # Ratchet GUI-157 coordinator budgets and workspace.gd allowlist (ci-check --fast)
 │   ├── check-macos-minos       # Fail a Mach-O slice built for a newer macOS than the app
 │   ├── check-github-settings   # Read back rulesets, release environment and Actions policy
 │   ├── codeql-gate             # Fail unless every CodeQL analysis the diff needs ran
@@ -42,6 +44,7 @@ gpty/
 │   ├── git-askpass-token       # GIT_ASKPASS helper used by scripts/pr
 │   ├── build-wiki              # Pack docs/content/wiki into godot/knowledge.json
 │   ├── build-docs              # Pack the README's Markdown closure into godot/docs.json
+│   ├── docs_rules.py           # Shared CommonMark/anchor rules for docs-check and build-docs
 │   ├── record-demo             # Sandboxed demo recorder: drives demo_director.gd + demo-compose
 │   ├── demo-compose            # Studio compositor + MP4/WebM/GIF/poster encoder (Pillow + ffmpeg)
 │   ├── ui-capture              # Deterministic viewport capture + focus/a11y/layout audits
@@ -204,7 +207,20 @@ gpty/
         │   ├── update_checker.gd
         │   └── knowledge_store.gd  # Bundled knowledge base: seed + resolver over knowledge.json
         ├── terminal/
-        │   ├── workspace.gd        # Root controller, workspace switching, concept routing, profile restore
+        │   ├── workspace.gd        # Composition root + gated/production facade: Godot virtuals, theme/chrome/status, shortcuts, history
+        │   ├── workspace_session.gd # Canonical workspaces/active/home grid+TM, pane queries, identity/rekey, target resolution
+        │   ├── workspace_layout_coordinator.gd # Empty guide, tile layout, dividers, restored-workspace primer, transitions
+        │   ├── workspace_trust_gate.gd # Plan consent, Workspace Trust dialogs, plugin review/expiry, profile replacement
+        │   ├── workspace_close_guard.gd # Running/unsaved close walks, quit/restart flows and restart-command helpers
+        │   ├── workspace_pane_lifecycle.gd # Spawn/request/attach/kill/swap/reset/move, followers/menu, active search
+        │   ├── workspace_ipc_bridge.gd # IPC drain/answers, pane waits, held pane starts, deferred graph answers, startup shutdown
+        │   ├── workspace_tab_coordinator.gd # Tab create/switch/close/clear/rename/cwd, WorkspaceStore save/load/build/restore
+        │   ├── workspace_profile_coordinator.gd # Profile save/activate/rename/delete/uninstall and accent updates
+        │   ├── workspace_focus_coordinator.gd # Pane activation/focus cache, toolbar rings, overlay stack/panels, raw-input policy
+        │   ├── workspace_command_coordinator.gd # Command palette lifecycle/dispatch and saved-command target/refusal/delivery
+        │   ├── workspace_sidebar_coordinator.gd # Sidebar build/signals/lists/mode/flyout/effect
+        │   ├── workspace_event_router.gd # Agent event routing/observer priming, concept/orphan routing and flashes
+        │   ├── workspace_performance_controller.gd # FPS/background/vsync/low-processor/screen watch/renderer report
         │   ├── ipc_handlers.gd     # WorkspaceIpcHandlers - pane-API/IPC method dispatch (extracted)
         │   ├── concept_router.gd   # Pure concept-event routing (extracted, testable)
         │   ├── plugin_review_text.gd # Pure plugin-review dialog text (extracted, testable)

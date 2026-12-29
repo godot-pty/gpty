@@ -40,8 +40,12 @@ contingencies are the retro's inputs).
   report the total/high counts. On `dev` the session scan is
   `./scripts/ocr-review --from origin/dev` over this session's new commits (fall back
   to `--from origin/main` when `origin/dev` does not exist yet); on a short-lived
-  branch it is `--from origin/main`. If `ocr` or the local Basalt endpoint is
-  unavailable, say so out loud in the end-state report - never a silent pass. The
+  branch it is `--from origin/main`. A scan over a long session range takes tens of
+  minutes on the local model (measured 2353 s for 47 commits / 64 files on
+  2026-12-24): start it in the background with a long deadline, not a 15-minute
+  foreground timeout that kills it with no report. If `ocr` or the local Basalt
+  endpoint is unavailable, say so out loud in the end-state report - never a silent
+  pass. The
   one-shot full `--from origin/main` scan at a `dev→main` PR open belongs to
   `skill://gpty-merge`, not this page.
 - The plan doc is deleted (its content now lives in the commits, the ledger and this

@@ -56,6 +56,9 @@ signal tiles_swapped(before: Dictionary)
 ## the panes, which reflow at a throttle while the drag runs, and sets the
 ## pointer's shape for the axis.
 signal divider_drag_started(axis: String)
+## The preview line a drag is about to commit, in grid units: emitted once when
+## the drag begins and on every motion, so the badge reads the released ratio.
+signal divider_drag_moved(axis: String, line: int)
 ## A divider drag committed and `tiles_resized` has been emitted: the panes ask
 ## for the one final reflow the throttle may have left pending.
 signal divider_drag_finished()
@@ -102,7 +105,7 @@ func spawn_pane(type_name: String, opts: Dictionary = {}, workspace_cwd := "") -
 		return null
 
 	# For terminal panes, resolve the shell override. The title wiring lives in
-	# `Workspace._attach_pane_into`, which every entry route goes through.
+	# `WorkspacePaneLifecycle.attach_pane_into`, which every entry route goes through.
 	if type_name == "terminal":
 		var s = opts.get("shell_command", SettingsManager.cfg_shell_command)
 		body.shell_command = s if s != "" else SettingsManager.cfg_shell_command
@@ -291,7 +294,7 @@ static func paint_title_bar_ink(bar: Control) -> void:
 ## (`KeyboardFocus.ring`), so Tab moves through the chrome and wraps instead of
 ## leaking into the next pane's tile. A focused terminal consumes Tab for its
 ## child, so the way in is `Workspace`'s chrome shortcut and the way out is
-## Escape in `Workspace._escape_pane_chrome`; without both, the buttons would be
+## Escape in `WorkspaceFocusCoordinator._escape_pane_chrome`; without both, the buttons would be
 ## reachable only by a traversal no user can trigger.
 func _wire_chrome_keyboard(row: HBoxContainer) -> void:
 	KeyboardFocus.ring(KeyboardFocus.reachable_children(row))
@@ -578,7 +581,7 @@ func _edge_group(rm: Dictionary, vertical_edge: bool, far_side: bool) -> Array:
 func _find_body(w: Control) -> Control:
 	return w.get_node_or_null("BodyVBox/Body")
 
-## Tell a tile's pane that `_apply_layout` positioned it (see
+## Tell a tile's pane that `WorkspaceLayoutCoordinator.apply_layout` positioned it (see
 ## `PaneBody.mark_tile_laid_out`). A terminal's child is spawned on that first
 ## laid-out size, never on the container's minimum.
 func mark_tile_laid_out(t: Dictionary) -> void:

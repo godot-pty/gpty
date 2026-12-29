@@ -21,8 +21,6 @@ extends SceneTree
 # `shape_ms` as the frame that lays the text out (the pass that a list-heavy
 # document used to make superlinear: see `GptyMarkdown`'s docs), and
 # `total_ms` as what one preview update actually costs the GUI thread.
-#
-#   BENCH_KIB   comma-separated sizes in KiB (default 256,512,1024)
 
 const UNIT := "# Heading\n\nSome **bold** and `code` and a [link](https://example.com/x).\n\n- item one\n- item two\n\n> quoted line\n\n"
 const WIDTH := 720.0

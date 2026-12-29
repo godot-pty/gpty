@@ -219,3 +219,55 @@ func test_pin_holds_a_playing_transition_at_a_fraction():
 	transitions.finish_all()
 	assert_eq(w.modulate.a, 1.0, "finish_all snaps the final frame")
 	assert_eq(transitions.playing(), 0)
+
+func test_dissolve_is_offered_for_create_and_close_with_a_wipe_channel():
+	assert_true(PaneTransitions.animations_for("create").has("dissolve"))
+	assert_true(PaneTransitions.animations_for("close").has("dissolve"))
+	assert_false(PaneTransitions.animations_for("swap").has("dissolve"))
+	assert_eq(PaneTransitions.ANIMATIONS["dissolve"]["channels"], ["wipe"])
+	assert_eq(PaneTransitions.animation_label("dissolve"), "Dissolve")
+
+func test_dissolve_create_adds_a_veil_and_finish_frees_it():
+	SettingsManager.cfg_pane_animation = {"create": "dissolve"}
+	var w := Control.new()
+	w.size = Vector2(120, 90)
+	add_child_autofree(w)
+	var transitions := PaneTransitions.new()
+	assert_true(transitions.create(w, true))
+	var veil := w.get_node_or_null("DissolveVeil") as ColorRect
+	assert_not_null(veil, "the create adds a veil quad")
+	assert_eq(veil.mouse_filter, Control.MOUSE_FILTER_IGNORE)
+	assert_almost_eq(float(veil.material.get_shader_parameter("progress")), 0.0, 0.001,
+		"create starts covered")
+	transitions.pin(0.5)
+	assert_gt(float(veil.material.get_shader_parameter("progress")), 0.05,
+		"the pinned veil is past the start")
+	assert_lt(float(veil.material.get_shader_parameter("progress")), 0.95, "and before the end")
+	transitions.finish_all()
+	await wait_process_frames(1)
+	assert_null(w.get_node_or_null("DissolveVeil"), "finish frees the veil")
+
+func test_dissolve_close_adds_a_veil_and_frees_it_with_the_wrapper():
+	SettingsManager.cfg_pane_animation = {"close": "dissolve"}
+	var w := Control.new()
+	w.size = Vector2(120, 90)
+	add_child(w)
+	var transitions := PaneTransitions.new()
+	assert_true(transitions.close(w, true))
+	var veil := w.get_node_or_null("DissolveVeil") as ColorRect
+	assert_not_null(veil)
+	assert_almost_eq(float(veil.material.get_shader_parameter("progress")), 1.0, 0.001,
+		"close starts revealed")
+	transitions.finish_all()
+	await wait_process_frames(1)
+	assert_false(is_instance_valid(w), "the close frees the wrapper and its veil")
+
+func test_dissolve_at_off_adds_no_veil():
+	SettingsManager.cfg_motion = UiMotion.OFF
+	SettingsManager.cfg_pane_animation = {"create": "dissolve"}
+	var w := Control.new()
+	w.size = Vector2(120, 90)
+	add_child_autofree(w)
+	var transitions := PaneTransitions.new()
+	assert_false(transitions.create(w, true), "Off draws the final frame")
+	assert_null(w.get_node_or_null("DissolveVeil"), "no veil at Off")

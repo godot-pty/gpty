@@ -47,7 +47,7 @@ func test_a_workspace_switch_arrives_alpha_only_on_the_new_grid():
 	assert_true(grid_a.visible, "precondition: the first workspace is active")
 	assert_false(grid_b.visible)
 
-	ws._switch_workspace(1)
+	ws._tab_coordinator.switch_workspace(1)
 
 	assert_eq(ws._active, 1)
 	assert_false(grid_a.visible, "only the active grid is visible")
@@ -71,7 +71,7 @@ func test_motion_off_switches_without_an_arrival():
 	var ws = await _make_workspace()
 	var grid_b: Control = ws._workspaces[1].grid
 
-	ws._switch_workspace(1)
+	ws._tab_coordinator.switch_workspace(1)
 
 	assert_true(grid_b.visible, "the switch still happens")
 	assert_almost_eq(grid_b.modulate.a, 1.0, 0.001,
@@ -84,7 +84,7 @@ func test_a_switch_during_an_arrival_kills_the_outgoing_tween():
 	var grid_a: Control = ws._workspaces[0].grid
 	var grid_b: Control = ws._workspaces[1].grid
 
-	ws._switch_workspace(1)
+	ws._tab_coordinator.switch_workspace(1)
 	assert_true(grid_b.has_meta(UiMotion.ARRIVAL_META))
 	var first: Dictionary = grid_b.get_meta(UiMotion.ARRIVAL_META)
 	var outgoing = first.get("tween")
@@ -93,7 +93,7 @@ func test_a_switch_during_an_arrival_kills_the_outgoing_tween():
 		return
 	assert_true((outgoing as Tween).is_valid(), "the tween is live before the second switch")
 
-	ws._switch_workspace(0)
+	ws._tab_coordinator.switch_workspace(0)
 
 	assert_false((outgoing as Tween).is_valid(),
 		"a second switch kills the arriving grid's tween")
@@ -112,7 +112,7 @@ func test_the_first_view_does_not_arrive():
 	assert_eq(ws._workspaces.size(), 0, "precondition: a zero-workspace state")
 	assert_eq(ws._active, -1)
 
-	ws._add_workspace()
+	ws._tab_coordinator.add_workspace()
 
 	assert_eq(ws._active, 0)
 	var grid: Control = ws._workspaces[0].grid

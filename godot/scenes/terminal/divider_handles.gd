@@ -33,6 +33,9 @@ const HIGHLIGHT := 2
 ## writes it and repaints once. A drag clears it at once (the moving line is
 ## the feedback then).
 const HOVER_MS := 100.0
+## The drag badge's fade and its offset from the divider line, px (GUI-206).
+const BADGE_MS := 80.0
+const BADGE_OFFSET := 12.0
 
 ## The manager whose tiles the bands are drawn over, held weakly: the layer
 ## lives in a grid, the grid's workspace owns the manager, and a strong
@@ -62,11 +65,34 @@ var _hovered := -1
 ## alpha must not survive onto a different line).
 var _hover_alpha: Array[float] = []
 var _hover_tweens: Array[Tween] = []
+## The drag badge: a raised panel naming the split a drag is about to commit
+## (ratio, and the terminal grid under the pointer). Hidden outside a drag.
+var _drag_badge: PanelContainer
+var _drag_badge_label: Label
+var _badge_closing := false
 
 func _init(tm) -> void:
 	_tm_ref = weakref(tm)
 	name = "DividerHandles"
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_badge = PanelContainer.new()
+	_drag_badge.name = "DragBadge"
+	_drag_badge.theme_type_variation = UiTheme.RAISED_PANEL
+	_drag_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_badge.focus_mode = Control.FOCUS_NONE
+	_drag_badge.visible = false
+	add_child(_drag_badge)
+	_drag_badge_label = Label.new()
+	_drag_badge_label.name = "DragBadgeLabel"
+	_drag_badge_label.add_theme_font_size_override("font_size", UiTokens.FS_CAPTION)
+	_drag_badge_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_badge_label.focus_mode = Control.FOCUS_NONE
+	_drag_badge.add_child(_drag_badge_label)
+
+func _ready() -> void:
+	if _tm != null:
+		_tm.divider_drag_moved.connect(_on_drag_moved)
+		_tm.divider_drag_finished.connect(_on_drag_finished)
 
 # ── Pure geometry ──────────────────────────────────────────────────────
 
@@ -142,7 +168,7 @@ static func handle_rect(segment: Dictionary, size_px: Vector2, grid: int) -> Rec
 
 ## Re-read the manager's tiles and re-place the bands.
 ##
-## Called from `Workspace._apply_layout`, which every create, kill, swap,
+## Called from `WorkspaceLayoutCoordinator.apply_layout`, which every create, kill, swap,
 ## restore, workspace switch and window resize reaches, so this is the one
 ## place the bands are derived from. Pixel space is the parent grid's: this
 ## layer is anchored to it, and the grid's size is valid a frame before the
@@ -175,7 +201,13 @@ func refresh() -> void:
 			continue
 		var seg: Dictionary = _segments[i]
 		if _slot[i] != seg:
-			_clear_hover(i)
+			# A layout shift under a stationary pointer must not blank the band:
+			# mouse_entered never re-fires, so re-arm the ramp for the slot the
+			# pointer is still over (GUI-256).
+			if _hovered == i:
+				_ramp_hover(i, 1.0)
+			else:
+				_clear_hover(i)
 		_slot[i] = seg
 		var rect := handle_rect(seg, extent, PaneTypes.GRID)
 		handle.position = rect.position
@@ -295,3 +327,91 @@ func _draw_slot(slot: int) -> void:
 		handle.draw_rect(
 			Rect2(Vector2(0.0, handle.size.y * 0.5 - HIGHLIGHT * 0.5),
 				Vector2(handle.size.x, HIGHLIGHT)), colour)
+
+# ── The drag badge ─────────────────────────────────────────────────────
+
+## A drag moved: name the split it is about to commit. The ratio is the preview
+## line's share of the grid; the cols×rows are the terminal pane under the
+## pointer's fitted grid at its preview size (ratio only when there is none).
+func _on_drag_moved(axis: String, line: int) -> void:
+	if _tm == null:
+		return
+	var ratio := roundi(100.0 * line / PaneTypes.GRID)
+	var text := "%d %%" % ratio
+	var cr := _terminal_grid_under_pointer()
+	if cr != Vector2i.ZERO:
+		text += "  ·  %d×%d" % [cr.x, cr.y]
+	_drag_badge_label.text = text
+	_place_badge(axis, line)
+	_show_badge()
+
+func _on_drag_finished() -> void:
+	if not _drag_badge.visible:
+		return
+	_badge_closing = true
+	UiMotion.dismiss(_drag_badge, BADGE_MS, func():
+		_drag_badge.visible = false
+		_badge_closing = false)
+
+## The terminal pane under the pointer, fitted at its preview body size (the
+## body's own rect: the wrapper minus its borders and a shown title bar);
+## Vector2i.ZERO when no terminal is there.
+func _terminal_grid_under_pointer() -> Vector2i:
+	if _tm == null:
+		return Vector2i.ZERO
+	var at := get_global_mouse_position()
+	for t in _tm.tiles:
+		var w: Control = t.wrapper
+		if not is_instance_valid(w) or not w.get_global_rect().has_point(at):
+			continue
+		var body: Control = _tm._find_body(w)
+		if body != null and body.has_method("preview_grid_size"):
+			return body.preview_grid_size(body.size)
+	return Vector2i.ZERO
+
+## Place the badge at the divider midpoint, offset along the axis and clamped
+## inside the grid.
+func _place_badge(axis: String, line: int) -> void:
+	var bsize := _drag_badge.get_combined_minimum_size()
+	_drag_badge.size = bsize
+	var host := get_parent() as Control
+	if host == null:
+		return
+	var extent := host.size
+	var ux := extent.x / float(PaneTypes.GRID)
+	var uy := extent.y / float(PaneTypes.GRID)
+	var pos := Vector2.ZERO
+	if axis == "x":
+		pos = Vector2(line * ux + BADGE_OFFSET, extent.y * 0.5 - bsize.y * 0.5)
+	else:
+		pos = Vector2(extent.x * 0.5 - bsize.x * 0.5, line * uy + BADGE_OFFSET)
+	pos.x = clampf(pos.x, 0.0, maxf(0.0, extent.x - bsize.x))
+	pos.y = clampf(pos.y, 0.0, maxf(0.0, extent.y - bsize.y))
+	_drag_badge.position = pos
+
+## Fade the badge in once on the first move; later moves reposition and retext
+## without restarting the fade (a re-arrival on every motion would flicker).
+func _show_badge() -> void:
+	if _drag_badge.visible and not _badge_closing:
+		return
+	_badge_closing = false
+	_drag_badge.visible = true
+	UiMotion.arrive(_drag_badge, BADGE_MS)
+
+## Capture only: stage the badge at `ratio` with a terminal grid (0,0 for ratio
+## only), settled at full alpha so the shot is the shipped frame.
+func pin_divider_drag(ratio: int, cols: int, rows: int) -> void:
+	var text := "%d %%" % ratio
+	if cols > 0 and rows > 0:
+		text += "  ·  %d×%d" % [cols, rows]
+	_drag_badge_label.text = text
+	_drag_badge.visible = true
+	var line := roundi(float(ratio) * PaneTypes.GRID / 100.0)
+	_place_badge("x", line)
+	UiMotion.arrive(_drag_badge, BADGE_MS)
+	UiMotion.pin_arrival(_drag_badge, 1.0)
+
+## Capture only: settle a real drag's badge fade at full alpha.
+func pin_badge() -> void:
+	if _drag_badge.visible:
+		UiMotion.pin_arrival(_drag_badge, 1.0)

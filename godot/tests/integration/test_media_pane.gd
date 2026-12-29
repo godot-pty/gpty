@@ -126,6 +126,85 @@ func test_an_audio_file_loads_and_plays():
 	assert_string_contains(pane._placeholder_title.text, "tone.wav")
 	assert_string_contains(pane._status.text, "Playing")
 
+func test_audio_scope_peaks_buckets_per_frame_maxima():
+	# 32 stereo frames: the left channel rises 0/32 .. 31/32, the right holds 0.01.
+	var samples := PackedFloat32Array()
+	for f in 32:
+		samples.append(float(f) / 32.0)
+		samples.append(0.01)
+	var p := AudioScope.peaks(samples, 2, 16)
+	assert_eq(p.size(), 16, "16 bars requested")
+	assert_almost_eq(p[0], 1.0 / 32.0, 0.001, "bar 0 peaks at frame 1's left")
+	assert_almost_eq(p[15], 31.0 / 32.0, 0.001, "the last bar peaks at the last frame")
+	assert_gt(p[15], 0.01, "the max is across channels, not the first channel")
+
+func test_audio_scope_peaks_clamps_the_bar_count():
+	var samples := PackedFloat32Array()
+	samples.resize(64)
+	samples.fill(0.5)
+	assert_eq(AudioScope.peaks(samples, 1, 4).size(), 16, "below the floor clamps to 16")
+	assert_eq(AudioScope.peaks(samples, 1, 500).size(), 96, "above the ceiling clamps to 96")
+	assert_eq(AudioScope.peaks(PackedFloat32Array(), 2, 48).size(), 48,
+		"empty samples still answer the bar count")
+	assert_eq(AudioScope.peaks(samples, 0, 48).size(), 48, "zero channels is empty, not a crash")
+
+func test_audio_scope_frame_bars_keep_the_frame_size():
+	assert_eq(AudioScope.frame_bars(0), 0, "an empty frame draws nothing")
+	assert_eq(AudioScope.frame_bars(8), 8,
+		"a short frame draws its own bars instead of indexing past them")
+	assert_eq(AudioScope.frame_bars(500), AudioScope.BARS_MAX, "the ceiling still clamps")
+
+func test_a_resumed_or_cleared_scope_drops_the_pin():
+	var scope := AudioScope.new()
+	add_child_autofree(scope)
+	var frame := PackedFloat32Array()
+	frame.resize(32)
+	frame.fill(0.5)
+	scope.pin_peaks(frame)
+	scope.push_peaks(frame)
+	assert_eq(scope._ring.size(), 1, "a pinned scope ignores new chunks")
+	scope.set_playing(true)
+	scope.push_peaks(frame)
+	assert_eq(scope._ring.size(), 2, "resuming playback unpins the scope")
+	scope.pin_peaks(frame)
+	scope.push_peaks(frame)
+	assert_eq(scope._ring.size(), 1, "a second pin freezes again")
+	scope.clear()
+	assert_eq(scope._ring.size(), 0, "a reset clears the frame")
+	scope.push_peaks(frame)
+	assert_eq(scope._ring.size(), 1, "and the next chunk is accepted")
+
+func test_an_audio_file_shows_the_waveform_and_video_hides_it():
+	var pane := _make_pane()
+	pane.load_media(_wav())
+	assert_true(await _await_audio(pane), "audio started")
+	assert_true(pane._scope.visible, "audio-only shows the scope")
+	assert_false(pane._scope._ring.is_empty(), "a decoded chunk pushed peaks")
+	var video := _make_pane()
+	video.load_media(_ogv())
+	assert_true(await _await_video(video), "video rendered")
+	assert_false(video._scope.visible, "video hides the scope")
+
+func test_pausing_the_audio_stops_the_scope_redraw():
+	var pane := _make_pane()
+	pane.load_media(_wav())
+	assert_true(await _await_audio(pane))
+	assert_true(pane._scope.is_processing(), "a playing scope runs its redraw clock")
+	pane._toggle_pause()
+	assert_false(pane._scope.is_processing(), "pause stops the redraw clock")
+	assert_false(pane._scope._ring.is_empty(), "pause keeps the last frame")
+	pane._toggle_pause()
+	assert_true(pane._scope.is_processing(), "resume restarts the clock")
+
+func test_pin_audio_scope_freezes_the_waveform():
+	var pane := _make_pane()
+	var p := PackedFloat32Array()
+	p.resize(48)
+	p.fill(0.5)
+	pane.pin_audio_scope(p)
+	assert_true(pane._scope.visible, "the pinned scope is shown")
+	assert_false(pane._scope.is_processing(), "a pinned scope costs no per-frame work")
+	assert_eq(pane._scope._ring.size(), 1, "the pin holds one frame")
 
 func test_an_mp4_video_loads_and_renders_a_frame():
 	var pane := _make_pane()

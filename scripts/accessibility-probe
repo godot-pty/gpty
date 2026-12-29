@@ -167,7 +167,15 @@ LOG="$GPTY_SANDBOX/app.log"
 # --verbose is what makes the engine print its Accessibility: lines; the
 # driver's own "driver loaded" and "adapter created" are verbose output
 # (measured on the 4.7.2 export).
-"$BIN" --accessibility always --accessibility-driver accesskit --verbose >"$LOG" 2>&1 &
+# fd 9 (the probe lock) must not reach the app's process tree: bash cannot
+# set CLOEXEC on its own fd, and an inherited copy survives in any pane or
+# grandchild, holding the flock long after restore() has killed $APP_PID.
+# The subshell closes fd 9 before exec'ing the app, and the exec keeps $!
+# as the app's own PID.
+(
+    exec 9>&-
+    exec "$BIN" --accessibility always --accessibility-driver accesskit --verbose >"$LOG" 2>&1
+) &
 APP_PID=$!
 
 deadline=$(( SECONDS + PROBE_TIMEOUT ))
@@ -216,7 +224,8 @@ fi
 export A11Y_WALK_TIMEOUT="$remaining"
 export A11Y_CLI="$CLI"
 
-A11Y_PYTHON_OUT="$(python3 <<'PY'
+# The walk gets no copy of the lock fd either (see the app launch above).
+A11Y_PYTHON_OUT="$( exec 9>&- ; python3 <<'PY'
 import os
 import subprocess
 import sys
@@ -306,6 +315,7 @@ def name_of(dest, path):
 
 
 role_probe = True
+role_probe_failures = 0
 
 
 def probe_interfaces(dest, path):
@@ -315,7 +325,7 @@ def probe_interfaces(dest, path):
     4.7.2: the adapter implements no role method); a string is an answer, even
     an empty one. Report-only: this discovery never gates the run.
     """
-    global role_probe
+    global role_probe, role_probe_failures
     try:
         text = str(call(bus, dest, path, TEXT, "GetText", "ii", (0, -1)))
     except DBusException:
@@ -328,11 +338,24 @@ def probe_interfaces(dest, path):
     if role_probe:
         try:
             role = str(call(bus, dest, path, ACC, "GetRoleName"))
-        except DBusException:
-            # The 4.7.2 adapter implements no role method; one refusal means
-            # the rest of the tree will refuse too, so stop paying the
-            # roundtrip per node while still grading an engine that answers.
-            role_probe = False
+        except DBusException as error:
+            if error.get_dbus_name() == "org.freedesktop.DBus.Error.UnknownMethod":
+                # The 4.7.2 adapter implements no role method; one refusal
+                # means the rest of the tree will refuse too, so stop paying
+                # the roundtrip per node while still grading an engine that
+                # answers.
+                role_probe = False
+            else:
+                # Only an UnknownMethod refusal means the adapter lacks the
+                # method: a transient NoReply/timeout or a vanished node is a
+                # probe error. Surface the first few and then stop paying the
+                # per-node roundtrip so a broken adapter cannot exhaust the
+                # walk budget or flood stderr.
+                role_probe_failures += 1
+                if role_probe_failures <= 3:
+                    print("a11y-warn: GetRoleName on %s failed: %s" % (path, error), file=sys.stderr)
+                if role_probe_failures >= 3:
+                    role_probe = False
     return text, value, role
 
 

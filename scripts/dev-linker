@@ -29,6 +29,16 @@ die_usage() {
     exit 2
 }
 
+# --check and --write select the same slot: only a differing mode conflicts,
+# so a repeated identical flag is accepted. One diagnostic for both arms.
+select_mode() {
+    if [[ "$MODE" != print && "$MODE" != "$1" ]]; then
+        echo "dev-linker: mode already selected; --check and --write are mutually exclusive" >&2
+        die_usage
+    fi
+    MODE="$1"
+}
+
 MODE=print
 FORCE=false
 tmp=""
@@ -40,14 +50,8 @@ cleanup() {
 trap cleanup EXIT
 for arg in "$@"; do
     case "$arg" in
-        --check)
-            [[ "$MODE" == print ]] || { echo "dev-linker: mode already selected; --check and --write are mutually exclusive" >&2; die_usage; }
-            MODE=check
-            ;;
-        --write)
-            [[ "$MODE" == print ]] || { echo "dev-linker: mode already selected; --check and --write are mutually exclusive" >&2; die_usage; }
-            MODE=write
-            ;;
+        --check) select_mode check ;;
+        --write) select_mode write ;;
         --force | -f) FORCE=true ;;
         -h | --help)
             usage

@@ -27,7 +27,8 @@ Checks, per file:
   * no URL anywhere: the catalogue cites specifications and our own tree, and
     a link is how a vendor name would get in
 
-Exit codes: 0 clean, 1 problems found. Reads only; never writes.
+Exit codes: 0 clean (or --help), 1 problems found, 2 unknown arguments.
+Reads only; never writes.
 """
 
 from __future__ import annotations
@@ -78,7 +79,11 @@ def check_file(path: Path, known_areas: set[str], rows: set[str],
     """Validate one catalogue file; return its status counts and record count."""
     name = f"docs/data/capabilities/{path.name}"
     counts = {s: 0 for s in STATUSES}
-    raw = path.read_text(encoding="utf-8")
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"{name}: cannot read: {exc}")
+        return counts, 0
     if URL.search(raw):
         problems.append(f"{name}: a URL - cite a specification or a repo path")
     try:
@@ -148,6 +153,15 @@ def check_file(path: Path, known_areas: set[str], rows: set[str],
 
 
 def main() -> int:
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if sys.argv[1:]:
+        print(
+            f"check-capabilities: unknown argument(s): {' '.join(sys.argv[1:])}",
+            file=sys.stderr,
+        )
+        return 2
     problems: list[str] = []
     known_areas = set(roadmap_lib.areas(ROOT))
     if not known_areas:

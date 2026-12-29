@@ -136,7 +136,7 @@ func test_closing_the_pane_removes_the_record():
 	_apply_panel(body, {"system_prompt": "Throwaway", "auto_run": true, "accept_concept_captures": false})
 	assert_true(PaneInspectorStore.has_state("closing"))
 
-	_ws._kill(body)
+	_ws._pane_lifecycle.kill(body)
 	# A close plays the configured pane transition before the body is freed,
 	# so wait for the ghost instead of assuming one frame.
 	var deadline := Time.get_ticks_msec() + 2000

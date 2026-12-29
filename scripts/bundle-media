@@ -61,24 +61,35 @@ copy_licenses() {
     fi
 }
 
+# The complete FFmpeg set media-deps builds - the same list as its
+# prefix_is_complete. One library of a family is not a runtime: the extension
+# links all five. -f (not -e or -L) refuses a dangling symlink instead of
+# bundling a broken link (BUILD-325).
+require_ffmpeg_set() {
+    local dir="$1" ext="$2" lib missing=""
+    for lib in libavcodec libavformat libavutil libswresample libswscale; do
+        [ -f "$dir/$lib$ext" ] || missing="$missing $lib$ext"
+    done
+    [ -z "$missing" ] || die "incomplete FFmpeg prefix at $dir: missing$missing (run ./scripts/media-deps)"
+}
+
 bundle_linux() {
     local dest="$1" prefix="${2:-$(default_prefix linux)}"
     [ -d "$prefix/lib" ] || die "no FFmpeg build at $prefix (run ./scripts/media-deps)"
+    require_ffmpeg_set "$prefix/lib" .so
     mkdir -p "$dest"
     # Symlinks matter: the loader resolves the SONAME `libavcodec.so.63`.
-    local av sw matched_av=0 matched_sw=0
+    # -e (not -L) skips a dangling link instead of copying it into the bundle
+    # as a broken one.
+    local av sw
     for av in "$prefix"/lib/libav*.so*; do
-        [ -e "$av" ] || [ -L "$av" ] || continue
-        matched_av=1
+        [ -e "$av" ] || continue
         cp -a "$av" "$dest"/
     done
     for sw in "$prefix"/lib/libsw*.so*; do
-        [ -e "$sw" ] || [ -L "$sw" ] || continue
-        matched_sw=1
+        [ -e "$sw" ] || continue
         cp -a "$sw" "$dest"/
     done
-    [ "$matched_av" -eq 1 ] || die "no libav*.so* libraries under $prefix/lib (run ./scripts/media-deps)"
-    [ "$matched_sw" -eq 1 ] || die "no libsw*.so* libraries under $prefix/lib (run ./scripts/media-deps)"
     copy_licenses "$prefix" "$dest/licenses"
     local ext found=0
     for ext in "$dest"/libgpty_gdext.*.so; do
@@ -98,6 +109,23 @@ bundle_linux() {
 bundle_windows() {
     local dest="$1" prefix="${2:-$(default_prefix windows)}"
     [ -d "$prefix/bin" ] || die "no FFmpeg build at $prefix (run ./scripts/media-deps)"
+    # The five runtime families vcpkg's ffmpeg places, each a regular file -
+    # the names carry the major version (avcodec-61.dll and friends). The
+    # license requirement mirrors media-deps's prefix_is_complete: an
+    # unlicensed prefix must not be called a runtime (BUILD-325).
+    local fam dll license found
+    for fam in avcodec avformat avutil swresample swscale; do
+        found=0
+        for dll in "$prefix"/bin/"$fam"-*.dll; do
+            [ -f "$dll" ] && { found=1; break; }
+        done
+        [ "$found" -eq 1 ] || die "no $fam-*.dll runtime DLL under $prefix/bin (run ./scripts/media-deps)"
+    done
+    found=0
+    for license in "$prefix"/licenses/*; do
+        [ -f "$license" ] && { found=1; break; }
+    done
+    [ "$found" -eq 1 ] || die "no license files under $prefix/licenses (run ./scripts/media-deps)"
     mkdir -p "$dest"
     cp "$prefix"/bin/*.dll "$dest"/
     copy_licenses "$prefix" "$dest/licenses"
@@ -142,6 +170,10 @@ macos_libs() {
     local out="$1" arm="$2" x86="$3"
     [ -d "$arm/lib" ] || die "no arm64 FFmpeg build at $arm"
     [ -d "$x86/lib" ] || die "no x86_64 FFmpeg build at $x86"
+    # A partial or stale prefix must not become a universal bundle: every
+    # family media-deps builds has to be present in both slices (BUILD-325).
+    require_ffmpeg_set "$arm/lib" .dylib
+    require_ffmpeg_set "$x86/lib" .dylib
     command -v lipo >/dev/null || die "lipo is required (run this on macOS)"
     command -v install_name_tool >/dev/null || die "install_name_tool is required"
     mkdir -p "$out/lib"

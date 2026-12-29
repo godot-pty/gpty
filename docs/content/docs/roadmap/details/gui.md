@@ -3883,18 +3883,66 @@ Commits: caaae24
 
 ## GUI-157
 
-**Decompose workspace.gd into focused subsystems to stop regression churn** - measured in
-`defect-classes.md`: 78 of 401 bug fixes (19.5%) touched `godot/scenes/terminal/workspace.gd` (3,954
-lines at baseline; 4,499 at `8834b31`), making it the single largest defect hotspot in the
-repository. It currently combines window management, layout geometry, divider dragging, IPC polling
-and dispatch, security trust dialogs, agent event routing, command palette and settings navigation.
-Fix: extract cohesive coordinators into dedicated scripts: (1) `WorkspaceLayoutCoordinator` for
-tile tiling, resizing and divider drag; (2) `WorkspaceTrustGate` for profile consent, plan keys and
-trust dialogs; (3) `WorkspaceIpcBridge` for IPC request drain, held answers and `paneWait` polling.
-Gate: existing integration and unit suites pass unchanged (`test_ipc_dispatch_contract.gd`,
-`test_workspace_settings.gd`, `test_overlay_focus.gd`), and land a `workspace.gd` line-count /
-new-`func` ratchet check in `scripts/ci-check` (via its dedicated gate PR) so extracted modules
-cannot grow back into the hub.
+**Decompose workspace.gd into focused subsystems to stop regression churn** - shipped the GUI-157
+decomposition and frozen it with a dedicated gate. `workspace.gd` is now a composition root plus
+gated/production facade; the workspace domain lives in 13 focused modules: `WorkspaceSession`
+(canonical workspace state, pane queries, identity/rekey, target resolution),
+`WorkspaceLayoutCoordinator` (empty guide, tile layout, dividers, restored primer, transitions),
+`WorkspaceTrustGate` (plan consent, Workspace Trust dialogs, plugin review/expiry),
+`WorkspaceCloseGuard` (running/unsaved close walks, quit/restart), `WorkspacePaneLifecycle`
+(spawn/request/attach/kill/swap/reset/move, followers/menu, active search), `WorkspaceIpcBridge`
+(drain/answers, waits, held starts, deferred graph answers, startup shutdown),
+`WorkspaceTabCoordinator` (tabs, WorkspaceStore save/load/build/restore, cwd),
+`WorkspaceProfileCoordinator` (profile save/activate/rename/delete/uninstall and accents),
+`WorkspaceFocusCoordinator` (activation/focus cache, toolbar rings, overlay stack/panels, raw-input
+policy), `WorkspaceCommandCoordinator` (palette lifecycle/dispatch and saved commands),
+`WorkspaceSidebarCoordinator` (sidebar build/signals/lists/mode/flyout/effect),
+`WorkspaceEventRouter` (agent/concept event routing, observer priming, flashes) and
+`WorkspacePerformanceController` (FPS/background/vsync/low-processor/screen watch/renderer report).
+No user-visible text, error codes, timeouts, store schemas or IPC response shapes changed; the three
+gated suites (`test_ipc_dispatch_contract.gd`, `test_workspace_settings.gd`,
+`test_overlay_focus.gd`) remain byte-identical.
+
+Measured final counts: `workspace.gd` 1,232 total lines (690 code, 408 comment, 134 blank) / 99
+functions; modules: Session 424/27, Layout 338/20, TrustGate 449/23, IpcBridge 283/16, PaneLifecycle
+496/30, CloseGuard 297/14, TabCoordinator 630/28, ProfileCoordinator 400/16, FocusCoordinator
+416/24, CommandCoordinator 134/8, SidebarCoordinator 221/15, EventRouter 299/14,
+PerformanceController 154/9. Every module is inside its reviewed ceiling. Root is above the
+pre-implementation 800-line / 60-function estimate, and the overage is structural: the 99 methods
+classify as 36 gated facade, 9 production-only facade, 14 root Godot
+virtuals/composition/UI/theme/chrome/status/await/history, 39 required root callbacks/bindings, and
+1 test-fixture exception (`_restore_into` for unchanged `test_pane_ceiling.gd`); no capture-only
+leftover remains. The 690 code lines are under 800; retained comments and blank lines account for
+the raw total.
+
+The ratchet is `scripts/check-workspace-extraction`: a path-to-budget map for all 13 modules (the
+reviewed line/function ceilings above), a `workspace.gd` raw line cap of 1,247 (measured 1,232 + the
+review's 15-line allowance), and the exact 99-name sorted function allowlist. A new Workspace `func`
+fails by name; module line or function growth fails with path and budget; removing an allowlisted
+function fails as a stale allowlist entry until the allowlist (and cap) are explicitly lowered.
+Declaration parsing ignores comments, normal strings and triple-quoted blocks. It exits 0 clean, 1
+violations, 2 missing tree/module, and `--self-test` writes only in its own temp dir across 9 cases:
+clean pass, Workspace line overflow, unauthorized Workspace func, module line overflow, module
+function overflow, comments/strings/triple-quoted funcs ignored, removed allowlisted func, missing
+module, and missing tree. It is wired as the `extraction` step in `scripts/ci-check` (including the
+fast set) with its self-test, into `.github/workflows/ci.yml`'s static job, into
+`scripts/tooling-smoke`'s fixture, and into `docs/content/docs/agents/testing.md`.
+
+Behavior gates run: Godot 4.7.2 import; static gates `check-uid-pairs`, `check-theme-tokens`,
+`check-ui-widgets`, `check-test-guards`, and `check-workspace-extraction`; the three gated suites
+unchanged (48/52/7 tests); focused suites across all coordinators including `test_sidebar_modes`,
+`test_small_window`, `test_pane_ceiling`, `test_pane_settings_panel`, `test_window_chrome_keyboard`,
+`test_title_bar_keyboard`, `test_wiki_note_keyboard`, `test_view_toolbar_keyboard`,
+`test_startup_focus`, `test_agent_event_routing`, `test_agent_state_contract`, `test_agent_badges`,
+`test_workspace_concept_terminal`, `test_display_rate`, `test_palette`, `test_discoverability`,
+`test_profile_uninstall`; docs gates `docs-check`, `build-docs --check`, `lint-workflows`,
+`check-capabilities`; Rust `cargo test -p gpty`; live `smoke_pane_api.py`; capture/demo `ui-capture
+--check` and `record-demo --check`; and the final full `./scripts/ci-check --summary` on the closing
+tree. The failure mode now closed is silent re-growth of the workspace hub (new root helpers, a
+coordinator exceeding its ceiling, or a stale allowlist hiding a removed method): each fails a named
+static gate in `ci-check` and CI before merge.
+
+Commits: a4c54d8, 181e6bf, 76953fe, 48d5d4b, b294651, 98ca4fe, dedb0f6, b0f167a, 3310658, e5c4594, 39bd061, 8009daf, 9b35857, 1b44ad7, 49d41c9
 
 ## GUI-158
 
@@ -4702,6 +4750,8 @@ resize debounce in `TerminalPane._process`) or the paint gain is spent on PTY re
 `draw_bench` (BUILD-125) before landing. Scheduled for v0.8.10 after BUILD-125: coalesce the terminal
 grid resize to the final width and capture `settings-rail-width`.
 
+Commits: 691e1f4
+
 ## GUI-195
 
 **Settings rows do not say their default, and Reset is live at defaults** - GUI-141's sticky Reset
@@ -5083,6 +5133,8 @@ before pushing the generator buffer; pause keeps the last frame, seek/reset clea
 stopping redraws; capture `media-audio` uses `pin_peaks`, never a decode. Acceptance: a
 `.flac`/`.ogg` plays with a moving waveform, and an idle/paused pane costs no redraw.
 
+Commits: 37a9098
+
 ## GUI-205
 
 **A workspace switch arrives instead of cutting** - shipped 2026-12-15.
@@ -5128,6 +5180,8 @@ pure format, the preview size, hidden when not dragging and no tab stop; `test_t
 asserts the preview size matches the fitted grid. Acceptance: the badge reads the same ratio the
 release commits, and the drag still snaps in whole grid units.
 
+Commits: 5d21eff
+
 ## GUI-207
 
 **The cursor fades and scrolled history gets an edge shadow** - `_cursor_visible` toggles the block
@@ -5147,6 +5201,8 @@ panes keep false. Tests: `test_cursor_blink` asserts the alpha reaches 0/1 and s
 `test_scroll_hints` draws only with the flag and the side's `_shown`, and no other pane opts in.
 Capture `scrollback-hints`. Acceptance: the block fades without moving grid text, and a scrolled
 terminal shows a soft edge on the side with history only.
+
+Commits: cb0b351
 
 ## GUI-208
 
@@ -5169,6 +5225,8 @@ Tests: `test_pane_transitions` covers registry validity, veil added/freed on bot
 and `pin(0.5)`, and no veil at Off; capture `pane-dissolve` at 0.5. Acceptance: create and close
 both read as a noise dissolve, the pane's input is inert from the first close frame, and the
 settings picker lists Dissolve without a new panel branch.
+
+Commits: ceb932e
 
 ## GUI-209
 
@@ -6108,6 +6166,8 @@ Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_
 test_close_then_create_in_one_frame_destroys_the_sample * test_create_alone_keeps_a_valid_sample 2/2
 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_48.gd`.
 
+Commits: e926951
+
 ## GUI-243
 
 **ui_motion: instant hide at Off skips ARRIVAL_META, latching alpha 0 on later arrive** - Follow-up
@@ -6126,6 +6186,8 @@ avoid seeding a record from an alpha-0 modulate.
 Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_50.gd *
 test_first_off_dismiss_latches_permanent_invisibility 1/1 passed.. Command:
 `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_50.gd`.
+
+Commits: 512ea02
 
 ## GUI-244
 
@@ -6350,6 +6412,8 @@ layout shift under a stationary pointer the band stays unhighlighted until the m
 Hover a divider band, then swap or resize panes without moving the mouse; the highlight stays off
 until the pointer re-enters. Consequence inferred, not reproduced.
 
+Commits: a92091b
+
 ## GUI-257
 
 **Redraw when set_cell_height changes the effect height** - `godot/scenes/ui/effect_surface.gd:53`
@@ -6499,3 +6563,279 @@ carries a `Cause:` trailer from `defect-classes.md`.
 
 Acceptance: `./scripts/gut-check test_app_dialog.gd` green on 4.8 and on 4.7.2 (no regression to the
 pinned build before the bump lands).
+
+## GUI-264
+
+**test_app_dialog's picker-header test fails on a headless invalid window position** - found
+2026-12-24 by the session-close pre-push full gate (GUT Run Summary):
+`test_the_picker_header_is_inserted_once_across_a_popup` (godot/tests/unit/test_app_dialog.gd:183)
+fails with "Unexpected Errors: Window 0 spawned at invalid position: (-288, -148)". The test calls
+`dialog.popup_centered()`; in the headless gate the parent window has no valid screen geometry, so
+the engine spawns the popup at a negative position and logs an error GUT counts as a test failure.
+Reproduces in isolation: `scripts/gut-check --select test_app_dialog.gd --test
+test_the_picker_header_is_inserted_once_across_a_popup`. Pre-existing on dev's head - the 2026-12-24
+defect-review session (dd92a33, 17335ae, bb90b3a) touched no GDScript, and recent dev pushes were
+tooling/docs-class so the GUT step never ran to catch it. Blocks every code-class push until green.
+
+Fix direction: determine whether the defect is the test (popup_centered without a positioned parent
+window in headless) or AppDialog (a popup that should clamp its spawn position to a valid screen
+rect before centering). The window-clamp tests beside it
+(test_the_modal_limit_is_a_share_of_the_window_less_a_margin,
+test_a_modal_is_clamped_to_the_viewport) pass, so the clamp math is sound; the spawn position is the
+gap.
+
+Acceptance: the named test green in isolation and the full gate's GUT step green, with no engine
+"invalid position" error in the run log.
+
+**Dropped 2026-12-24 (🚫):** not a code defect — this is the documented Godot 4.8-only GUT failure
+(testing.md's GUT-gate bullet names `test_app_dialog` and `test_wiki_pane`). The filing gate ran
+with system Godot 4.8; on the pinned 4.7.2 the named test passes in isolation
+(`GODOT=$HOME/.local/opt/godot-4.7.2/Godot_v4.7.2-stable_linux.x86_64 scripts/gut-check --select
+test_app_dialog.gd --test test_the_picker_header_is_inserted_once_across_a_popup` → "All tests
+passed!", 2026-12-24). Gates must run with GODOT set to the pin (AGENTS.local.md). The systemic gap
+— the gate silently using a mismatched system Godot — is queued as BUILD-369.
+
+## GUI-265
+
+**test_wiki_pane's fragment-scroll test waits a fixed three frames for a layout pass** - found
+2026-12-24 by the same pre-push full gate:
+`test_a_fragment_mention_scrolls_the_preview_to_the_heading`
+(godot/tests/unit/test_wiki_pane.gd:1086) fails "the preview followed the heading instead of staying
+at the top" - the `assert_true(get_v_scroll_bar().value > 0)` fires because the scroll is still 0.
+The test's own comment says the preview's scroll "is queued for the label's layout pass and lands a
+frame later", then awaits a fixed `wait_process_frames(3)`; on this host the layout pass has not
+landed within three frames. Reproduces in isolation: `scripts/gut-check --select test_wiki_pane.gd
+--test test_a_fragment_mention_scrolls_the_preview_to_the_heading`. The pane opens synthetic tmp
+notes, not godot/docs.json (only godot/scenes/ui/docs_bundle.gd and docs_viewer.gd read that
+bundle), so the defect-review session's bundle rebuild has no causal path; pre-existing on dev's
+head, masked by tooling/docs-class pushes. Blocks every code-class push until green.
+
+Fix direction: determine whether the scroll queueing regressed (the preview no longer scrolls to a
+fragment heading) or the test's fixed frame count is simply too short for the layout pass on a
+loaded host. If the latter, wait on the scroll value or signal rather than a fixed frame count - the
+determinism pattern in docs/content/docs/agents/testing.md.
+
+Acceptance: the named test green in isolation and the full gate's GUT step green, with the scroll
+assertion still proving the heading was followed, not weakened to pass.
+
+**Dropped 2026-12-24 (🚫):** not a code defect — this is the documented Godot 4.8-only GUT failure
+(testing.md's GUT-gate bullet names `test_app_dialog` and `test_wiki_pane`). The filing gate ran
+with system Godot 4.8; on the pinned 4.7.2 the named test passes in isolation
+(`GODOT=$HOME/.local/opt/godot-4.7.2/Godot_v4.7.2-stable_linux.x86_64 scripts/gut-check --select
+test_wiki_pane.gd --test test_a_fragment_mention_scrolls_the_preview_to_the_heading` → "All tests
+passed!", 2026-12-24). Gates must run with GODOT set to the pin (AGENTS.local.md). The systemic gap
+— the gate silently using a mismatched system Godot — is queued as BUILD-369.
+
+## GUI-266
+
+**Kanban pane opens single-file boards in a list view** - IPC-55 makes safe single-file operations
+callable, but users still need a registered pane and an observable document surface. Append `kanban`
+last in `PaneTypes.ALL` and `PaneType::ALL`, register `kanban_pane.gd` in
+`TerminalManager._PaneScripts`, update `as_str`/`FromStr`, the plugin-manifest expectation, CLI
+prose, and `scripts/smoke_pane_api.py` according to `skill://gpty-add-pane-type`.
+
+Deliver the smallest usable GUI: register `PaneTypes.PANE_SETTINGS["kanban"]` with the absolute-path
+`board_path` rule and closed `view_mode` values, declare matching exported properties so
+sanitize/restore/apply cannot drop them, and persist those settings through the normal pane-settings
+surface. Add an empty/error state, Open Board and Create Starter Board actions through `GptyKanban`,
+and a read-only native-Control list showing columns/cards in source order. Keep invalid typed paths
+visible while reporting validation errors. Provide `keyboard_entry`, sensible focus return,
+accessible card names/statuses, and ScrollHints. No card editor, nested navigation, custom grouping,
+drag/drop, or directory scan is required.
+
+Add registry/palette/spawning and `PANE_SETTINGS` sanitize/restore/pane-settings coverage plus
+`test_kanban_pane.gd` for visible source order, create/reload, invalid paths, stale extension,
+keyboard focus, and accessible values. Acceptance: the new class imports, scoped GUT passes,
+`new-pane -t kanban` opens a real `.board` and passes `smoke_pane_api.py`, and untouched pane-type
+order remains intact. Update the repo map, Godot tree, CLI spawn docs, and overview testing list in
+the same row.
+
+## GUI-267
+
+**Kanban board view virtualizes accessible lanes and cards** - GUI-266 provides a working list, but
+the roadmap-scale target cannot instantiate thousands of nested Controls and then collapse them. Add
+`KanbanModel` with Callable-injected services and a native-Control board view that creates/pools
+only visible cards. Do not embed `MarkdownView` or `RichTextLabel` in cards and do not replace
+native accessibility with a custom-painted hit-test canvas in this release.
+
+Deliver horizontal lanes, vertical card virtualization, raw-source column grouping, debounced
+text/assignee/tag/priority/label/date/status filtering, WIP indicators, collapse state, and a
+compact board/list switch. Define Arrow navigation, focus restoration after relayout, screen-reader
+role/name/value text, and ScrollHints for both axes. Collapsed columns must avoid card construction
+from the first frame. Virtual regrouping and drag mutations are later rows.
+
+Measure a representative 4,000-card board before/after: visible node count stays proportional to the
+viewport rather than total cards, filtering is bounded, and frame/memory results are recorded in the
+row. GUT covers model filtering, first-frame collapse, pool reuse, keyboard/focus behavior, and
+accessible values; real UI captures cover both themes and dense lanes. Acceptance: scoped model/pane
+tests, the measurement script, and `ui-capture-check` pass without lowering card caps to hide node
+growth.
+
+## GUI-268
+
+**Kanban card edits preserve modular Markdown fields** - GUI-267 renders boards but remains
+read-only. Connect card/column mutations to CORE-61 through IPC-55 so users can create/edit/delete
+cards, edit raw column names, reorder within a column, and drag or keyboard-move between raw
+columns. The property editor supports generic open/in_progress/blocked/done status, priority/badges,
+assignees, tags, labels, and extensible typed dates without discarding unknown fields.
+
+All edits operate on the source-span model and return a fresh stamp/document. Optimistic updates
+roll back on refusal; conflicts leave the user's draft intact and offer reload/review rather than
+clobbering terminal edits. Raw-column drag/drop has a drop indicator and equivalent keyboard
+operation. Do not move files, infer virtual-lane mutations, edit detail bodies, or interpret roadmap
+statuses specially in this generic editor.
+
+Add model/GUT tests for every field, literal-sigil escaping, invalid dates, duplicate metadata
+warnings, keyboard and pointer moves, create/delete, conflict rollback, and untouched-source golden
+files through the real FFI. Verify unknown fields/comments/prose remain byte-identical outside
+touched spans. Acceptance: scoped Kanban tests and `cargo test -p gpty-gdext` pass, and a live smoke
+demonstrates save followed by terminal-side observation of the expected one-file change.
+
+## GUI-269
+
+**Kanban detail drawer edits Markdown without clobbering external changes** - CORE-62 supplies
+bounded section reads/writes and GUI-268 supplies card editing. Add the corresponding bounded
+`GptyKanban.detail_read`/`detail_write` exports and a drawer that edits only the selected card's
+linked section. Reuse CodeEdit, MarkdownView preview, MarkdownAnchors, ScrollHints, and the
+Wiki-style dirty-buffer leave guard rather than building another Markdown editor.
+
+Opening a card retains board/source identity and fragment. Save uses the loaded section stamp,
+leaves all bytes outside the section untouched, and returns conflict without replacing the dirty
+buffer. Closing, switching cards, reloading, or pane teardown with a dirty draft requires an
+explicit non-destructive choice. Large parent detail files are never loaded wholesale into GDScript.
+Wiki/Open-As routing and automatic polling are separate integrations.
+
+Add FFI fragment/error tests plus GUT coverage for clean open/save, preview, dirty navigation/close,
+conflicting external writes, focus return, and accessible editor/preview controls. Include a
+large-file fixture proving only the selected section crosses the FFI. Acceptance: scoped GUT, `cargo
+test -p gpty-gdext`, `check-ffi-surface`, and a live conflict smoke pass with no secondary file
+write or silent data loss.
+
+## GUI-270
+
+**Kanban reloads clean boards and isolates dirty conflicts** - GUI-269 protects an individual save,
+but terminal/agent edits should also appear without requiring pane recreation. Add focus-triggered
+and low-frequency stamp checks for the active single-file board and open detail section. Pause
+polling while hidden/minimized and do not scan directories or reread full content merely to detect a
+stamp change.
+
+When the board is clean and no detail draft is dirty, reload atomically and preserve the selected
+card, scroll, and focus where source identity still exists. When either buffer is dirty, keep it
+untouched and show a non-destructive external-change banner with reload/review actions. A board
+change must not silently replace a clean detail draft that is based on an older section stamp;
+conflicts compose explicitly. Directory refresh policy arrives with the directory backend.
+
+Add deterministic fake-clock/service tests for clean reload, dirty board, dirty drawer, simultaneous
+changes, deleted/replaced files, focus restoration, hidden-pane suspension, and rapid repeated
+stamps. Live smoke edits the same file from a terminal and verifies both clean reload and dirty
+preservation. Acceptance: scoped GUT and live smoke pass without polling in hidden panes, losing
+drafts, or causing full-file reads on every stamp check.
+
+## GUI-271
+
+**FileOpenTargets centralizes existing file activation routes** - FileTree currently branches
+directly through ViewableFiles and MediaFiles (`godot/scenes/panes/file_tree.gd:95-111`). Extract
+that decision into a pure `file_open_targets.gd` registry before any Kanban route is added. This
+independently deliverable refactor preserves current default activation, absolute-path checks,
+directory navigation, media routing, and confirm-then-`ExternalLink.open` behavior.
+
+Return closed target descriptors rather than pane-specific branching in FileTree. Add the
+right-click and Shift+F10/Menu-key popup through MenuItems/UiWidgets for the existing targets, with
+keyboard focus returned to the invoking item. Do not add Kanban/Wiki targets, change `.md` defaults,
+broaden system-open schemes, or bypass confirmation in this row.
+
+Unit-test the pure registry for supported text, Markdown, media, unknown/binary, extensionless
+names, directories, and non-filesystem paths. Integration tests pin default activation and every
+context-menu route, including the exact external-path confirmation and focus restoration.
+Acceptance: scoped FileOpenTargets/FileTree GUT passes and live smoke shows behavior unchanged from
+the pre-extraction routes. Kanban-specific registration and Wiki handoffs are deliberately left to
+GUI-272.
+
+## GUI-272
+
+**File Tree and Wiki route boards through Kanban** - GUI-271 supplies the neutral registry, GUI-266
+a working single-file pane, and GUI-269 a detail surface. Add `.board` to `ViewableFiles` so Open
+Source in Code Viewer works, then register Kanban as the default `.board` activation and an explicit
+Open as Kanban action for board-structured `.md`. Existing `.md` default activation remains Code
+Viewer.
+
+Extend `WorkspacePaneLifecycle.request_pane_into`
+(`godot/scenes/terminal/workspace_pane_lifecycle.gd:174`), not the Workspace root, with canonical
+single-file board identity for focus-or-spawn. Add WikiPane Open as Kanban and the detail drawer's
+Open in Wiki request using validated absolute/relative paths. Do not duplicate board
+detection/parsing in GDScript and do not add directory-board targets before CORE-63/GUI-273.
+
+Tests cover `.board` default/source routes, `.md` compatibility, canonical-path deduplication,
+requested-fragment navigation, Wiki handoffs, missing/escaping paths, keyboard activation, and
+preservation of media/system-open routes. Acceptance: scoped routing/Wiki/pane-lifecycle GUT plus
+live smoke proves one existing board is focused rather than duplicated and all prior routes remain
+intact. Update the affected user and repo-map documentation in the same row.
+
+## GUI-273
+
+**Nested Kanban boards add bounded navigation and routing** - CORE-63 supplies bounded asynchronous
+directory graphs; GUI-267 supplies the virtualized board; GUI-270 supplies conflict-aware refresh;
+GUI-271 and GUI-272 supply the file-open registry and canonical board focus identity. Add
+breadcrumb/back/forward navigation with `NavHistory`, canonical cycle rejection,
+loading/cancellation states, and directory-aware focus identity. Opening a child never escapes the
+configured root or recursively follows an already active canonical board. Depends on CORE-63,
+GUI-267, GUI-270, GUI-271, and GUI-272.
+
+Add the directory Open as Kanban target now that the backend exists; preserve existing FileTree
+directory navigation and Wiki-vault choices. Display root-index, frontmatter-grouped, and
+folder-per-lane boards in source/deterministic order, but keep all directory cards read-only in this
+slice. Custom grouping and virtual-lane field mutations are GUI-275; no file rename or link rewrite
+is offered here.
+
+GUT covers breadcrumbs, cycles, deterministic grouping from the backend, job cancellation,
+clean/dirty external refresh, focus restoration, and accessible loading/error states. Integration
+tests cover directory routing and canonical focus. Measure navigation and refresh against the
+CORE-63 4,000-card fixture without constructing offscreen cards. Acceptance: scoped GUT/live smoke
+and the large-tree measurement pass with bounded loading and no card/file mutation.
+
+## GUI-274
+
+**Kanban opens the projected gPTY roadmap read-only** - BUILD-372 establishes `roadmap/` as the sole
+writable domain source; GUI-273 supplies nested navigation and GUI-275 supplies view grouping. Add
+Open Project Roadmap when the workspace contains the canonical `roadmap/roadmap.board`, using
+canonical focus-or-spawn and the existing directory/card/detail views. Depends on BUILD-372,
+GUI-273, and GUI-275.
+
+Consume the parsed `read_only` capability already emitted by BUILD-371 and enforced by CORE-61/62
+and IPC-55; this GUI row adds no second policy mechanism. Hide/disable mutation controls and surface
+the backend's `read_only` refusal rather than merely relying on hidden buttons. Default presentation
+retains source row order because order is priority. The adapter displays open, done, dropped, and
+wontfix as four distinct states; it never translates dropped/wontfix into generic blocked or adds an
+in-progress roadmap state. Titles, IDs, detail evidence, commit provenance, and screenshot links
+remain intact. Optional view-only regrouping must not reorder or rewrite the source.
+
+Tests cover exact status mapping, queue order, read-only FFI refusal, hidden mutation actions,
+detail/capture navigation, dropped versus wontfix fixtures, missing projection, and canonical focus
+identity. A live smoke opens the real roadmap through FileTree and the empty-state action and
+verifies no tile operation writes index/status/provenance files. Acceptance: scoped GUT/FFI tests
+and live smoke pass; roadmap audit and sync-docs `--check` remain clean after the session.
+
+## GUI-275
+
+**Kanban virtual lanes edit stable frontmatter fields** - GUI-273 delivers read-only nested
+directory navigation and GUI-268 delivers single-file card mutation. This separate slice adds pane
+settings `group_mode: board | column | field` (default `board`) and a capped validated `group_field`
+override through the closed `PaneTypes.PANE_SETTINGS` schema. Board metadata owns only the document
+default validated by CORE-63. Effective precedence is explicit: `board` uses metadata `group_mode`
+or `column` when absent; `column` always selects raw columns; `field` uses the pane `group_field`,
+then metadata `group_field`, then `status` when both are empty. The pane passes that override with
+the load/group request rather than maintaining a second grouping implementation.
+
+Virtual-lane drag and keyboard moves update only the selected field in the card's existing file with
+its expected stamp; they never rename the file, derive a folder destination, or rewrite
+inbound/outbound links. Folder-per-lane boards and documents with the parsed `read_only` capability
+remain read-only. Multi-valued fields define exact add/remove semantics, unknown groups are
+deterministic, and conflicts preserve the draft/selection while offering review/reload. Generic
+statuses remain distinct from the later read-only roadmap adapter.
+
+Add model/GUT tests for every precedence combination, built-in/custom field, multi-valued cards,
+unknown/empty groups, keyboard and pointer moves, malformed group_field, a read-only root with a
+nested `read_only: false` child, conflict recovery, and untouched-source golden files. Verify only
+the named field's source span changes and no file rename/link rewrite occurs. Acceptance: scoped GUT
+and real-FFI mutation tests pass for nested/frontmatter boards; navigation performance remains
+covered by GUI-273 and is not repeated as this row's acceptance.

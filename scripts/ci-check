@@ -30,9 +30,9 @@ set -euo pipefail
 # `scripts/ci-classes.env`, the same file `scripts/classify-changes` reads for
 # the CI bits: docs, Markdown, the generated bundles, the capability
 # catalogue, the licenses, workflow YAML (lint-only; the app suites cannot
-# exercise a workflow) and the six docs-only scripts (`scripts/docs-check`,
+# exercise a workflow) and the seven docs-only scripts (`scripts/docs-check`,
 # `scripts/build-wiki`, `scripts/build-docs`, `scripts/check-capabilities`,
-# `scripts/roadmap`, `scripts/roadmap_lib.py`).
+# `scripts/roadmap`, `scripts/roadmap_lib.py`, `scripts/docs_rules.py`).
 #
 # A tooling-class change runs the docs gates, the cost gates and a syntax/plan
 # check of the tooling scripts themselves, and stops there. It is an
@@ -71,7 +71,7 @@ cd "$REPO_ROOT"
 # shellcheck source=scripts/ci-classes.env
 . "$REPO_ROOT/scripts/ci-classes.env"
 
-STEPS=(media fmt workflows docs capabilities secrets theme widgets guards ffi log markers lock clippy cost tooling cross versions tests gdext gut smoke audit deny)
+STEPS=(media fmt workflows docs capabilities secrets theme widgets guards extraction uid ffi log markers lock clippy cost tooling cross versions tests gdext gut smoke audit deny)
 
 usage() {
     cat <<'EOF'
@@ -90,7 +90,7 @@ Usage: scripts/ci-check [--fast | --classify | --only <id[,id]> | --list-steps]
   --verbose     stream every gate's output (default; cancels --summary)
   -h | --help   this text
 
-Steps: media fmt workflows docs capabilities secrets theme widgets guards ffi log markers
+Steps: media fmt workflows docs capabilities secrets theme widgets guards extraction uid ffi log markers
        lock clippy cost tooling cross versions tests gdext gut smoke audit deny
 EOF
 }
@@ -160,14 +160,28 @@ validate_class_patterns || exit 2
 
 if $VERBOSE; then SUMMARY=false; fi
 
+# canonicalize_path <path>: `realpath -m` is GNU coreutils only (BSD/macOS
+# realpath has no -m and older releases ship none - scripts/clean notes the
+# same). python3 is already a docs-gate prerequisite of this script, and
+# os.path.realpath resolves existing symlinks and normalizes the rest like
+# `realpath -m`. Prints nothing when python3 cannot run, which the caller
+# treats as a canonicalization failure.
+canonicalize_path() {
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null
+}
+
 # validate_summary_dir <dir>: refuse anything that is not a dedicated summary
-# directory before --summary clears it. The path must be absolute, a canonical
-# directory owned by this user, not a symlink and not a shared directory; an
-# existing directory is accepted only when it carries our marker or holds the
-# legacy log shape (step logs and `results`), so a stray CI_CHECK_LOG_DIR can
-# never wipe a home directory, a repository or an unrelated folder.
+# directory before --summary clears it. The path must be absolute, not a
+# symlink, and must canonicalize (canonicalize_path) to a directory owned by this
+# user that is not a shared directory: a trailing slash, `/./` or `/../`
+# must not bypass the blocklist (BUILD-320). An existing directory is
+# accepted only when it carries our marker, or - for the default summary
+# directory only - holds the legacy log shape (step logs and `results`);
+# any other existing directory is refused whatever it holds, so a stray
+# CI_CHECK_LOG_DIR can never wipe a home directory, a repository or an
+# unrelated folder of step logs.
 validate_summary_dir() {
-    local dir=$1 default=${2:-} entry tmp_root="${TMPDIR:-/tmp}" entries
+    local dir=$1 default=${2:-} entry tmp_root="${TMPDIR:-/tmp}" entries canon default_canon blocked=()
     while [[ "$tmp_root" == */ ]]; do
         tmp_root="${tmp_root%/}"
     done
@@ -179,33 +193,64 @@ validate_summary_dir() {
         echo "ci-check: refusing a symlink summary directory: $dir" >&2
         return 2
     fi
-    case "$dir" in
-        / | "$HOME" | "$REPO_ROOT" | "$tmp_root" | /tmp)
+    canon="$(canonicalize_path "$dir")" || canon=""
+    if [ -z "$canon" ]; then
+        echo "ci-check: cannot canonicalize CI_CHECK_LOG_DIR (python3 required): $dir" >&2
+        return 2
+    fi
+    if [ -L "$canon" ]; then
+        echo "ci-check: refusing a symlink summary directory: $dir" >&2
+        return 2
+    fi
+    # Compare canonical to canonical: on macOS /tmp canonicalizes to
+    # /private/tmp and $TMPDIR to /private/var/..., and REPO_ROOT may keep a
+    # symlinked spelling, so matching raw blocklist entries would never fire
+    # (BUILD-320).
+    for entry in / /tmp "${HOME:-}" "${REPO_ROOT:-}" "$tmp_root"; do
+        [ -n "$entry" ] || continue
+        local resolved
+        resolved="$(canonicalize_path "$entry")" || resolved=""
+        if [ -z "$resolved" ]; then
+            echo "ci-check: cannot canonicalize shared-directory blocklist entry: $entry" >&2
+            return 2
+        fi
+        blocked+=("$resolved")
+    done
+    for entry in "${blocked[@]}"; do
+        if [ -n "$entry" ] && [ "$canon" = "$entry" ]; then
             echo "ci-check: refusing a shared directory as CI_CHECK_LOG_DIR: $dir" >&2
             return 2
-            ;;
-    esac
-    if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+        fi
+    done
+    if [ -e "$canon" ] && [ ! -d "$canon" ]; then
         echo "ci-check: CI_CHECK_LOG_DIR is not a directory: $dir" >&2
         return 2
     fi
-    if [ -d "$dir" ]; then
-        if [ ! -O "$dir" ]; then
+    if [ -d "$canon" ]; then
+        if [ ! -O "$canon" ]; then
             echo "ci-check: CI_CHECK_LOG_DIR is not owned by this user: $dir" >&2
             return 2
         fi
-        if [ -f "$dir/.gpty-ci-check" ]; then
+        if [ -f "$canon/.gpty-ci-check" ]; then
             return 0
         fi
-        if ! entries="$(find "$dir" -mindepth 1 -maxdepth 1 2>/dev/null)"; then
+        default_canon=""
+        if [ -n "$default" ]; then
+            default_canon="$(canonicalize_path "$default")" || default_canon=""
+        fi
+        if ! entries="$(find "$canon" -mindepth 1 -maxdepth 1 2>/dev/null)"; then
             echo "ci-check: cannot inspect summary directory: $dir" >&2
             return 2
         fi
         if [ -z "$entries" ]; then
-            if [ -n "$default" ] && [ "$dir" = "$default" ]; then
+            if [ -n "$default" ] && [ "$canon" = "$default_canon" ]; then
                 return 0
             fi
             echo "ci-check: refusing unmarked empty summary directory: $dir" >&2
+            return 2
+        fi
+        if [ -z "$default_canon" ] || [ "$canon" != "$default_canon" ]; then
+            echo "ci-check: refusing to clear non-summary directory $dir (only the default summary directory accepts unmarked step logs)" >&2
             return 2
         fi
         while IFS= read -r entry; do
@@ -905,6 +950,50 @@ step_guards() {
     fi
 }
 
+# ── Step 3.3c: Workspace decomposition ratchet ────────────────────────
+step_extraction() {
+    # GUI-157 split the workspace hub into focused coordinators; the gate
+    # freezes the measured coordinator budgets and workspace.gd's exact
+    # function allowlist. The self-test proves it still catches growth.
+    header "workspace extraction"
+    if ./scripts/check-workspace-extraction 2>&1; then
+        pass "workspace extraction"
+    else
+        fail "workspace extraction — a GUI-157 module or workspace.gd grew past its ratchet"
+        check_failed
+    fi
+    if ./scripts/check-workspace-extraction --self-test 2>&1; then
+        pass "workspace extraction self-test"
+    else
+        fail "workspace extraction self-test — the ratchet gate no longer sees growth"
+        check_failed
+    fi
+}
+
+# ── Step 3.3d: GDScript uid pairs ──────────────────────────────────────
+step_uid() {
+    # Godot 4.4+ pairs every script with a `.gd.uid` sidecar carrying its
+    # `uid://` resource id, and the sidecar is generated by
+    # `godot --headless --path godot --import` — GUI-205's commit landed the
+    # `.gd` and left the sidecar Unrecorded (BUILD-194), and v0.8.8 shipped
+    # one broken pair. The pairing is a commit-hygiene fact, not a build one:
+    # `check-uid-pairs` reads the index and fails a `.gd` without its sidecar
+    # or an orphan sidecar. Static, no build.
+    header "gdscript uid pairs"
+    if ./scripts/check-uid-pairs 2>&1; then
+        pass "gdscript uid pairs"
+    else
+        fail "gdscript uid pairs — a .gd ships without its .gd.uid (or an orphan sidecar)"
+        check_failed
+    fi
+    if ./scripts/check-uid-pairs --self-test 2>&1; then
+        pass "gdscript uid pairs self-test"
+    else
+        fail "gdscript uid pairs self-test — the uid-pair gate no longer sees drift"
+        check_failed
+    fi
+}
+
 # ── Step 3.4: Secret scan ──────────────────────────────────────────────
 step_secrets() {
     # The values that must never be committed are the ones a pattern can name:
@@ -1330,7 +1419,7 @@ elif $FAST; then
     if [ -z "${CI_CHECK_RANGE_FROM:-}" ] && [ -z "$(changed_paths)" ]; then
         printf "  %b--fast sees an empty index and runs the whole fast set. Stage first, or let the pre-commit hook run it.%b\n" "$BOLD" "$NC"
     fi
-    SELECTED=(media fmt workflows docs capabilities secrets theme widgets guards ffi log markers lock clippy cost tooling)
+    SELECTED=(media fmt workflows docs capabilities secrets theme widgets guards extraction uid ffi log markers lock clippy cost tooling)
 else
     SELECTED=("${STEPS[@]}")
 fi

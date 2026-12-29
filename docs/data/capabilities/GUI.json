@@ -21,16 +21,16 @@
       "id": "gui.pane.close-guard",
       "statement": "closing a pane asks once for the running work the whole action would stop",
       "status": "done",
-      "mechanism": "every destruction path goes through `PaneBody.request_close`; `_ask_running_then` aggregates `has_running_work` for the set and names the workspace and panes in one dialog",
-      "evidence": "godot/scenes/terminal/workspace.gd",
+      "mechanism": "every destruction path goes through `PaneBody.request_close`; `WorkspaceCloseGuard.ask_running_then` aggregates `has_running_work` for the set and names the workspace and panes in one dialog",
+      "evidence": "godot/scenes/terminal/workspace_close_guard.gd",
       "row": "GUI-20"
     },
     {
       "id": "gui.pane.swap",
       "statement": "two panes exchange rectangles, and a pane's type can be replaced without losing its id",
       "status": "done",
-      "mechanism": "the tile geometry is swapped in place and both wrappers re-lay out; a type change is a separate named action that rebuilds the body through `_swap_pane` and keeps the attachment id",
-      "evidence": "godot/scenes/terminal/workspace.gd",
+      "mechanism": "the tile geometry is swapped in place and both wrappers re-lay out; a type change is a separate named action that rebuilds the body through `WorkspacePaneLifecycle.swap_pane` and keeps the attachment id",
+      "evidence": "godot/scenes/terminal/workspace_pane_lifecycle.gd",
       "row": "GUI-6"
     },
     {
@@ -53,24 +53,24 @@
       "id": "gui.workspace.switch",
       "statement": "a workspace switch changes which grid is drawn, not what is running",
       "status": "done",
-      "mechanism": "each workspace owns a grid and a tile manager over one live pane set; the inactive grids are hidden and their process mode disabled, so a hidden pane keeps its child and its grid alive",
-      "evidence": "godot/scenes/terminal/workspace.gd",
+      "mechanism": "each workspace owns a grid and a tile manager over one live pane set; `WorkspaceTabCoordinator.switch_workspace` hides the inactive grids and disables their process mode, so a hidden pane keeps its child and its grid alive",
+      "evidence": "godot/scenes/terminal/workspace_tab_coordinator.gd",
       "row": "GUI-9"
     },
     {
       "id": "gui.layout.persist",
       "statement": "workspace names, directories, profiles and each grid's tiles survive a restart",
       "status": "done",
-      "mechanism": "`_gather_tiles` serializes through the same sanitizer a restore runs, and the store is written on quit and on every switch; an empty grid is saved as empty and restores empty",
-      "evidence": "godot/scenes/terminal/workspace.gd",
+      "mechanism": "`WorkspaceSession.gather_tiles` serializes through the same sanitizer a restore runs, and `WorkspaceTabCoordinator` writes the store on quit and on every switch; an empty grid is saved as empty and restores empty",
+      "evidence": "godot/scenes/terminal/workspace_session.gd",
       "row": "GUI-8"
     },
     {
       "id": "gui.layout.restore-notice",
       "statement": "a restore names the settings, environment and panes it refused instead of dropping them silently",
       "status": "done",
-      "mechanism": "`sanitize_tile` reports each dropped key and `_restore_into` raises one toast per class \u2014 unsupported setting, file-supplied environment, pane ceiling \u2014 naming the panes and where to fix it",
-      "evidence": "godot/scenes/terminal/workspace.gd"
+      "mechanism": "`sanitize_tile` reports each dropped key and `WorkspaceTabCoordinator.restore_into` raises one toast per class \u2014 unsupported setting, file-supplied environment, pane ceiling \u2014 naming the panes and where to fix it",
+      "evidence": "godot/scenes/terminal/workspace_tab_coordinator.gd"
     },
     {
       "id": "gui.theme.single-theme",
@@ -210,8 +210,8 @@
       "id": "gui.tile.animation",
       "statement": "a created, closed or swapped pane moves between its rectangles instead of appearing and vanishing in one frame",
       "status": "planned",
-      "mechanism": "no motion layer exists: `_apply_layout` writes every rect in one pass, so a new pane appears fully formed, a closed one vanishes and a swap teleports both bodies",
-      "evidence": "godot/scenes/terminal/workspace.gd",
+      "mechanism": "no motion layer exists: `WorkspaceLayoutCoordinator.apply_layout` writes every rect in one pass, so a new pane appears fully formed, a closed one vanishes and a swap teleports both bodies",
+      "evidence": "godot/scenes/terminal/workspace_layout_coordinator.gd",
       "row": "GUI-109"
     },
     {

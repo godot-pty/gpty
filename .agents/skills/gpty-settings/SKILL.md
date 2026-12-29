@@ -1,6 +1,6 @@
 ---
 name: gpty-settings
-description: "Pattern for adding new settings to gpty's SettingsManager, settings_panel.gd, workspace.gd, and sidebar.gd."
+description: "Pattern for adding new settings to gpty's SettingsManager, settings_panel.gd, workspace.gd + its workspace_* coordinators, and sidebar.gd."
 ---
 
 # Adding a new setting to gpty
@@ -75,8 +75,8 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
 - A startup-pending setting gets its action in the section's sticky header, not inline: GUI-190's
   `RestartBtn` sits in `_add_section_reset`'s `reset_host` at index 0 (left of Reset, outside the
   scroll), visible exactly while `RendererInfo.pending_text` begins "Restart to apply", and defers
-  to `Workspace.request_restart()` - the consent walk and the spawn live in `workspace.gd`, never
-  in the panel
+  to `Workspace.request_restart()` (the root facade over `WorkspaceCloseGuard.request_restart()`) -
+  the consent walk and the spawn live in `workspace_close_guard.gd`, never in the panel
 - A launch-time engine flag is invisible to scripts - `OS.get_cmdline_args()` has already lost
   the consumed ones (pitfalls-platform-ci): a row that must know one recorded the *effect* in
   `_on_init()` before anything could move it (`_startup_renderer_requested`,
@@ -89,9 +89,11 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
   authored data rather than restore a shipped default. User-owned stores have their own write path
   (the tab's Add/Edit/Delete controls), not a reset lambda
 
-## 3. Workspace (`godot/scenes/terminal/workspace.gd`)
+## 3. Workspace (`godot/scenes/terminal/workspace.gd` + `workspace_*` coordinators)
 
-- In `_on_settings_changed()`, add logic to apply the new setting
+- In `_on_settings_changed()`, add logic to apply the new setting; domain-specific application lives
+  in the owning coordinator (`WorkspaceSidebarCoordinator` for sidebar mode/effects/colors,
+  `WorkspacePerformanceController` for performance settings), which the root method calls
 - A setting a terminal consumes (font size, the inner padding) goes in
   `SettingsManager.apply_to_terminal`'s dictionary instead: `_on_settings_changed` broadcasts it to every
   terminal in every workspace, and the pane's property setter does the live work. A colour that only
@@ -101,15 +103,15 @@ When adding a new user-facing setting to the gpty terminal emulator, follow this
   repaints on `settings_changed`
 - A setting that switches a whole surface (the chrome palette) gets its own signal and listener
   rather than living in `_on_settings_changed`: `SettingsManager.apply_appearance()` resolves the
-  mode and emits `appearance_changed`, and `Workspace._on_appearance_changed()` rebuilds the
+  mode and emits `appearance_changed`, and root `Workspace._on_appearance_changed()` rebuilds the
   `Theme`, the clear colour and every pushed colour. `save_settings()` resolves the appearance
   *before* it emits `settings_changed`, so a listener never reads the previous palette
 - If the setting affects window state, use `DisplayServer` APIs (see window mode patterns); a whole-window
   visual goes through `WindowChrome.apply_opacity`, which owns the `Window.transparent`/`transparent_bg` pair
   and the workspace's opacity veil - a per-surface modulate compounds (see `pitfalls-gdscript.md`)
-- For visual changes, call `_apply_layout()` if needed
+- For visual changes, call `_apply_layout()` if needed (its owner is `WorkspaceLayoutCoordinator.apply_layout()`)
 
-## 4. Sidebar (`godot/scenes/ui/sidebar.gd`)
+## 4. Sidebar (`godot/scenes/ui/sidebar.gd`, wired by `WorkspaceSidebarCoordinator`)
 
 - If the setting has a sidebar control, wire it to emit a request signal
 - Connect `SettingsManager.settings_changed` to sync the sidebar control when settings change externally

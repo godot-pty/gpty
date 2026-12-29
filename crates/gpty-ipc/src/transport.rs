@@ -394,6 +394,9 @@ mod tests {
 
     #[test]
     fn default_socket_path_is_non_empty() {
+        // Readers hold the shared lock too: this read must not race a
+        // concurrent set/remove (test_env module docs).
+        let _env = crate::test_env::lock();
         let path = default_socket_path();
         assert!(!path.is_empty());
     }

@@ -127,7 +127,7 @@ var cfg_scheme_light := ""
 var cfg_max_fps := 0
 ## The Performance section's store (GUI-189). `cfg_renderer` is startup-only
 ## (it reaches the engine through `user://override.cfg`); the graph rows are
-## applied live by `VaultGraph3D`, the rest by `Workspace._apply_performance_settings`.
+## applied live by `VaultGraph3D`, the rest by `WorkspacePerformanceController._apply_performance_settings`.
 var cfg_renderer := RENDERER_DEFAULT
 var cfg_graph_msaa := 1
 var cfg_graph_scale := 100

@@ -45,8 +45,8 @@ func after_each():
 		_ws = null
 	MockAutoloads.teardown()
 
-## The mock store ships one workspace with one terminal: `_init_workspaces`
-## rebuilds it and `_restore_into` spawns its pane, exactly like a real launch.
+## The mock store ships one workspace with one terminal: `WorkspaceTabCoordinator.init_workspaces`
+## rebuilds it and `WorkspaceTabCoordinator.restore_into` spawns its pane, exactly like a real launch.
 func _start_workspace() -> Control:
 	var ws = WorkspaceScript.new()
 	_ws = ws
@@ -133,9 +133,9 @@ func test_switching_to_a_restored_but_unvisited_workspace_focuses_its_first_term
 	var ws = await _start_workspace()
 	ws._add_workspace()
 	assert_eq(ws._active, 1, "precondition: the new workspace is active")
-	# A restored pane is not a user gesture: `_restore_into` spawns with
+	# A restored pane is not a user gesture: `WorkspaceTabCoordinator.restore_into` spawns with
 	# `activate := false`, so the workspace it builds was never activated.
-	var spawned = ws._spawn_pane_into(ws._workspaces[1], "terminal", {}, false)
+	var spawned = ws._pane_lifecycle.spawn_pane_into(ws._workspaces[1], "terminal", {}, false)
 	assert_not_null(spawned, "precondition: the second workspace holds a terminal")
 	var tm: TerminalManager = ws._workspaces[1].tm
 	assert_null(tm.last_body, "precondition: building the workspace activated no pane")

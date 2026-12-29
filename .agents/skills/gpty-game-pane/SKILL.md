@@ -20,7 +20,7 @@ description: "Build embedded mini-games for gPTY's Game Pane (v0.14): GameHost c
 Use an explicit enum FSM (`State { READY, PLAYING, PAUSED, ATTENTION_PAUSED, GAME_OVER }`):
 - Only tick game simulation while `state == State.PLAYING` **and** `is_visible_in_tree()` is `true`.
 - **`GUI-174` (pause when hidden):** Override `_notification(NOTIFICATION_VISIBILITY_CHANGED)` — when `!is_visible_in_tree()`, transition `PLAYING -> PAUSED` and call `set_process(false)`.
-- **`GUI-178` (step aside on attention):** When another pane requests attention or an overlay opens (`Workspace._keyboard_overlay()`), transition `PLAYING -> ATTENTION_PAUSED` so the user never loses a run while answering an agent prompt.
+- **`GUI-178` (step aside on attention):** When another pane requests attention or an overlay opens (`WorkspaceFocusCoordinator._keyboard_overlay()`), transition `PLAYING -> ATTENTION_PAUSED` so the user never loses a run while answering an agent prompt.
 
 ## 3. 2D Custom Drawing (`_draw()`) & Palette Compliance
 

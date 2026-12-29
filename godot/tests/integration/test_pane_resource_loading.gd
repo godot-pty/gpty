@@ -3,7 +3,7 @@ extends GutTest
 # resource. `res://tests/fixtures/evil_font.tres` runs an embedded GDScript
 # when a resource loader reads it (it writes `GPTY_EXPLOIT_SENTINEL`).
 #
-# Every test here drives the *real* path - `Workspace._restore_into` for a
+# Every test here drives the *real* path - `WorkspaceTabCoordinator.restore_into` for a
 # tile, `ProfileManager` + restore for a profile, `SettingsManager` + spawn
 # for settings.json - and asserts the bundled font came out and the sentinel
 # never appeared. Before the fix a tile's `font_bold_path` (never saved, but
@@ -66,7 +66,7 @@ func _restore(settings: Dictionary) -> Control:
 		"col": 0, "row": 0, "cspan": PaneTypes.GRID, "rspan": PaneTypes.GRID,
 		"settings": settings,
 	}]
-	ws._restore_into(ws._workspaces[0], tiles)
+	ws._tab_coordinator.restore_into(ws._workspaces[0], tiles)
 	return ws._tm._find_body(ws._tm.tiles[0].wrapper)
 
 ## The bundled faces, and no code executed.
@@ -107,7 +107,7 @@ func test_a_profile_tile_cannot_choose_a_font_to_load():
 	var profile := ProfileManager.find_profile("Exploit font")
 	assert_false(profile.is_empty(), "the profile must survive the store round-trip")
 	var ws := await _make_workspace()
-	ws._restore_into(ws._workspaces[0], profile.get("tiles", []))
+	ws._tab_coordinator.restore_into(ws._workspaces[0], profile.get("tiles", []))
 	var body = ws._tm._find_body(ws._tm.tiles[0].wrapper)
 	_assert_bundled(body)
 

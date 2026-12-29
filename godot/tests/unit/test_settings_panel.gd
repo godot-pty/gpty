@@ -1050,7 +1050,7 @@ func test_the_rail_folds_to_icons_and_keeps_its_targets():
 	mode_btn.pressed.emit()
 	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_ICONS,
 		"the fold writes the chrome setting")
-	await wait_frames(2)
+	await wait_seconds(0.2)
 	assert_almost_eq(_panel._rail_scroll.size.x, SettingsPanel.RAIL_ICONS_WIDTH, 0.5)
 	for id in SettingsPanel.SETTINGS_SECTIONS:
 		var btn: Button = _panel._rail_buttons[id]
@@ -1067,7 +1067,7 @@ func test_the_rail_folds_to_icons_and_keeps_its_targets():
 	assert_eq(KeyboardFocus.reachable_children(_panel._rail).size(),
 		SettingsPanel.SETTINGS_SECTIONS.size() + 1,
 		"the fold control and every section are reachable")
-	await wait_frames(2)
+	await wait_seconds(0.2)
 	assert_gt(_panel.section_content("system").size.x, text_content_width,
 		"the content column gains the rail's difference")
 
@@ -1081,9 +1081,10 @@ func test_the_rail_folds_to_icons_and_keeps_its_targets():
 
 	mode_btn.pressed.emit()
 	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_TEXT)
-	await wait_frames(2)
+	await wait_seconds(0.2)
 	assert_almost_eq(_panel._rail_scroll.size.x, text_width, 0.5,
 		"the text mode comes back at its measured width")
+	await wait_frames(2)
 	assert_almost_eq(_panel.section_content("system").size.x, text_content_width, 0.5,
 		"the content column gives the width back")
 
@@ -1799,6 +1800,7 @@ func test_the_settings_rail_row_folds_the_rail_and_the_caret_syncs_it():
 	UiWidgets.radio_step(group, 1)
 	assert_eq(SettingsManager.cfg_settings_rail, SettingsManager.SETTINGS_RAIL_ICONS,
 		"the pick writes the chrome setting")
+	await wait_seconds(0.2)
 	assert_almost_eq(_panel._rail_scroll.custom_minimum_size.x,
 		SettingsPanel.RAIL_ICONS_WIDTH, 0.5, "the rail folds live")
 	_panel._toggle_rail_mode()

@@ -1166,7 +1166,9 @@ mod tests {
     /// specs (shift-right on 17-digit zero channels, shift-left on 16 `f`
     /// digits). `EscapeStringGuard` rewrites both to `#0` before vte sees
     /// them, so the chunk is not dropped and the grid stays usable; the
-    /// exact rewrite is pinned by `escstring`'s own test.
+    /// exact rewrite is pinned by `escstring`'s own test. The C0-filled code
+    /// is the 2026-12-28 fuzz input: vte drops the NULs before parsing, so
+    /// the guard must too or the rewrite is skipped.
     #[test]
     fn feed_survives_malformed_legacy_color() {
         let mut g = TermGrid::new(5, 20);
@@ -1178,6 +1180,12 @@ mod tests {
         fs.extend(std::iter::repeat_n(b'f', 48));
         fs.push(0x07);
         g.feed(&fs);
+        let mut c0 = b"\x1b]10".to_vec();
+        c0.extend(std::iter::repeat_n(0, 13));
+        c0.extend_from_slice(b";#");
+        c0.extend(std::iter::repeat_n(b'0', 51));
+        c0.push(0x07);
+        g.feed(&c0);
         g.feed(b"ok\r\n");
         let rows = g.renderable_rows();
         assert_eq!(rows[0][0].ch, 'o');

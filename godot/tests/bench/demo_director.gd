@@ -41,6 +41,11 @@ const SCENARIOS := [
 var _workspace: Control = null
 var _settings: Node = null
 var _store: Node = null
+## Set by `_fail` and checked after every await in `_run`: `quit(2)` is
+## honoured at the next suspension point, so without the checks the run would
+## still record frames, write the timeline and end at `quit(0)` over a failed
+## settle or a frame write that failed (BUILD-188/189).
+var _failed := false
 var _out_dir := ""
 var _frames_dir := ""
 var _fps := DEFAULT_FPS
@@ -141,11 +146,19 @@ func _run(scenario: String) -> void:
 	_workspace = load("res://scenes/main.tscn").instantiate()
 	root.add_child(_workspace)
 	await _settle_window(size)
+	if _failed:
+		return
 	Engine.max_fps = 60
 	await _wait_initial_ready(scenario)
+	if _failed:
+		return
 
 	_start_recording()
+	if _failed:
+		return
 	await _execute_scenario(scenario)
+	if _failed:
+		return
 	_stop_recording()
 	_write_timeline(scenario)
 
@@ -286,7 +299,7 @@ func _wait_initial_ready(scenario: String) -> void:
 	if scenario == "appearance":
 		await _wait_s(0.4)
 		return
-	var bodies: Array = _workspace._pane_bodies(_workspace._active_workspace())
+	var bodies: Array = _workspace._session.pane_bodies(_workspace._session.active_workspace())
 	if not bodies.is_empty():
 		_workspace.activate_pane(bodies[0])
 	# Wait for terminal shells to paint their prompt and wiki graphs to finish building.
@@ -331,17 +344,21 @@ func _stop_recording() -> void:
 
 
 func _on_frame_post_draw() -> void:
-	if not _recording:
+	if not _recording or _failed:
 		return
 	var now := Time.get_ticks_usec()
 	if now < _next_capture_usec:
 		return
 	_capture_frame()
+	if _failed:
+		return
 	while _next_capture_usec <= now:
 		_next_capture_usec += _frame_period_usec
 
 
 func _capture_frame() -> void:
+	if _failed:
+		return
 	var image: Image = root.get_texture().get_image()
 	if image == null:
 		return
@@ -352,10 +369,14 @@ func _capture_frame() -> void:
 	var filename := "frame_%06d.ppm" % _frame_idx
 	var path := _frames_dir.path_join(filename)
 	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f != null:
-		f.store_buffer(("P6\n%d %d\n255\n" % [w, h]).to_ascii_buffer())
-		f.store_buffer(image.get_data())
-		f.close()
+	if f == null:
+		# The timeline must list only frames that exist: an entry for a frame
+		# that was never written breaks demo-compose (BUILD-189).
+		_fail("frame write failed: %s" % path)
+		return
+	f.store_buffer(("P6\n%d %d\n255\n" % [w, h]).to_ascii_buffer())
+	f.store_buffer(image.get_data())
+	f.close()
 	var t := float(Time.get_ticks_usec() - _capture_start_usec) / 1000000.0
 	_frames_meta.append({"file": filename, "t": snappedf(t, 0.001)})
 	_frame_idx += 1
@@ -1000,5 +1021,6 @@ func _parse_args(raw: PackedStringArray) -> Dictionary:
 
 
 func _fail(message: String) -> void:
+	_failed = true
 	printerr("demo_director: " + message)
 	quit(2)

@@ -119,7 +119,7 @@ func test_escape_outside_the_bar_is_not_ours():
 	assert_eq(ws.get_viewport().gui_get_focus_owner(), body,
 		"precondition: the terminal holds the keyboard")
 
-	assert_false(ws._escape_window_chrome(),
+	assert_false(ws._focus_coordinator._escape_window_chrome(),
 		"a focus owner outside the bar is not this branch's")
 	await _press_key(KEY_ESCAPE)
 	assert_eq(ws.get_viewport().gui_get_focus_owner(), body,

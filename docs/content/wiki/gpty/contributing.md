@@ -66,8 +66,8 @@ One rule for the scripts that build pinned dependencies (`media-deps`, `bundle-m
 One script is the contract:
 
 ```bash
-./scripts/ci-check          # fmt, workflow lint, clippy, Rust tests, GUT, audit
-./scripts/ci-check --fast   # fmt, workflow lint, clippy only
+./scripts/ci-check          # the full gate: media through deny (Rust, GUT, smoke, audit, deny)
+./scripts/ci-check --fast   # the pre-commit subset: media through tooling (no Rust/GUT/app matrix)
 ```
 
 Narrower loops while iterating:
@@ -99,7 +99,7 @@ Install the repository's git hooks once per clone:
 
 | Hook | Runs |
 |---|---|
-| `pre-commit` | Formatting, workflow lint, clippy |
+| `pre-commit` | `scripts/ci-check --fast` on the staged index, then the advisory staged OCR review |
 | `commit-msg` | Conventional Commits check |
 | `pre-push` | The full CI suite |
 

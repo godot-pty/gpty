@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""Keep the GUI-157 workspace decomposition from growing back into a hub.
+
+`godot/scenes/terminal/workspace.gd` was the repository's largest defect hotspot
+before GUI-157 split its domains into focused coordinators. This gate freezes
+the measured result of that extraction:
+
+    module                                      lines  funcs
+    WorkspaceSession                              424     27  (budget 450 / 28)
+    WorkspaceLayoutCoordinator                    338     20  (budget 380 / 20)
+    WorkspaceTrustGate                            449     23  (budget 450 / 24)
+    WorkspaceIpcBridge                            283     16  (budget 380 / 18)
+    WorkspacePaneLifecycle                        496     30  (budget 600 / 32)
+    WorkspaceCloseGuard                           297     14  (budget 430 / 16)
+    WorkspaceTabCoordinator                       630     28  (budget 700 / 32)
+    WorkspaceProfileCoordinator                   400     16  (budget 400 / 16)
+    WorkspaceFocusCoordinator                     416     24  (budget 450 / 26)
+    WorkspaceCommandCoordinator                   134      8  (budget 170 / 10)
+    WorkspaceSidebarCoordinator                   221     15  (budget 300 / 15)
+    WorkspaceEventRouter                          299     14  (budget 380 / 16)
+    WorkspacePerformanceController                154      9  (budget 180 / 10)
+    workspace.gd (composition root + facade)     1232     99  (cap 1247 lines)
+
+The module line/function ceilings are the reviewed budgets in
+TEMP/GUI-157-review.md §3. The workspace.gd line cap is its measured final
+count plus the review's 15-line growth allowance. Its 99 function names are
+frozen in ALLOWLIST; a new Workspace `func` fails by name, and removing an
+allowlisted function fails until this file is updated (so a stale allowlist
+entry cannot silently let the function be re-added). An unlisted
+`workspace*.gd` module fails too, so the hub cannot grow back by adding a new
+file. Only comments and blank lines are included in the raw line budget: no
+runtime claim is made here.
+
+Exit codes: 0 clean, 1 violations, 2 missing tree or required module.
+Reads only outside `--self-test`, which writes solely inside its own temporary
+directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TERMINAL = Path("godot") / "scenes" / "terminal"
+WORKSPACE = TERMINAL / "workspace.gd"
+
+# Path -> (line ceiling, function ceiling) from TEMP/GUI-157-review.md §3.
+MODULES: dict[str, tuple[int, int]] = {
+    "godot/scenes/terminal/workspace_session.gd": (450, 28),
+    "godot/scenes/terminal/workspace_layout_coordinator.gd": (380, 20),
+    "godot/scenes/terminal/workspace_trust_gate.gd": (450, 24),
+    "godot/scenes/terminal/workspace_ipc_bridge.gd": (380, 18),
+    "godot/scenes/terminal/workspace_pane_lifecycle.gd": (600, 32),
+    "godot/scenes/terminal/workspace_close_guard.gd": (430, 16),
+    "godot/scenes/terminal/workspace_tab_coordinator.gd": (700, 32),
+    "godot/scenes/terminal/workspace_profile_coordinator.gd": (400, 16),
+    "godot/scenes/terminal/workspace_focus_coordinator.gd": (450, 26),
+    "godot/scenes/terminal/workspace_command_coordinator.gd": (170, 10),
+    "godot/scenes/terminal/workspace_sidebar_coordinator.gd": (300, 15),
+    "godot/scenes/terminal/workspace_event_router.gd": (380, 16),
+    "godot/scenes/terminal/workspace_performance_controller.gd": (180, 10),
+}
+
+# Measured final workspace.gd count (1,232) + the review's 15-line allowance.
+WORKSPACE_LINE_CAP = 1247
+
+# Exact final workspace.gd function allowlist (99 functions, sorted).
+ALLOWLIST: tuple[str, ...] = (
+    "_activate_profile",
+    "_active_workspace",
+    "_add_workspace",
+    "_append_move_menu",
+    "_apply_active_workspace_profile",
+    "_apply_active_workspace_view",
+    "_apply_layout",
+    "_apply_ui_colors",
+    "_apply_window_mode",
+    "_ask_close",
+    "_await_settle",
+    "_begin_workspace_rename",
+    "_build_workspaces",
+    "_clear_active_workspace_profile",
+    "_clear_workspace",
+    "_close_all_workspaces",
+    "_close_sidebar_flyout",
+    "_close_workspace",
+    "_close_workspace_now",
+    "_cycle_sidebar_mode",
+    "_delete_profile",
+    "_do_activate",
+    "_do_reset_now",
+    "_effective_fps",
+    "_emit_ipc_answer",
+    "_event_router_panes",
+    "_execute_command",
+    "_exit_tree",
+    "_flash_concept",
+    "_followers_of",
+    "_gather_tiles",
+    "_handle_ipc_method",
+    "_input",
+    "_keyboard_overlay",
+    "_kill_failed_pane",
+    "_kill_now",
+    "_list",
+    "_move_panes_into",
+    "_notification",
+    "_on_appearance_changed",
+    "_on_pane_child_failed",
+    "_on_pane_child_started",
+    "_on_pane_closed",
+    "_on_settings_changed",
+    "_on_workspace_menu",
+    "_open_active_search",
+    "_open_concept_graph",
+    "_open_pane_settings_for",
+    "_open_profile_in_new_workspace",
+    "_palette_overlay",
+    "_pane_bodies",
+    "_pane_ceiling_refusal",
+    "_performance_status_bar",
+    "_process",
+    "_profile_consented",
+    "_prune_history_deferred",
+    "_push_concepts_deferred",
+    "_quit_from_ipc",
+    "_ready",
+    "_record_active_pane",
+    "_refresh_plugin_content_deferred",
+    "_refresh_profile_buttons",
+    "_refresh_status_bar",
+    "_rename_profile",
+    "_rename_workspace",
+    "_reset_now",
+    "_resolve_pane_target",
+    "_restore_into",
+    "_save",
+    "_save_current_as_profile",
+    "_save_workspaces_to_store",
+    "_set_backgrounded",
+    "_set_workspace_cwd",
+    "_sidebar_flyout_bounds",
+    "_sidebar_flyout_visible",
+    "_sidebar_open_pane_settings",
+    "_sidebar_pane_menu",
+    "_sidebar_reset_panes",
+    "_sidebar_sync_settings_row",
+    "_sidebar_window_mode",
+    "_spawn_pane",
+    "_swap_pane",
+    "_swap_pane_now",
+    "_switch_workspace",
+    "_sync_pane_titlebars",
+    "_tiles_untrusted",
+    "_tiles_untrusted_without_consent",
+    "_toggle_palette",
+    "_toggle_settings",
+    "_uninstall_profile_plugin",
+    "_update_profile_list",
+    "_update_workspace_ui",
+    "_wire_tm",
+    "_workspace_for_body",
+    "activate_pane",
+    "apply_window_alpha",
+    "get_terminal_for_ffi",
+    "request_quit",
+    "request_restart",
+)
+
+FUNC = re.compile(r"^\s*(?:static\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+def strip_code(raw: str, triple: str | None) -> tuple[str, str | None]:
+    """Return the code portion of one line and the open triple-quote state."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    if triple is not None:
+        close = raw.find(triple)
+        if close == -1:
+            return "", triple
+        i = close + 3
+        triple = None
+    quote: str | None = None
+    while i < n:
+        ch = raw[i]
+        if quote is not None:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "#":
+            break
+        if raw.startswith('"""', i) or raw.startswith("'''", i):
+            triple = raw[i : i + 3]
+            close = raw.find(triple, i + 3)
+            if close == -1:
+                return "".join(out), triple
+            i = close + 3
+            triple = None
+            continue
+        if ch in "\"'":
+            quote = ch
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), triple
+
+
+def function_names(text: str) -> list[str]:
+    """Function declaration names, ignoring comments and triple-quoted strings."""
+    names: list[str] = []
+    triple: str | None = None
+    for raw in text.splitlines():
+        code, triple = strip_code(raw, triple)
+        match = FUNC.match(code)
+        if match:
+            names.append(match.group(1))
+    return names
+
+
+def line_count(text: str) -> int:
+    return len(text.splitlines())
+
+
+def scan(root: Path) -> tuple[list[str], list[str], int, int, int]:
+    """Return (violations, missing files, module count, workspace lines/functions)."""
+    violations: list[str] = []
+    missing: list[str] = []
+    terminal = root / TERMINAL
+    if not terminal.is_dir():
+        return [], [str(TERMINAL)], 0, 0, 0
+
+    ws_path = root / WORKSPACE
+    if not ws_path.is_file():
+        missing.append(str(WORKSPACE))
+    for relative in MODULES:
+        if not (root / relative).is_file():
+            missing.append(relative)
+    if missing:
+        return [], sorted(missing), 0, 0, 0
+
+    module_count = 0
+    for relative, (line_budget, func_budget) in MODULES.items():
+        module_count += 1
+        text = (root / relative).read_text(encoding="utf-8", errors="replace")
+        lines = line_count(text)
+        funcs = len(function_names(text))
+        if lines > line_budget:
+            violations.append(
+                f"{relative}: {lines} lines exceeds budget {line_budget}")
+        if funcs > func_budget:
+            violations.append(
+                f"{relative}: {funcs} functions exceeds budget {func_budget}")
+
+    ws_text = ws_path.read_text(encoding="utf-8", errors="replace")
+    ws_lines = line_count(ws_text)
+    ws_funcs = function_names(ws_text)
+    if ws_lines > WORKSPACE_LINE_CAP:
+        violations.append(
+            f"{WORKSPACE}: {ws_lines} lines exceeds cap {WORKSPACE_LINE_CAP}")
+    allow = set(ALLOWLIST)
+    present = set(ws_funcs)
+    for name in sorted(present - allow):
+        violations.append(
+            f"{WORKSPACE}: unauthorized function '{name}' (not in allowlist)")
+    for name in sorted(allow - present):
+        violations.append(
+            f"{WORKSPACE}: allowlisted function '{name}' is missing "
+            "(remove it from ALLOWLIST)")
+    expected = {Path(relative).name for relative in MODULES}
+    for path in sorted(terminal.glob("workspace*.gd")):
+        if path.name in expected or path == ws_path:
+            continue
+        violations.append(
+            f"{TERMINAL / path.name}: unlisted workspace module "
+            "(add it to MODULES or move the code into an existing coordinator)")
+    return violations, [], module_count, ws_lines, len(ws_funcs)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="check-workspace-extraction",
+        description=__doc__.splitlines()[0],
+    )
+    parser.add_argument("--root", type=Path, default=ROOT,
+                        help="repository root to scan")
+    parser.add_argument("--self-test", action="store_true",
+                        help="prove the ratchet scan itself")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
+
+    root = args.root
+    violations, missing, module_count, ws_lines, ws_func_count = scan(root)
+    if missing:
+        for path in missing:
+            print(
+                f"check-workspace-extraction: missing required tree/file: {path}",
+                file=sys.stderr)
+        return 2
+    if violations:
+        print("check-workspace-extraction: keep GUI-157 modules inside their budgets")
+        for report in violations:
+            print(f"check-workspace-extraction: {report}")
+        print(
+            f"  {len(violations)} violation(s): move new behaviour into a "
+            "coordinator, lower a reported allowlist/cap, or explicitly revise "
+            "the GUI-157 ratchet")
+        return 1
+    print(
+        f"check-workspace-extraction: workspace.gd {ws_lines}/{WORKSPACE_LINE_CAP} "
+        f"lines, {ws_func_count}/{len(ALLOWLIST)} functions; {module_count} modules "
+        "within budget")
+    return 0
+
+
+# --- Self-test ---------------------------------------------------------------
+
+def _write_fixture(root: Path) -> None:
+    terminal = root / TERMINAL
+    if terminal.exists():
+        shutil.rmtree(terminal)
+    terminal.mkdir(parents=True)
+    for relative in MODULES:
+        path = root / relative
+        path.write_text(
+            "extends RefCounted\n\n"
+            + "".join(f"func helper_{i}():\n\tpass\n\n" for i in range(2)),
+            encoding="utf-8",
+        )
+    lines = ["extends Control", ""]
+    for name in ALLOWLIST:
+        lines.extend([f"func {name}():", "\tpass", ""])
+    (root / WORKSPACE).write_text("\n".join(lines), encoding="utf-8")
+
+
+def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = main(argv)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def self_test() -> int:
+    checks: list[tuple[str, bool]] = []
+    with tempfile.TemporaryDirectory(prefix="check-workspace-extraction-") as tmp:
+        root = Path(tmp)
+        args = ["--root", str(root)]
+
+        def reset() -> None:
+            _write_fixture(root)
+
+        reset()
+        rc, out, err = _run_cli(args)
+        checks.append(("clean fixture passes",
+                       rc == 0 and "within budget" in out))
+
+        ws = root / WORKSPACE
+        with ws.open("a", encoding="utf-8") as handle:
+            handle.write("\n" * 1000)
+        rc, out, err = _run_cli(args)
+        checks.append(("workspace.gd line overflow fails",
+                       rc == 1 and "exceeds cap" in out and "workspace.gd" in out))
+
+        reset()
+        with ws.open("a", encoding="utf-8") as handle:
+            handle.write("func new_hub_helper():\n\tpass\n")
+        rc, out, err = _run_cli(args)
+        checks.append(("unauthorized workspace func fails by name",
+                       rc == 1 and "unauthorized function 'new_hub_helper'" in out))
+
+        reset()
+        module = root / "godot/scenes/terminal/workspace_command_coordinator.gd"
+        with module.open("a", encoding="utf-8") as handle:
+            handle.write("\n" * 170)
+        rc, out, err = _run_cli(args)
+        checks.append(("module line overflow names path and budget",
+                       rc == 1 and "workspace_command_coordinator.gd" in out
+                       and "exceeds budget 170" in out))
+
+        reset()
+        with module.open("a", encoding="utf-8") as handle:
+            handle.write("".join(f"func extra_{i}():\n\tpass\n" for i in range(9)))
+        rc, out, err = _run_cli(args)
+        checks.append(("module function overflow names path and budget",
+                       rc == 1 and "exceeds budget 10" in out))
+
+        reset()
+        with ws.open("a", encoding="utf-8") as handle:
+            handle.write(
+                "# func fake_comment():\n"
+                "\"\"\"\n"
+                "func fake_in_triple():\n"
+                "\tpass\n"
+                "\"\"\"\n"
+                "'''\n"
+                "func fake_in_single_triple():\n"
+                "'''\n"
+                "var note := \"func fake_in_string():\"\n"
+            )
+        rc, out, err = _run_cli(args)
+        checks.append(("comments, strings and triple-quoted funcs are ignored",
+                       rc == 0))
+
+        reset()
+        text = ws.read_text(encoding="utf-8")
+        ws.write_text(text.replace("func _list():\n\tpass\n\n", ""),
+                      encoding="utf-8")
+        rc, out, err = _run_cli(args)
+        checks.append(("removed allowlisted func fails as stale",
+                       rc == 1 and "allowlisted function '_list' is missing" in out))
+
+        reset()
+        extra = root / "godot/scenes/terminal/workspace_new_coordinator.gd"
+        extra.write_text("extends RefCounted\n", encoding="utf-8")
+        rc, out, err = _run_cli(args)
+        checks.append(("unlisted workspace module fails",
+                       rc == 1 and "unlisted workspace module" in out))
+
+        reset()
+        (root / "godot/scenes/terminal/workspace_session.gd").unlink()
+        rc, out, err = _run_cli(args)
+        checks.append(("missing required file exits 2",
+                       rc == 2 and "missing required tree/file" in err))
+
+        reset()
+        import shutil
+        shutil.rmtree(root / "godot")
+        rc, out, err = _run_cli(args)
+        checks.append(("missing tree exits 2",
+                       rc == 2 and "missing required tree/file" in err))
+
+    failed = [name for name, ok in checks if not ok]
+    for name, ok in checks:
+        print(f"check-workspace-extraction: {'ok  ' if ok else 'FAIL'} {name}")
+    if failed:
+        print(
+            f"check-workspace-extraction: self-test FAILED "
+            f"({len(failed)} of {len(checks)})",
+            file=sys.stderr)
+        return 1
+    print(f"check-workspace-extraction: self-test ok ({len(checks)} checks)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

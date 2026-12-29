@@ -7,7 +7,7 @@ extends GutTest
 # scoped it would hear nothing at all).
 #
 # The same link is maintained when the user renames a terminal in Pane Settings
-# (`Workspace._retarget_companions`): the companion follows the new id inside
+# (`WorkspaceSession.retarget_companions`): the companion follows the new id inside
 # that terminal's own workspace and keeps the session it had bound, while
 # another workspace's companion — which points at its own logical id — keeps it.
 
@@ -57,7 +57,7 @@ func _attach_probe(ws: Control, probe: PaneBody, workspace: int):
 	probe.name = "Body"  # `_find_body` resolves tiles by this fixed child name
 	var wsd: Dictionary = ws._workspaces[workspace]
 	var w: Control = wsd.tm._build_wrapper_body(probe, "Probe")
-	ws._attach_pane_into(wsd, w, probe)
+	ws._pane_lifecycle.attach_pane_into(wsd, w, probe)
 	wsd.tm.tiles.append({wrapper = w, col = 0, row = 0,
 		cspan = PaneTypes.MIN_TILE, rspan = PaneTypes.MIN_TILE})
 
@@ -86,7 +86,7 @@ func test_events_reach_only_the_source_terminal_s_workspace():
 
 	ws._add_workspace()
 	await get_tree().process_frame
-	var term_b = ws._spawn_pane_into(ws._workspaces[1], "terminal", {})
+	var term_b = ws._pane_lifecycle.spawn_pane_into(ws._workspaces[1], "terminal", {})
 	assert_not_null(term_b, "the second workspace gets a terminal")
 	# A pane starts its child on its first layout pass, so the PTY session
 	# exists one frame after the spawn, not immediately.
@@ -100,7 +100,7 @@ func test_events_reach_only_the_source_terminal_s_workspace():
 	assert_ne(sid_a, "", "the first PTY must have a session id")
 	assert_ne(sid_b, sid_a, "each PTY has its own session id")
 
-	ws._route_agent_events([
+	ws._event_router._route_agent_events([
 		{"terminal_session_id": sid_a, "event": {"name": "agent.started"}},
 		{"terminal_session_id": sid_b, "event": {"name": "session.bound",
 			"omp_session_id": "s-b"}},
@@ -120,7 +120,7 @@ func test_events_reach_only_the_source_terminal_s_workspace():
 ## first workspace's id.
 func test_a_profile_activated_twice_keeps_its_companion_on_its_own_terminal():
 	var ws := await _make_workspace()
-	ws._do_activate(_agent_profile(), false)
+	ws._profile_coordinator.do_activate(_agent_profile(), false)
 	await get_tree().process_frame
 
 	var term_a = _body_with_id(ws, 0, "agent-terminal")
@@ -132,7 +132,7 @@ func test_a_profile_activated_twice_keeps_its_companion_on_its_own_terminal():
 	# The user's env for that logical pane must spawn into every instance.
 	PaneEnvStore.set_env("agent-terminal", "OWNED=1")
 
-	ws._do_activate(_agent_profile(), false, true)
+	ws._profile_coordinator.do_activate(_agent_profile(), false, true)
 	await get_tree().process_frame
 	assert_eq(ws._workspaces.size(), 2, "the profile opens in its own workspace")
 
@@ -160,7 +160,7 @@ func test_a_profile_activated_twice_keeps_its_companion_on_its_own_terminal():
 		"and the first instance keeps its own store entry")
 
 	# W2's terminal events reach W2's companion; W1's companion stays empty.
-	ws._route_agent_events([{
+	ws._event_router._route_agent_events([{
 		"terminal_session_id": str(term_b._terminal.get_terminal_session_id()),
 		"omp_session_id": "session-b",
 		"event": {"name": "session.bound"},
@@ -187,7 +187,7 @@ func _rename_via_pane_settings(ws: Control, workspace: int, body: Control, new_i
 ## dropped every event that carried the new one.
 func test_a_pane_settings_rename_moves_the_companion_but_not_its_session():
 	var ws := await _make_workspace()
-	ws._do_activate(_agent_profile(), false)
+	ws._profile_coordinator.do_activate(_agent_profile(), false)
 	await get_tree().process_frame
 	var term = _body_with_id(ws, 0, "agent-terminal")
 	var reason = _body_with_id(ws, 0, "agent-reasoning")
@@ -196,7 +196,7 @@ func test_a_pane_settings_rename_moves_the_companion_but_not_its_session():
 
 	var sid := str(term._terminal.get_terminal_session_id())
 	assert_ne(sid, "", "the PTY has a session id")
-	ws._route_agent_events([{
+	ws._event_router._route_agent_events([{
 		"terminal_session_id": sid,
 		"omp_session_id": "session-1",
 		"event": {"name": "session.bound"},
@@ -213,7 +213,7 @@ func test_a_pane_settings_rename_moves_the_companion_but_not_its_session():
 	assert_eq(str(reason._get_layout_state().get("source_attachment_id", "")), "agent",
 		"the saved layout carries the new id, not the dead one")
 
-	ws._route_agent_events([{
+	ws._event_router._route_agent_events([{
 		"terminal_session_id": sid,
 		"event": {"name": "agent.started"},
 	}])
@@ -225,7 +225,7 @@ func test_a_pane_settings_rename_moves_the_companion_but_not_its_session():
 ## left behind. (An unscoped rewrite would steal it.)
 func test_a_rename_never_reaches_another_workspace_s_companion():
 	var ws := await _make_workspace()
-	ws._do_activate(_agent_profile(), false)
+	ws._profile_coordinator.do_activate(_agent_profile(), false)
 	await get_tree().process_frame
 	var term_a = _body_with_id(ws, 0, "agent-terminal")
 	var reason_a = _body_with_id(ws, 0, "agent-reasoning")
@@ -234,7 +234,7 @@ func test_a_rename_never_reaches_another_workspace_s_companion():
 
 	ws._add_workspace()
 	await get_tree().process_frame
-	var reason_b = ws._spawn_pane_into(ws._workspaces[1], "reasoning",
+	var reason_b = ws._pane_lifecycle.spawn_pane_into(ws._workspaces[1], "reasoning",
 		{"source_attachment_id": "agent-terminal"})
 	assert_not_null(reason_b, "W2 gets a hand-linked companion")
 	assert_eq(str(reason_b.source_attachment_id), "agent-terminal")

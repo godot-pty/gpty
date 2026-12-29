@@ -65,7 +65,7 @@ func _pane() -> TerminalPane:
 func _move_to(screen: int, rate: float) -> void:
 	_screen = screen
 	_rate = rate
-	_ws._check_display_change()
+	_ws._performance._check_display_change()
 
 # ── The cap ────────────────────────────────────────────────────────────
 
@@ -111,7 +111,7 @@ func test_an_unchanged_display_reapplies_nothing():
 	SettingsManager.cfg_max_fps = -1
 	await _make()
 	Engine.max_fps = 999
-	_ws._check_display_change()
+	_ws._performance._check_display_change()
 	assert_eq(Engine.max_fps, 999,
 		"the poll must not rewrite the cap while the display is unchanged")
 
@@ -145,9 +145,10 @@ func test_a_hidden_workspace_pane_follows_the_move():
 
 func test_the_screen_watch_is_a_low_frequency_timer():
 	await _make()
-	assert_not_null(_ws._screen_watch, "the window watches its screen")
-	assert_almost_eq(_ws._screen_watch.wait_time, WorkspaceScript.SCREEN_POLL_SECONDS,
+	assert_not_null(_ws._performance._screen_watch, "the window watches its screen")
+	assert_almost_eq(_ws._performance._screen_watch.wait_time,
+		WorkspacePerformanceController.SCREEN_POLL_SECONDS,
 		0.000001, "the poll uses the one declared interval")
-	assert_gt(_ws._screen_watch.wait_time, 1.0,
+	assert_gt(_ws._performance._screen_watch.wait_time, 1.0,
 		"the screen is re-read on a timer, never per frame")
-	assert_false(_ws._screen_watch.one_shot, "the watch repeats")
+	assert_false(_ws._performance._screen_watch.one_shot, "the watch repeats")

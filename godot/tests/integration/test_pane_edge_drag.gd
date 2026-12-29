@@ -461,3 +461,13 @@ func test_the_drag_flag_reaches_the_panes_and_the_final_reflow_lands():
 			fitted = body._grid_for_size(body.size)
 		assert_eq(Vector2i(body.cols, body.rows), fitted,
 			"the released geometry must be reflowed without a further size change")
+
+func test_preview_grid_size_matches_the_fitted_grid():
+	var wrappers := await _workspace(["terminal", "terminal"])
+	var body: Control = _ws._tm._find_body(wrappers[0])
+	assert_true(body is TerminalPane, "the preview reads a terminal pane")
+	var pane := body as TerminalPane
+	var fitted := pane._grid_for_size(pane.size)
+	assert_gt(fitted.x, 0, "the pane is laid out enough to fit a grid")
+	assert_eq(pane.preview_grid_size(pane.size), fitted,
+		"the badge's preview is the same grid the resize debounce settles on")

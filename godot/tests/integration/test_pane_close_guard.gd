@@ -47,7 +47,7 @@ func before_all():
 
 func before_each():
 	_quit_called = false
-	_ws.quit_action = func(): _quit_called = true
+	_ws._close_guard.quit_action = func(): _quit_called = true
 
 
 func after_all():
@@ -60,7 +60,7 @@ func after_all():
 
 
 func _spawn_wiki() -> Control:
-	var body = _ws._spawn_pane("wiki", {})
+	var body = _ws._pane_lifecycle.spawn_pane("wiki", {})
 	assert_not_null(body, "spawning a wiki pane must work")
 	return body
 
@@ -115,7 +115,7 @@ func test_the_walk_asks_every_pane_before_it_continues():
 	var b := ScriptedPane.new()
 	var c := ScriptedPane.new()
 	var done := []
-	_ws._ask_close_then([a, b, c], func(): done.append(true))
+	_ws._close_guard.ask_close_then([a, b, c], func(): done.append(true))
 
 	assert_eq([a.asks, b.asks, c.asks], [1, 1, 1], "every pane is asked once")
 	assert_eq(done, [true], "the continuation runs after the last answer")
@@ -127,7 +127,7 @@ func test_a_refusing_pane_stops_the_walk():
 	var c := ScriptedPane.new()
 	var done := []
 	var refused := []
-	_ws._ask_close_then([a, b, c], func(): done.append(true), func(): refused.append(true))
+	_ws._close_guard.ask_close_then([a, b, c], func(): done.append(true), func(): refused.append(true))
 
 	assert_eq(a.asks, 1, "panes before the refusal are asked")
 	assert_eq(b.asks, 1, "the refusing pane is asked")
@@ -144,7 +144,7 @@ func test_the_walk_skips_a_pane_that_was_freed_while_asking():
 	gone.free()
 	var b := ScriptedPane.new()
 	var done := []
-	_ws._ask_close_then([a, gone, b], func(): done.append(true))
+	_ws._close_guard.ask_close_then([a, gone, b], func(): done.append(true))
 
 	assert_eq([a.asks, b.asks], [1, 1], "a freed pane is skipped, not fatal")
 	assert_eq(done, [true])
@@ -163,7 +163,7 @@ func test_running_work_is_asked_once_for_the_whole_action():
 	busy_b.running = true
 	var done := []
 	var refused := []
-	_ws._ask_close_then(
+	_ws._close_guard.ask_close_then(
 		[idle, busy_a, busy_b], func(): done.append(true), func(): refused.append(true))
 
 	var dialog := _expect_running_ask()
@@ -180,7 +180,7 @@ func test_running_work_is_asked_once_for_the_whole_action():
 	assert_eq([idle.asks, busy_a.asks, busy_b.asks], [0, 0, 0],
 		"nothing was asked to discard work either")
 
-	_ws._ask_close_then(
+	_ws._close_guard.ask_close_then(
 		[idle, busy_a, busy_b], func(): done.append(true), func(): refused.append(true))
 	_expect_running_ask().confirmed.emit()
 	await get_tree().process_frame
@@ -189,23 +189,23 @@ func test_running_work_is_asked_once_for_the_whole_action():
 	assert_eq(done, [true])
 
 func test_running_ask_intro_counts_busy_panes_against_the_action_set():
-	assert_eq(WorkspaceScript.running_ask_intro("Closing the 'git' workspace", 1, 5),
+	assert_eq(WorkspaceCloseGuard.running_ask_intro("Closing the 'git' workspace", 1, 5),
 		"Closing the 'git' workspace will stop a running process in 1 of 5 panes:")
-	assert_eq(WorkspaceScript.running_ask_intro("Quitting", 2, 5),
+	assert_eq(WorkspaceCloseGuard.running_ask_intro("Quitting", 2, 5),
 		"Quitting will stop running processes in 2 of 5 panes:")
-	assert_eq(WorkspaceScript.running_ask_intro("Quitting", 3, 3),
+	assert_eq(WorkspaceCloseGuard.running_ask_intro("Quitting", 3, 3),
 		"Quitting will stop running processes in all 3 panes:")
-	assert_eq(WorkspaceScript.running_ask_intro("Closing", 1, 1),
+	assert_eq(WorkspaceCloseGuard.running_ask_intro("Closing", 1, 1),
 		"Closing will stop a running process:")
 
 func test_running_ask_entries_name_the_pane_and_its_workspace():
-	assert_eq(WorkspaceScript.running_ask_entry("T1", "Terminal", "git", false),
+	assert_eq(WorkspaceCloseGuard.running_ask_entry("T1", "Terminal", "git", false),
 		"T1 (Terminal)")
-	assert_eq(WorkspaceScript.running_ask_entry("T1", "lazygit", "git", true),
+	assert_eq(WorkspaceCloseGuard.running_ask_entry("T1", "lazygit", "git", true),
 		"'git': T1 (lazygit)")
-	assert_eq(WorkspaceScript.running_ask_entry("T2", "", "git", true),
+	assert_eq(WorkspaceCloseGuard.running_ask_entry("T2", "", "git", true),
 		"'git': T2")
-	assert_eq(WorkspaceScript.running_ask_entry("T1", "a\nb", "git", false),
+	assert_eq(WorkspaceCloseGuard.running_ask_entry("T1", "a\nb", "git", false),
 		"T1 (a b)", "a pane name cannot add a line to the confirmation")
 
 ## The live half: a command typed at the shell prompt is a foreground job, and
@@ -216,7 +216,7 @@ func test_closing_a_terminal_with_a_running_command_asks_first():
 	if not ClassDB.class_exists("GptyTerminal"):
 		pending("the GDExtension is not loaded")
 		return
-	var body = _ws._spawn_pane("terminal")
+	var body = _ws._pane_lifecycle.spawn_pane("terminal")
 	assert_not_null(body, "the test needs a real terminal")
 	assert_true(body is TerminalPane)
 	assert_true(await _wait_for_shell_output(body, 30000),
@@ -232,7 +232,7 @@ func test_closing_a_terminal_with_a_running_command_asks_first():
 			"a typed foreground command must be reported: %s" % _status_text(body))
 
 	var tiles_before: int = _ws._tm.tiles.size()
-	_ws._kill(body)
+	_ws._pane_lifecycle.kill(body)
 	assert_true(is_instance_valid(body), "the pane stays until the running ask answers")
 	assert_eq(_ws._tm.tiles.size(), tiles_before)
 	var dialog := _expect_running_ask()
@@ -241,7 +241,7 @@ func test_closing_a_terminal_with_a_running_command_asks_first():
 	await get_tree().process_frame
 	assert_true(is_instance_valid(body), "canceling keeps the pane, and its command")
 
-	_ws._kill(body)
+	_ws._pane_lifecycle.kill(body)
 	_expect_running_ask().confirmed.emit()
 	assert_true(await _wait_for_close(body), "confirming closes the pane")
 
@@ -273,14 +273,14 @@ func test_closing_an_idle_shell_does_not_ask():
 	if not ClassDB.class_exists("GptyTerminal"):
 		pending("the GDExtension is not loaded")
 		return
-	var body = _ws._spawn_pane("terminal")
+	var body = _ws._pane_lifecycle.spawn_pane("terminal")
 	assert_not_null(body)
 	assert_true(await _wait_for_shell_output(body, 30000),
 		"the shell must print before it is closed: %s" % _status_text(body))
 	assert_true(await _wait_for_work_state(body, false, 10000),
 		"a shell at its prompt runs nothing: %s" % _status_text(body))
 
-	_ws._kill(body)
+	_ws._pane_lifecycle.kill(body)
 	assert_true(await _wait_for_close(body), "an idle shell closes without a question")
 	assert_null(_ws.find_child("RunningWorkConfirm", false, false),
 		"nothing was running, so nothing was asked")
@@ -310,7 +310,7 @@ func test_closing_a_terminal_whose_task_died_asks_first():
 	if not ClassDB.class_exists("GptyTerminal"):
 		pending("the GDExtension is not loaded")
 		return
-	var body = _ws._spawn_pane("terminal", {
+	var body = _ws._pane_lifecycle.spawn_pane("terminal", {
 		"shell_command": "sh",
 		"shell_args": ["-c", "exec 0<&- 1>&- 2>&-; sleep 30"],
 	})
@@ -327,7 +327,7 @@ func test_closing_a_terminal_whose_task_died_asks_first():
 		"a surviving child is work a close would stop: %s" % _status_text(body))
 
 	var tiles_before: int = _ws._tm.tiles.size()
-	_ws._kill(body)
+	_ws._pane_lifecycle.kill(body)
 	assert_true(is_instance_valid(body), "the pane stays until the running ask answers")
 	assert_eq(_ws._tm.tiles.size(), tiles_before)
 	var dialog := _expect_running_ask()
@@ -336,7 +336,7 @@ func test_closing_a_terminal_whose_task_died_asks_first():
 	await get_tree().process_frame
 	assert_true(is_instance_valid(body), "canceling keeps the pane, and its child")
 
-	_ws._kill(body)
+	_ws._pane_lifecycle.kill(body)
 	_expect_running_ask().confirmed.emit()
 	assert_true(await _wait_for_close(body), "confirming closes the pane")
 
@@ -389,7 +389,7 @@ func test_an_ipc_action_skips_the_running_ask_but_still_walks_the_panes():
 	var b := ScriptedPane.new()
 	b.running = true
 	var done := []
-	_ws._ask_close_then([a, b], func(): done.append(true), Callable(), false)
+	_ws._close_guard.ask_close_then([a, b], func(): done.append(true), Callable(), false)
 	assert_eq(done, [true], "skipping the running ask continues at once")
 	assert_eq([a.asks, b.asks], [1, 1],
 		"the per-pane unsaved-work walk still runs")
@@ -403,7 +403,7 @@ func test_the_shutdown_flag_quits_a_busy_workspace_without_a_dialog():
 	if not ClassDB.class_exists("GptyTerminal"):
 		pending("the GDExtension is not loaded")
 		return
-	var body = _ws._spawn_pane("terminal")
+	var body = _ws._pane_lifecycle.spawn_pane("terminal")
 	assert_not_null(body, "the test needs a real terminal")
 	assert_true(await _wait_for_shell_output(body, 30000),
 		"the shell must print before it is typed into: %s" % _status_text(body))
@@ -425,12 +425,12 @@ func test_the_shutdown_flag_quits_a_busy_workspace_without_a_dialog():
 
 func test_restarting_a_clean_workspace_spawns_and_quits_without_a_dialog():
 	var spawned: Array = []
-	_ws._spawn_process = func(exe: String, args: Array) -> int:
+	_ws._close_guard.spawn_process = func(exe: String, args: Array) -> int:
 		spawned.append([exe, args])
 		return 4242
 	_ws.request_restart()
 	assert_eq(spawned.size(), 1, "a workspace with nothing running restarts at once")
-	var expected: Array = _ws._restart_command()
+	var expected: Array = _ws._close_guard.restart_command()
 	assert_eq(str(spawned[0][0]), str(expected[0]),
 		"the handoff spawns this host's builder shape (the matrix pins each form)")
 	var joined := ""
@@ -443,7 +443,7 @@ func test_restarting_a_clean_workspace_spawns_and_quits_without_a_dialog():
 	assert_true(_quit_called, "the old window quits once the child is started")
 
 func test_a_failed_spawn_keeps_the_only_window_up():
-	_ws._spawn_process = func(_exe: String, _args: Array) -> int: return -1
+	_ws._close_guard.spawn_process = func(_exe: String, _args: Array) -> int: return -1
 	_ws.request_restart()
 	assert_false(_quit_called, "a child that will not start must not cost the GUI")
 
@@ -451,7 +451,7 @@ func test_restart_asks_under_the_restart_grammar():
 	var body := ScriptedPane.new()
 	body.running = true
 	var done := []
-	_ws._ask_running_then([body], func(): done.append(true), Callable(),
+	_ws._close_guard.ask_running_then([body], func(): done.append(true), Callable(),
 		"Restarting", true, "Restart anyway")
 	var dialog := _expect_running_ask()
 	assert_eq(str(dialog.ok_button_text), "Restart anyway",
@@ -463,13 +463,13 @@ func test_restart_asks_under_the_restart_grammar():
 
 func test_restart_respects_the_asking_guard():
 	var spawned := []
-	_ws._spawn_process = func(_exe: String, _args: Array) -> int:
+	_ws._close_guard.spawn_process = func(_exe: String, _args: Array) -> int:
 		spawned.append(1)
 		return 1
-	_ws._quit_asking = true
+	_ws._close_guard.quit_asking = true
 	_ws.request_restart()
 	assert_eq(spawned.size(), 0, "a second request during a walk is a no-op")
-	_ws._quit_asking = false
+	_ws._close_guard.quit_asking = false
 
 # ── The destruction funnels ────────────────────────────────────────────
 
@@ -480,7 +480,7 @@ func test_killing_a_dirty_pane_asks_first_and_a_refusal_keeps_it():
 	# holds, so only this pane's own tile is asserted on.
 	var tiles_before: int = _ws._tm.tiles.size()
 
-	_ws._kill(pane)
+	_ws._pane_lifecycle.kill(pane)
 	assert_true(is_instance_valid(pane), "the pane stays until it answers")
 	assert_eq(_ws._tm.tiles.size(), tiles_before, "and its tile stays")
 	var dialog := _ask_dialog(pane)
@@ -491,7 +491,7 @@ func test_killing_a_dirty_pane_asks_first_and_a_refusal_keeps_it():
 	await get_tree().process_frame
 	assert_true(is_instance_valid(pane), "canceling keeps the pane")
 
-	_ws._kill(pane)
+	_ws._pane_lifecycle.kill(pane)
 	_expect_ask(pane).custom_action.emit("discard")
 	assert_true(await _wait_for_close(pane), "discarding closes it")
 	assert_eq(_ws._tm.tiles.size(), tiles_before - 1)
@@ -501,7 +501,7 @@ func test_kill_last_asks_through_the_same_guard():
 	_dirty(pane)
 	_ws._tm.last_body = pane
 
-	_ws._kill_last()
+	_ws._pane_lifecycle.kill_last()
 	assert_true(is_instance_valid(pane), "the shortcut's kill asks too")
 	_expect_ask(pane).canceled.emit()
 	await get_tree().process_frame
@@ -511,13 +511,13 @@ func test_resetting_the_workspace_asks_before_it_destroys_a_dirty_pane():
 	var pane := _spawn_wiki()
 	_dirty(pane)
 
-	_ws._do_reset()
+	_ws._pane_lifecycle.do_reset()
 	assert_true(is_instance_valid(pane), "the reset waits for the answer")
 	_expect_ask(pane).canceled.emit()
 	await get_tree().process_frame
 	assert_true(is_instance_valid(pane), "canceling keeps the workspace as it is")
 
-	_ws._do_reset()
+	_ws._pane_lifecycle.do_reset()
 	_expect_ask(pane).custom_action.emit("discard")
 	await get_tree().process_frame
 	assert_false(is_instance_valid(pane), "discarding resets")
@@ -526,13 +526,13 @@ func test_swapping_a_dirty_pane_asks_before_the_old_body_goes():
 	var pane := _spawn_wiki()
 	_dirty(pane)
 
-	_ws._swap_pane(pane, "code_viewer")
+	_ws._pane_lifecycle.swap_pane(pane, "code_viewer")
 	assert_true(is_instance_valid(pane), "the swap waits for the answer")
 	_expect_ask(pane).canceled.emit()
 	await get_tree().process_frame
 	assert_true(is_instance_valid(pane), "canceling keeps the pane's type")
 
-	_ws._swap_pane(pane, "code_viewer")
+	_ws._pane_lifecycle.swap_pane(pane, "code_viewer")
 	_expect_ask(pane).custom_action.emit("discard")
 	await get_tree().process_frame
 	assert_false(is_instance_valid(pane), "discarding replaces the old body")
@@ -568,9 +568,9 @@ func test_closing_a_workspace_with_a_running_terminal_names_it():
 		return
 	var before: int = _ws._workspaces.size()
 	_ws._add_workspace()
-	var ws_name := str(_ws._active_workspace().get("name", ""))
+	var ws_name := str(_ws._session.active_workspace().get("name", ""))
 	_spawn_wiki()  # a second pane, so the count has a denominator
-	var body = _ws._spawn_pane("terminal")
+	var body = _ws._pane_lifecycle.spawn_pane("terminal")
 	assert_not_null(body, "the test needs a real terminal")
 	assert_true(await _wait_for_shell_output(body, 30000),
 		"the shell must print before it is typed into: %s" % _status_text(body))
@@ -607,12 +607,12 @@ func test_clearing_a_hidden_workspace_asks_for_its_running_terminal():
 		pending("the GDExtension is not loaded")
 		return
 	var before: int = _ws._workspaces.size()
-	var hidden: Dictionary = _ws._active_workspace()
+	var hidden: Dictionary = _ws._session.active_workspace()
 	var hidden_name := str(hidden.get("name", ""))
 	# Start the shell while its workspace is active: a hidden grid never starts
 	# a child, so the pane is made busy first and only then hidden by the
 	# switch to a second workspace.
-	var body = _ws._spawn_pane("terminal")
+	var body = _ws._pane_lifecycle.spawn_pane("terminal")
 	assert_not_null(body, "the test needs a real terminal")
 	assert_true(await _wait_for_shell_output(body, 30000),
 		"the shell must print before it is typed into: %s" % _status_text(body))

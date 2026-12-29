@@ -5,7 +5,7 @@ extends GutTest
 # The store is user-owned and keyed by `<workspace id>/<attachment id>`, so the
 # same profile re-used in two workspaces keeps two directories, a rename moves
 # the entry, and a file can never supply one. Everything here goes through the
-# real `Workspace` (`_restore_into`, `_attach_pane_into`, the pane-settings
+# real `Workspace` (`WorkspaceTabCoordinator.restore_into`, `WorkspacePaneLifecycle.attach_pane_into`, the pane-settings
 # handler), not a replay of them.
 
 const WorkspaceScript = preload("res://scenes/terminal/workspace.gd")
@@ -55,7 +55,7 @@ func _make_workspace() -> Control:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	if ws._workspaces.is_empty():
-		ws._add_workspace()
+		ws._tab_coordinator.add_workspace()
 	return ws
 
 ## An existing absolute directory in the throwaway user-data dir.
@@ -83,7 +83,7 @@ func _restored_terminal(ws: Control, container: Dictionary, attachment_id := "ag
 	var tiles: Array[Dictionary] = [
 		_tile({"type": "terminal", "attachment_id": attachment_id}),
 	]
-	ws._restore_into(container, tiles)
+	ws._tab_coordinator.restore_into(container, tiles)
 	var tm: TerminalManager = container["tm"]
 	if tm.tiles.is_empty():
 		return null
@@ -111,7 +111,7 @@ func _button_texted(root: Node, text: String) -> Button:
 
 func test_same_profile_id_in_two_workspaces_keeps_two_directories():
 	var ws = await _make_workspace()
-	ws._add_workspace()
+	ws._tab_coordinator.add_workspace()
 	assert_eq(ws._workspaces.size(), 2, "the fixture needs two workspaces")
 	var one: Dictionary = ws._workspaces[0]
 	var two: Dictionary = ws._workspaces[1]
@@ -160,11 +160,11 @@ func test_a_pane_rename_carries_the_entry():
 
 func test_closing_a_workspace_drops_its_entries():
 	var ws = await _make_workspace()
-	ws._add_workspace()
+	ws._tab_coordinator.add_workspace()
 	var second: Dictionary = ws._workspaces[1]
 	var ws_id := str(second.get("id", ""))
 	PaneCwdStore.set_dir(ws_id, "agent-terminal", _temp_dir("close"))
-	ws._close_workspace_now(1)
+	ws._tab_coordinator.close_workspace_now(1)
 	assert_eq(PaneCwdStore.dir_for(ws_id, "agent-terminal"), "",
 		"a closed workspace takes its pane directories with it")
 
@@ -203,7 +203,7 @@ func test_a_real_terminal_child_starts_in_the_pane_directory():
 	body.shell_command = "/bin/sh"
 	body.shell_args = ["-c", "pwd; sleep 4"]
 	var w = ws._tm._build_wrapper_body(body, "Probe")
-	ws._attach_pane_into(container, w, body)
+	ws._pane_lifecycle.attach_pane_into(container, w, body)
 	ws._tm.tiles.append({wrapper = w, col = 0, row = 0,
 		cspan = PaneTypes.GRID, rspan = PaneTypes.GRID})
 	ws._apply_layout()
@@ -249,7 +249,7 @@ func test_a_terminal_and_a_cli_view_start_in_the_same_place():
 	for pair in [[term, 0], [view, 1]]:
 		var body: Control = pair[0]
 		var w = ws._tm._build_wrapper_body(body, "Probe")
-		ws._attach_pane_into(container, w, body)
+		ws._pane_lifecycle.attach_pane_into(container, w, body)
 		placed.append({
 			"wrapper": w,
 			"col": int(pair[1]) * PaneTypes.GRID / 2,
@@ -288,11 +288,11 @@ func test_a_usable_override_wins_over_the_workspace_directory():
 func test_a_profile_tile_cannot_carry_a_directory():
 	var ws = await _make_workspace()
 	var dir := _temp_dir("profile")
-	ws._apply_workspace_cwd(0, dir)
+	ws._tab_coordinator.apply_workspace_cwd(0, dir)
 	var from_the_tile := _temp_dir("from-the-tile")
 	# Every spelling a crafted tile could try: the table's key, the property
 	# name, and the legacy `cwd`.
-	ws._do_activate({"name": "P", "tiles": [_tile({
+	ws._profile_coordinator.do_activate({"name": "P", "tiles": [_tile({
 		"type": "terminal",
 		"pane_cwd": from_the_tile,
 		"cwd": from_the_tile,
