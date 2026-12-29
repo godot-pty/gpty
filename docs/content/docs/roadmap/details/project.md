@@ -386,13 +386,21 @@ Commits: 45c4f55, ddda4ba
 
 ## PROJECT-21
 
-**Repair failed pre-push gates through a bounded factory phase** - A factory round reached
-`ready_push` with clean signed commits and completed hosted OCR, then `scripts/pr push` failed the
-parallel Rust suite. The driver preserved the round but offered only `--resume` against the
-unchanged tree, so a deterministic gate failure could never make progress unattended and
-`/tmp/gpty-ci-check` was outside the round's durable artifacts. Add a persisted `gate_repair` phase
-with a default budget of one fresh repair worker per round, require new descendant commits before
-any retry, rerun hosted OCR over the repaired range, and preserve each attempt's `CI_CHECK_LOG_DIR`
-under the round directory. Never retry an unchanged tree or classify an external/auth failure as a
-code repair. Add isolated fail-once, repeated-failure, no-commit, blocked-worker, resume-adoption,
-and log-preservation fixtures; document `--max-gate-repairs` and recovery. Cause: missed-call-site.
+**Repair failed pre-push gates through a bounded factory phase** - The driver now preserves every
+push attempt's stdout/stderr and `CI_CHECK_LOG_DIR` inside its private round directory. A recognized
+local-gate failure enters the persisted `gate_repair` phase and starts at most one fresh repair
+worker by default (`--max-gate-repairs` controls the bound). A retry requires new signed descendant
+commits, a clean tree, and another hosted OCR scan over the complete round; no-commit/blocked
+repairs, external push failures, and exhausted budgets never retry an unchanged tree. Resume adopts
+completed repair commits without repeating their worker and verifies any reported roadmap-row
+closures. The operator guide documents the new phase, option, artifacts, and recovery.
+
+Verification: `scripts/factory selftest` passed all 27 groups, including fail-once recovery,
+repeated failure, zero budget, external refusal, no-commit/blocked repairs, interrupted-repair
+adoption, OCR rescan, and log preservation; `scripts/tooling-smoke` passed every factory and roadmap
+fixture, with its later docs step rerun green after rebuilding the ledger bundle; `cargo test
+--workspace` passed 738 tests with default parallelism; `python3 scripts/docs-check`,
+`./scripts/roadmap audit`, `./scripts/build-docs --check`, `git diff --check`, and `reuse lint`
+passed.
+
+Commits: e555581
