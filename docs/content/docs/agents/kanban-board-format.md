@@ -1,0 +1,89 @@
+---
+title: "Kanban Board Format"
+weight: 65
+---
+
+`gpty_core::kanban` owns the `board_version: 1` board grammar. A `.board` file is UTF-8 Markdown with optional YAML frontmatter, level-two column headings, and task-list cards. Board-structured `.md` files use the same grammar. The parser is read-only; the format never delegates execution, filesystem access, or roadmap status mapping to card content.
+
+## Source identity and limits
+
+The document owns its original UTF-8 source. Every structural object carries a `SourceSpan`: a half-open **byte** range (`start..end`) and an inclusive, one-based **line** range. Byte offsets are UTF-8 offsets, not character counts. Frontmatter, fields, column headings, cards, card bodies, inline metadata, and links all retain their spans. Unknown fields are not flattened into a typed map at the expense of their quoting, comments, or order.
+
+`to_source()` returns the original bytes; parsing never pretty-prints or normalizes them. LF and CRLF therefore round-trip exactly. A span is the authority for a later single-file splice, not a reconstructed Markdown rendering.
+
+A board read is capped at 16 MiB (`MAX_BOARD_BYTES`). Diagnostics are capped at 64 entries (`MAX_DIAGNOSTICS`); additional diagnostics increment `omitted_diagnostics` instead of growing the vector. Diagnostic messages use fixed bounded text and never quote an arbitrarily long source line.
+
+## Frontmatter
+
+Frontmatter starts only when the first line is exactly `---` (apart from its line ending) and ends at a later `---` or `...` line. An unterminated opening delimiter is ordinary Markdown, not frontmatter. Leading blank lines do not open frontmatter.
+
+Version 1 accepts a deliberately small YAML subset: top-level `key: value` scalar mappings and comments. Keys contain ASCII letters, digits, `_`, or `-`, and begin with a letter. Values may be bare, single-quoted, or double-quoted scalars. Double-quoted values accept backslash escapes for the quote, backslash, `n`, `r`, and `t`; single-quoted values use two single quotes for one literal quote. A `#` begins a comment only outside quotes and at the start of a value or after whitespace. Nested mappings, block scalars, flow collections, anchors, tags, and aliases are not version 1 board metadata. A line that does not fit the subset produces `malformed_frontmatter`; its raw span remains in the document.
+
+The recognized keys are:
+
+| Key | Value | Default |
+|---|---|---|
+| `board_version` | Integer `1` | `1`, including when frontmatter is absent |
+| `read_only` | `true` or `false` | `false` |
+| `detail_edit` | `full`, `prose_only`, or `read_only` | `read_only` when the board is read-only, otherwise `full` |
+
+Any other key is retained as an unknown raw field. `read_only` controls board/index mutation. `detail_edit` independently controls linked detail prose: a read-only index may explicitly allow `full` or `prose_only` detail edits. A child board cannot relax an owning root policy; inheritance is enforced by the filesystem operations, not by reinterpreting this local parse.
+
+An unsupported or invalid `board_version` produces `unsupported_version` and makes the document non-writable and read-only. Invalid booleans and detail policies produce `invalid_boolean` and `invalid_detail_edit`. A repeated scalar key produces `duplicate_scalar`; the first value wins and every occurrence remains attached to its raw span.
+
+## Columns and cards
+
+Outside frontmatter and fenced code, an unindented ATX `## ` heading opens a column. Its title is the heading text with trailing whitespace removed. Level-one and level-three-or-deeper headings are ordinary Markdown and do not open columns.
+
+A card is an unindented task-list item in a column:
+
+```text
+- [ ] Open card
+- [>] Card in progress
+- [!] Blocked card
+- [x] Completed card
+```
+
+The completed marker also accepts uppercase `X`. These markers supply the default generic status: `open`, `in_progress`, `blocked`, and `done`. An explicit `[status:…]` field overrides the marker default. Column names never imply status.
+
+The card span begins at the task marker and includes its task line plus following indented body lines. Body lines have at least two leading spaces. Blank lines between cards or columns are interstitial source, not part of the preceding card, so moving or deleting a card need not rewrite unrelated whitespace. An unindented non-task line ends the indented body and remains interstitial Markdown.
+
+A document is writable only when its version is supported and it is explicitly marked with `board_version: 1` or contains at least one task card. Plain Markdown without frontmatter loads normally. Arbitrary Markdown, including table-backed Markdown, is not made writable or implicitly converted into a board.
+
+Fences of at least three backticks or tildes suppress structural recognition until the matching fence character and at least the opening length close it. Fenced task items, headings, metadata, and links are literal code.
+
+## Card metadata positions
+
+Metadata is recognized on the task line after the checkbox, not in the indented prose body. A token begins at the start of the card content or after ASCII whitespace. Metadata recognition skips inline code spans and complete inline links. The first recognized metadata token ends the title; preceding trailing whitespace is excluded from `title_span`. Text in inline links, including a label shaped like metadata, stays title text.
+
+| Form | Meaning | Cardinality |
+|---|---|---|
+| `@name` | Assignee | Repeatable |
+| `#tag` | Tag | Repeatable |
+| `!priority` | Priority/badge | Scalar |
+| `[status:value]` | Generic status | Scalar |
+| `[priority:value]` | Priority/badge; equivalent to `!value` | Scalar |
+| `[due:YYYY-MM-DD]` | Due date | Scalar |
+| `[start:YYYY-MM-DD]` | Start date | Scalar |
+| `[completed:YYYY-MM-DD]` | Completion date | Scalar |
+| `[detail:path#fragment]` | Linked detail identity | Scalar |
+
+Assignees contain ASCII letters, digits, `_`, `.`, or `-`. Tags additionally accept `/`. Priorities contain ASCII letters, digits, `_`, or `-`. Bracket keys follow the frontmatter key rule. Bracket values run to an unescaped `]`; quoted values may contain whitespace. Sigils end at whitespace, and a closing bracket must be followed by whitespace or the end of the task line. A malformed or unterminated sigil/bracket form is literal title text.
+
+Dates are strict proleptic-Gregorian `YYYY-MM-DD`: four digits, two digits, two digits, a real month/day, and leap-year validation. Invalid dates produce `invalid_date`; the parser never guesses another date. An unknown status produces `invalid_status` and leaves the checkbox default in effect. Repeating a scalar, including spelling priority once as `!high` and once as `[priority:low]`, produces `duplicate_scalar`; the first scalar value wins.
+
+Unknown bracket fields remain in source order with their key, decoded text value, and exact raw span. No last-write-wins map replaces them.
+
+Backslash before `@`, `#`, `!`, `[`, `]`, or `\` makes that character literal. Escaped forms do not open metadata, and the decoded title/value omits the escape backslash while the raw source span retains it. A sigil embedded in an ordinary word is not a token: `a@b`, `C#`, and `wow!high` stay prose.
+
+## Inline code and links
+
+Backtick code spans use matching runs of one or more backticks on one line. Metadata and links inside a closed code span are literal. Inline links take precedence over bracket metadata: `[status:open](destination)` is a link, not a status field. The complete label and balanced, escaped destination are skipped by metadata recognition.
+
+Each accepted inline link retains its whole span, label span, and destination span, plus decoded label/destination text. Angle-bracket destinations and backslash-escaped parentheses are supported. Reference-style links, images, and autolinks remain ordinary source text in version 1. Link parsing never opens the destination.
+
+## Conformance and mutation boundary
+
+`crates/gpty-core/tests/fixtures/kanban/` is the cross-language conformance corpus: escaping, fences, links, malformed frontmatter, unknown fields, policies, CRLF, UTF-8 boundaries, and bounded diagnostics. Every fixture must round-trip byte-exactly and every exposed span must address valid UTF-8 boundaries in the original input. The later Python roadmap projection consumes this same corpus rather than defining another grammar.
+
+Version 1 mutations replace only explicitly touched spans and retain all other source bytes. Board edits use the contained, stamped, single-file writer; detail sections use their own guarded section writer. Neither operation performs an implicit cross-file rename, link rewrite, table conversion, or roadmap-domain update.

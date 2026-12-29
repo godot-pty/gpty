@@ -1,0 +1,13 @@
+---
+board_version: 1
+---
+## Code
+```
+## Not a column
+- [ ] Not a card
+```
+- [ ] Real `- [ ] no` `@code` [literal](dest)
+  ```
+  @no #no !no [status:done]
+  ```
+  [body](details/core.md#core-60)

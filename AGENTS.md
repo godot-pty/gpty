@@ -17,6 +17,7 @@ This file holds the rules every change needs. The detailed rules live in one pag
 | [Concept capture](docs/content/docs/agents/concept-capture.md) | Concepts, triggers, stop conditions, routing |
 | [Inspector, Reasoning, and OMP](docs/content/docs/agents/inspector-reasoning-omp.md) | The agent-observability panes |
 | [Plugin manifest](docs/content/docs/agents/plugins.md) | Plugin manifests, catalog, install and trust |
+| [Kanban board format](docs/content/docs/agents/kanban-board-format.md) | Reading or changing `.board` grammar, source spans, metadata, fixtures, or mutations |
 | [Security rules](docs/content/docs/agents/security.md) | Any change near IPC, PTY, the filesystem, plugins, networking, or secrets (read before editing) |
 | [Pitfalls and tool notes](docs/content/docs/agents/pitfalls.md) | Before debugging, and before touching an FFI or CLI boundary: the known traps |
 | [Pitfalls: GDScript](docs/content/docs/agents/pitfalls-gdscript.md) | Godot UI, nodes, theme tokens, styling, signals, and viewport traps |

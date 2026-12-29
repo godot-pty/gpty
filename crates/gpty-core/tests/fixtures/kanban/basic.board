@@ -1,0 +1,12 @@
+---
+board_version: 1
+title: "Release"
+read_only: false
+detail_edit: full
+owner: Neils # a retained comment
+---
+## Backlog
+- [ ] Lossless board @alice #core #parser !high [due:2026-12-29] [detail:details/core.md#core-60] [x-custom:"a b"]
+  body [link](https://example.com/a@b) @not-a-field
+## Done
+- [x] Ship

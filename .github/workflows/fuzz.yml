@@ -62,7 +62,7 @@ jobs:
       - name: Install cargo-fuzz
         run: command -v cargo-fuzz >/dev/null || cargo install cargo-fuzz --locked --version 0.13.2
 
-      # Each target's own budget, not the job's: seven targets at five minutes
+      # Each target's own budget, not the job's: every target at five minutes
       # is the 60-minute job cap with room for the build. `-timeout` is the
       # per-input hang bound, `-rss_limit_mb` the allocation bound (libFuzzer
       # aborts and writes the input), and `-max_len` keeps a run from spending
