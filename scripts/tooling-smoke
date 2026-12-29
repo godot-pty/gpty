@@ -4887,6 +4887,39 @@ SH
 }
 check "ui-capture empty flags fixture" check_ui_capture_empty_flags_fixture
 
+# --compare reserves exit 1 for "differ" and >1 for errors; a selector
+# mismatch (godot-select rc 1) must not read as a pixel verdict, while the
+# other modes keep the selector's exit codes verbatim.
+check_ui_capture_compare_mismatch_fixture() {
+    local base="$tmp/ui-capture-compare-mismatch" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/bin" "$base/tmp"
+    cp scripts/ui-capture scripts/ui-sandbox scripts/godot-select scripts/godot-version.json \
+        "$base/repo/scripts/"
+    cat >"$base/bin/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.8.0.stable.official.fixture\n'
+fi
+exit 0
+SH
+    chmod +x "$base/bin/godot"
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" --compare "$base/a.png" "$base/b.png" 2>&1)" || rc=$?
+    if [ "$rc" -le 1 ]; then
+        printf 'a compare with a mismatched engine did not fail as an error (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" --list 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        printf 'a --list with a mismatched engine lost the selector exit code (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+check "ui-capture compare mismatch fixture" check_ui_capture_compare_mismatch_fixture
+
 # BUILD-289: state names are validated before any launch (a state is an output
 # path component), and the negative compile probe derives its typed project
 # class from any godot/scenes source instead of hard-coding UiMotion (a rename
