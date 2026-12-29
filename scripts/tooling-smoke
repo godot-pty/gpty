@@ -4859,9 +4859,14 @@ check_ui_capture_empty_flags_fixture() {
     local base="$tmp/ui-capture-flags" args="$tmp/ui-capture-flags/args.log" out
     rm -rf "$base"
     mkdir -p "$base/repo/scripts" "$base/bin" "$base/tmp"
-    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cp scripts/ui-capture scripts/ui-sandbox scripts/godot-select scripts/godot-version.json \
+        "$base/repo/scripts/"
     cat >"$base/bin/godot" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 printf '%s\n' "$*" >>"$AUDIT_ARGS_LOG"
 exit 0
 SH
@@ -4891,11 +4896,16 @@ check_ui_capture_state_probe_fixture() {
     rm -rf "$base"
     mkdir -p "$base/repo/scripts" "$base/repo/godot/scenes/ui" \
         "$base/repo/godot/tests/bench" "$base/bin" "$base/tmp"
-    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cp scripts/ui-capture scripts/ui-sandbox scripts/godot-select scripts/godot-version.json \
+        "$base/repo/scripts/"
     printf 'class_name RenamedMotion\n' \
         >"$base/repo/godot/scenes/ui/ui_motion.gd"
     cat >"$base/bin/godot" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 for arg in "$@"; do
     if [ "$arg" = --list ]; then
         printf 'settings\n'
@@ -4958,7 +4968,8 @@ check_ui_capture_probe_coupling_fixture() {
     rm -rf "$base"
     mkdir -p "$base/repo/scripts" "$base/repo/godot/scenes/ui" \
         "$base/repo/godot/tests/bench" "$base/bin" "$base/tmp"
-    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cp scripts/ui-capture scripts/ui-sandbox scripts/godot-select scripts/godot-version.json \
+        "$base/repo/scripts/"
     cat >"$base/repo/godot/project.godot" <<'GODOT'
 [autoload]
 SettingsManager="*res://scenes/ui/settings_manager.gd"
@@ -4972,6 +4983,10 @@ GODOT
         >"$base/repo/godot/scenes/ui/zz_coupled.gd"
     cat >"$base/bin/godot" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 for arg in "$@"; do
     if [ "$arg" = --list ]; then
         printf 'settings\n'
@@ -9517,6 +9532,116 @@ SH
 }
 check "godot-select resolution fixture" check_godot_select_fixture
 
+# BUILD-373: standalone capture and demo entry points resolve Godot through
+# the pin too: system 4.8 on PATH with GODOT unset uses the pinned install, a
+# mismatch with no pin refuses with the install recipe, explicit GODOT is
+# validated, and no engine anywhere stays exit 3.
+check_standalone_godot_pin_fixture() {
+    local base="$tmp/standalone-pin"
+    local repo="$base/repo" home="$base/home" empty_home="$base/home-empty"
+    local bin_bad="$base/bin-bad" bin_good="$base/bin-good" empty_path="$base/path-empty"
+    local out rc=0 log="$base/used.log" syslog="$base/system.log"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/godot" "$home/.local/opt/godot-4.7.2" \
+        "$empty_home" "$empty_path" "$bin_bad" "$bin_good"
+    ln -s "$(type -P dirname)" "$empty_path/dirname"
+    cp scripts/ui-capture scripts/record-demo scripts/ui-sandbox \
+        scripts/godot-select scripts/godot-version.json "$repo/scripts/"
+    cat >"$base/good-godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+printf 'pinned %s\n' "$*" >>"${GODOT_LOG:?}"
+for arg in "$@"; do
+    if [ "$arg" = "--list" ]; then
+        printf 'showcase\n'
+        exit 0
+    fi
+done
+exit 0
+SH
+    cat >"$base/bad-godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.8.0.stable.official.fixture\n'
+    exit 0
+fi
+printf 'system %s\n' "$*" >>"${SYSTEM_LOG:?}"
+exit 1
+SH
+    chmod +x "$base/good-godot" "$base/bad-godot"
+    cp "$base/good-godot" "$bin_good/godot"
+    cp "$base/bad-godot" "$bin_bad/godot"
+    cp "$base/good-godot" "$home/.local/opt/godot-4.7.2/godot"
+    chmod +x "$bin_good/godot" "$bin_bad/godot" \
+        "$home/.local/opt/godot-4.7.2/godot"
+
+    : >"$log"
+    : >"$syslog"
+    out="$(env -u GODOT PATH="$bin_bad:$PATH" HOME="$home" \
+        GODOT_LOG="$log" SYSTEM_LOG="$syslog" \
+        "$repo/scripts/ui-capture" --list 2>"$base/err")" || {
+        printf 'ui-capture failed with system 4.8 on PATH and no GODOT:\n%s\n' \
+            "$out$(cat "$base/err")"
+        return 1
+    }
+    grep -q '^showcase$' <<<"$out" && grep -q -- '--list' "$log" \
+        && [ ! -s "$syslog" ] && grep -q 'using pinned Godot 4.7.2' "$base/err" || {
+        printf 'ui-capture did not run the pinned 4.7.2 stub exclusively:\n%s\n%s\n' \
+            "$out" "$(cat "$base/err")"
+        return 1
+    }
+
+    : >"$log"
+    : >"$syslog"
+    out="$(env -u GODOT PATH="$bin_bad:$PATH" HOME="$home" \
+        GODOT_LOG="$log" SYSTEM_LOG="$syslog" \
+        "$repo/scripts/record-demo" --list 2>"$base/err")" || {
+        printf 'record-demo failed with system 4.8 on PATH and no GODOT:\n%s\n' \
+            "$out$(cat "$base/err")"
+        return 1
+    }
+    grep -q '^showcase$' <<<"$out" && grep -q -- '--list' "$log" \
+        && [ ! -s "$syslog" ] && grep -q 'using pinned Godot 4.7.2' "$base/err" || {
+        printf 'record-demo did not run the pinned 4.7.2 stub exclusively:\n%s\n%s\n' \
+            "$out" "$(cat "$base/err")"
+        return 1
+    }
+
+    for script in ui-capture record-demo; do
+        rc=0
+        out="$(env -u GODOT PATH="$bin_bad:$PATH" HOME="$empty_home" \
+            "$repo/scripts/$script" --list 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q '4.8.0.stable.official.fixture' <<<"$out" \
+            || ! grep -q 'pins Godot 4.7.2' <<<"$out" \
+            || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+            printf '%s did not refuse mismatched PATH godot with the recipe (rc=%s):\n%s\n' \
+                "$script" "$rc" "$out"
+            return 1
+        fi
+    done
+
+    rc=0
+    out="$(env GODOT="$bin_bad/godot" PATH="$bin_good:$PATH" HOME="$home" \
+        "$repo/scripts/ui-capture" --list 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'pins Godot 4.7.2' <<<"$out" \
+        || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'ui-capture accepted a mismatched explicit GODOT (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+
+    rc=0
+    out="$(env -u GODOT PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/ui-capture" --list 2>&1)" || rc=$?
+    if [ "$rc" -ne 3 ] || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'ui-capture did not report no-Godot as exit 3 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+check "standalone Godot pin fixture" check_standalone_godot_pin_fixture
+
 # BUILD-207/208: the version becomes a path segment and comes from VERSION
 # metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.
 check_install_cli_version_fixture() {
@@ -12695,9 +12820,12 @@ check "render-cost-chart panel fixture" check_render_cost_chart_panel_fixture
 # and validated split-direction rects.
 check_smoke_pane_api_sweep_fixture() {
     python3 - "$PWD/scripts/smoke_pane_api.py" <<'PY' || return 1
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -12867,6 +12995,78 @@ def valid_respond(args):
 smoke, calls = make_smoke(valid_respond)
 smoke.split_direction()
 assert any(call[0] == "kill-pane" for call in calls), calls
+
+# BUILD-373: the smoke resolves Godot through the scripts/godot-version.json
+# pin mirroring scripts/godot-select: explicit GODOT validated, matching PATH
+# binary used, mismatched PATH falls back to the pinned install, refusal names
+# the install recipe.
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    good = base / "good-godot"
+    good.write_text(
+        "#!/bin/sh\n"
+        'if [ "${1:-}" = "--version" ]; then\n'
+        "    printf '4.7.2.stable.official.fixture\\n'\n"
+        "    exit 0\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    bad = base / "bad-godot"
+    bad.write_text(
+        "#!/bin/sh\n"
+        'if [ "${1:-}" = "--version" ]; then\n'
+        "    printf '4.8.0.stable.official.fixture\\n'\n"
+        "    exit 0\n"
+        "fi\n"
+        "exit 1\n"
+    )
+    good.chmod(0o755)
+    bad.chmod(0o755)
+
+    bin_good = base / "bin-good"
+    bin_bad = base / "bin-bad"
+    empty_path = base / "path-empty"
+    home = base / "home"
+    empty_home = base / "home-empty"
+    for directory in (bin_good, bin_bad, empty_path, empty_home):
+        directory.mkdir()
+    pinned = home / ".local" / "opt" / "godot-4.7.2" / "godot"
+    pinned.parent.mkdir(parents=True)
+    shutil.copy(good, bin_good / "godot")
+    shutil.copy(bad, bin_bad / "godot")
+    shutil.copy(good, pinned)
+    for binary in (bin_good / "godot", bin_bad / "godot", pinned):
+        binary.chmod(0o755)
+
+    pin = module.godot_pin()
+    assert pin == "4.7.2", pin
+    assert module.select_godot(pin, {"GODOT": str(good)}, str(empty_path), empty_home) == str(good)
+    try:
+        module.select_godot(pin, {"GODOT": str(bad)}, str(bin_good), home)
+    except module.SmokeFailure as exc:
+        text = str(exc)
+        assert "pins Godot 4.7.2" in text, text
+        assert "scripts/install-godot editor --dest" in text, text
+    else:
+        raise AssertionError("explicit 4.8 GODOT was accepted")
+    assert module.select_godot(pin, {}, str(bin_good), empty_home) == str(bin_good / "godot")
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        chosen = module.select_godot(pin, {}, str(bin_bad), home)
+    assert chosen == str(pinned), chosen
+    assert "using pinned Godot 4.7.2" in stderr.getvalue(), stderr.getvalue()
+    for path_value, home_dir, needle in (
+        (str(bin_bad), empty_home, "pins Godot 4.7.2"),
+        (str(empty_path), empty_home, "no Godot on PATH"),
+    ):
+        try:
+            module.select_godot(pin, {}, path_value, home_dir)
+        except module.SmokeFailure as exc:
+            text = str(exc)
+            assert needle in text, text
+            assert "scripts/install-godot editor --dest" in text, text
+        else:
+            raise AssertionError(f"select_godot accepted {path_value}")
 PY
 }
 check "smoke_pane_api sweep fixture" check_smoke_pane_api_sweep_fixture
@@ -13122,11 +13322,21 @@ check_record_demo_failure_fixture() {
     mkdir -p "$root/scripts" "$root/target/debug" "$sandboxes" "$root/bin"
     cp "$PWD/scripts/record-demo" "$root/scripts/record-demo"
     cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
+    cp "$PWD/scripts/godot-select" "$PWD/scripts/godot-version.json" "$root/scripts/"
     printf '#!/bin/sh\nexit 0\n' >"$root/target/debug/gpty"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/ffmpeg"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/git"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/python3"
-    chmod +x "$root/target/debug/gpty" "$root/bin/ffmpeg" "$root/bin/git" "$root/bin/python3"
+    cat >"$root/bin/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+exit 0
+SH
+    chmod +x "$root/target/debug/gpty" "$root/bin/ffmpeg" "$root/bin/git" \
+        "$root/bin/python3" "$root/bin/godot"
     expected="$(sed -n 's/^ALL_SCENARIOS=(\(.*\))$/\1/p' "$PWD/scripts/record-demo" | wc -w)"
     [ "$expected" -gt 0 ] || {
         printf 'could not read ALL_SCENARIOS from scripts/record-demo\n'
@@ -13137,7 +13347,7 @@ check_record_demo_failure_fixture() {
     printf 'keep me\n' >"$sandboxes/preexisting/keep.txt"
     rc=0
     out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
-        GODOT=/bin/true GPTY_SANDBOX="$sandboxes/preexisting" \
+        GODOT="$root/bin/godot" GPTY_SANDBOX="$sandboxes/preexisting" \
         "$root/scripts/record-demo" showcase "$root/out" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] && grep -q 'ui-sandbox is already active' <<<"$out" || {
         printf 'record-demo did not fail on an inherited sandbox:\n%s\n' "$out"
@@ -13149,7 +13359,8 @@ check_record_demo_failure_fixture() {
     }
     # No scripts/demo/project: the cp fails right after gpty_sandbox_init.
     rc=0
-    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
+    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        GODOT="$root/bin/godot" \
         "$root/scripts/record-demo" showcase "$root/out" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || {
         printf 'record-demo succeeded without its demo project:\n%s\n' "$out"
@@ -13161,7 +13372,8 @@ check_record_demo_failure_fixture() {
         return 1
     fi
     rc=0
-    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
+    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        GODOT="$root/bin/godot" \
         "$root/scripts/record-demo" all "$root/out" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || {
         printf 'record-demo all succeeded with failing scenarios:\n%s\n' "$out"
@@ -13189,6 +13401,7 @@ check_record_demo_gif_fixture() {
         "$root/target/debug" "$root/bin" "$sandboxes"
     cp "$PWD/scripts/record-demo" "$root/scripts/record-demo"
     cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
+    cp "$PWD/scripts/godot-select" "$PWD/scripts/godot-version.json" "$root/scripts/"
     printf 'base\n' >"$root/scripts/demo/project/src/main.rs"
     : >"$root/scripts/demo/project/counts.py"
     : >"$root/scripts/demo/project/test_counts.py"
@@ -13198,7 +13411,14 @@ check_record_demo_gif_fixture() {
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/ffmpeg"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/git"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/python3"
-    printf '#!/bin/sh\nexit 0\n' >"$root/bin/godot"
+    cat >"$root/bin/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+exit 0
+SH
     cat >"$root/scripts/demo-compose" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$STUB_COMPOSE_LOG"

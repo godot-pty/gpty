@@ -19,6 +19,9 @@
 # Build first: `cargo build --workspace` (the GUI loads the debug GDExtension and
 # the panes use target/debug/gpty).
 #
+# Requires: the pinned Godot resolved by scripts/godot-select (`GODOT=<path>`
+# overrides but must match scripts/godot-version.json).
+#
 # Env: DEMO_SIZE=1280x760  window size
 #      DEMO_FPS=20         director capture & MP4/WebM frame rate
 #      GIF_WIDTH=1000      showcase/profiles/appearance GIF width (default 920 others)
@@ -31,8 +34,19 @@ set -euo pipefail
 export LC_ALL=C
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GODOT_BIN="${GODOT:-$(command -v godot || true)}"
+GODOT_BIN=""
 DIRECTOR="res://tests/bench/demo_director.gd"
+
+# Resolve through the shared pin check so a system engine that drifts ahead of
+# scripts/godot-version.json is never used for a recording (BUILD-373). Exit
+# codes are the selector's: 1 mismatch, 3 no Godot anywhere.
+resolve_godot() {
+    local rc=0
+    GODOT_BIN="$("${BASH:-bash}" "$ROOT/scripts/godot-select")" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        exit "$rc"
+    fi
+}
 case ":$PATH:" in
     *":$ROOT/target/debug:"*) ;;
     *) PATH="$ROOT/target/debug:$PATH" ;;
@@ -61,10 +75,7 @@ case "${1:-}" in
         exit 0
         ;;
     --list)
-        if [[ -z "$GODOT_BIN" ]]; then
-            echo "record-demo: godot not found on PATH (set GODOT=<path>)" >&2
-            exit 3
-        fi
+        resolve_godot
         LIST_LOG="$(mktemp)"
         set +e
         "$GODOT_BIN" --headless --path "$ROOT/godot" -s "$DIRECTOR" -- --list >"$LIST_LOG" 2>&1
@@ -86,10 +97,7 @@ case "${1:-}" in
         exit "$LIST_RC"
         ;;
     --check)
-        if [[ -z "$GODOT_BIN" ]]; then
-            echo "record-demo: godot not found on PATH (set GODOT=<path>)" >&2
-            exit 3
-        fi
+        resolve_godot
         CHECK_LOG="$(mktemp)"
         set +e
         "$GODOT_BIN" --headless --path "$ROOT/godot" -s "$DIRECTOR" -- --list >"$CHECK_LOG" 2>&1
@@ -138,11 +146,12 @@ else
     esac
 fi
 
+resolve_godot
+
 if [[ "${RECORD_DEMO_CHILD:-}" != 1 ]]; then
     for tool in ffmpeg python3 git; do
         command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 3; }
     done
-    [[ -n "$GODOT_BIN" ]] || { echo "record-demo: godot not found on PATH (set GODOT=<path>)" >&2; exit 3; }
     python3 -c 'import PIL' 2>/dev/null || { echo "missing python3-pillow (PIL)" >&2; exit 3; }
     [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || {
         echo "no DISPLAY/WAYLAND_DISPLAY — the Godot director needs a display driver" >&2
