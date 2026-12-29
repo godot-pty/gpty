@@ -1209,11 +1209,23 @@ func _pin_arrivals(state: Dictionary) -> void:
 
 func _pin_focus_sweep(state: Dictionary) -> void:
 	var alpha := float(state.get("focus_sweep", -1.0))
-	if alpha < 0.0:
-		return
 	var body = _workspace._tm.last_body
-	if body != null and body.has_method("pin_focus_sweep"):
-		body.pin_focus_sweep(alpha)
+	if alpha >= 0.0:
+		if body != null and body.has_method("pin_focus_sweep"):
+			body.pin_focus_sweep(alpha)
+		return
+	# Every ordinary state shows the settled focus border on the focused pane;
+	# the window's own desktop focus is external state (a background capture
+	# run can be denied it), so pin each pane body's settled alpha. A state
+	# whose own seam already pinned the border (the agent-aura states pin it
+	# off) keeps its own frame.
+	for tile in _workspace._tm.tiles:
+		var pane = _workspace._tm._find_body(tile.wrapper)
+		if pane == null or not pane.has_method("pin_focus_sweep"):
+			continue
+		if bool(pane.get("_focus_pinned")):
+			continue
+		pane.pin_focus_sweep(1.0 if pane.has_focus() else 0.0)
 
 ## Override the global backdrop per terminal, in tile order, for a comparison
 ## image. Untyped property checks for the same reason as `_pin_effects`.
