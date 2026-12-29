@@ -89,7 +89,7 @@ The figures the UI/UX claim is measured against, recorded 2026-11-22 on this mac
 | Full repaint, 90x30 grid (`draw_us`) | 1.48 ms | 1.60 ms |
 | Full repaint, 200x60 grid (`draw_us`) | 3.72 ms | 3.39 ms |
 
-**Effect frame cost** - `effect_bench` on both renderers, 120 measured frames after 20 warmup, measured 2026-11-25 on the same machine. Each cell is `baseline_us -> effect_us (delta_us)`: a plain rect first, then the same rect carrying the shader. Every full-frame delta is at or under the harness's ~0.2 ms floor (a 0 means the effect did not resolve above the plain run), so `UiEffects`' animated entries declare the table's `0.05` ms positive floor and static entries declare `0` (their layer redraws only on change, never per frame).
+**Effect frame cost** - `effect_bench` on both renderers, 120 measured frames after 20 warmup, measured 2026-11-25 on the same machine (the v0.8.10 `smoke` and `blueprint` rows re-measured 2026-12-29, median of three runs). Each cell is `baseline_us -> effect_us (delta_us)`: a plain rect first, then the same rect carrying the shader. Every full-frame delta sits at or under the harness's ~0.2 ms floor (a 0 means the effect did not resolve above the plain run; the 208 us `smoke` 4K Compatibility cell is that floor), so `UiEffects`' animated entries declare the table's `0.05` ms positive floor and static entries declare `0` (their layer redraws only on change, never per frame); where a measured 4K delta reaches the floor the entry declares it instead (`smoke` 0.2 ms, `ember` 0.1 ms).
 
 | Effect | 1080p Forward+ | 4K Forward+ | 1080p Compatibility | 4K Compatibility |
 |---|---:|---:|---:|---:|
@@ -98,6 +98,8 @@ The figures the UI/UX claim is measured against, recorded 2026-11-22 on this mac
 | `vignette` (static) | 253 -> 209 (0) | 218 -> 244 (26) | 211 -> 218 (7) | 207 -> 232 (25) |
 | `aurora` (animated) | 239 -> 208 (0) | 206 -> 217 (11) | 221 -> 213 (0) | 225 -> 228 (3) |
 | `dither` (static) | 202 -> 216 (14) | 198 -> 211 (13) | 191 -> 202 (11) | 228 -> 229 (1) |
+| `smoke` (animated) | 197 -> 211 (14) | 195 -> 374 (179) | 214 -> 199 (0) | 217 -> 425 (208) |
+| `blueprint` (static) | 219 -> 178 (0) | 193 -> 194 (1) | 202 -> 196 (0) | 226 -> 212 (0) |
 
 **Sidebar effect cost** - the same harness at the sidebar's own sizes (180x1080 expanded, 48x1080 icons), raw `baseline -> effect (delta)` us, measured with the effect host on 2026-11-25. Every delta is under the harness floor; the static `crt` redraws only on a sidebar change and `grain` is the only continuous (30 Hz) cost.
 
