@@ -957,33 +957,41 @@ Commits: 2452757
 
 ## CORE-61
 
-**Kanban single-file mutations are contained and crash-safe** - CORE-60 supplies the source-span
-model; this row adds only move/reorder/update/create/delete/column operations on one `.board` or
-board-structured Markdown file. Extract the proven vault canonical-containment and atomic
-replacement behavior (`crates/gpty-core/src/vault.rs:530`, `crates/gpty-core/src/vault.rs:580`) plus
-create-new parent containment and exclusive creation (`crates/gpty-core/src/vault.rs:633`,
-`crates/gpty-core/src/vault.rs:963`) into shared `pub(crate)` helpers instead of adding a second
-path-security implementation.
+**Kanban single-file mutations are contained and crash-safe** - shipped bounded
+`load_board`/`load_board_with_index` and exclusive starter creation plus `move_card`,
+`reorder_card`, `update_card`, `create_card`, `delete_card`, `create_column`, `rename_column`, and
+`delete_column`. A `LoadedBoard` owns its root/relative-path identity, parsed source, full-precision
+`(mtime_ns, size)` stamp, and effective policy. Root/index read-only is inherited with OR;
+independent detail policy takes the more restrictive value, so a nested `read_only: false` cannot
+re-enable writes and a read-only index may still permit `prose_only` details. Arbitrary Markdown
+remains non-writable.
 
-Every board operation revalidates the canonical root, relative path, regular-file type, and loaded
-`(mtime_ns, size)` stamp. Every board/index mutation returns the closed `read_only` refusal before
-staging when either the target board or its owning root/index board declares `read_only`; the
-root/active identity comes from the bounded load result, and a nested child cannot re-enable board
-writes with `read_only: false`. This board policy does not implicitly make linked detail prose
-read-only: CORE-62 applies the independent `detail_edit` capability, allowing the roadmap's
-read-only indexes and prose-only details. Rewrite only touched spans, preserve all unrelated bytes
-and the existing file mode, stage a hidden sibling temporary file, and rename exactly one file. A
-stamp mismatch returns conflict; staging/rename failure leaves the original intact. Do not force
-persistence-style owner-only modes onto shared project boards. There is deliberately no multi-file
-transaction or rollback.
+The vault and Kanban now share `crates/gpty-core/src/file.rs` for ordinary relative-path validation,
+canonical root/containment, regular-file checks, nanosecond stamping, capped strict-UTF-8 reads,
+parent-contained exclusive `create_new`, and atomic replacement. Vault note error codes and behavior
+remain covered by its 64 scoped tests. The writer checks the stamp before staging and again before
+rename, creates one hidden sibling temporary, closes it before permission copy/rename, preserves the
+target mode, and removes temporary files on failure. No owner-only mode is imposed and no second
+file is renamed or rolled back.
 
-Add mutation golden tests proving unrelated bytes remain unchanged,
-conflict/symlink/non-regular-file refusal, create-new semantics, parser/mutation round trips, a
-read-only root with a nested `read_only: false` child, and fault injection at temporary write,
-permission copy, and rename. Cover Windows replacement behavior without weakening containment.
-Acceptance: `cargo test -p gpty-core kanban` and the scoped mutation fuzz run pass with no
-cross-file writes. Detail-section policy and slicing are CORE-62; UI/FFI integration remain separate
-rows.
+Golden tests prove title/status/metadata/body edits and card moves preserve unrelated bytes, unknown
+fields, interstitial Markdown, and CRLF. Additional cases cover create/update/delete/column round
+trips, stale conflicts, outside symlinks, non-regular files, exclusive creation and parent escapes,
+inherited read-only with independent detail policy, no-op read-only refusal, exact empty task lines,
+grouped same-offset edits, idempotent bodies, balanced/unbalanced fences, escaped details, invalid
+dates, and Unix mode preservation. Injected temporary-write, permission-copy, and rename faults all
+leave the original byte-exact with no temporary file. The same replacement goldens run on Windows
+without a containment exception.
+
+Verification: `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --all-targets -- -D
+warnings`; `cargo test -p gpty-core kanban` (37 passed); `cargo test -p gpty-core vault` (64
+passed); `ASAN_OPTIONS=detect_odr_violation=0 cargo +nightly fuzz run kanban -- -max_total_time=8
+-max_len=65536 -timeout=10 -rss_limit_mb=2048` (27,775 runs, no crash; outside-root sentinel
+unchanged); `python3 scripts/docs-check` (270 Markdown files, 1,189 rows); `./scripts/build-docs`
+and `--check` (98 documents, version e786ec9a329d0d06). The normative storage contract is
+synchronized in `docs/content/docs/agents/kanban-board-format.md`.
+
+Commits: f5fc53f
 
 ## CORE-62
 
