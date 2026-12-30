@@ -247,10 +247,10 @@ Selectors are mutually exclusive:
 
 | Selector | Behavior |
 | --- | --- |
-| None | Use global roadmap priority: the first open row in the earliest unfinished release. |
-| `--row ID` | Run exactly this open row. Closed, nonexistent, or malformed IDs are refused. Adjacent rows may not be added. |
-| `--release RELEASE` | Select open rows under this exact release heading, in ledger order. This is not a version range. |
-| `--area AREA` | Select open rows whose IDs have this uppercase area prefix, using global roadmap priority. Examples: `BUILD`, `PROJECT`. |
+| None | Use global roadmap priority: the first open non-`REL` row in the earliest unfinished release. |
+| `--row ID` | Run exactly this open row, including an explicit `REL` row. Closed, nonexistent, or malformed IDs are refused. Adjacent rows may not be added. |
+| `--release RELEASE` | Select open non-`REL` rows under this exact release heading, in ledger order. This is not a version range. |
+| `--area AREA` | Select open rows whose IDs have this uppercase area prefix, using global roadmap priority. Examples: `BUILD`, `PROJECT`; `REL` selects release-time rows. |
 
 In global, release, and area modes, a worker may pull in related rows only where
 the lifecycle rules permit and only inside the selected scope. Newly discovered
@@ -261,8 +261,12 @@ to widen the factory's selection.
 default is one. `--rounds 0` keeps going until the selected scope has no open rows
 or another stop condition fires. The ledger is read again for each new round.
 
-A release scope is complete when no unchecked rows remain. Rows already marked
-done, obsolete, or declined are terminal and do not keep the factory running.
+A release's implementation scope is complete when no unchecked non-`REL` row
+remains. `REL` release-time rows stay last in their release section and are
+skipped by global, `--release` and `--json` selection, so a drain stops cleanly
+when only `REL` rows remain; `--area REL` still selects them and `--row ID`
+picks one explicitly. Rows already marked done, obsolete, or declined are
+terminal and do not keep the factory running.
 
 ## 7. Options and defaults
 

@@ -147,7 +147,7 @@ compare link `[Release on GitHub](https://github.com/godot-pty/gpty/compare/vPRE
 commit.
 
 Use the Keep a Changelog buckets and write from step 1's classification. If the
-release's roadmap DOCS row names the user-facing summary, use it as a
+release's roadmap `REL` row names the user-facing summary, use it as a
 checklist: every item it names must appear, and the commit range catches the
 ones it forgot.
 
@@ -226,9 +226,12 @@ unshipped moves to the next chain's page in priority position, keeps its ID,
 and is tagged `(Deferred from vX.Y.Z.)`. A dropped row is `🚫` and a won't-fix row is `❌`, each with the reason
 in its detail. A chain stays `in progress` until its last planned release ships.
 
-The release's DOCS row (the changelog page) is release-time work and is checked
-off after the page exists. A row whose work closes on its own tag (the asset-set
-row) is closed in a post-release commit with the published list measured.
+The release's `REL` row (the changelog and captures) is release-time work, sits
+last in its release section and is skipped by `next` mid-cycle; close it at the
+release close-out after the page and captures exist and every other open row
+under that release heading has closed. A row whose work closes on its own tag
+(the asset-set row) is closed in a post-release commit with the published list
+measured.
 
 ## 5. Bump the versions
 

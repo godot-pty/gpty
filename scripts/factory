@@ -1130,7 +1130,7 @@ main() {
         check_total_time
         if ! select_row; then
             if [ "$SELECTOR_KIND" = release ]; then
-                scripts/roadmap release-check "$SELECTOR_VALUE"
+                scripts/roadmap release-check "$SELECTOR_VALUE" --open
             fi
             printf 'factory: selected roadmap scope has no open rows\n'
             break

@@ -100,6 +100,7 @@ case $cmd in
             [ "$status" = ⬜ ] || continue
             [ -z "$area" ] || [ "$area" = "$row_area" ] || continue
             [ -z "$release" ] || [ "$release" = "$row_release" ] || continue
+            [ "$row_area" != REL ] || [ "$area" = REL ] || continue
             jq -n --arg id "$id" --arg release "$row_release" --arg area "$row_area" \
                 '[{id: $id, release: $release, area: $area, status: "⬜", title: "fixture", detail: "fixture"}]'
             exit 0
@@ -118,11 +119,23 @@ case $cmd in
         ;;
     release-check)
         prefix=$1
+        shift || true
+        open=0
+        for arg in "$@"; do
+            [ "$arg" = --open ] && open=1
+        done
+        open_count=0
         while IFS='|' read -r id release _ _; do
             [ "$release" = "$prefix" ] || continue
-            [ -f "$FIXTURE/closed/$id" ] || exit 1
+            [ -f "$FIXTURE/closed/$id" ] && continue
+            if [ "$open" -eq 0 ]; then exit 1; fi
+            open_count=$((open_count + 1))
         done < "$FIXTURE/queue"
-        printf 'release-check %s: all closed\n' "$prefix"
+        if [ "$open" -eq 1 ]; then
+            printf 'release-check %s: %s open row(s)\n' "$prefix" "$open_count"
+        else
+            printf 'release-check %s: all closed\n' "$prefix"
+        fi
         ;;
     *) exit 2 ;;
 esac
@@ -500,6 +513,23 @@ test_empty_queue() {
     [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] || fail 'empty queue invoked work or push'
 }
 
+test_only_rel_drain() {
+    local dir="$TMP/only-rel-release"
+    make_fixture "$dir" 'TEST-1|v0.0.0|REL'
+    invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'no open rows' <<<"$OUT" \
+        || fail "only-REL release drain failed: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
+        || fail 'only-REL release drain invoked work or push'
+    dir="$TMP/only-rel-global"
+    make_fixture "$dir" 'TEST-1|v0.0.0|REL'
+    invoke "$dir" --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'no open rows' <<<"$OUT" \
+        || fail "only-REL global drain failed: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
+        || fail 'only-REL global drain invoked work or push'
+}
+
 test_worker_output_refusals() {
     local dir="$TMP/no-commit"
     make_fixture "$dir"
@@ -798,6 +828,7 @@ check 'control plane pushes then stops' test_control_plane_stop
 check 'landed push resume does not repeat push' test_ready_push_resume_no_duplicate
 check 'preflight refusals happen before OMP' test_preflight_refusals
 check 'empty queue exits without OMP' test_empty_queue
+check 'only-REL rows drain without OMP' test_only_rel_drain
 check 'no-commit and dirty workers refuse push' test_worker_output_refusals
 check 'release and exact-row scope enforcement' test_scope_enforcement
 check 'cost, OCR-scan and OCR-token budgets' test_budget_enforcement

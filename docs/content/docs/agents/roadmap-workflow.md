@@ -28,12 +28,14 @@ Commits: 1a2b3c4, 5d6e7f8
 
 - **Status:** `⬜` open, `✅` completed, `🚫` dropped or superseded, `❌` won't fix. A dropped row keeps its detail and says why; a won't-fix row records why the work was declined and carries no `Commits:` line. Neither is picked and neither is closed as done.
 - **IDs:** an uppercase area prefix plus a number (`GUI-188`). The prefix is the area, which is why there is no Area column. An ID is allocated once (`./scripts/roadmap next-id GUI`) and is never renumbered or reused. A row that moves between releases or chains keeps its ID, and its detail section does not move: detail pages are per area, the index is per release. A wrong area is a new ID through `./scripts/roadmap rearea <ID> <AREA>`, open rows only.
+- **Release-time rows (`REL`):** the `REL` area owns work for one release's close-out (its changelog and captures). A `REL` row stays last in its release section; `next` skips it mid-cycle, while `next --area REL` returns it and `factory --row ID` selects one. `close` refuses a `REL` row while another row under the same release heading is open unless `--force`, and `audit` fails a `REL` row that is not last or was closed with open siblings.
 - **Priority:** position on the chain page is the priority. IDs are identity, not order; never sort the queue by ID.
 - **Title:** a pointer, not the record. Keep it a phrase; the sentence, evidence and commit list belong to the detail.
 
 ## Queue rules
 
-- **The queue is the priority:** within a release, row order *is* the priority, and the first unchecked row (⬜) in the earliest unfinished release is the answer to "what's next" (`./scripts/roadmap next`). `next --limit N` lists more, `--chain PAGE`, `--release RELEASE` and `--area AREA` narrow the same query, and `--json` prints a list for a tool to read (empty is `[]`, exit 0).
+- **The queue is the priority:** within a release, row order *is* the priority, and the first unchecked non-`REL` row (⬜) in the earliest unfinished release is the answer to "what's next" (`./scripts/roadmap next`). `REL` release-time rows are skipped unless `--area REL` is named; `--json` returns `[]` when only `REL` rows remain. `next --limit N` lists more, `--chain PAGE`, `--release RELEASE` and `--area AREA` narrow the same query, and `--json` prints a list for a tool to read.
+- **Release-time rows stay last:** a release's `REL` row sits at the end of its section and is not picked mid-cycle; `add` without an anchor and `move` keep `REL` rows last. Close it at the release close-out after its siblings close.
 - **Open counts are data, not prose:** `ROADMAP.md`'s release-chain list carries each page's open count (`- planned, 114 open`). `./scripts/roadmap stats --write` writes it, `add`, `move` and `close` refresh it, and `./scripts/roadmap audit` fails a stale line.
 - **Release chain order:** open the chain pages in version order; `future.md` is never picked from.
 - **Read the record, not the page:** `./scripts/roadmap show <ID>` prints one row's section and its commits, and `next --json`/`stats --json` print data for a tool. Pasting a whole chain or detail page spends context on rows the task does not touch.
@@ -59,9 +61,12 @@ scripts/factory --resume               # resume one interrupted round, then stop
 
 The selectors are mutually exclusive; without one, global roadmap priority applies.
 `roadmap next --json --release RELEASE` and `--area AREA` are the machine selection
-interface, and an empty JSON selection is `[]` with exit 0. A round may pull related
-rows only where the lifecycle permits and within the selected scope. New findings
-still follow the thread rule; they are not relabelled to widen a factory selection.
+interface, and an empty JSON selection is `[]` with exit 0. Global and `--release`
+selection skip `REL` release-time rows, so a drain stops cleanly when only `REL`
+rows remain; `--area REL` still selects them and `--row ID` picks one explicitly. A
+round may pull related rows only where the lifecycle permits and within the selected
+scope. New findings still follow the thread rule; they are not relabelled to widen a
+factory selection.
 
 The driver owns the state machine and private artifacts under
 `TEMP/factory/<round-id>/`. A fresh worker plans, implements, commits, wraps up and
@@ -115,7 +120,7 @@ When adding or re-prioritizing rows, follow this strict precedence:
 4. **Robustness and automated tests:** flake fixes, test coverage, race elimination.
 5. **Low-reachability hardening:** defense-in-depth and static verifications.
 6. **Polish and aesthetics:** visual consistency, theme alignment, copy improvements.
-7. **Release-time tasks:** packaging, tagging, and deployment verification.
+7. **Release-time tasks:** packaging, tagging, deployment verification, and a release's `REL` changelog/capture row. They use the `REL` area, sit last in the release section and are skipped by `next` mid-cycle; close them at the release close-out.
 
 Ties break toward the smaller item.
 
@@ -155,11 +160,11 @@ Never embed an image in an index row, a detail section or a chain page. Release 
 The procedural checklist is `skill://gpty-roadmap-add`; the ledger rules below are normative.
 
 1. Write the detail body to a file. Its first paragraph is `**Title** - evidence`, and the evidence is what makes the row actionable: the failure observation (build, date, command), the code location, the fix direction, the tests to add, the measured numbers. Label a diagnosis as measured or inferred: an unmarked inference reads as fact in the next session (TERM-66's "so consent is not the stall" was a guess that was wrong, and it nearly steered that session to instrument the teardown instead of the quit walk).
-2. Add it: `./scripts/roadmap add <AREA> --body-file FILE`. It allocates the next ID, writes the `## <ID>` section and places the index row at the end of the working section of the *earliest unfinished* chain; `--after ROW` and `--before ROW` put it at its priority position (the anchor must be a row on that page), `--chain PAGE` names another release chain (`--chain v0.9.md` for a row in v0.9.4), and `--dry-run` prints the row and writes nothing. The body is wrapped at 100 columns, but the `**Title**` span must stay on one line and the index row it makes must fit 768 bytes; `add` refuses such a file before writing anything and names the bytes a title may still use. Never put a literal run of three or more backticks in a row body (describe a code fence in words): `scripts/docs-check`'s `strip_code()` pairs fence markers across the whole detail page, so an unmatched run strips every heading after it and the anchor checks fail for unrelated rows on that page.
+2. Add it: `./scripts/roadmap add <AREA> --body-file FILE`. It allocates the next ID, writes the `## <ID>` section and places the index row at the end of the working section of the *earliest unfinished* chain; a section's `REL` row stays last - without an anchor a non-`REL` row lands before it and a new `REL` row lands at the end. `--after ROW` and `--before ROW` put it at its priority position (the anchor must be a row on that page; `audit` catches an anchor that leaves a `REL` row not last), `--chain PAGE` names another release chain (`--chain v0.9.md` for a row in v0.9.4), and `--dry-run` prints the row and writes nothing. The body is wrapped at 100 columns, but the `**Title**` span must stay on one line and the index row it makes must fit 768 bytes; `add` refuses such a file before writing anything and names the bytes a title may still use. Never put a literal run of three or more backticks in a row body (describe a code fence in words): `scripts/docs-check`'s `strip_code()` pairs fence markers across the whole detail page, so an unmatched run strips every heading after it and the anchor checks fail for unrelated rows on that page.
 3. Rewrite a row's evidence later with `./scripts/roadmap record <ID> --body-file FILE`, or add a paragraph with `--append`. A retitle is a two-file edit: `record` refuses a body whose title differs from the index row's.
-4. `./scripts/roadmap move <ID> <release>` moves an open row between releases or chains; the ID and the detail section do not change.
+4. `./scripts/roadmap move <ID> <release>` moves an open row between releases or chains; the ID and the detail section do not change. A move keeps `REL` rows last in the target release section: a `REL` row lands at the section end and a non-`REL` row stays before any `REL` row.
 5. A defect or follow-up discovered while working another row gets its own row in priority position - never a silent fix, a comment, or a fold into an unrelated commit.
-6. `./scripts/roadmap audit` proves the ledger's evidence: every `Commits:` hash is reachable, no detail or screenshot line is over 768 bytes, every ID cited in prose is a row, a dropped or won't-fix row states why, and the release-chain list's open counts match. `ci-check` and the `Docs` workflow run it.
+6. `./scripts/roadmap audit` proves the ledger's evidence: every `Commits:` hash is reachable, no detail or screenshot line is over 768 bytes, every ID cited in prose is a row, a dropped or won't-fix row states why, each `REL` row is last in its release section and was not closed with open siblings, and the release-chain list's open counts match. `ci-check` and the `Docs` workflow run it.
 
 ### Filing a review sweep
 
@@ -173,8 +178,9 @@ batches; file them as a queue fix sessions consume, not as prose:
   against the cited code, consequence inferred unless reproduced.
 - **Placement:** `./scripts/roadmap add <AREA> --body-file FILE --before <the
   target section's last row>` - the default placement targets the earliest
-  unfinished section, and anchoring before a section's changelog row keeps
-  that row last. Insertion order is priority: file criticals first.
+  unfinished section and lands before any trailing `REL` row; anchoring before
+  a section's `REL` row also keeps that row last. Insertion order is priority:
+  file criticals first.
 - **Refusals to pre-empt:** the `**Title**` span on one line (pre-wrap at 100
   columns; never break the span), the index row within 768 bytes, no `|` in a
   title. `add` names the violation before writing anything.
@@ -189,7 +195,7 @@ batches; file them as a queue fix sessions consume, not as prose:
 ## Closing a row
 
 1. Write the record to a file whose first line is the row's `**Title** - ...`; `./scripts/roadmap close <ID> --record FILE` validates and writes it and closes in one call. A batch closes in one call too: `./scripts/roadmap close ID ID --record-dir DIR` reads `<ID>.md` per row (a row without a file keeps its body), validates every row and every record before writing anything, and prints one summary - a refusal leaves the ledger untouched. The title must match the index row and the body cannot carry a `Commits:` line; a refusal leaves the row open. `record` remains for rewriting an open row without closing it.
-2. If close cannot find a trailer, add the `Roadmap: <ID>` trailer to the fix commit and retry. `--force` is the opt-in for pre-ledger work: it records the title-line history the refusal prints, or `unrecorded` when even that is empty. A close with no trailer and no `--force` refuses.
+2. If close cannot find a trailer, add the `Roadmap: <ID>` trailer to the fix commit and retry. `--force` is the opt-in for pre-ledger work: it records the title-line history the refusal prints, or `unrecorded` when even that is empty. A close with no trailer and no `--force` refuses. A `REL` row also refuses to close while another row under its release heading is open unless `--force`; `audit` still fails that early close until the siblings close.
 3. If the row closed a bug, the fix commit carries a `Cause: <class>` trailer matching [Defect classes](defect-classes.md).
 4. A screenshot reference links the release's `screenshots/<page>.md` as above.
 5. Gates: `python3 scripts/docs-check`, `./scripts/build-docs`; a catalogue edit also runs `./scripts/check-capabilities`.

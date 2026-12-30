@@ -28,6 +28,7 @@ RM = os.path.join(ROOT, 'docs/content/docs/roadmap')
 DETAILS = os.path.join(RM, 'details')
 ROADMAP_MD = os.path.join(ROOT, 'ROADMAP.md')
 HASH_RE = re.compile(r'^[0-9a-f]{7,40}$')
+RELEASE_AREA = 'REL'
 
 
 class UserError(Exception):
@@ -439,8 +440,22 @@ def anchor_index(page, rid, before):
     return row.line - 1 if before else row.line
 
 
-def target_index(page, heading, after, before):
-    """Where a row lands: next to the named row, or at the end of a section."""
+def first_rel_line(page, span):
+    """The 0-based line of the first REL row in a section, or None."""
+    start, end = span
+    for i in range(start + 1, end):
+        parsed = roadmap_lib.parse_row(page.lines[i])
+        if parsed and parsed.area_file.upper() == RELEASE_AREA:
+            return i
+    return None
+
+
+def target_index(page, heading, after, before, area=None):
+    """Where a row lands: next to the named row, or at the end of a section.
+
+    Without an anchor, non-REL rows land before a section's trailing REL rows
+    and REL rows land last.
+    """
     if after or before:
         return anchor_index(page, after or before, bool(before))
     if heading is None:
@@ -451,6 +466,10 @@ def target_index(page, heading, after, before):
     span = section_span(page, heading)
     if not span:
         die(f'{page.name}: no section `## {heading}`')
+    if area != RELEASE_AREA:
+        first_rel = first_rel_line(page, span)
+        if first_rel is not None:
+            return first_rel
     return row_insert_line(page, *span)
 
 
@@ -522,6 +541,8 @@ def cmd_next(args):
         for row in page.rows:
             if row.status != '⬜' or (area and row.area != area):
                 continue
+            if row.area == RELEASE_AREA and area != RELEASE_AREA:
+                continue
             if args.release and not (row.release and re.match(
                     re.escape(args.release) + r'(?: - .*)?$', row.release)):
                 continue
@@ -588,6 +609,7 @@ def cmd_close(args):
     if args.record_dir and not os.path.isdir(args.record_dir):
         die(f'close: {args.record_dir}: not a directory')
     plan, seen = [], set()
+    closing = set(args.ids)
     for rid in args.ids:
         if rid in seen:
             die(f'{rid}: named twice')
@@ -595,6 +617,14 @@ def cmd_close(args):
         row = ledger.row(rid)
         if row.status != '⬜':
             die(f'{row.id} is {roadmap_lib.STATUS[row.status]}; close requires an open row')
+        if row.area == RELEASE_AREA and not args.force:
+            siblings = [other.id for other in row.page.rows
+                        if other.id != row.id and other.status == '⬜'
+                        and other.release == row.release and other.id not in closing]
+            if siblings:
+                where = row.release or row.page.name[:-3]
+                die(f'{row.id} is release-time work for {where}; close its open '
+                    f'release rows first: {", ".join(siblings)}')
         detail_page, sec = ledger.section(row)
         title, _ = title_body(sec, rel(detail_page.path))
         record = args.record
@@ -723,7 +753,7 @@ def cmd_add(args):
         die(f'{rel(DETAILS)}/{area.lower()}.md: missing')
     page = ledger.page(args.chain) if args.chain else first_open_page(ledger)
     heading = None if (args.after or args.before) else default_section(page)
-    at = target_index(page, heading, args.after, args.before)
+    at = target_index(page, heading, args.after, args.before, area=area)
     rid = ledger.next_id(area)
     line = f'| ⬜ | [{rid}]({roadmap_lib.detail_link(rid)}) | **{title}** |'
     size = len(line.encode('utf-8'))
@@ -770,7 +800,11 @@ def cmd_move(args):
         wanted = heading if heading is not None else target.name[:-3]
         if current == wanted:
             die(f'{row.id} is already in {wanted}')
-    at = target_index(target, heading, args.after, args.before)
+    at = target_index(target, heading, args.after, args.before, area=row.area)
+    if args.after or args.before:
+        section_name = ledger.row(args.after or args.before).release
+    else:
+        section_name = heading
     if args.dry_run:
         print(f'would move {row.id}: {row.page.name} -> {target.name} ({holder})')
         return
@@ -779,6 +813,19 @@ def cmd_move(args):
     line = src_page.lines.pop(src_line)
     if src_page is target and at > src_line:
         at -= 1
+    span = section_span(target, section_name) if section_name is not None else None
+    if span is None:
+        span = (-1, len(target.lines))
+    if row.area == RELEASE_AREA:
+        if span[0] >= 0:
+            at = row_insert_line(target, *span)
+        else:
+            last = max((i for i, item in enumerate(target.lines) if item.strip()), default=-1)
+            at = last + 1
+    else:
+        first_rel = first_rel_line(target, span)
+        if first_rel is not None and at > first_rel:
+            at = first_rel
     target.lines.insert(at, line)
     if target is not src_page:
         src_page.rows.remove(row)
@@ -1006,7 +1053,27 @@ def cmd_audit(args):
                 f'{rel(page.path)}: {row.id} is {roadmap_lib.STATUS[row.status]} with no '
                 f"reason (a paragraph starting Dropped/Blocked/Won't fix/Superseded)")
 
-    # 5. ROADMAP.md's release-chain list carries each page's open count.
+    # 5. A REL row is release-time work for one release: it is the section's
+    # last row, and it is closed only after its open siblings.
+    for page in ledger.pages:
+        sections = {}
+        for row in page.rows:
+            sections.setdefault(row.release, []).append(row)
+        for rows in sections.values():
+            for i, row in enumerate(rows):
+                if row.area != RELEASE_AREA:
+                    continue
+                if i != len(rows) - 1:
+                    problems.append(
+                        f'{rel(page.path)}:{row.line}: {row.id} is REL but is not the last '
+                        'row in its release section')
+                if row.status == '✅' and any(
+                        other.id != row.id and other.status == '⬜' for other in rows):
+                    problems.append(
+                        f'{rel(page.path)}:{row.line}: {row.id} was closed with open '
+                        'release siblings')
+
+    # 6. ROADMAP.md's release-chain list carries each page's open count.
     counts = {p.name: sum(1 for r in p.rows if r.status == '⬜') for p in ledger.pages}
     if not os.path.exists(ROADMAP_MD):
         problems.append('ROADMAP.md: missing')
@@ -1074,12 +1141,15 @@ def cmd_selftest(args):
                   "## TEST-3\n\n**Won't-fix fixture row** - won't fix, a fixture decision.\n")
         open_count = 2 if status == '⬜' else 1
         for relpath, text in {
-            'ROADMAP.md': ('# Roadmap\n\nThe ID prefix names the area (TEST, OTHER).\n\n'
+            'ROADMAP.md': ('# Roadmap\n\nThe ID prefix names the area (TEST, OTHER, REL).\n\n'
                            '## Release chains\n\n'
                            '- [v0.0 - Fixture](docs/content/docs/roadmap/v0.0.md) - planned, '
                            f'{open_count} open\n'),
             'docs/content/docs/roadmap/v0.0.md': chain,
             'docs/content/docs/roadmap/details/test.md': detail,
+            'docs/content/docs/roadmap/details/rel.md': (
+                '---\ntitle: "Roadmap details - REL"\nweight: 900\n'
+                'build:\n  list: never\n---\n\nEvery REL row.\n'),
         }.items():
             full = os.path.join(root, relpath)
             os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -1546,6 +1616,167 @@ def cmd_selftest(args):
             die('selftest: the batch lost the second row Commits line')
         expect(child(batch, 'close', 'TEST-1', '--record', os.path.join(records, 'TEST-1.md')),
                1, 'close requires an open row', 'a batch cannot re-close a closed row')
+
+        # REL release-time rows: next skips them unless --area REL selects them.
+        rel_select = os.path.join(root, 'rel-select')
+        fixture(rel_select)
+        rel_select_queue = os.path.join(rel_select, 'docs/content/docs/roadmap/v0.0.md')
+        rel_select_detail = os.path.join(rel_select, 'docs/content/docs/roadmap/details/rel.md')
+        write(rel_select_queue, read(rel_select_queue).replace(
+            "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n",
+            "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n"
+            '| ⬜ | [REL-1](details/rel.md#rel-1) | **Release-time fixture row** |\n', 1))
+        write(rel_select_detail, read(rel_select_detail) +
+              '\n## REL-1\n\n**Release-time fixture row** - release-time body.\n')
+        expect(child(rel_select, 'stats', '--write'), 0, 'chain counts updated',
+               'REL fixture counts update')
+        expect(child(rel_select, 'next', '--json'), 0, '"id": "TEST-1"',
+               'next skips REL for global selection')
+        rel_next = child(rel_select, 'next', '--limit', '10')
+        expect(rel_next, 0, 'TEST-2', 'next lists the non-REL rows')
+        if 'REL-1' in rel_next.stdout:
+            die('selftest: next listed a REL row without --area REL')
+        rel_release = json.loads(child(rel_select, 'next', '--json', '--release', 'v0.0.0',
+                                     '--limit', '10').stdout)
+        if [r['id'] for r in rel_release] != ['TEST-1', 'TEST-2']:
+            die(f'selftest: next --release did not skip REL: {rel_release}')
+        expect(child(rel_select, 'next', '--area', 'REL', '--json'), 0, '"id": "REL-1"',
+               'next --area REL still selects a REL row')
+        write(rel_select_queue, read(rel_select_queue).replace(
+            '| ⬜ | [TEST-1](details/test.md#test-1)', '| ✅ | [TEST-1](details/test.md#test-1)', 1))
+        write(rel_select_queue, read(rel_select_queue).replace(
+            '| ⬜ | [TEST-2](details/test.md#test-2)', '| ✅ | [TEST-2](details/test.md#test-2)', 1))
+        only_rel_global = child(rel_select, 'next', '--json')
+        expect(only_rel_global, 0, '[]', 'next --json returns [] when only REL rows are open')
+        if json.loads(only_rel_global.stdout) != []:
+            die('selftest: only-REL global JSON is not []')
+        only_rel_release = child(rel_select, 'next', '--json', '--release', 'v0.0.0')
+        expect(only_rel_release, 0, '[]', 'next --release returns [] when only REL rows are open')
+        if json.loads(only_rel_release.stdout) != []:
+            die('selftest: only-REL release JSON is not []')
+        expect(child(rel_select, 'next'), 1, 'no open row',
+               'next without --json still refuses when only REL rows are open')
+
+        # add without an anchor keeps REL last; a REL row appends last.
+        rel_add = os.path.join(root, 'rel-add')
+        fixture(rel_add)
+        rel_add_queue = os.path.join(rel_add, 'docs/content/docs/roadmap/v0.0.md')
+        rel_add_rel = os.path.join(rel_add, 'docs/content/docs/roadmap/details/rel.md')
+        write(rel_add_queue, read(rel_add_queue).replace(
+            "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n",
+            "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n"
+            '| ⬜ | [REL-1](details/rel.md#rel-1) | **Release-time fixture row** |\n', 1))
+        write(rel_add_rel, read(rel_add_rel) +
+              '\n## REL-1\n\n**Release-time fixture row** - release-time body.\n')
+        expect(child(rel_add, 'stats', '--write'), 0, 'chain counts updated',
+               'REL add fixture counts update')
+        nonrel_body = os.path.join(root, 'nonrel-body.md')
+        write(nonrel_body, '**Another fixture row** - added body.\n')
+        expect(child(rel_add, 'add', 'TEST', '--body-file', nonrel_body), 0,
+               'added TEST-4', 'add places a non-REL row before a trailing REL row')
+        rel_add_text = read(rel_add_queue)
+        if not (rel_add_text.index('[TEST-3]') < rel_add_text.index('[TEST-4]')
+                < rel_add_text.index('[REL-1]')):
+            die('selftest: add did not keep the non-REL row before the REL row')
+        expect(audit(rel_add), 0, 'roadmap audit: ok',
+               'add keeps a REL row last for audit')
+        rel_add_rel_tree = os.path.join(root, 'rel-add-rel')
+        fixture(rel_add_rel_tree)
+        rel_body = os.path.join(root, 'rel-body.md')
+        write(rel_body, '**Release-time replacement** - release-time body.\n')
+        expect(child(rel_add_rel_tree, 'add', 'REL', '--body-file', rel_body), 0,
+               'added REL-1', 'add places a new REL row last')
+        rel_only_text = read(os.path.join(
+            rel_add_rel_tree, 'docs/content/docs/roadmap/v0.0.md'))
+        if not rel_only_text.index('[TEST-3]') < rel_only_text.index('[REL-1]'):
+            die('selftest: add did not append the REL row after the section rows')
+
+        # move keeps REL rows last in the target release section.
+        rel_move = os.path.join(root, 'rel-move')
+        fixture(rel_move)
+        rel_move_queue = os.path.join(rel_move, 'docs/content/docs/roadmap/v0.0.md')
+        rel_move_rel = os.path.join(rel_move, 'docs/content/docs/roadmap/details/rel.md')
+        write(rel_move_queue,
+              read(rel_move_queue).replace(
+                  "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n", '')
+              .replace(
+                  "| ⬜ | [TEST-2](details/test.md#test-2) | **Second fixture row** |\n",
+                  "| ⬜ | [TEST-2](details/test.md#test-2) | **Second fixture row** |\n"
+                  '| ⬜ | [REL-1](details/rel.md#rel-1) | **Release-time fixture row** |\n'
+                  '\n## v0.0.1 - Two\n\n| Done | ID | Item |\n|:---:|---:|---|\n'
+                  "| ⬜ | [TEST-3](details/test.md#test-3) | **Third fixture row** |\n"))
+        write(rel_move_rel, read(rel_move_rel) +
+              '\n## REL-1\n\n**Release-time fixture row** - release-time body.\n')
+        expect(child(rel_move, 'stats', '--write'), 0, 'chain counts updated',
+               'REL move fixture counts update')
+        expect(child(rel_move, 'move', 'REL-1', 'v0.0.1', '--before', 'TEST-3'), 0,
+               'moved REL-1', 'move places a REL row at the section end even with an anchor')
+        rel_move_text = read(rel_move_queue)
+        if not (rel_move_text.index('## v0.0.1') < rel_move_text.index('[TEST-3]')
+                < rel_move_text.index('[REL-1]')):
+            die('selftest: move did not keep the REL row last in the target section')
+        expect(child(rel_move, 'move', 'TEST-2', 'v0.0.1'), 0,
+               'moved TEST-2', 'move places a non-REL row before a trailing REL row')
+        rel_move_text = read(rel_move_queue)
+        if not (rel_move_text.index('[TEST-3]') < rel_move_text.index('[TEST-2]')
+                < rel_move_text.index('[REL-1]')):
+            die('selftest: move landed a non-REL row after the REL row')
+        expect(audit(rel_move), 0, 'roadmap audit: ok',
+               'move keeps REL rows last for audit')
+        expect(child(rel_move, 'move', 'REL-1', 'v0.0.0'), 0,
+               'moved REL-1', 'move with no anchor appends the REL row')
+        rel_move_text = read(rel_move_queue)
+        first_section = rel_move_text.split('## v0.0.1')[0]
+        if first_section.index('[REL-1]') < first_section.index('[TEST-1]'):
+            die('selftest: move did not append the REL row to the section end')
+
+        # audit refuses a REL row that is not last.
+        rel_order = os.path.join(root, 'rel-order')
+        fixture(rel_order)
+        rel_order_queue = os.path.join(rel_order, 'docs/content/docs/roadmap/v0.0.md')
+        rel_order_rel = os.path.join(rel_order, 'docs/content/docs/roadmap/details/rel.md')
+        write(rel_order_queue, read(rel_order_queue).replace(
+            "| ⬜ | [TEST-2](details/test.md#test-2) | **Second fixture row** |\n",
+            "| ⬜ | [REL-1](details/rel.md#rel-1) | **Release-time fixture row** |\n"
+            "| ⬜ | [TEST-2](details/test.md#test-2) | **Second fixture row** |\n", 1))
+        write(rel_order_rel, read(rel_order_rel) +
+              '\n## REL-1\n\n**Release-time fixture row** - release-time body.\n')
+        expect(child(rel_order, 'stats', '--write'), 0, 'chain counts updated',
+               'REL order fixture counts update')
+        expect(audit(rel_order), 1, 'is REL but is not the last row',
+               'audit refuses a REL row before another row in its section')
+
+        # close refuses a REL row with open siblings unless --force, and audit
+        # rejects the forced close until the siblings close.
+        rel_close = os.path.join(root, 'rel-close')
+        fixture(rel_close)
+        rel_close_queue = os.path.join(rel_close, 'docs/content/docs/roadmap/v0.0.md')
+        rel_close_rel = os.path.join(rel_close, 'docs/content/docs/roadmap/details/rel.md')
+        write(rel_close_queue, read(rel_close_queue).replace(
+            "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n",
+            "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n"
+            '| ⬜ | [REL-1](details/rel.md#rel-1) | **Release-time fixture row** |\n', 1))
+        write(rel_close_rel, read(rel_close_rel) +
+              '\n## REL-1\n\n**Release-time fixture row** - release-time body.\n')
+        expect(child(rel_close, 'stats', '--write'), 0, 'chain counts updated',
+               'REL close fixture counts update')
+        subprocess.run(['git', '-C', rel_close, 'init', '-q'], env=base_env,
+                       check=True, capture_output=True)
+        fixture_commit(rel_close,
+                       'fixture: REL and sibling rows\n\n'
+                       'Roadmap: REL-1\nRoadmap: TEST-1\nRoadmap: TEST-2')
+        expect(child(rel_close, 'close', 'REL-1'), 1, 'release-time work',
+               'close refuses a REL row while its release siblings are open')
+        expect(child(rel_close, 'close', 'TEST-1', 'REL-1'), 1, 'TEST-2',
+               'batch close still refuses a REL row with an unclosed sibling')
+        expect(child(rel_close, 'close', 'REL-1', '--force'), 0, 'closed REL-1',
+               'close --force closes a REL row early')
+        expect(audit(rel_close), 1, 'was closed with open release siblings',
+               'audit refuses a REL row closed with open siblings')
+        expect(child(rel_close, 'close', 'TEST-1', 'TEST-2'), 0, 'closed 2 rows',
+               'the release siblings close after the forced REL close')
+        expect(audit(rel_close), 0, 'roadmap audit: ok',
+               'audit accepts a closed REL row after its siblings close')
     print('selftest: ok (fixture: next/show/close/close-record/batch-close/rearea/add/move/'
           'record/split-title/over-long-row/stats/release-check/audit/json/dry-run/pipe/'
           'trailer-commits/close-evidence)')
