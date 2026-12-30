@@ -522,17 +522,26 @@ test_only_rel_drain() {
     local dir="$TMP/only-rel-release"
     make_fixture "$dir" 'TEST-1|v0.0.0|REL'
     invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
-    [ "$RC" -eq 0 ] && grep -q 'no open rows' <<<"$OUT" \
+    [ "$RC" -eq 0 ] && grep -q 'release-check v0.0.0: 1 open of 1 row(s)' <<<"$OUT" \
+        && grep -q 'TEST-1  fixture' <<<"$OUT" \
+        && grep -q 'no open rows outside REL' <<<"$OUT" \
         || fail "only-REL release drain failed: $OUT"
     [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
         || fail 'only-REL release drain invoked work or push'
     dir="$TMP/only-rel-global"
     make_fixture "$dir" 'TEST-1|v0.0.0|REL'
     invoke "$dir" --rounds 0 $(hosted)
-    [ "$RC" -eq 0 ] && grep -q 'no open rows' <<<"$OUT" \
+    [ "$RC" -eq 0 ] && grep -q 'no open rows outside REL' <<<"$OUT" \
+        && ! grep -q 'release-check' <<<"$OUT" \
         || fail "only-REL global drain failed: $OUT"
     [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
         || fail 'only-REL global drain invoked work or push'
+    dir="$TMP/only-rel-area"
+    make_fixture "$dir" 'TEST-1|v0.0.0|REL'
+    invoke "$dir" --area REL --dry-run
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected TEST-1' <<<"$OUT" \
+        || fail "only-REL area selection failed: $OUT"
+    [ ! -e "$dir/repo/TEMP/factory" ] || fail 'only-REL area dry-run created factory state'
 }
 
 test_worker_output_refusals() {
