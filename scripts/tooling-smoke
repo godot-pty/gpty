@@ -6051,6 +6051,20 @@ for f in "${help_scripts[@]+"${help_scripts[@]}"}"; do
     [[ "$f" == scripts/git-askpass-token ]] && continue
     check_fails "unknown option $f" 2 "$f" --definitely-not-an-option
 done
+# The same -*/ * case split rejects a positional argument with its own
+# message; the unknown-option loop above never reaches that branch.
+check_positional_refusal() {
+    local f=$1 out rc=0
+    out="$("$f" unexpected-positional 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q "unexpected argument 'unexpected-positional'" <<<"$out"; then
+        printf 'exited %s\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+for f in scripts/media-deps scripts/build scripts/accessibility-probe \
+    scripts/install-hooks scripts/lint-workflows; do
+    check "unexpected argument $f" check_positional_refusal "$f"
+done
 
 # ── The local gate's step selection and stamp ──────────────────────────
 # The pre-push --stamped path classifies the range the hook passes; the stamp
