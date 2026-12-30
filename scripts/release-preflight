@@ -526,9 +526,9 @@ def selftest() -> int:
         [
             sys.executable,
             "-c",
-            "import time; print('GATE-OUTPUT-MARKER', flush=True); time.sleep(2)",
+            "import time; print('GATE-OUTPUT-MARKER', flush=True); time.sleep(3)",
         ],
-        timeout=0.2,
+        timeout=1.0,
     )
     if ok or "GATE-OUTPUT-MARKER" not in output:
         problems.append(
