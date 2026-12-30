@@ -6007,22 +6007,50 @@ Commits: 8a3dc8b
 
 ## GUI-233
 
-**The sidebar's user colour has the title bar's ungraded-ink defect** - found 2026-12-08 during
-GUI-220's class fix: `cfg_sidebar_bg` paints the sidebar while its text and control inks are the
-theme's TEXT/TEXT_MUTED, graded only against the page surfaces (`CONTRAST_PAIRS` has no
-sidebar-vs-user entry), so a user-chosen light sidebar under dark chrome reproduces the
-unreadable-ink defect for every sidebar surface - the Add Pane glyph grid, the workspace/profile
-rows and the pane list. `StatusBar.apply_chrome_colors` needs the same audit. Fix direction: reuse
-`UiPalette.readable_ink` and `UiWidgets.bar_ink` over the sidebar's clusters (plated children
-excluded the way the pill is), graded in both palettes, plus a capture state with a light sidebar
-under dark chrome. Test: colour assertions beside `test_window_chrome.gd`'s
-`test_the_wordmark_ink_follows_the_bar_colour` and in `test_workspace_settings.gd`'s live-re-apply
-pass.
+**The sidebar's user colour has the title bar's ungraded-ink defect** - fixed 2026-12-30.
 
-Placement decision (2026-12-08, release review pause): moving to v0.8.10 rather than blocking the
-v0.8.9 tag. GUI-220 closed the title-bar half of the class; fixing the sidebar now would re-shoot
-every release capture (all five frames carry the sidebar) hours before the cut. Not declined - the
-ink walk (`UiWidgets.bar_ink`) and the grading pattern exist and the fix direction stands.
+Before: `cfg_sidebar_bg` paints the sidebar's ground, but the ink drawn directly on it - the header
+and section headings, the Add Pane glyph grid, the row action glyphs, the section Help and fold
+controls and the icon rail - resolved the theme's `TEXT`, graded only against the page tokens in
+`CONTRAST_PAIRS`. A user-light sidebar (`d6d7dd`) under dark chrome put `e6e8ec` on it at 1.17:1,
+the same class GUI-220 closed for `cfg_title_bar_bg`.
+
+What shipped: `Sidebar.apply_colors()` derives the ink with
+`UiPalette.readable_ink(SettingsManager.cfg_sidebar_bg)` and `Sidebar._ink_tree()` pushes it through
+`UiWidgets.bar_ink` over only the controls that draw directly on that ground (`ICON_BUTTON` glyph
+buttons and bare `Label`s). Plated controls - the window-mode `OptionButton`, the text-button rows
+(`Search`/`Settings`/`Feedback`, workspace, profile and pane labels, the catalog hint) and the
+inline rename `LineEdit` - sit on themed `SURFACE_RAISED` already graded in `CONTRAST_PAIRS` and
+keep their theme ink, so the active-row `ACCENT_BUTTON` role is untouched. `Sidebar.build()` runs
+the pass at the end of construction, new/rebuilt rows ink as they are created, and
+`WorkspaceSidebarCoordinator.apply_colors()` reaches it from `Workspace._apply_ui_colors` - the one
+funnel for colour and palette changes - so startup, a live `cfg_sidebar_bg` change and a palette
+switch all re-push. A section taken into the icons-mode flyout card is re-inked for the card's
+`SURFACE` on `take_section` and palette changes, and returns to the sidebar ink on
+`release_section`.
+
+StatusBar audit: `apply_chrome_colors` paints `UiPalette.active().SURFACE_RAISED`, a palette token
+rather than a user colour, and its `TEXT`/`TEXT_MUTED` labels are graded against that surface in
+`CONTRAST_PAIRS` (4.5:1, both sets) - no code change needed.
+
+Tests: `test_sidebar.gd::test_the_sidebar_ink_follows_the_user_sidebar_colour` (both palettes x
+cross-colour ground `d6d7dd`/`1a1a1a`; heading, Add Pane glyph, section action glyph and rail glyph
+equal `UiPalette.readable_ink(bg)` and clear 4.5:1; the plated Search row keeps the theme ink;
+`take_section`/`release_section` switch between card and sidebar ink) and the live-re-apply
+assertions in `test_workspace_settings.gd::test_ui_colors_apply_live_to_existing_wrappers` (heading
+and section glyph follow `cfg_sidebar_bg = Color(0.1,0.1,0.9)` after `save_settings()`, clearing
+4.5:1). Scoped `./scripts/gut-check`: `test_sidebar.gd` 56/56, `test_workspace_settings.gd` 52/52,
+`test_sidebar_modes.gd` 24/24; `./scripts/check-theme-tokens` clean. Evidence: capture state
+`v0810-sidebar-contrast` (a user-light sidebar under dark chrome, four panes); the PNG shows the
+unplated sidebar ink dark and readable over `d6d7dd` while plated rows keep their themed surface,
+and `scripts/ui-capture-check --unique v0810-sidebar-contrast v089-brand-contrast --
+v0810-sidebar-contrast v089-brand-contrast` passes (both states repeat pixel-identically, the
+perturb changes only its own frame, the pair is distinct, the unpinned arrival is refused).
+
+Screenshot: *v0.8.10: readable sidebar ink over a user-chosen sidebar colour*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 05236d2
 
 ## GUI-234
 
