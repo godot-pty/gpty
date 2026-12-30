@@ -25,7 +25,7 @@ This is the procedure for **adding** a row (the working/closing half is
   hardening, polish, release-time). For a follow-up of a closed row, cite that row's ID in the body.
 - **Release-time rows:** work that happens at one release's close-out (its changelog and captures)
   uses the `REL` area. A `REL` row stays last in its release section and is the section's only
-  `REL` row; without an anchor `add` puts a non-`REL` row before trailing `REL` rows, a new `REL`
+  `REL` row; anchored or not, `add` puts a non-`REL` row before trailing `REL` rows, a new `REL`
   row at the section end, and a second `REL` row is refused. Close a `REL` row only at release
   close-out, after its open release siblings close (unless `--force`).
 

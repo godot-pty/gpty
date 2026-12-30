@@ -486,24 +486,36 @@ def ensure_no_rel_row(page, span, exclude=None):
 def target_index(page, heading, after, before, area=None):
     """Where a row lands: next to the named row, or at the end of a section.
 
-    Without an anchor, non-REL rows land before a section's trailing REL rows
-    and REL rows land last.
+    An anchored row lands in the anchor's section and obeys the same rule as an
+    unanchored one: a REL row goes at the section end and a non-REL row lands
+    before the section's trailing REL row (matching `cmd_move` and the audit).
     """
     if after or before:
-        return anchor_index(page, after or before, bool(before))
-    if heading is None:
-        heading = default_section(page)
-    if heading is None:
-        last = max((i for i, line in enumerate(page.lines) if line.strip()), default=-1)
-        return last + 1
-    span = section_span(page, heading)
-    if not span:
-        die(f'{page.name}: no section `## {heading}`')
-    if area != RELEASE_AREA:
-        first_rel = first_rel_line(page, span)
-        if first_rel is not None:
-            return first_rel
-    return row_insert_line(page, *span)
+        at = anchor_index(page, after or before, bool(before))
+        span = line_section_span(page, at - 1)
+    else:
+        if heading is None:
+            heading = default_section(page)
+        if heading is None:
+            span = (-1, len(page.lines))
+            last = max((i for i, line in enumerate(page.lines) if line.strip()),
+                       default=-1)
+            at = last + 1
+        else:
+            span = section_span(page, heading)
+            if not span:
+                die(f'{page.name}: no section `## {heading}`')
+            at = row_insert_line(page, *span)
+    if area == RELEASE_AREA:
+        if span[0] < 0:
+            last = max((i for i, line in enumerate(page.lines) if line.strip()),
+                       default=-1)
+            return last + 1
+        return row_insert_line(page, *span)
+    first_rel = first_rel_line(page, span)
+    if first_rel is not None and at > first_rel:
+        return first_rel
+    return at
 
 
 def resolve_release(ledger, release):
@@ -1740,6 +1752,15 @@ def cmd_selftest(args):
             die('selftest: add did not keep the non-REL row before the REL row')
         expect(audit(rel_add), 0, 'roadmap audit: ok',
                'add keeps a REL row last for audit')
+        expect(child(rel_add, 'add', 'TEST', '--body-file', nonrel_body,
+                     '--after', 'REL-1'), 0, 'added TEST-5',
+               'anchored add places a non-REL row before a trailing REL row')
+        rel_add_text = read(rel_add_queue)
+        if not (rel_add_text.index('[TEST-4]') < rel_add_text.index('[TEST-5]')
+                < rel_add_text.index('[REL-1]')):
+            die('selftest: anchored add landed a non-REL row after the REL row')
+        expect(audit(rel_add), 0, 'roadmap audit: ok',
+               'anchored add keeps a REL row last for audit')
         rel_add_rel_tree = os.path.join(root, 'rel-add-rel')
         fixture(rel_add_rel_tree)
         rel_body = os.path.join(root, 'rel-body.md')
@@ -1750,6 +1771,19 @@ def cmd_selftest(args):
             rel_add_rel_tree, 'docs/content/docs/roadmap/v0.0.md'))
         if not rel_only_text.index('[TEST-3]') < rel_only_text.index('[REL-1]'):
             die('selftest: add did not append the REL row after the section rows')
+        for anchor_flag in ('--after', '--before'):
+            rel_add_anchor = os.path.join(root, f'rel-add-{anchor_flag.strip("-")}')
+            fixture(rel_add_anchor)
+            expect(child(rel_add_anchor, 'add', 'REL', '--body-file', rel_body,
+                         anchor_flag, 'TEST-1'), 0, 'added REL-1',
+                   f'anchored add {anchor_flag} places a REL row at the section end')
+            rel_anchor_text = read(os.path.join(
+                rel_add_anchor, 'docs/content/docs/roadmap/v0.0.md'))
+            if not (rel_anchor_text.index('[TEST-3]')
+                    < rel_anchor_text.index('[REL-1]')):
+                die(f'selftest: anchored add {anchor_flag} did not keep REL last')
+            expect(audit(rel_add_anchor), 0, 'roadmap audit: ok',
+                   f'anchored add {anchor_flag} keeps the REL row last for audit')
 
         # move keeps REL rows last in the target release section.
         rel_move = os.path.join(root, 'rel-move')
