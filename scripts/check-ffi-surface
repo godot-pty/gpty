@@ -28,7 +28,8 @@ cause list and the `send_text` README row must both name `not reading` and
 `writer`, so the wiki can point at them instead of keeping a third copy.
 `GPTY_GEXT_README` points the README half at a fixture copy.
 
-Exit codes: 0 clean, 1 problems found. Reads only; never writes.
+Exit codes: 0 clean, 1 problems found, 2 unknown arguments. Reads only; never
+writes.
 `--selftest` runs the argument walker's own cases and exits 0/1; it reads
 nothing outside this file.
 """

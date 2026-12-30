@@ -37,7 +37,8 @@ Like the `log-ok` marker, the escape is a claim a reviewer checks, and
 there is deliberately no path list: a path list goes stale the moment the
 file moves and the check quietly stops covering it.
 
-Exit codes: 0 clean, 1 markers found or unreadable files, 2 git failure.
+Exit codes: 0 clean, 1 markers found or unreadable files, 2 git failure or
+unknown arguments.
 Reads only; never writes.
 """
 

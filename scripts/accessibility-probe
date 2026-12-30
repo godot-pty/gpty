@@ -59,7 +59,8 @@
 # part of ci-check — it needs a display, a live at-spi bus and a rebuilt export.
 #
 # Exit codes: 0 the tree asserted, 1 an assertion failed (the output says
-# which), 3 a prerequisite is missing.
+# which), 2 bad usage (an unknown option, an unexpected argument, or an invalid
+# A11Y_PROBE_TIMEOUT), 3 a prerequisite is missing.
 set -euo pipefail
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
