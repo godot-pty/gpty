@@ -7212,6 +7212,36 @@ for help_args in (["--help"], ["check", "--help"], ["check", "-h"]):
     out = r.stdout + r.stderr
     if r.returncode != 0 or "Usage:" not in out or "Traceback" in out:
         raise SystemExit(f"help {help_args} failed: rc={r.returncode}: {out}")
+for bad_args, needle in (
+    (["check", "--bogus"], "unknown argument(s): --bogus"),
+    (["check", str(root), "extra"], "unknown argument(s): extra"),
+):
+    r = subprocess.run(
+        [sys.executable, str(script), *bad_args],
+        capture_output=True,
+        text=True,
+    )
+    out = r.stdout + r.stderr
+    if r.returncode != 2 or needle not in out or "Traceback" in out:
+        raise SystemExit(
+            f"argument refusal {bad_args} wrong: rc={r.returncode}: {out}"
+        )
+r = subprocess.run(
+    [sys.executable, str(script), "check", "--", "-dash-root"],
+    capture_output=True,
+    text=True,
+    cwd=base,
+)
+out = r.stdout + r.stderr
+if (
+    r.returncode != 1
+    or "is missing" not in out
+    or "unknown argument" in out
+    or "Traceback" in out
+):
+    raise SystemExit(
+        f"-- did not accept a dash-leading ROOT: rc={r.returncode}: {out}"
+    )
 expect("base valid", copy.deepcopy(BASE_SERVER), True)
 s = copy.deepcopy(BASE_SERVER)
 s["packages"] = ["gpty"]

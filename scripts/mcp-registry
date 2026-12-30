@@ -12,6 +12,8 @@ Usage:
                                         files under ROOT (default: the repository
                                         root)
 
+A ROOT path that begins with `-` must follow a `--` end-of-options marker.
+
 ROOT exists because the registry publish job validates a staged copy of the
 released tag: it fetches `server.json`, `crates/gpty-cli/Cargo.toml` and
 `crates/gpty-cli/README.md` from the tag as data and runs this script from the
@@ -190,20 +192,39 @@ def check_placeholders(server):
 
 def main():
     global ROOT
-    if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
-        print(__doc__)
-        return 0
-    if len(sys.argv) not in (2, 3) or sys.argv[1] != "check":
-        if len(sys.argv) >= 2 and sys.argv[1] != "check":
+    positionals = []
+    end_of_options = False
+    for arg in sys.argv[1:]:
+        if end_of_options:
+            positionals.append(arg)
+            continue
+        if arg == "--":
+            end_of_options = True
+        elif arg in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        elif arg.startswith("-"):
+            print(f"mcp-registry: unknown argument(s): {arg}", file=sys.stderr)
+            return 2
+        else:
+            positionals.append(arg)
+    if not positionals or positionals[0] != "check":
+        if positionals:
             print(
-                f"mcp-registry: unknown argument(s): {' '.join(sys.argv[1:])}",
+                f"mcp-registry: unknown argument(s): {' '.join(positionals)}",
                 file=sys.stderr,
             )
         else:
             print("usage: mcp-registry check [ROOT]", file=sys.stderr)
         return 2
-    if len(sys.argv) == 3:
-        ROOT = os.path.abspath(sys.argv[2])
+    if len(positionals) > 2:
+        print(
+            f"mcp-registry: unknown argument(s): {' '.join(positionals[2:])}",
+            file=sys.stderr,
+        )
+        return 2
+    if len(positionals) == 2:
+        ROOT = os.path.abspath(positionals[1])
     server = read_json(descriptor())
     if server is not None:
         if not isinstance(server, dict):
