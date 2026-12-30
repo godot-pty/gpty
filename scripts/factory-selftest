@@ -136,8 +136,11 @@ printf '%s\n' "$*" >> "$FIXTURE/omp.log"
 cost=$(cat "$FIXTURE/omp-cost")
 printf '%s\n' "$((cost + 1))" > "$FIXTURE/omp-cost"
 prompt=
+session_dir=
 while [ "$#" -gt 0 ]; do
-    if [ "$1" = -p ]; then prompt=$2; shift 2; else shift; fi
+    if [ "$1" = -p ]; then prompt=$2; shift 2
+    elif [ "$1" = --session-dir ]; then session_dir=$2; shift 2
+    else shift; fi
 done
 scenario=${OMP_SCENARIO:-success}
 if [ "$scenario" = exit3 ]; then exit 3; fi
@@ -169,18 +172,37 @@ case "$prompt" in
             printf '{"status":"done","rows":["%s"],"blockers":[]}\n' "$selected"
         fi
         ;;
-    *'Triage every OCR finding'*)
+    *'Triage every new OCR finding'*|*'Triage every OCR finding'*)
         triage=$(printf '%s\n' "$prompt" | grep -o '/[^ ]*ocr-triage.json' | head -1)
+        if [ "$scenario" = triage-partial ]; then
+            mkdir -p "${session_dir:?missing session dir}"
+            printf 'partial triage session\n' > "$session_dir/session.json"
+            exit 3
+        fi
         status=unconfirmed
         case ${OCR_SCENARIO:-empty} in confirmed*) status=confirmed ;; esac
         if [ "$scenario" != triage-pending ]; then
-            jq --arg status "$status" '.dispositions |= map(.status = $status | .evidence = "fixture evidence")' \
-                "$triage" > "$triage.tmp"
+            if [ "${OCR_SCENARIO:-empty}" = carried-unconfirmed ]; then
+                jq '.dispositions |= (to_entries | map(.key as $k | .value +
+                    {status: (if $k == 0 then "unconfirmed" else "confirmed" end),
+                     evidence: "fixture evidence"}))' \
+                    "$triage" > "$triage.tmp"
+            else
+                jq --arg status "$status" '.dispositions |= map(.status = $status | .evidence = "fixture evidence")' \
+                    "$triage" > "$triage.tmp"
+            fi
             mv "$triage.tmp" "$triage"
         fi
         printf '{"status":"done","rows":[],"blockers":[]}\n'
         ;;
     *'Fix exactly one confirmed OCR finding'*)
+        if [ "$scenario" = fix-partial ] && [ ! -f "$FIXTURE/partial-fix" ]; then
+            mkdir -p "${session_dir:?missing session dir}"
+            printf 'partial fix session\n' > "$session_dir/session.json"
+            printf 'partial\n' >> file.txt
+            touch "$FIXTURE/partial-fix"
+            exit 3
+        fi
         printf 'fix\n' >> file.txt
         "$REAL_GIT" add -A
         "$REAL_GIT" commit -qm 'fix(core): resolve fixture finding'
@@ -217,9 +239,24 @@ while [ "$#" -gt 0 ]; do
 done
 case ${OCR_SCENARIO:-empty} in
     unavailable) exit 2 ;;
+    unavailable-once)
+        if [ ! -f "$FIXTURE/ocr-failed" ]; then
+            : > "$FIXTURE/ocr-failed"
+            exit 2
+        fi
+        printf '{"comments":[]}\n' > "$out" ;;
     malformed) printf 'not-json\n' > "$out"; exit 0 ;;
     unconfirmed|confirmed-always)
         printf '{"comments":[{"severity":"low","path":"file.txt","content":"fixture finding"}]}\n' > "$out" ;;
+    carried-unconfirmed)
+        calls=$(cat "$FIXTURE/ocr-calls" 2>/dev/null || printf 0)
+        calls=$((calls + 1))
+        printf '%s\n' "$calls" > "$FIXTURE/ocr-calls"
+        if [ "$calls" -eq 1 ]; then
+            printf '{"comments":[{"severity":"low","path":"file.txt","content":"persistent finding"},{"severity":"high","path":"file.txt","content":"fixable finding"}]}\n' > "$out"
+        else
+            printf '{"comments":[{"severity":"low","path":"file.txt","content":"persistent finding"}]}\n' > "$out"
+        fi ;;
     confirmed-once)
         if [ -f "$FIXTURE/fix-done" ]; then printf '{"comments":[]}\n' > "$out"
         else printf '{"comments":[{"severity":"high","path":"file.txt","content":"fixture finding"}]}\n' > "$out"; fi ;;
@@ -466,10 +503,11 @@ test_budget_enforcement() {
     make_fixture "$dir"
     invoke "$dir" --row TEST-1 --max-cost 1 --max-total-cost 0.5 $(hosted)
     [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] || fail 'OMP reservation exceeded the total budget'
-    dir="$TMP/ocr-cycle-budget"
+    dir="$TMP/ocr-scan-budget"
     make_fixture "$dir"
-    OCR_SCENARIO=confirmed-always invoke "$dir" --row TEST-1 --max-ocr-rounds 1 $(hosted)
-    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'OCR repair-cycle limit pushed'
+    OCR_SCENARIO=confirmed-always invoke "$dir" --row TEST-1 --max-ocr-scans 1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'OCR scan limit pushed'
+    grep -q 'OCR scan budget exhausted' <<<"$OUT" || fail 'OCR scan limit message was unclear'
     [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'OCR budget failure lost resume state'
     dir="$TMP/ocr-token-budget"
     make_fixture "$dir"
@@ -483,6 +521,87 @@ test_pending_triage_refusal() {
     make_fixture "$dir"
     OCR_SCENARIO=unconfirmed OMP_SCENARIO=triage-pending invoke "$dir" --row TEST-1 $(hosted)
     [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'pending triage was accepted'
+}
+
+test_failed_ocr_retries_same_scan() {
+    local dir="$TMP/ocr-retry" state
+    make_fixture "$dir"
+    OCR_SCENARIO=unavailable-once invoke "$dir" --row TEST-1 --max-ocr-scans 1 $(hosted)
+    [ "$RC" -eq 2 ] || fail "OCR transient failure became $RC"
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.scan == 0 and .ocr_tokens_reserved == 0 and .phase == "ocr"' "$state" >/dev/null \
+        || fail 'failed OCR call consumed a scan or token reservation'
+    OCR_SCENARIO=empty invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "OCR retry resume failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] \
+        || fail 'failed OCR retry did not reuse scan 1 and push once'
+}
+
+test_resume_budget_overrides() {
+    local dir="$TMP/resume-budget" state round
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 --max-ocr-scans 1 \
+        --ocr-max-tokens 10 --max-total-ocr-tokens 10 $(hosted)
+    [ "$RC" -ne 0 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'budget setup did not interrupt'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    round=$(dirname "$state")
+    jq '.version = 1 | .limits.max_ocr_rounds = .limits.max_ocr_scans | del(.limits.max_ocr_scans)' \
+        "$state" > "$round/state.tmp"
+    mv "$round/state.tmp" "$state"
+    cp "$state" "$dir/repo/TEMP/factory/active.json"
+    invoke "$dir" --resume --ocr-model other-model
+    [ "$RC" -ne 0 ] && grep -q 'persisted OCR provider/model' <<<"$OUT" || fail 'resume accepted a changed OCR model'
+    OCR_SCENARIO=confirmed-once invoke "$dir" --resume --max-ocr-scans 2 --max-total-ocr-tokens 20
+    [ "$RC" -eq 0 ] || fail "resume budget override failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'resume override round did not push once'
+    jq -e '.version == 2 and .limits.max_ocr_scans == 2 and .ocr.max_total_tokens == 20
+        and (.limits | has("max_ocr_rounds") | not)' "$state" >/dev/null \
+        || fail 'resume override was not migrated and persisted'
+}
+
+test_carried_triage_and_nonconvergence() {
+    local dir="$TMP/carried" round
+    make_fixture "$dir"
+    OCR_SCENARIO=carried-unconfirmed invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "carried unconfirmed round failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'mixed finding fixture did not rescan'
+    [ "$(grep -c 'Triage every new OCR finding' "$dir/omp.log")" -eq 1 ] \
+        || fail 'carried unconfirmed finding invoked triage again'
+    [ "$(grep -c 'Fix exactly one confirmed OCR finding' "$dir/omp.log")" -eq 1 ] \
+        || fail 'carried unconfirmed finding created a fix'
+    round=$(dirname "$(find "$dir/repo/TEMP/factory" -name state.json | head -1)")
+    jq -e '.dispositions | length == 1 and .[0].status == "unconfirmed"
+        and (.[0].evidence | contains("carried from scan 1"))' "$round/ocr-triage-2.json" >/dev/null \
+        || fail 'unconfirmed disposition was not carried by fingerprint'
+    dir="$TMP/nonconvergent"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-always invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'repeated confirmed finding was pushed'
+    grep -q 'OCR non-convergence' <<<"$OUT" || fail 'repeated confirmed finding lacked an explicit stop reason'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 3 ] || fail 'non-convergence did not scan through the repeat evidence'
+    [ "$(grep -c 'Fix exactly one confirmed OCR finding' "$dir/omp.log")" -eq 2 ] \
+        || fail 'non-convergence did not bound the repeated fix attempts'
+}
+
+test_partial_worker_sessions_resume() {
+    local dir="$TMP/resume-fix"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-partial invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 3 ] && [ -n "$("$REAL_GIT" -C "$dir/repo" status --porcelain)" ] \
+        || fail 'partial fix worker did not leave a dirty resumable session'
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=success invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "partial fix resume failed: $OUT"
+    grep -q -- '--continue' "$dir/omp.log" || fail 'fix resume did not continue its OMP session'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'partial fix resume did not push exactly once'
+    dir="$TMP/resume-triage"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=triage-partial invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 3 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] \
+        || fail 'partial triage worker did not preserve state'
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=success invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "partial triage resume failed: $OUT"
+    grep -q -- '--continue' "$dir/omp.log" || fail 'triage resume did not continue its OMP session'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'partial triage resume did not push exactly once'
 }
 
 test_interrupted_fix_adoption() {
@@ -626,8 +745,12 @@ check 'preflight refusals happen before OMP' test_preflight_refusals
 check 'empty queue exits without OMP' test_empty_queue
 check 'no-commit and dirty workers refuse push' test_worker_output_refusals
 check 'release and exact-row scope enforcement' test_scope_enforcement
-check 'cost, OCR-cycle and OCR-token budgets' test_budget_enforcement
+check 'cost, OCR-scan and OCR-token budgets' test_budget_enforcement
 check 'pending triage refuses push' test_pending_triage_refusal
+check 'failed OCR retries the same scan without budget use' test_failed_ocr_retries_same_scan
+check 'resume budget overrides persist and migrate v1 state' test_resume_budget_overrides
+check 'triage carries forward and repeated findings stop' test_carried_triage_and_nonconvergence
+check 'partial triage and fix sessions resume with continue' test_partial_worker_sessions_resume
 check 'interrupted fix commit is adopted once' test_interrupted_fix_adoption
 check 'failed gate is repaired and rescanned' test_gate_repair_recovers
 check 'gate repair and external failure bounds' test_gate_failure_bounds

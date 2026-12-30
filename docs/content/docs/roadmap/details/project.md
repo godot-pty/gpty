@@ -404,3 +404,23 @@ fixture, with its later docs step rerun green after rebuilding the ledger bundle
 passed.
 
 Commits: e555581
+
+## PROJECT-22
+
+**Make factory OCR budgets deterministic and recoverable** - The BUILD-366 round used four OCR scans
+and 18 confirmed fixes before stopping at `OCR repair-cycle budget exhausted` (actually attempting
+scan 5 of `max-ocr-rounds` 4) with both the scan cap and 1,000,000-token reservation exhausted. All
+25 findings were distinct by fingerprint, so this was an expanding review surface rather than an
+identical repeat. Rename the option/state field to `--max-ocr-scans`/`max_ocr_scans`, report the
+exact used/limit and why another scan is required, and migrate v1 interrupted rounds in place. Allow
+explicit budget-limit flags on `--resume` to override and persist into the active round
+(provider/model changes stay refused). Persist OCR scan number and reservation only after a valid
+report so failed/malformed calls retry the same scan without consuming budget, and print reserved
+caps with the explicit warning that actual OCR token/dollar usage is unavailable. Carry prior triage
+outcomes by finding fingerprint (skip triage when all decisions are carried; preserve carried
+entries against worker edits), bind `ocr-triage.json` to its scan, and stop at `OCR non-convergence`
+when an identical confirmed finding survives two fixes. Continue OMP sessions for triage/fix on
+resume, allowing a dirty worktree only for a resumable phase/session, and report provider-reported
+OMP cost with its subscription-unpriced caveat. Add isolated fixtures for each transition plus a
+`--max-ocr-scans` and full tooling/docs/licence gate pass; update operator and contributor
+documentation.

@@ -77,10 +77,13 @@ and credential rules live in [Security rules](security.md).
 
 Every OCR finding is triaged before any fix. A triage-only worker records confirmed
 or unconfirmed dispositions with evidence in `ocr-triage.json`; per-scan copies
-preserve earlier evidence. Unconfirmed findings produce no code change. Each
-confirmed finding gets a fresh fix worker, one focused check and one commit. Only a
-confirmed fix triggers another OCR scan. Missing/failed OCR, an untriaged finding,
-an unresolved confirmed finding or an exhausted budget prevents the push.
+preserve earlier evidence, and identical findings carry their prior disposition
+forward by fingerprint without re-running triage. Unconfirmed findings produce no
+code change. Each confirmed finding gets a fresh fix worker, one focused check and
+one commit. Only a confirmed fix triggers another OCR scan. Missing/failed OCR, an
+untriaged finding, an unresolved confirmed finding, a repeated confirmed finding
+after two fixes, or an exhausted budget prevents the push. Budget-limit flags can
+override persisted limits on `--resume`.
 
 A completed round has a clean tree, signed descendant commits, closed selected rows
 and complete dispositions. The driver runs `scripts/pr push` once, fetches and

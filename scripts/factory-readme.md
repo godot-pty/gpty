@@ -5,7 +5,8 @@ branch. It is maintainer tooling that can be launched from any terminal, includi
 a gPTY pane; it is not part of the gPTY application.
 
 A successful round selects roadmap work, runs a fresh OMP implementation worker,
-closes the selected rows locally, triages hosted OCR findings, fixes each confirmed
+closes the selected rows locally, triages new hosted OCR findings (carrying prior
+fingerprints forward), fixes each confirmed
 finding in its own commit, and pushes `dev` exactly once. The factory never opens
 or approves a PR, merges to `main`, or synchronizes `main` back into `dev`.
 
@@ -85,9 +86,10 @@ The factory loads `.env` automatically for normal runs and dry-runs. `.env`,
 intentional tracked template. Keep the real file private and do not commit it.
 
 An existing exported environment value overrides `.env`; `--ocr-provider` and
-`--ocr-model` override both for a new round. A resumed round reuses the provider,
-model, and limits persisted in its state file. This precedence also means an
-explicitly exported empty variable wins over the file and then fails validation.
+`--ocr-model` override both for a new round. A resumed round reuses its persisted
+provider and model; its budget limits can be explicitly overridden on the resume
+command and are persisted for that round. This precedence also means an explicitly
+exported empty variable wins over the file and then fails validation.
 
 The loader supports blank lines, whole-line `#` comments, `KEY=VALUE`, optional
 `export`, and matching single or double quotes. It does not execute the file,
@@ -231,6 +233,9 @@ scripts/factory --area PROJECT \
   --max-total-cost 50 \
   --max-time 30m \
   --max-total-time 3h
+
+# Raise a stopped round's scan/token reservation limits and resume it.
+scripts/factory --resume --max-ocr-scans 6 --max-total-ocr-tokens 1500000
 ```
 
 ## 6. Selection semantics
@@ -271,14 +276,14 @@ scripts/factory selftest
 | `--max-time DURATION` | `45m` | Timeout passed to each OMP process. |
 | `--max-total-cost USD` | `100` | Total measured OMP cost across the invocation. OCR dollars are not included. |
 | `--max-total-time DURATION` | `8h` | Total factory wall-time budget, including OCR and push phases. |
-| `--max-ocr-rounds N` | `4` | Maximum OCR scans in one round, including rescans after confirmed fixes and gate repairs. |
+| `--max-ocr-scans N` | `4` | Maximum OCR scans in one round, including the initial scan and every rescan after confirmed fixes or gate repairs. |
 | `--max-gate-repairs N` | `1` | Fresh pre-push gate-repair workers per round. `0` disables repair; every retry requires new commits. |
 | `--ocr-provider NAME` | `GPTY_OCR_PROVIDER` | Hosted OCR provider. Required for a new round unless the environment supplies it. |
 | `--ocr-model NAME` | `GPTY_OCR_MODEL` | Hosted OCR model ID. Required for a new round unless the environment supplies it. |
 | `--ocr-timeout MINUTES` | `15` | Timeout passed to each OCR pass. A GDScript mirror is a second pass. |
 | `--ocr-max-tokens N` | `250000` | Token budget reserved for each OCR pass. |
 | `--max-total-ocr-tokens N` | `1000000` | Total OCR token reservation across an invocation. |
-| `--resume` | Off | Resume the unfinished round recorded in `TEMP/factory/active.json`, then stop. |
+| `--resume` | Off | Resume the unfinished round recorded in `TEMP/factory/active.json`, then stop. Budget-limit flags supplied with it override and persist into that round. |
 | `--dry-run` | Off | Print selection and representative commands without side effects. |
 | `selftest` | — | Run isolated factory integration tests with temporary repositories and stubs. |
 | `-h`, `--help` | — | Print the concise built-in option summary. |
@@ -290,18 +295,24 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
 
 - Each new OMP process must fit its full `--max-cost` reservation inside the
   remaining `--max-total-cost` budget. This is deliberately conservative.
-- OCR token accounting is also reservation-based. A round touching `.gd` files
-  reserves a main pass and a GDScript mirror pass. The next scan is refused when
-  the remaining reservation cannot support it.
-- OCR's JSON report does not provide dollar-cost telemetry. Use
-  `--ocr-max-tokens` and `--max-total-ocr-tokens` for OCR limits;
-  `--max-total-cost` covers measured OMP spend only.
+- OCR token accounting is reservation-based, not measured usage. A round touching
+  `.gd` files reserves a main pass and a GDScript mirror pass from each pass cap.
+  The reservation counter is committed only after a valid OCR report; a failed or
+  malformed call keeps the same scan number and does not consume the reservation.
+  The next scan is refused when the remaining reservation cannot support it.
+- Actual OCR token counts are unavailable in OCR's JSON report, so the factory
+  prints and stores only reserved caps. OCR dollars are likewise unavailable; use
+  `--ocr-max-tokens` and `--max-total-ocr-tokens` for OCR limits.
+  `--max-total-cost` covers provider-reported OMP spend only and may remain `0` for
+  an unpriced subscription plan.
 - The remaining total wall-time budget can shorten a child process's outer
   timeout. If OCR reaches its internal or outer timeout, increase the appropriate
   limit after inspecting the logs rather than hiding the failure with retries.
-- `--resume` restores the original selector and limits from persisted state; it is
-  not a way to raise a failed round's budgets. Start a new invocation only after
-  the interrupted round has been resolved.
+- `--resume` restores the persisted selector, provider, model, and limits. Explicit
+  budget flags on the resume command override those limits and are written back to
+  state: `--max-cost`, `--max-time`, `--max-total-cost`, `--max-total-time`,
+  `--max-ocr-scans`, `--max-gate-repairs`, `--ocr-timeout`, `--ocr-max-tokens`, and
+  `--max-total-ocr-tokens`. Provider/model changes are refused on resume.
 
 ## 8. What one round does
 
@@ -316,13 +327,18 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
    signed descendant commits, selected-row closure, and scope compliance.
 5. **Hosted OCR:** scan exactly `round_start_sha..HEAD`. GDScript changes receive
    the additional mirror review.
-6. **Triage:** a separate worker classifies every finding as confirmed or
-   unconfirmed and records evidence before any fix is allowed.
+6. **Triage:** a separate worker classifies every *new* finding as confirmed or
+   unconfirmed and records evidence before any fix is allowed. Identical findings
+   are matched across scans by fingerprint: prior unconfirmed evidence is carried
+   without another worker, and a prior confirmed finding that recurs is carried as
+   still confirmed for another bounded fix.
 7. **Confirmed fixes:** each confirmed finding gets a fresh worker, the smallest
    source fix, a focused check, and exactly one commit. Unconfirmed findings cause
    no code change.
 8. **Rescan:** only a confirmed fix triggers another OCR scan. An all-clean or
-   all-unconfirmed scan can proceed to push.
+   all-unconfirmed scan can proceed to push. An identical confirmed finding that
+   persists after two confirmed fixes stops with `OCR non-convergence` before
+   another scan consumes budget.
 9. **Push or bounded gate repair:** run `scripts/pr push`. Its pre-push hook owns
    the full local gate. A recognized gate failure preserves its logs and starts a
    fresh repair worker when budget remains. A retry requires new descendant
@@ -384,12 +400,20 @@ is clean, then run:
 scripts/factory --resume
 ```
 
-Resume uses the persisted selector, provider, model, and limits. It validates the
-original base and current Git state, continues an existing implementation session
-when available, adopts an already-created fix commit without duplicating it, and
-verifies an already-landed push without pushing again. An interrupted gate-repair
-commit is adopted without repeating its worker and is scanned by OCR before push.
-It processes one interrupted round and then stops.
+Resume uses the persisted selector, provider, and model. Pass any budget-limit flag
+on the resume command to override and persist that limit for this round:
+
+```bash
+scripts/factory --resume --max-ocr-scans 6 --max-total-ocr-tokens 1500000
+```
+
+Resume validates the original base and current Git state, continues implementation,
+triage, fix, or gate-repair OMP sessions when their session directory exists, adopts
+an already-created fix or gate-repair commit without duplicating it, and verifies an
+already-landed push without pushing again. A dirty worktree is accepted on resume
+only for a phase with a resumable OMP session; otherwise repair it manually. It
+processes one interrupted round and then stops. State version 1 rounds are migrated
+in place to the version 2 scan-limit schema without changing their remaining budget.
 
 A new invocation refuses to start while `TEMP/factory/active.json` exists. Do not
 delete state merely to bypass an unfinished round. If work must be abandoned,
@@ -409,8 +433,11 @@ inspect and resolve its commits and files deliberately first; there is no automa
 | `hosted OCR requires ...` | Set both `GPTY_OCR_PROVIDER` and `GPTY_OCR_MODEL`, or pass their command-line equivalents. |
 | `factory OCR must use a hosted provider` | Replace the local/Basalt provider with a hosted OCR configuration. |
 | `worker blocked: ...` | Read the exact blocker in the result JSON, resolve it, and resume. |
-| `OCR repair-cycle budget exhausted` | Inspect the latest findings and dispositions. The round is not pushed; recurring findings need diagnosis rather than automatic retries. |
-| `total OCR token budget exhausted` | The next reserved pass does not fit. Inspect actual reports and reservations; resume retains the original cap. |
+| `OCR scan budget exhausted: N of M scans used` | Another full review is required for the latest fixes, but the round reached its total scan cap (the initial scan counts). Inspect findings, then resume with `--max-ocr-scans` or start deliberate manual work. |
+| `OCR non-convergence: identical finding ... persisted after ... fixes` | The same confirmed finding survived two fix commits. The attempted scan was not counted and the round was not pushed. Diagnose the root cause; do not blindly retry the same fix. |
+| `OCR token reservation budget exhausted: reserved ...` | The next reserved pass does not fit. Resume with `--max-total-ocr-tokens` or `--ocr-max-tokens`; these values are reserved caps, not measured usage. |
+| `OCR ... failed; state preserved` | A failed or malformed OCR call kept the same scan number and did not consume the reservation. Repair the provider issue and resume to retry that scan. |
+| `--resume uses persisted OCR provider/model` | Budget limits may change on resume; provider and model stay fixed for the round. Finish or resolve this round before changing them. |
 | `pre-push gate failed; logs preserved ...` | The driver is starting a bounded repair, or stopped because its repair budget is exhausted. Read the named `ci-check-N/` logs; do not rerun the unchanged tree merely to fish for green. |
 | `gate-repair worker produced no commits` | The repair returned done without changing HEAD, so no retry is permitted. Inspect its result and logs, resolve the issue, and resume. |
 | `push failed outside the local gate` | Credential, network, usage, or another non-gate failure. Repair that external cause; no repair worker is launched automatically. |
@@ -453,9 +480,11 @@ TEMP/factory/
 ```
 
 `N` is the OCR scan number. Temporary triage/fix working files use the same round
-directory. Round directories and OMP sessions are mode `0700`; state and reports
-are mode `0600` where the driver creates them. `TEMP/` is gitignored, so these
-artifacts are not committed.
+directory; `ocr-triage.json` is bound to the current scan and copied to
+`ocr-triage-N.json` after its fixes. Prior dispositions are indexed by finding
+fingerprint for carry-forward. Round directories and OMP sessions are mode `0700`;
+state and reports are mode `0600` where the driver creates them. `TEMP/` is
+gitignored, so these artifacts are not committed.
 
 Treat the logs as potentially sensitive source-bearing data. Do not paste complete
 reports or credentials into public issues. Use the round ID and specific finding
