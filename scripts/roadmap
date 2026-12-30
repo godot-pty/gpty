@@ -418,10 +418,10 @@ def row_insert_line(page, start, end):
 def default_section(page):
     """The section a new row joins: the one holding the page's first open row,
     else the page's last section (None when the page has no headings)."""
-    for row in page.rows:
-        if row.status == '⬜' and row.release:
-            return row.release
     headings = [line[3:].strip() for line in page.lines if line.startswith('## ')]
+    for row in page.rows:
+        if row.status == '⬜' and row_section(row) in headings:
+            return row_section(row)
     return headings[-1] if headings else None
 
 
@@ -525,6 +525,15 @@ def line_release(page, index):
         if page.lines[i].startswith('## '):
             return page.lines[i][3:].strip()
     return page.name[:-3]
+
+
+def row_section(row):
+    """The section `row` sits in, keyed the way the write paths key it.
+
+    Not `row.release`: that is None on future.md and above a page's first
+    heading, which would collapse every `## ` section on the page into one.
+    """
+    return line_release(row.page, row.line - 1)
 
 
 def counts_change(ledger):
@@ -651,11 +660,12 @@ def cmd_close(args):
         if row.status != '⬜':
             die(f'{row.id} is {roadmap_lib.STATUS[row.status]}; close requires an open row')
         if row.area == RELEASE_AREA and not args.force:
+            section = row_section(row)
             siblings = [other.id for other in row.page.rows
                         if other.id != row.id and other.status == '⬜'
-                        and other.release == row.release and other.id not in closing]
+                        and row_section(other) == section and other.id not in closing]
             if siblings:
-                where = row.release or row.page.name[:-3]
+                where = section
                 die(f'{row.id} is release-time work for {where}; close its open '
                     f'release rows first: {", ".join(siblings)}')
         detail_page, sec = ledger.section(row)
@@ -841,13 +851,13 @@ def cmd_move(args):
         heading = default_section(target)
     holder = heading or target.name[:-3]
     if target is row.page and not (args.after or args.before):
-        current = row.release if row.release is not None else target.name[:-3]
+        current = row_section(row)
         wanted = heading if heading is not None else target.name[:-3]
         if current == wanted:
             die(f'{row.id} is already in {wanted}')
     at = target_index(target, heading, args.after, args.before, area=row.area)
     if args.after or args.before:
-        section_name = ledger.row(args.after or args.before).release
+        section_name = row_section(ledger.row(args.after or args.before))
     else:
         section_name = heading
     span = section_span(target, section_name) if section_name is not None else None
@@ -1108,7 +1118,7 @@ def cmd_audit(args):
     for page in ledger.pages:
         sections = {}
         for row in page.rows:
-            sections.setdefault(row.release, []).append(row)
+            sections.setdefault(row_section(row), []).append(row)
         for rows in sections.values():
             for i, row in enumerate(rows):
                 if row.area != RELEASE_AREA:
@@ -1884,6 +1894,33 @@ def cmd_selftest(args):
                'the release siblings close after the forced REL close')
         expect(audit(rel_close), 0, 'roadmap audit: ok',
                'audit accepts a closed REL row after its siblings close')
+
+        # future.md rows are keyed by their actual `## ` section, not by the
+        # parsed release field (None on future.md, which collapsed every
+        # section on the page into one group).
+        fut_sections = os.path.join(root, 'future-sections')
+        fixture(fut_sections)
+        fut_queue = os.path.join(fut_sections, 'docs/content/docs/roadmap/future.md')
+        fut_rel = os.path.join(fut_sections, 'docs/content/docs/roadmap/details/rel.md')
+        write(fut_queue,
+              '---\ntitle: "Future"\nweight: 999\n---\n\n'
+              '## v0.0.1 - First\n\n| Done | ID | Item |\n|:---:|:---:|---|\n'
+              '| ⬜ | [REL-1](details/rel.md#rel-1) | **Release-time fixture row** |\n\n'
+              '## v0.0.2 - Later\n\n| Done | ID | Item |\n|:---:|:---:|---|\n'
+              '| ⬜ | [REL-2](details/rel.md#rel-2) | **Second REL row** |\n')
+        write(fut_rel, read(fut_rel) +
+              '\n## REL-1\n\n**Release-time fixture row** - release-time body.\n'
+              '\n## REL-2\n\n**Second REL row** - second release-time body.\n')
+        subprocess.run(['git', '-C', fut_sections, 'init', '-q'], env=base_env,
+                       check=True, capture_output=True)
+        fixture_commit(fut_sections,
+                       'fixture: future sections\n\nRoadmap: REL-1\nRoadmap: REL-2')
+        expect(audit(fut_sections), 0, 'roadmap audit: ok',
+               'audit keys future.md rows by their actual section heading')
+        expect(child(fut_sections, 'close', 'REL-1'), 0, 'closed REL-1',
+               'close does not treat a later future.md section as a release sibling')
+        expect(audit(fut_sections), 0, 'roadmap audit: ok',
+               'audit accepts a REL close with an open row in a later future section')
     print('selftest: ok (fixture: next/show/close/close-record/batch-close/rearea/add/move/'
           'record/split-title/over-long-row/stats/release-check/audit/json/dry-run/pipe/'
           'trailer-commits/close-evidence)')
