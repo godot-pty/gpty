@@ -441,44 +441,45 @@ Commits: 230f27b
 
 ## PROJECT-23
 
-**Release-time rows carry the REL area and stay out of the implementation queue** - filed 2026-12-30
-after the factory picked `DOCS-61` mid-cycle in v0.8.10.
+**Release-time rows carry the REL area and stay out of the implementation queue** - shipped the
+`REL` release-time rules across the ledger tooling, the factory, the affected rows and the workflow
+docs.
 
-`45c0219` wrote `docs/content/docs/changelog/v0.8.10.md` and `4bf3d97` closed `DOCS-61` while 106
-v0.8.10 rows remained open. `scripts/roadmap` never treated a release-time row specially: `add`
-appended after a section's last row (`row_insert_line`/`target_index`), so every later row landed
-below the changelog row, and `next` returned the first ⬜ in file order. The `REL` area and
-`docs/content/docs/roadmap/details/rel.md` now exist; this row makes `REL` mean release-time work
-for one release and repairs every unreleased row.
+`scripts/roadmap` now treats `area == REL` as release-time work for one release: `next` skips `REL`
+rows for global, `--release` and `--json` selection while `--area REL` still returns them and
+`factory --row ID` selects one explicitly; anchorless `add` and `move` keep `REL` rows the last row
+of a release section (non-`REL` rows land before trailing `REL` rows and `REL` rows land at the
+section end); `close` refuses a `REL` row while another row under its release heading is open unless
+`--force`; and `audit` fails a `REL` row that is not last in its section or a closed `REL` row that
+still has open release siblings.
 
-Scope:
+`scripts/factory` now passes `--open` to `release-check` on an empty release selection, so a drain
+that leaves only `REL` release-time rows stops cleanly with `selected roadmap scope has no open
+rows`; global and release drains both exit 0 without invoking OMP or a push.
+`scripts/factory-selftest` covers both the only-`REL` release and global drain exits.
 
-- Leave released chains alone: closed changelog rows in v0.8.0-v0.8.9 (`DOCS-22`, `DOCS-59`,
-`DOCS-60` and earlier) stay `DOCS`. Leave `DOCS-61` as the closed record and keep the v0.8.10
-replacement `REL-1` at the end of v0.8.10. Leave non-release `DOCS` rows (for example `DOCS-41`) in
-`DOCS`.
-- The open release-time rows in the unreleased chains are now `REL`: v0.8.11 `REL-2`; v0.8.13
-`REL-3`; v0.9.0 `REL-4`; v0.9.1 `REL-5`; v0.9.2 `REL-6`; v0.9.3 `REL-7`; v0.9.4 `REL-8`; v0.9.6
-`REL-9`; v0.9.7 `REL-10`; v0.10.0 `REL-11`; v0.10.1 `REL-12`; v0.10.2 `REL-13`; v0.11.0 `REL-14`;
-v0.11.1 `REL-15`; v0.12.0 `REL-16`; v0.12.1 `REL-17`; v0.13.0 `REL-18`; v0.14.0 `REL-19`; v0.14.1
-`REL-20`. v0.8.12 carries `REL-21` at the end of its section for the Godot 4.8 uplift changelog and
-captures. `REL-8` is at the end of v0.9.4 after the closed `BUILD-151`..`BUILD-156` and `PROJECT-20`
-rows.
-- Treat `area == REL` as release-time in `scripts/roadmap`: `next` skips `REL` rows for global,
-`--release` and `--json` selection (factory drains stop when only `REL` rows remain; `--area REL`
-still returns them and `--row ID` selects one); `add` without an anchor and `move` keep `REL` rows
-the last row of a release section; `close` refuses a `REL` row while another row under the same
-release heading is still open unless `--force`; `audit` fails a `REL` row that is not last in its
-section or was closed with open siblings. Selftest coverage covers each rule and a
-`scripts/factory`/`scripts/factory-selftest` case covers the only-`REL`-rows drain exit.
-- Update the workflow guidance: `ROADMAP.md`, `docs/content/docs/agents/roadmap-workflow.md`,
-`skill://gpty-roadmap-add`, `skill://gpty-roadmap-task`, `skill://gpty-feature-wrap-up`,
-`skill://gpty-session-plan`, `skill://release`, `RELEASING.md` §2/§4 and
-`scripts/factory-readme.md`. Rebuild `godot/docs.json` with `./scripts/build-docs`.
-- Cite only IDs that still exist in the ledger.
-- Apply the `scripts/**` tooling-review checklist before committing.
+Ledger repair: converted the 19 open release-time rows in unreleased chains from `DOCS` to `REL`
+with `rearea` (`REL-2` through `REL-20`), moved `REL-8` to the end of v0.9.4, added `REL-21` for the
+v0.8.12 Godot 4.8 uplift changelog and captures, and rewrote PROJECT-23's citations so no removed
+`DOCS` ID remains in the ledger. Updated `ROADMAP.md`,
+`docs/content/docs/agents/roadmap-workflow.md`, `skill://gpty-roadmap-add`,
+`skill://gpty-roadmap-task`, `skill://gpty-feature-wrap-up`, `skill://gpty-session-plan`,
+`skill://release`, `RELEASING.md` §2/§4 and `scripts/factory-readme.md`; rebuilt `godot/docs.json`.
 
-Acceptance: `./scripts/roadmap selftest`, `./scripts/roadmap audit`, `python3 scripts/docs-check`,
-`./scripts/build-docs --check` and `./scripts/factory-selftest` pass; `./scripts/roadmap next --json
---release v0.8.11` omits `REL-2` and returns `[]` when only `REL` rows are open; no open `REL` row
-sits before a non-`REL` row in its release.
+Tooling-review sweep: walked the sibling `scripts/roadmap` commands (`next`, `add`, `move`, `close`,
+`audit`), the factory selection/release-drain path and its selftest stub, and the direct callers
+(`scripts/tooling-smoke`, `scripts/ci-check`, `.github/workflows/docs.yml`,
+`scripts/release-preflight`, `scripts/docs-check`/`check-capabilities` through `roadmap_lib.py`).
+`release-preflight`'s `release-check` intentionally still requires every row closed at release time;
+the docs consumers read only the shared row/area vocabulary. Python/shell path and line-index
+handling is platform-independent.
+
+Tests: `./scripts/roadmap selftest` (existing cases plus new REL selection, only-REL `next`,
+anchorless add/move placement, non-last REL audit and REL close-sibling/force/audit cases),
+`./scripts/factory-selftest` (new only-REL release and global drain cases), `./scripts/roadmap
+audit` ok (1195 rows on 16 pages), `python3 scripts/docs-check` OK (273 markdown files, 1195 roadmap
+rows) and `./scripts/build-docs --check` OK (101 documents); `./scripts/roadmap next --json
+--release v0.8.11` omits `REL-2` and returns the first non-`REL` row, and the only-REL fixture
+returns `[]` with exit 0.
+
+Commits: 31c9c03
