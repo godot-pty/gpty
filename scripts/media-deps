@@ -189,6 +189,7 @@ CURL_PID=""
 VCPKG_RESTORE_ROOT=""
 VCPKG_RESTORE_HEAD=""
 VCPKG_RESTORE_REF=""
+VCPKG_RESTORE_FAILED=0
 release_media_lock() {
     if [ "$MEDIA_LOCKED" = "1" ]; then
         local owner=""
@@ -201,19 +202,25 @@ release_media_lock() {
 }
 restore_vcpkg_checkout() {
     if [ -n "$VCPKG_RESTORE_ROOT" ]; then
-        local root="$VCPKG_RESTORE_ROOT" ref="$VCPKG_RESTORE_REF" head="$VCPKG_RESTORE_HEAD"
+        local root="$VCPKG_RESTORE_ROOT" ref="$VCPKG_RESTORE_REF" head="$VCPKG_RESTORE_HEAD" msg=""
         VCPKG_RESTORE_ROOT=""
         if [ -n "$ref" ]; then
-            git -C "$root" checkout -q "$ref" 2>/dev/null \
-                || git -C "$root" checkout -q --detach "$head" 2>/dev/null \
-                || warn "could not restore vcpkg checkout $root to $ref ($head)"
-        else
-            git -C "$root" checkout -q --detach "$head" 2>/dev/null \
-                || warn "could not restore vcpkg checkout $root to $head"
+            if ! git -C "$root" checkout -q "$ref" 2>/dev/null; then
+                if ! git -C "$root" checkout -q --detach "$head" 2>/dev/null; then
+                    msg="could not restore vcpkg checkout $root to $ref ($head)"
+                fi
+            fi
+        elif ! git -C "$root" checkout -q --detach "$head" 2>/dev/null; then
+            msg="could not restore vcpkg checkout $root to $head"
+        fi
+        if [ -n "$msg" ]; then
+            printf "${RED}ERROR${NC} %s\n" "$msg" >&2
+            VCPKG_RESTORE_FAILED=1
         fi
     fi
 }
 cleanup_media() {
+    local status=$?
     if [ -n "$CURL_PID" ]; then
         kill "$CURL_PID" 2>/dev/null || true
         wait "$CURL_PID" 2>/dev/null || true
@@ -225,6 +232,9 @@ cleanup_media() {
     fi
     restore_vcpkg_checkout
     release_media_lock
+    if [ "$VCPKG_RESTORE_FAILED" = "1" ] && [ "$status" -eq 0 ]; then
+        exit 1
+    fi
 }
 trap cleanup_media EXIT
 trap 'exit 130' INT

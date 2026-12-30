@@ -11875,6 +11875,9 @@ check_media_deps_vcpkg_baseline_fixture() {
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 : > "$root/vcpkg-invoked"
+if [ "${VCPKG_BREAK_RESTORE:-}" = 1 ]; then
+    rm -rf "$root/.git"
+fi
 v="$(jq -r '.version // .["version-string"] // .["version-semver"] // .["version-date"] // empty' "$root/ports/ffmpeg/vcpkg.json")"
 mkdir -p "$root/installed/vcpkg" "$root/installed/x64-windows/bin" \
     "$root/installed/x64-windows/share/ffmpeg"
@@ -12076,6 +12079,25 @@ STUB
             return 1
         fi
     done
+
+    # A failed pin restoration must fail the build, not exit 0 silently.
+    git clone -q "$base/origin.git" "$base/vcpkgbroken"
+    cp "$base/vcpkgroot/vcpkg" "$base/vcpkgbroken/vcpkg"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        VCPKG_BREAK_RESTORE=1 \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixbroken" \
+        VCPKG_ROOT="$base/vcpkgbroken" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>"$base/broken.err")" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -qF 'could not restore vcpkg checkout' "$base/broken.err" \
+        || ! grep -qF 'FFmpeg 9.0.2 ready' <<<"$out" \
+        || [ -e "$repo/dist/ffmpeg/.lock" ]; then
+        printf 'failed vcpkg restore did not fail the run (rc=%s):\nerr:\n%s\nout:\n%s\n' \
+            "$rc" "$(cat "$base/broken.err")" "$out"
+        return 1
+    fi
 }
 check "media-deps vcpkg baseline fixture" check_media_deps_vcpkg_baseline_fixture
 
