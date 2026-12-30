@@ -6150,21 +6150,30 @@ Commits: 1284791
 
 ## GUI-237
 
-**Effect look capture harness** - visual tweaks to an ambient shader need a one-command look check:
-effect id plus a pinned phase list rendered to PNG on a dark ground, no full app. The committed
-harnesses answer other questions - `ui_capture` pins whole UI states (minutes, full window),
-`effect_bench` measures GPU frame cost (no pixels) - so every look round hand-builds a throwaway
-capture instead.
+**Effect look capture harness** - shipped 2026-12-30 as `effect_bench.gd`'s `BENCH_LOOK=1` mode:
+`BENCH_LOOK=1 BENCH_EFFECT=<id> BENCH_PHASES=0,2.7,5.3,8.0 BENCH_OUT=<abs dir> godot --path godot
+--disable-vsync -s res://tests/bench/effect_bench.gd` renders one PNG per pinned phase
+(`<effect>-<phase>.png`) on the dark SURFACE ground in the existing offscreen SubViewport, no full
+app and no timing. The static path draws a ground-coloured ColorRect (shaders read `COLOR.rgb`), the
+animated path a `GradientTexture2D` TextureRect (shaders read `texture(TEXTURE, UV)`), matching
+`PaneEffects`; both receive the Full uniforms (`strength` 1.0, the dark palette accent, `rows` from
+an 18 px cell, `quad_px`, `cell_px`, and `phase` for animated shaders) and the readback is converted
+to RGBA8 before `save_png`. Static ids have no `phase` uniform and render once as `<effect>.png`;
+the look defaults to 1280x720 (`BENCH_SIZE` overrides) and refuses headless, a missing/relative
+`BENCH_OUT`, `BENCH_EFFECT=none`, an unknown id and a non-float `BENCH_PHASES` with exit 2. The
+timing path is unchanged.
 
-Evidence (2026-12-11, effect-polish session): the multi-phase strip review was a throwaway `-s`
-script written and deleted, then the snow radius tweak rebuilt the same idea from scratch as a
-`/tmp` minimal project (two parse-error rounds on `SceneTree._process` and `Image.resize`
-signatures), and the final re-pin still went through `ui_capture`. A committed
-`godot/tests/bench/effect_look.gd` (`-s`, env-gated effect id and phases, one PNG per phase) or a
-`LOOK` mode on `effect_bench` would own the sequence; the throwaway scripts are the signal.
+Tests: `test_ui_effects.gd::test_the_bench_preloads_the_same_effect_shaders` pins
+`effect_bench.gd`'s preloaded `SHADERS` table to `UiEffects.AMBIENT`; the GUT bench compile smoke
+loads the modified `-s` entry point. Scoped GUT: `test_ui_effects.gd` 14/14. Verification on Godot
+4.7.2 Forward+ (RTX 5070 Ti): snow at phases 0, 2.7, 5.3, 8.0 wrote four 1280x720 PNGs with
+pixel-differing frames across the ground; `crt` and `blueprint` wrote one frame each (`crt.png`,
+`blueprint.png`); aurora at 320x180 with phases `0, 0.5, 1.25` wrote `aurora-0.png`,
+`aurora-0.5.png`, `aurora-1.25.png`; headless, relative/missing out, invalid phases, `none` and
+unknown-id runs all exited 2; the timing mode still printed `baseline_us/effect_us/delta_us` (grain
+at 64x64).
 
-Polish position: nothing breaks without it, but it is the verification seam every future shader
-tweak will rebuild by hand.
+Commits: bb5d961
 
 ## GUI-238
 
