@@ -206,7 +206,9 @@ restore_vcpkg_checkout() {
         VCPKG_RESTORE_ROOT=""
         if [ -n "$ref" ]; then
             if ! git -C "$root" checkout -q "$ref" 2>/dev/null; then
-                if ! git -C "$root" checkout -q --detach "$head" 2>/dev/null; then
+                if git -C "$root" checkout -q --detach "$head" 2>/dev/null; then
+                    msg="could not restore vcpkg checkout $root to $ref (left detached at $head)"
+                else
                     msg="could not restore vcpkg checkout $root to $ref ($head)"
                 fi
             fi

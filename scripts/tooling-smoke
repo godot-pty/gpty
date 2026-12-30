@@ -11851,7 +11851,7 @@ check "media-deps interrupt fixture" check_media_deps_interrupt_fixture
 # overwrites it; it installs whatever version the checkout's port json
 # carries.
 check_media_deps_vcpkg_baseline_fixture() {
-    local base="$tmp/media-deps-vcpkg" out rc port_v prior_head field enclosing_head
+    local base="$tmp/media-deps-vcpkg" out rc port_v prior_head field enclosing_head detached_head
     local seed="$base/seed" repo="$base/repo"
     rm -rf "$base"
     mkdir -p "$base"
@@ -11877,6 +11877,10 @@ root="$(cd "$(dirname "$0")" && pwd)"
 : > "$root/vcpkg-invoked"
 if [ "${VCPKG_BREAK_RESTORE:-}" = 1 ]; then
     rm -rf "$root/.git"
+fi
+if [ "${VCPKG_BREAK_BRANCH_RESTORE:-}" = 1 ]; then
+    git -C "$root" update-ref -d refs/heads/master
+    git -C "$root" update-ref -d refs/remotes/origin/master
 fi
 v="$(jq -r '.version // .["version-string"] // .["version-semver"] // .["version-date"] // empty' "$root/ports/ffmpeg/vcpkg.json")"
 mkdir -p "$root/installed/vcpkg" "$root/installed/x64-windows/bin" \
@@ -12096,6 +12100,30 @@ STUB
         || [ -e "$repo/dist/ffmpeg/.lock" ]; then
         printf 'failed vcpkg restore did not fail the run (rc=%s):\nerr:\n%s\nout:\n%s\n' \
             "$rc" "$(cat "$base/broken.err")" "$out"
+        return 1
+    fi
+
+    # A branch restore that falls back to a detached HEAD must also fail loudly.
+    git clone -q "$base/origin.git" "$base/vcpkgdetached"
+    cp "$base/vcpkgroot/vcpkg" "$base/vcpkgdetached/vcpkg"
+    detached_head="$(git -C "$base/vcpkgdetached" rev-parse HEAD)"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        VCPKG_BREAK_BRANCH_RESTORE=1 \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixdetached" \
+        VCPKG_ROOT="$base/vcpkgdetached" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>"$base/detached.err")" || rc=$?
+    if [ "$rc" -ne 1 ] \
+        || ! grep -qF 'could not restore vcpkg checkout' "$base/detached.err" \
+        || ! grep -qF 'left detached at' "$base/detached.err" \
+        || ! grep -qF 'FFmpeg 9.0.2 ready' <<<"$out" \
+        || [ -e "$repo/dist/ffmpeg/.lock" ] \
+        || [ "$(git -C "$base/vcpkgdetached" rev-parse HEAD)" != "$detached_head" ] \
+        || [ -n "$(git -C "$base/vcpkgdetached" symbolic-ref -q --short HEAD || true)" ]; then
+        printf 'detached vcpkg restore did not fail loudly (rc=%s):\nerr:\n%s\nout:\n%s\n' \
+            "$rc" "$(cat "$base/detached.err")" "$out"
         return 1
     fi
 }
