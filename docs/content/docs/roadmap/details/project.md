@@ -503,3 +503,27 @@ passes (all checks, including `control plane pushes then stops`), `bash -n scrip
 scripts/factory-selftest` passes, and `roadmap audit`, `docs-check`, and `build-docs --check` pass.
 
 Commits: 5f73b8a
+
+## PROJECT-25
+
+**The factory hides subprocess failure output and aborts on one OCR probe timeout** - on 2026-12-30
+the `--release v0.8.10 --rounds 0` factory run completed GUI-236 locally, then stopped at OCR scan 1
+with only `factory: hosted OCR failed; state preserved for --resume` on the terminal. The real cause
+sat in `TEMP/factory/20261230T213109Z-4187881/ocr-1.stderr.log`: `curl: (28) Connection timed out
+after 5001 milliseconds` and `ocr-review: no model endpoint at
+https://opencode.ai/inference/go/openai/v1 - is basalt serve running?`. The endpoint answered HTTP
+200 minutes later and `--resume` completed the scan and pushed `af984a6`.
+
+`scripts/factory` runs every child into log files and its failure paths (`scripts/factory:521` for
+OMP, `scripts/factory:654` for OCR, `scripts/factory:931-945` for push) name the generic phase or
+paths without showing any captured diagnostic. `scripts/ocr-review:100-103` probes the endpoint with
+`curl -fsS -m 5` and no retry, so one transient connect stall aborts an already completed round, and
+its failure message blames local basalt even for a hosted provider. Fix direction: a bounded
+stderr/stdout tail helper for the factory's failed OMP, OCR and push subprocess paths plus
+exit-code-bearing messages; an endpoint probe with `--connect-timeout 5 --max-time 15 --retry 1
+--retry-delay 1` and a provider-agnostic error naming the URL, provider and curl error. Tests:
+`scripts/factory-selftest` makes the OCR failure fixture write a diagnostic to stderr and asserts it
+appears in the driver output; extend `scripts/tooling-smoke`'s `ocr-review` fixture with a failing
+stub curl to assert the probe reports its diagnostic and exits 2. Gates: `bash -n`,
+`scripts/factory-selftest`, `scripts/tooling-smoke`, `python3 scripts/docs-check`,
+`./scripts/build-docs --check`, `./scripts/roadmap audit`.

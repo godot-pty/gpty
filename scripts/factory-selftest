@@ -194,7 +194,7 @@ while [ "$#" -gt 0 ]; do
     else shift; fi
 done
 scenario=${OMP_SCENARIO:-success}
-if [ "$scenario" = exit3 ]; then exit 3; fi
+if [ "$scenario" = exit3 ]; then printf 'fixture OMP failure: exit 3\n' >&2; exit 3; fi
 if [ "$scenario" = exit4 ]; then exit 4; fi
 if [ "$scenario" = malformed ]; then printf '{}\n'; exit 0; fi
 case "$prompt" in
@@ -291,7 +291,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 case ${OCR_SCENARIO:-empty} in
-    unavailable) exit 2 ;;
+    unavailable)
+        printf 'fixture OCR failed: endpoint unavailable\n' >&2
+        exit 2 ;;
     unavailable-once)
         if [ ! -f "$FIXTURE/ocr-failed" ]; then
             : > "$FIXTURE/ocr-failed"
@@ -468,6 +470,10 @@ test_worker_exit_codes() {
         OMP_SCENARIO="exit$code" invoke "$dir" --row TEST-1 $(hosted)
         [ "$RC" -eq "$code" ] || fail "OMP exit $code became $RC"
         [ -f "$dir/repo/TEMP/factory/active.json" ] && [ ! -s "$dir/pr.log" ] || fail "exit $code lost recovery state"
+        if [ "$code" = 3 ]; then
+            grep -q 'fixture OMP failure: exit 3' <<<"$OUT" || fail 'OMP failure did not surface stderr'
+            grep -q 'implementation.stderr.log' <<<"$OUT" || fail 'OMP failure did not name its stderr log'
+        fi
     done
     dir="$TMP/malformed"
     make_fixture "$dir"
@@ -481,6 +487,8 @@ test_ocr_failure_stops() {
     OCR_SCENARIO=unavailable invoke "$dir" --row TEST-1 $(hosted)
     [ "$RC" -eq 2 ] || fail "OCR failure became $RC"
     [ ! -s "$dir/pr.log" ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'OCR failure did not preserve an unpushed round'
+    grep -q 'fixture OCR failed: endpoint unavailable' <<<"$OUT" || fail 'OCR failure did not surface stderr'
+    grep -q 'ocr-1.stderr.log' <<<"$OUT" || fail 'OCR failure did not name its stderr log'
     dir="$TMP/ocr-malformed"
     make_fixture "$dir"
     OCR_SCENARIO=malformed invoke "$dir" --row TEST-1 $(hosted)

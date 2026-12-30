@@ -12649,6 +12649,24 @@ SH
         printf 'OCR accepted an invalid timeout (rc=%s):\n%s\n' "$rc" "$out"
         return 1
     }
+    cat > "$bin/curl" <<'SH'
+#!/bin/sh
+printf 'stub curl: timed out\n' >&2
+exit 28
+SH
+    chmod +x "$bin/curl"
+    rc=0
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" PATH="$bin:$PATH" GPTY_OCR_URL=https://stub.invalid/v1 \
+            "$here/scripts/ocr-review" --from HEAD~1 --to HEAD \
+            --provider hosted --model default 2>&1
+    )" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'stub curl: timed out' <<<"$out" \
+        && grep -q 'no model endpoint response at https://stub.invalid/v1 (provider hosted)' <<<"$out" || {
+        printf 'OCR probe failure was not reported (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
 }
 check "ocr-review budget fixture" check_ocr_review_budget_fixture
 

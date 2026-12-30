@@ -97,10 +97,14 @@ if [[ -z "$probe_url" && -n "$provider" ]]; then
 		"$HOME/.opencodereview/config.json" 2>/dev/null || true)"
 fi
 if [[ -n "$probe_url" ]]; then
-	curl -fsS -m 5 "${probe_url%/}/models" >/dev/null || {
-		echo "ocr-review: no model endpoint at $probe_url - is basalt serve running?" >&2
+	probe_err=""
+	if ! probe_err=$(curl -fsS --connect-timeout 5 --max-time 15 --retry 1 --retry-delay 1 \
+		"${probe_url%/}/models" 2>&1 >/dev/null); then
+		echo "ocr-review: no model endpoint response at $probe_url (provider ${provider:-unknown})" >&2
+		[ -z "$probe_err" ] || printf 'ocr-review: %s\n' "$probe_err" >&2
+		echo "ocr-review: start the local model server or check the provider URL, credentials, and network" >&2
 		exit 2
-	}
+	fi
 fi
 
 branch="$(git branch --show-current | tr '/' '-')"

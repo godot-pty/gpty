@@ -455,11 +455,12 @@ inspect and resolve its commits and files deliberately first; there is no automa
 | `OCR scan budget exhausted: N of M scans used` | Another full review is required for the latest fixes, but the round reached its total scan cap (the initial scan counts). Inspect findings, then resume with `--max-ocr-scans` (or `0` for unlimited) or start deliberate manual work. |
 | `OCR non-convergence: identical finding ... persisted after ... fixes` | The same confirmed finding survived two fix commits. The attempted scan was not counted and the round was not pushed. Diagnose the root cause; do not blindly retry the same fix. |
 | `OCR token reservation budget exhausted: reserved ...` | The next reserved pass does not fit. Resume with `--max-total-ocr-tokens` (or `0` for unlimited) or a larger `--ocr-max-tokens`; these values are reserved caps, not measured usage. |
-| `OCR ... failed; state preserved` | A failed or malformed OCR call kept the same scan number and did not consume the reservation. Repair the provider issue and resume to retry that scan. |
+| `OMP phase ... failed` | A worker exited non-zero or timed out. The driver prints the captured stderr/stdout tail (last 20 lines) and names the log paths; state is preserved for `--resume`. |
+| `OCR ... failed; state preserved` | A failed or malformed OCR call kept the same scan number and did not consume the reservation. The driver prints the captured stderr/stdout tail (last 20 lines) and names the log paths; repair the provider issue and resume to retry that scan. |
 | `--resume uses persisted OCR provider/model` | Budget limits may change on resume; provider and model stay fixed for the round. Finish or resolve this round before changing them. |
 | `pre-push gate failed; logs preserved ...` | The driver is starting a bounded repair, or stopped because its repair budget is exhausted. Read the named `ci-check-N/` logs; do not rerun the unchanged tree merely to fish for green. |
 | `gate-repair worker produced no commits` | The repair returned done without changing HEAD, so no retry is permitted. Inspect its result and logs, resolve the issue, and resume. |
-| `push failed outside the local gate` | Credential, network, usage, or another non-gate failure. Repair that external cause; no repair worker is launched automatically. |
+| `push failed outside the local gate` | Credential, network, usage, or another non-gate failure. The captured stderr/stdout tail and log paths are printed; repair that external cause, since no repair worker is launched automatically. |
 | `origin/dev does not match ...` | Do not push manually around the driver. Inspect local/remote history and resume only after the expected base/head relationship is restored. |
 | `control plane changed; restart factory` | Expected successful stop. Start a new invocation to use the updated tooling. |
 

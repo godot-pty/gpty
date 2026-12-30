@@ -40,6 +40,26 @@ set -euo pipefail
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 die() { printf 'factory: %s\n' "$*" >&2; exit 1; }
 fail_rc() { local rc=$1; shift; printf 'factory: %s\n' "$*" >&2; exit "$rc"; }
+print_output_tail() {
+    local label=$1 file=$2 lines=${3:-20}
+    [ -s "$file" ] || return 0
+    printf 'factory: %s (last %s lines of %s):\n' "$label" "$lines" "$file" >&2
+    tail -n "$lines" "$file" | cut -c1-240 | sed 's/^/  /' >&2
+}
+report_failure_output() {
+    local label=$1 stderr=$2 stdout=$3 shown=0
+    if [ -s "$stderr" ]; then
+        print_output_tail "$label stderr" "$stderr"
+        shown=1
+    fi
+    if [ -s "$stdout" ]; then
+        print_output_tail "$label stdout" "$stdout"
+        shown=1
+    fi
+    if [ "$shown" -eq 0 ]; then
+        printf 'factory: %s produced no output; see %s and %s\n' "$label" "$stderr" "$stdout" >&2
+    fi
+}
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
 
 SELECTOR_KIND=global
@@ -518,7 +538,10 @@ PY
     TOTAL_COST_SPENT=$(decimal_add "$TOTAL_COST_SPENT" "$delta")
     save_metrics
     decimal_gt "$TOTAL_COST_SPENT" "$MAX_TOTAL_COST" && die 'measured OMP cost exceeds --max-total-cost'
-    [ "$rc" -eq 0 ] || fail_rc "$rc" "OMP phase $phase failed (exit $rc); state preserved for --resume"
+    if [ "$rc" -ne 0 ]; then
+        report_failure_output "OMP phase $phase" "$stderr" "$result"
+        fail_rc "$rc" "OMP phase $phase failed (exit $rc); state preserved for --resume"
+    fi
     validate_result "$result" || fail_rc 4 "OMP phase $phase returned an invalid result; state preserved"
     OMP_STATUS=$(jq -r '.status' "$result")
     OMP_ROWS=$(jq -c '.rows' "$result")
@@ -651,7 +674,10 @@ run_ocr_scan() {
     run_process "$timeout" "$stdout" "$stderr" scripts/ocr-review \
         --from "$START_SHA" --to HEAD --provider "$OCR_PROVIDER" --model "$OCR_MODEL" \
         --output "$report" --timeout "$OCR_TIMEOUT" --max-tokens-budget "$per_pass" || rc=$?
-    [ "$rc" -eq 0 ] || fail_rc "$rc" "hosted OCR failed; state preserved for --resume"
+    if [ "$rc" -ne 0 ]; then
+        report_failure_output "hosted OCR scan $next_scan" "$stderr" "$stdout"
+        fail_rc "$rc" "hosted OCR failed (exit $rc); state preserved for --resume"
+    fi
     jq -e '.comments | type == "array"' "$report" >/dev/null || die 'OCR returned an invalid report'
     jq '[.comments[] | {source: "main", finding: .}]' "$report" > "$combined.main"
     if git diff --name-only --diff-filter=d "$START_SHA..HEAD" -- '*.gd' | grep -q .; then
@@ -929,11 +955,13 @@ push_round() {
         remote=$(git rev-parse origin/dev)
         if [ "$rc" -ne 0 ] && [ "$remote" != "$head" ]; then
             if ! grep -Eq 'Some checks failed|Push blocked|FAIL [a-z]' "$stdout" "$stderr"; then
+                report_failure_output 'push' "$stderr" "$stdout"
                 fail_rc "$rc" "push failed outside the local gate (exit $rc); see $stdout and $stderr"
             fi
             GATE_REPAIRS=$((GATE_REPAIRS + 1))
             if [ "$GATE_REPAIRS" -gt "$MAX_GATE_REPAIRS" ]; then
                 state_update '.gate_repairs = $count' --argjson count "$GATE_REPAIRS"
+                report_failure_output 'pre-push gate' "$stderr" "$stdout"
                 fail_rc "$rc" "pre-push gate failed after the repair budget; logs preserved in $log_dir"
             fi
             state_update '.phase = "gate_repair" | .gate_repairs = $count | .gate_start_sha = $sha' \
@@ -942,7 +970,6 @@ push_round() {
                 "$log_dir" "$GATE_REPAIRS" "$MAX_GATE_REPAIRS"
             return 1
         fi
-        [ "$rc" -eq 0 ] || [ "$remote" = "$head" ] || fail_rc "$rc" 'push failed; state preserved'
     else
         printf 'factory: push already landed; verifying without a second push\n'
     fi
