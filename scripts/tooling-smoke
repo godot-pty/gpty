@@ -9113,7 +9113,8 @@ check_fix_forensics_no_test_harness_fixture() {
     git -C "$repo" add -A
     git -C "$repo" commit -qm "chore: base"
     base="$(git -C "$repo" rev-parse HEAD)"
-    for harness in scripts/tooling-smoke scripts/factory-selftest scripts/smoke_pane_api.py; do
+    for harness in scripts/tooling-smoke scripts/factory-selftest \
+        scripts/smoke_pane_api.py scripts/audit-probes.py scripts/accessibility-probe; do
         printf 'fixture\n' >"$repo/$harness"
         git -C "$repo" add "$harness"
         GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
@@ -9129,7 +9130,7 @@ check_fix_forensics_no_test_harness_fixture() {
     }
     if grep -q 'fix(ci): lands .* fixture' <<<"$out" ||
         ! grep -q 'fix(ci): touches no test' <<<"$out" ||
-        ! grep -q '^1/4 fixes touched no test path$' <<<"$out"; then
+        ! grep -q '^1/6 fixes touched no test path$' <<<"$out"; then
         printf 'fix-forensics --no-test misclassified a test harness:\n%s\n' "$out"
         return 1
     fi

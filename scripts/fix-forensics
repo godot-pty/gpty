@@ -23,7 +23,9 @@ Reports never mix evidence with guesses:
                                                 # (tests/ or fuzz/, test_*.gd, *_test.rs,
                                                 # tests.rs, *_test.py, scripts/tooling-smoke,
                                                 # scripts/factory-selftest,
-                                                # scripts/smoke_pane_api.py)
+                                                # scripts/smoke_pane_api.py,
+                                                # scripts/audit-probes.py,
+                                                # scripts/accessibility-probe)
     ./scripts/fix-forensics --check --since v0.8.3   # release gate, exit 1
     ./scripts/fix-forensics --classes           # the ids the hook accepts
     ./scripts/fix-forensics --classes-md        # the guide's table
@@ -78,12 +80,14 @@ CAUSE_LINE = re.compile(r"^Cause: ([a-z-]+)$", re.MULTILINE)
 SCOPE = re.compile(r"^[a-z]+(?:\(([^()]+)\))?!?: ")
 # A fix that touched one of these has a test next to it; the rest is context,
 # not a target. The one-file test harnesses under scripts/ - tooling-smoke
-# (inline fixtures), factory-selftest (temp-repo tests) and smoke_pane_api.py
-# (the live pane-API smoke) - are tests, so touching one counts as touching a
-# test.
+# (inline fixtures), factory-selftest (temp-repo tests), smoke_pane_api.py
+# (the live pane-API smoke), audit-probes.py (the re-runnable audit probes)
+# and accessibility-probe (the assistive-technology tree probe) - are tests,
+# so touching one counts as touching a test.
 TEST_PATH = re.compile(
     r"(^|/)(tests?|fuzz)/|test_.*\.gd$|.*_test\.rs$|tests\.rs$|_test\.py$"
-    r"|^scripts/(tooling-smoke|factory-selftest|smoke_pane_api\.py)$"
+    r"|^scripts/(tooling-smoke|factory-selftest|smoke_pane_api\.py"
+    r"|audit-probes\.py|accessibility-probe)$"
 )
 
 DOC_SCOPES = ("docs", "site")
@@ -553,7 +557,8 @@ def build_parser() -> argparse.ArgumentParser:
             "fix commits that touched no test path"
             " (tests/ or fuzz/, test_*.gd, *_test.rs, tests.rs, *_test.py,"
             " scripts/tooling-smoke, scripts/factory-selftest,"
-            " scripts/smoke_pane_api.py)"
+            " scripts/smoke_pane_api.py, scripts/audit-probes.py,"
+            " scripts/accessibility-probe)"
         ),
     )
     parser.add_argument(
