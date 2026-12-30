@@ -543,6 +543,17 @@ test_empty_queue() {
     invoke "$dir" --area TEST --rounds 0 $(hosted)
     [ "$RC" -eq 0 ] && grep -q 'no open rows' <<<"$OUT" || fail "empty queue failed: $OUT"
     [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] || fail 'empty queue invoked work or push'
+    invoke "$dir" --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'selected roadmap scope has no open rows$' <<<"$OUT" \
+        && ! grep -q 'outside REL' <<<"$OUT" \
+        || fail "all-closed global drain printed REL hint: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] || fail 'all-closed global drain invoked work or push'
+    invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'release-check v0.0.0: 0 open of 1 row(s)' <<<"$OUT" \
+        && grep -q 'selected roadmap scope has no open rows$' <<<"$OUT" \
+        && ! grep -q 'outside REL' <<<"$OUT" \
+        || fail "all-closed release drain printed REL hint: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] || fail 'all-closed release drain invoked work or push'
 }
 
 test_only_rel_drain() {

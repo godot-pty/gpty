@@ -1130,17 +1130,21 @@ main() {
     while [ "$ROUNDS" -eq 0 ] || [ "$completed" -lt "$ROUNDS" ]; do
         check_total_time
         if ! select_row; then
+            local rel_rows='[]'
             if [ "$SELECTOR_KIND" = release ]; then
                 scripts/roadmap release-check "$SELECTOR_VALUE" --open
+                rel_rows=$(scripts/roadmap next --json --area REL --release "$SELECTOR_VALUE") \
+                    || die 'roadmap REL selection failed'
+            elif [ "$SELECTOR_KIND" = global ]; then
+                rel_rows=$(scripts/roadmap next --json --area REL) \
+                    || die 'roadmap REL selection failed'
             fi
-            case $SELECTOR_KIND in
-                global|release)
-                    printf 'factory: selected roadmap scope has no open rows outside REL (release-time rows are skipped unless --area REL or --row selects one)\n'
-                    ;;
-                *)
-                    printf 'factory: selected roadmap scope has no open rows\n'
-                    ;;
-            esac
+            if [ "$SELECTOR_KIND" != area ] && [ "$SELECTOR_KIND" != row ] \
+                && [ "$(jq 'length' <<<"$rel_rows")" -gt 0 ]; then
+                printf 'factory: selected roadmap scope has no open rows outside REL (release-time rows are skipped unless --area REL or --row selects one)\n'
+            else
+                printf 'factory: selected roadmap scope has no open rows\n'
+            fi
             break
         fi
         create_state
