@@ -266,6 +266,16 @@ case ${OCR_SCENARIO:-empty} in
     confirmed-once)
         if [ -f "$FIXTURE/fix-done" ]; then printf '{"comments":[]}\n' > "$out"
         else printf '{"comments":[{"severity":"high","path":"file.txt","content":"fixture finding"}]}\n' > "$out"; fi ;;
+    confirmed-many)
+        calls=$(cat "$FIXTURE/ocr-calls" 2>/dev/null || printf 0)
+        calls=$((calls + 1))
+        printf '%s\n' "$calls" > "$FIXTURE/ocr-calls"
+        if [ "$calls" -le 5 ]; then
+            printf '{"comments":[{"severity":"high","path":"file.txt","content":"fixture finding scan %s"}]}\n' \
+                "$calls" > "$out"
+        else
+            printf '{"comments":[]}\n' > "$out"
+        fi ;;
     *) printf '{"comments":[]}\n' > "$out" ;;
 esac
 SH
@@ -369,6 +379,10 @@ test_unconfirmed_disposition() {
     state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
     jq -e '.dispositions[0].status == "unconfirmed" and .dispositions[0].evidence != ""' \
         "$(dirname "$state")/ocr-triage-1.json" >/dev/null || fail 'unconfirmed evidence was not preserved'
+    grep -q 'OCR triage scan 1: 0 confirmed, 1 unconfirmed' <<<"$OUT" \
+        || fail 'triage summary did not show the confirmed/unconfirmed split'
+    grep -q 'no confirmed OCR findings to fix; proceeding to push' <<<"$OUT" \
+        || fail 'no-confirmed transition was not logged'
 }
 
 test_confirmed_fix() {
@@ -526,6 +540,33 @@ test_budget_enforcement() {
     OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 --ocr-max-tokens 10 \
         --max-total-ocr-tokens 10 $(hosted)
     [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'total OCR token budget allowed a rescan'
+}
+
+test_unlimited_ocr_budgets() {
+    local dir="$TMP/ocr-unlimited" state
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-many invoke "$dir" --row TEST-1 --max-ocr-scans 0 \
+        --ocr-max-tokens 10 --max-total-ocr-tokens 0 $(hosted)
+    [ "$RC" -eq 0 ] || fail "unlimited OCR budgets failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 6 ] || fail 'zero scan budget did not run every required scan'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'unlimited OCR round did not push once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.limits.max_ocr_scans == 0 and .ocr.max_total_tokens == 0
+        and .scan == 6 and .ocr_tokens_reserved == 60' "$state" >/dev/null \
+        || fail 'zero OCR budgets were not persisted as unlimited'
+    grep -q 'total reservation 60/unlimited' <<<"$OUT" \
+        || fail 'unlimited total-token reservation was not labelled'
+    dir="$TMP/ocr-unlimited-resume"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 --max-ocr-scans 1 \
+        --ocr-max-tokens 10 --max-total-ocr-tokens 10 $(hosted)
+    [ "$RC" -ne 0 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'budget setup did not interrupt'
+    OCR_SCENARIO=confirmed-once invoke "$dir" --resume --max-ocr-scans 0 --max-total-ocr-tokens 0
+    [ "$RC" -eq 0 ] || fail "resume with unlimited OCR budgets failed: $OUT"
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.limits.max_ocr_scans == 0 and .ocr.max_total_tokens == 0' "$state" >/dev/null \
+        || fail 'zero resume overrides were not persisted'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'unlimited resume round did not push once'
 }
 
 test_pending_triage_refusal() {
@@ -760,6 +801,7 @@ check 'empty queue exits without OMP' test_empty_queue
 check 'no-commit and dirty workers refuse push' test_worker_output_refusals
 check 'release and exact-row scope enforcement' test_scope_enforcement
 check 'cost, OCR-scan and OCR-token budgets' test_budget_enforcement
+check 'zero OCR budgets mean unlimited scans and tokens' test_unlimited_ocr_budgets
 check 'pending triage refuses push' test_pending_triage_refusal
 check 'failed OCR retries the same scan without budget use' test_failed_ocr_retries_same_scan
 check 'resume budget overrides persist and migrate v1 state' test_resume_budget_overrides

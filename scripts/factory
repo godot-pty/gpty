@@ -14,13 +14,13 @@
 #   --max-time DURATION      Per-OMP-process timeout (default 45m)
 #   --max-total-cost USD     Total measured OMP cost cap (default 100)
 #   --max-total-time DUR     Total factory runtime cap (default 8h)
-#   --max-ocr-scans N        OCR scans per round, initial scan included (default 4)
+#   --max-ocr-scans N        OCR scans per round, initial scan included (default 4; 0 = unlimited)
 #   --max-gate-repairs N     Fresh repair workers per round (default 1)
 #   --ocr-provider NAME      Hosted OCR provider (or GPTY_OCR_PROVIDER)
 #   --ocr-model NAME         Hosted OCR model (or GPTY_OCR_MODEL)
 #   --ocr-timeout MINUTES    Per-OCR-pass timeout (default 15)
 #   --ocr-max-tokens N       Token cap reserved for each OCR pass (default 250000)
-#   --max-total-ocr-tokens N Total OCR token reservation cap (default 1000000)
+#   --max-total-ocr-tokens N Total OCR token reservation cap (default 1000000; 0 = unlimited)
 #   --resume                 Resume the interrupted round then stop (budget limits may be overridden)
 #   --dry-run                Print the selection and command without side effects
 #   -h, --help               Show this help
@@ -32,7 +32,8 @@
 # any fix, carries prior dispositions forward by fingerprint, runs one fresh fix
 # worker per confirmed finding, and stops on repeated confirmed findings. Failed
 # OCR calls retain their scan number and token reservation. --resume accepts
-# explicit budget overrides. Failures preserve TEMP/factory state for recovery.
+# explicit budget overrides, including 0 for unlimited scan/total-token budgets.
+# Failures preserve TEMP/factory state for recovery.
 set -euo pipefail
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
@@ -158,6 +159,14 @@ from decimal import Decimal
 import sys
 raise SystemExit(0 if Decimal(sys.argv[1]) > Decimal(sys.argv[2]) else 1)
 PY
+}
+
+ocr_total_budget_label() {
+    if [ "$MAX_TOTAL_OCR_TOKENS" -eq 0 ]; then
+        printf 'unlimited'
+    else
+        printf '%s' "$MAX_TOTAL_OCR_TOKENS"
+    fi
 }
 
 cleanup() {
@@ -348,8 +357,8 @@ validate_limits() {
     require_uint "$OCR_TIMEOUT" '--ocr-timeout'
     require_uint "$OCR_MAX_TOKENS" '--ocr-max-tokens'
     require_uint "$MAX_TOTAL_OCR_TOKENS" '--max-total-ocr-tokens'
-    [ "$MAX_OCR_SCANS" -gt 0 ] && [ "$OCR_TIMEOUT" -gt 0 ] && [ "$OCR_MAX_TOKENS" -gt 0 ] \
-        && [ "$MAX_TOTAL_OCR_TOKENS" -gt 0 ] || die 'OCR limits must be positive'
+    [ "$OCR_TIMEOUT" -gt 0 ] && [ "$OCR_MAX_TOKENS" -gt 0 ] || \
+        die 'OCR timeout and per-pass token cap must be positive'
     require_positive_number "$MAX_COST" '--max-cost'
     require_positive_number "$MAX_TOTAL_COST" '--max-total-cost'
     duration_seconds "$MAX_TIME" >/dev/null
@@ -607,19 +616,24 @@ prior_triage_map() {
 run_ocr_scan() {
     check_total_time
     local next_scan=$((CURRENT_SCAN + 1))
-    [ "$next_scan" -le "$MAX_OCR_SCANS" ] || die \
-        "OCR scan budget exhausted: $CURRENT_SCAN of $MAX_OCR_SCANS scans used; another scan is required for the latest fixes"
-    local per_pass=$OCR_MAX_TOKENS passes=1 reserve
+    if [ "$MAX_OCR_SCANS" -gt 0 ] && [ "$next_scan" -gt "$MAX_OCR_SCANS" ]; then
+        die \
+            "OCR scan budget exhausted: $CURRENT_SCAN of $MAX_OCR_SCANS scans used; another scan is required for the latest fixes"
+    fi
+    local per_pass=$OCR_MAX_TOKENS passes=1 reserve available total_budget
     local report mirror combined stdout stderr timeout rc=0 next_count prior entry fingerprint fixes path
     if git diff --name-only --diff-filter=d "$START_SHA..HEAD" -- '*.gd' | grep -q .; then passes=2; fi
-    local available=$((MAX_TOTAL_OCR_TOKENS - TOTAL_OCR_RESERVED))
-    [ "$available" -ge "$passes" ] || die \
-        "OCR token reservation budget exhausted: reserved $TOTAL_OCR_RESERVED of $MAX_TOTAL_OCR_TOKENS"
     reserve=$((per_pass * passes))
-    if [ "$available" -lt "$reserve" ]; then
-        per_pass=$((available / passes))
-        reserve=$((per_pass * passes))
+    if [ "$MAX_TOTAL_OCR_TOKENS" -gt 0 ]; then
+        available=$((MAX_TOTAL_OCR_TOKENS - TOTAL_OCR_RESERVED))
+        [ "$available" -ge "$passes" ] || die \
+            "OCR token reservation budget exhausted: reserved $TOTAL_OCR_RESERVED of $MAX_TOTAL_OCR_TOKENS"
+        if [ "$available" -lt "$reserve" ]; then
+            per_pass=$((available / passes))
+            reserve=$((per_pass * passes))
+        fi
     fi
+    total_budget=$(ocr_total_budget_label)
     # Reservation is persisted only after a valid report. A failed or malformed
     # attempt keeps the previous scan number and consumption for exact retry.
     report="$ROUND_DIR/ocr-$next_scan.json"
@@ -632,7 +646,7 @@ run_ocr_scan() {
     remaining_seconds=$(remaining_total_seconds)
     if [ "$timeout" -gt "$remaining_seconds" ]; then timeout=$remaining_seconds; fi
     printf 'factory: running hosted OCR scan %s (reserving %s tokens; total reservation %s/%s; actual OCR tokens are unavailable)\n' \
-        "$next_scan" "$reserve" "$((TOTAL_OCR_RESERVED + reserve))" "$MAX_TOTAL_OCR_TOKENS"
+        "$next_scan" "$reserve" "$((TOTAL_OCR_RESERVED + reserve))" "$total_budget"
     run_process "$timeout" "$stdout" "$stderr" scripts/ocr-review \
         --from "$START_SHA" --to HEAD --provider "$OCR_PROVIDER" --model "$OCR_MODEL" \
         --output "$report" --timeout "$OCR_TIMEOUT" --max-tokens-budget "$per_pass" || rc=$?
@@ -674,7 +688,7 @@ run_ocr_scan() {
             --argjson scan "$CURRENT_SCAN" --argjson tokens "$TOTAL_OCR_RESERVED"
     fi
     printf 'factory: hosted OCR scan %s produced %s finding(s); reserved total %s/%s (actual usage unavailable)\n' \
-        "$CURRENT_SCAN" "$next_count" "$TOTAL_OCR_RESERVED" "$MAX_TOTAL_OCR_TOKENS"
+        "$CURRENT_SCAN" "$next_count" "$TOTAL_OCR_RESERVED" "$total_budget"
 }
 
 prepare_triage() {
@@ -746,7 +760,7 @@ validate_triage() {
 }
 
 run_triage() {
-    local resume=${1:-0} head pending locked="$ROUND_DIR/triage-locked.tmp"
+    local resume=${1:-0} head pending locked="$ROUND_DIR/triage-locked.tmp" confirmed unconfirmed
     head=$(git rev-parse HEAD)
     if [ ! -f "$ROUND_DIR/ocr-triage.json" ] || \
         [ "$(jq -r '.scan // empty' "$ROUND_DIR/ocr-triage.json" 2>/dev/null || true)" != "$CURRENT_SCAN" ]; then
@@ -773,6 +787,10 @@ run_triage() {
             $current.dispositions[$kept.index].evidence == $kept.evidence)
     ' "$ROUND_DIR/ocr-triage.json" >/dev/null || die 'triage worker changed a carried disposition'
     rm -f "$locked"
+    confirmed=$(jq '[.dispositions[] | select(.status == "confirmed")] | length' "$ROUND_DIR/ocr-triage.json")
+    unconfirmed=$(jq '[.dispositions[] | select(.status == "unconfirmed")] | length' "$ROUND_DIR/ocr-triage.json")
+    printf 'factory: OCR triage scan %s: %s confirmed, %s unconfirmed\n' \
+        "$CURRENT_SCAN" "$confirmed" "$unconfirmed"
     FIX_INDEX=0
     state_update '.fix_index = 0'
     set_phase fix
@@ -830,7 +848,12 @@ run_fixes() {
     done
     cp "$ROUND_DIR/ocr-triage.json" "$ROUND_DIR/ocr-triage-$CURRENT_SCAN.json"
     chmod 600 "$ROUND_DIR/ocr-triage-$CURRENT_SCAN.json"
-    if [ "$fixed" -eq 1 ]; then set_phase ocr; else set_phase ready_push; fi
+    if [ "$fixed" -eq 1 ]; then
+        set_phase ocr
+    else
+        printf 'factory: no confirmed OCR findings to fix; proceeding to push\n'
+        set_phase ready_push
+    fi
 }
 
 control_plane_changed() {

@@ -236,6 +236,9 @@ scripts/factory --area PROJECT \
 
 # Raise a stopped round's scan/token reservation limits and resume it.
 scripts/factory --resume --max-ocr-scans 6 --max-total-ocr-tokens 1500000
+
+# Leave scan count and total OCR reservation unbounded.
+scripts/factory --area BUILD --rounds 0 --max-ocr-scans 0 --max-total-ocr-tokens 0
 ```
 
 ## 6. Selection semantics
@@ -276,13 +279,13 @@ scripts/factory selftest
 | `--max-time DURATION` | `45m` | Timeout passed to each OMP process. |
 | `--max-total-cost USD` | `100` | Total measured OMP cost across the invocation. OCR dollars are not included. |
 | `--max-total-time DURATION` | `8h` | Total factory wall-time budget, including OCR and push phases. |
-| `--max-ocr-scans N` | `4` | Maximum OCR scans in one round, including the initial scan and every rescan after confirmed fixes or gate repairs. |
+| `--max-ocr-scans N` | `4` | Maximum OCR scans in one round, including the initial scan and every rescan after confirmed fixes or gate repairs. `0` means unlimited. |
 | `--max-gate-repairs N` | `1` | Fresh pre-push gate-repair workers per round. `0` disables repair; every retry requires new commits. |
 | `--ocr-provider NAME` | `GPTY_OCR_PROVIDER` | Hosted OCR provider. Required for a new round unless the environment supplies it. |
 | `--ocr-model NAME` | `GPTY_OCR_MODEL` | Hosted OCR model ID. Required for a new round unless the environment supplies it. |
 | `--ocr-timeout MINUTES` | `15` | Timeout passed to each OCR pass. A GDScript mirror is a second pass. |
-| `--ocr-max-tokens N` | `250000` | Token budget reserved for each OCR pass. |
-| `--max-total-ocr-tokens N` | `1000000` | Total OCR token reservation across an invocation. |
+| `--ocr-max-tokens N` | `250000` | Token budget reserved for each OCR pass. Must be positive. |
+| `--max-total-ocr-tokens N` | `1000000` | Total OCR token reservation across an invocation. `0` means unlimited; each pass still reserves its `--ocr-max-tokens` cap. |
 | `--resume` | Off | Resume the unfinished round recorded in `TEMP/factory/active.json`, then stop. Budget-limit flags supplied with it override and persist into that round. |
 | `--dry-run` | Off | Print selection and representative commands without side effects. |
 | `selftest` | — | Run isolated factory integration tests with temporary repositories and stubs. |
@@ -299,7 +302,10 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
   `.gd` files reserves a main pass and a GDScript mirror pass from each pass cap.
   The reservation counter is committed only after a valid OCR report; a failed or
   malformed call keeps the same scan number and does not consume the reservation.
-  The next scan is refused when the remaining reservation cannot support it.
+  With a finite `--max-total-ocr-tokens`, the next scan is refused when the
+  remaining reservation cannot support it; `0` removes that total cap while keeping
+  the per-pass cap. The driver logs the denominator as `unlimited` and still reports
+  the cumulative reserved count.
 - Actual OCR token counts are unavailable in OCR's JSON report, so the factory
   prints and stores only reserved caps. OCR dollars are likewise unavailable; use
   `--ocr-max-tokens` and `--max-total-ocr-tokens` for OCR limits.
@@ -312,7 +318,9 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
   budget flags on the resume command override those limits and are written back to
   state: `--max-cost`, `--max-time`, `--max-total-cost`, `--max-total-time`,
   `--max-ocr-scans`, `--max-gate-repairs`, `--ocr-timeout`, `--ocr-max-tokens`, and
-  `--max-total-ocr-tokens`. Provider/model changes are refused on resume.
+  `--max-total-ocr-tokens`. Provider/model changes are refused on resume. Passing
+  `0` for `--max-ocr-scans` or `--max-total-ocr-tokens` persists an unlimited
+  budget for that resumed round.
 
 ## 8. What one round does
 
@@ -339,7 +347,9 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
 7. **Confirmed fixes:** each confirmed finding gets a fresh worker, the smallest
    source fix that includes directly equivalent siblings of the same mechanism,
    a focused check, and exactly one commit. A separately confirmed finding stays
-   for its own step. Unconfirmed findings cause no code change.
+   for its own step. Unconfirmed findings cause no code change. After triage the
+   driver logs `OCR triage scan N: X confirmed, Y unconfirmed`; when no finding is
+   confirmed it logs the push transition without entering fix phases.
 8. **Rescan:** only a confirmed fix triggers another OCR scan. An all-clean or
    all-unconfirmed scan can proceed to push. An identical confirmed finding that
    persists after two confirmed fixes stops with `OCR non-convergence` before
@@ -438,9 +448,9 @@ inspect and resolve its commits and files deliberately first; there is no automa
 | `hosted OCR requires ...` | Set both `GPTY_OCR_PROVIDER` and `GPTY_OCR_MODEL`, or pass their command-line equivalents. |
 | `factory OCR must use a hosted provider` | Replace the local/Basalt provider with a hosted OCR configuration. |
 | `worker blocked: ...` | Read the exact blocker in the result JSON, resolve it, and resume. |
-| `OCR scan budget exhausted: N of M scans used` | Another full review is required for the latest fixes, but the round reached its total scan cap (the initial scan counts). Inspect findings, then resume with `--max-ocr-scans` or start deliberate manual work. |
+| `OCR scan budget exhausted: N of M scans used` | Another full review is required for the latest fixes, but the round reached its total scan cap (the initial scan counts). Inspect findings, then resume with `--max-ocr-scans` (or `0` for unlimited) or start deliberate manual work. |
 | `OCR non-convergence: identical finding ... persisted after ... fixes` | The same confirmed finding survived two fix commits. The attempted scan was not counted and the round was not pushed. Diagnose the root cause; do not blindly retry the same fix. |
-| `OCR token reservation budget exhausted: reserved ...` | The next reserved pass does not fit. Resume with `--max-total-ocr-tokens` or `--ocr-max-tokens`; these values are reserved caps, not measured usage. |
+| `OCR token reservation budget exhausted: reserved ...` | The next reserved pass does not fit. Resume with `--max-total-ocr-tokens` (or `0` for unlimited) or a larger `--ocr-max-tokens`; these values are reserved caps, not measured usage. |
 | `OCR ... failed; state preserved` | A failed or malformed OCR call kept the same scan number and did not consume the reservation. Repair the provider issue and resume to retry that scan. |
 | `--resume uses persisted OCR provider/model` | Budget limits may change on resume; provider and model stay fixed for the round. Finish or resolve this round before changing them. |
 | `pre-push gate failed; logs preserved ...` | The driver is starting a bounded repair, or stopped because its repair budget is exhausted. Read the named `ci-check-N/` logs; do not rerun the unchanged tree merely to fish for green. |
