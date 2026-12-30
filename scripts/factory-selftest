@@ -124,17 +124,22 @@ case $cmd in
         for arg in "$@"; do
             [ "$arg" = --open ] && open=1
         done
+        total=0
         open_count=0
-        while IFS='|' read -r id release _ _; do
+        open_lines=
+        while IFS='|' read -r id release _ title; do
             [ "$release" = "$prefix" ] || continue
+            total=$((total + 1))
             [ -f "$FIXTURE/closed/$id" ] && continue
             if [ "$open" -eq 0 ]; then exit 1; fi
             open_count=$((open_count + 1))
+            printf -v open_lines '%s  %s  %s\n' "$open_lines" "$id" "${title:-fixture}"
         done < "$FIXTURE/queue"
         if [ "$open" -eq 1 ]; then
-            printf 'release-check %s: %s open row(s)\n' "$prefix" "$open_count"
+            printf 'release-check %s: %s open of %s row(s)\n' "$prefix" "$open_count" "$total"
+            printf '%s' "$open_lines"
         else
-            printf 'release-check %s: all closed\n' "$prefix"
+            printf 'release-check %s: %s rows, all closed\n' "$prefix" "$total"
         fi
         ;;
     *) exit 2 ;;
