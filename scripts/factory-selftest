@@ -4,6 +4,11 @@
 set -euo pipefail
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
+if [ "$#" -gt 1 ]; then
+    printf 'factory-selftest: unexpected argument %s\n' "$2" >&2
+    usage >&2
+    exit 2
+fi
 case ${1:-} in
     -h | --help) usage; exit 0 ;;
     '') ;;

@@ -13,6 +13,12 @@ usage() {
     sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
 }
 
+if [ "$#" -gt 1 ]; then
+    echo "tooling-smoke: unexpected argument '$2'" >&2
+    usage >&2
+    exit 2
+fi
+
 case "${1:-}" in
     -h | --help)
         usage

@@ -26,6 +26,12 @@ Exits 0 silently when nothing staged is a docs path.
 EOF
 }
 
+if [ "$#" -gt 1 ]; then
+    printf 'docs-stamp: unexpected argument %s\n' "$2" >&2
+    usage >&2
+    exit 2
+fi
+
 case "${1:-}" in
     -h|--help) usage; exit 0 ;;
     "") ;;
