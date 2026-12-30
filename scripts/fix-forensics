@@ -20,7 +20,8 @@ Reports never mix evidence with guesses:
     ./scripts/fix-forensics --all --infer       # inferred classes, labelled
     ./scripts/fix-forensics --hotspots 15       # the files fixes return to
     ./scripts/fix-forensics --no-test           # fixes that touched no test path
-                                                # (tests/, *_test.*, scripts/tooling-smoke)
+                                                # (tests/ or fuzz/, test_*.gd, *_test.rs,
+                                                # tests.rs, *_test.py, scripts/tooling-smoke)
     ./scripts/fix-forensics --check --since v0.8.3   # release gate, exit 1
     ./scripts/fix-forensics --classes           # the ids the hook accepts
     ./scripts/fix-forensics --classes-md        # the guide's table
@@ -546,7 +547,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "fix commits that touched no test path"
-            " (tests/, *_test.*, scripts/tooling-smoke)"
+            " (tests/ or fuzz/, test_*.gd, *_test.rs, tests.rs,"
+            " *_test.py, scripts/tooling-smoke)"
         ),
     )
     parser.add_argument(
