@@ -89,10 +89,15 @@ check_row_id() {
         exit 1
     }
 }
+release_matches() {
+    local release=$1 prefix=$2
+    [ "$release" = "$prefix" ] || [[ "$release" == "$prefix - "* ]]
+}
 case $cmd in
     next)
         area=
         release=
+        release_seen=0
         while [ "$#" -gt 0 ]; do
             case $1 in
                 --area) area=$2; shift 2 ;;
@@ -103,16 +108,25 @@ case $cmd in
         done
         while IFS='|' read -r id row_release row_area _; do
             check_row_id "$id" "$row_area"
+            if [ -n "$release" ] && release_matches "$row_release" "$release"; then
+                release_seen=1
+            fi
             status=⬜
             [ ! -f "$FIXTURE/closed/$id" ] || status=✅
             [ "$status" = ⬜ ] || continue
             [ -z "$area" ] || [ "$area" = "$row_area" ] || continue
-            [ -z "$release" ] || [ "$release" = "$row_release" ] || continue
+            if [ -n "$release" ] && ! release_matches "$row_release" "$release"; then
+                continue
+            fi
             [ "$row_area" != REL ] || [ "$area" = REL ] || continue
             jq -n --arg id "$id" --arg release "$row_release" --arg area "$row_area" \
                 '[{id: $id, release: $release, area: $area, status: "⬜", title: "fixture", detail: "fixture"}]'
             exit 0
         done < "$FIXTURE/queue"
+        if [ -n "$release" ] && [ "$release_seen" -eq 0 ]; then
+            printf 'roadmap: no rows under a `## %s - ...` heading\n' "$release" >&2
+            exit 1
+        fi
         printf '[]\n'
         ;;
     show)
@@ -137,13 +151,17 @@ case $cmd in
         open_count=0
         open_lines=
         while IFS='|' read -r id release _ title; do
-            [ "$release" = "$prefix" ] || continue
+            release_matches "$release" "$prefix" || continue
             total=$((total + 1))
             [ -f "$FIXTURE/closed/$id" ] && continue
             if [ "$open" -eq 0 ]; then exit 1; fi
             open_count=$((open_count + 1))
             printf -v open_lines '%s  %s  %s\n' "$open_lines" "$id" "${title:-fixture}"
         done < "$FIXTURE/queue"
+        if [ "$total" -eq 0 ]; then
+            printf 'roadmap: no rows under a `## %s - ...` heading\n' "$prefix" >&2
+            exit 1
+        fi
         if [ "$open" -eq 1 ]; then
             printf 'release-check %s: %s open of %s row(s)\n' "$prefix" "$open_count" "$total"
             printf '%s' "$open_lines"
@@ -577,6 +595,26 @@ test_scope_enforcement() {
     [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'explicit row scope allowed adjacent work'
 }
 
+test_release_heading_refusal() {
+    local dir="$TMP/release-heading"
+    make_fixture "$dir" 'TEST-1|v1.2.3 - fixture heading|TEST'
+    invoke "$dir" --release v1.2.3 --dry-run
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected TEST-1' <<<"$OUT" \
+        || fail "release heading with suffix was not matched: $OUT"
+    invoke "$dir" --release v9.9.9 --dry-run
+    [ "$RC" -ne 0 ] && grep -q 'no rows under a `## v9.9.9 - ...` heading' <<<"$OUT" \
+        || fail "unknown release dry-run looked successful: $OUT"
+    invoke "$dir" --release v9.9.9 --rounds 0 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
+        || fail "unknown release drain looked successful: $OUT"
+    if FIXTURE="$dir" "$dir/repo/scripts/roadmap" release-check v9.9.9 --open \
+        >"$dir/release-check.out" 2>"$dir/release-check.err"; then
+        fail 'release-check stub accepted an unknown release'
+    fi
+    grep -q 'no rows under a `## v9.9.9 - ...` heading' "$dir/release-check.err" \
+        || fail 'release-check stub did not report the unknown release heading'
+}
+
 test_budget_enforcement() {
     local dir="$TMP/cost-budget"
     make_fixture "$dir"
@@ -854,6 +892,7 @@ check 'empty queue exits without OMP' test_empty_queue
 check 'only-REL rows drain without OMP' test_only_rel_drain
 check 'no-commit and dirty workers refuse push' test_worker_output_refusals
 check 'release and exact-row scope enforcement' test_scope_enforcement
+check 'unknown release headings refuse selection and release-check' test_release_heading_refusal
 check 'cost, OCR-scan and OCR-token budgets' test_budget_enforcement
 check 'zero OCR budgets mean unlimited scans and tokens' test_unlimited_ocr_budgets
 check 'pending triage refuses push' test_pending_triage_refusal
