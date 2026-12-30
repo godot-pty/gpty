@@ -901,6 +901,18 @@ for opt in --note --crates; do
         fail=1
     fi
 done
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" -deps 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 2 ] || ! grep -q -- 'unknown argument(s): -deps' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom accepted a dash-leading positional without -- (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom -- -stage 1.0 "$tmp/sbom-note.spdx.json" 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q 'no such stage directory' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom -- did not accept a dash-leading stage path (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
 
 # A folder of release archives when this machine has one, otherwise an empty
 # temp root: the plan must parse and exit 0 either way.
@@ -2989,6 +3001,17 @@ check_bundle_media_args_fixture() {
         macos-libs "$dest" "$prefix" "$prefix" extra || return 1
     check_usage_error "extra macos-zip positional" "too many arguments for macos-zip" \
         macos-zip "$dest" "$prefix" extra || return 1
+    check_usage_error "dash path without --" "unknown option '-stage'" \
+        linux -stage "$prefix" || return 1
+    check_usage_error "unknown option after --" "too many arguments for linux" \
+        linux "$dest" "$prefix" -- --bogus || return 1
+    rc=0
+    out="$("$bm" linux -- -stage "$prefix" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q -- 'no FFmpeg build at' <<<"$out"; then
+        printf 'bundle-media -- did not accept a dash-leading path as positional (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
     if [ -e "$dest" ] || [ -e "$prefix" ]; then
         echo "bundle-media created artifacts while refusing invalid arguments"
         return 1

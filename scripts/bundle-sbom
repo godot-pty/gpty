@@ -5,6 +5,8 @@ Usage:
     scripts/bundle-sbom --self-test
     scripts/bundle-sbom <stage-dir> <version> <output.spdx.json> [--crates FILE] [--note TEXT]
 
+Use `--` before arguments that begin with `-`, e.g. `-- -stage 1.0 out.spdx.json`.
+
 `--crates` is the release job's `cargo tree` dump: one `name vVERSION|LICENSE`
 line per compiled crate, gathered per shipped target with the dev and optional
 edges gone. That is the set the binaries were compiled from - the same set
@@ -705,12 +707,15 @@ def self_test() -> None:
 
 def main(argv: list[str]) -> int:
     # A help flag is recognised anywhere, but a token consumed as the value of
-    # --crates or --note is data, not a request to print usage.
+    # --crates or --note is data, not a request to print usage; `--` ends
+    # option parsing so a positional path beginning with `-` can follow it.
     expects_value = False
     for arg in argv:
         if expects_value:
             expects_value = False
             continue
+        if arg == "--":
+            break
         if arg in ("--crates", "--note"):
             expects_value = True
         elif arg in ("-h", "--help"):
@@ -719,7 +724,13 @@ def main(argv: list[str]) -> int:
     if argv == ["--self-test"]:
         self_test()
         return 0
-    rest = list(argv)
+    if "--" in argv:
+        separator = argv.index("--")
+        rest = list(argv[:separator])
+        trailing = list(argv[separator + 1 :])
+    else:
+        rest = list(argv)
+        trailing = []
     crates = None
     if "--crates" in rest:
         if rest.count("--crates") > 1:
@@ -747,6 +758,7 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
+    rest.extend(trailing)
     if len(rest) != 3:
         fail(
             "usage: bundle-sbom <stage-dir> <version> <output.spdx.json> "
