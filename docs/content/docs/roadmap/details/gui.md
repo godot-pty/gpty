@@ -6027,7 +6027,9 @@ the pass at the end of construction, new/rebuilt rows ink as they are created, a
 funnel for colour and palette changes - so startup, a live `cfg_sidebar_bg` change and a palette
 switch all re-push. A section taken into the icons-mode flyout card is re-inked for the card's
 `SURFACE` on `take_section` and palette changes, and returns to the sidebar ink on
-`release_section`.
+`release_section`. The sibling in `settings_preview.gd::_style_strip` - the three Appearance
+preview-strip bars that stand in for sidebar text on the same `cfg_sidebar_bg` - now draws with that
+derived ink instead of `TEXT_MUTED` (1.83:1 on `d6d7dd` before).
 
 StatusBar audit: `apply_chrome_colors` paints `UiPalette.active().SURFACE_RAISED`, a palette token
 rather than a user colour, and its `TEXT`/`TEXT_MUTED` labels are graded against that surface in
@@ -6039,18 +6041,20 @@ equal `UiPalette.readable_ink(bg)` and clear 4.5:1; the plated Search row keeps 
 `take_section`/`release_section` switch between card and sidebar ink) and the live-re-apply
 assertions in `test_workspace_settings.gd::test_ui_colors_apply_live_to_existing_wrappers` (heading
 and section glyph follow `cfg_sidebar_bg = Color(0.1,0.1,0.9)` after `save_settings()`, clearing
-4.5:1). Scoped `./scripts/gut-check`: `test_sidebar.gd` 56/56, `test_workspace_settings.gd` 52/52,
-`test_sidebar_modes.gd` 24/24; `./scripts/check-theme-tokens` clean. Evidence: capture state
-`v0810-sidebar-contrast` (a user-light sidebar under dark chrome, four panes); the PNG shows the
-unplated sidebar ink dark and readable over `d6d7dd` while plated rows keep their themed surface,
-and `scripts/ui-capture-check --unique v0810-sidebar-contrast v089-brand-contrast --
-v0810-sidebar-contrast v089-brand-contrast` passes (both states repeat pixel-identically, the
-perturb changes only its own frame, the pair is distinct, the unpinned arrival is refused).
+4.5:1), plus `test_settings_preview.gd::test_the_strip_bars_take_the_sidebar_derived_ink` (the strip
+bars equal the derived ink and clear 4.5:1). Scoped `./scripts/gut-check`: `test_sidebar.gd` 56/56,
+`test_workspace_settings.gd` 52/52, `test_sidebar_modes.gd` 24/24, `test_settings_preview.gd` 18/18;
+`./scripts/check-theme-tokens` clean. Evidence: capture state `v0810-sidebar-contrast` (a user-light
+sidebar under dark chrome, four panes); the PNG shows the unplated sidebar ink dark and readable
+over `d6d7dd` while plated rows keep their themed surface, and `scripts/ui-capture-check --unique
+v0810-sidebar-contrast v089-brand-contrast -- v0810-sidebar-contrast v089-brand-contrast` passes
+(both states repeat pixel-identically, the perturb changes only its own frame, the pair is distinct,
+the unpinned arrival is refused).
 
 Screenshot: *v0.8.10: readable sidebar ink over a user-chosen sidebar colour*
 ([captures](../screenshots/v0.8.md#screenshots)).
 
-Commits: 05236d2
+Commits: 05236d2, 4b0e3d5
 
 ## GUI-234
 
