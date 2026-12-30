@@ -48,3 +48,4 @@ Share one `Shader` resource across nodes and vary uniforms via distinct `ShaderM
 
 - Dissolve noise veil, accent-aware blueprint/scanline, vignette, and spatial Fresnel recipes: [references/recipes.md](references/recipes.md).
 - Always measure GPU shader cost with `godot/tests/bench/effect_bench.gd` (`BENCH_EFFECT=<id>`) at **4K** on a real GPU — at 1080p under `--disable-vsync`, frame time hits the ~215 µs CPU floor and understates shader cost; never record llvmpipe timings as GPU budgets.
+- For the visual look of an effect tweak, `effect_bench.gd`'s `BENCH_LOOK=1` mode (`BENCH_EFFECT=<id>`, `BENCH_PHASES=0,2.7,5.3,8.0`, `BENCH_OUT=<abs dir>`) writes one PNG per pinned phase on the dark ground with the same Full uniforms the app passes (GUI-237); a static effect writes one `<effect>.png`.
