@@ -887,6 +887,12 @@ if [ "$sbom_rc" -ne 1 ] || ! grep -q -- '--note given more than once' <<<"$sbom_
     printf 'FAIL bundle-sbom accepted a duplicate --note (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
     fail=1
 fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --crates a --crates b 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q -- '--crates given more than once' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom reported a duplicate --crates as an unknown option (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
 
 # A folder of release archives when this machine has one, otherwise an empty
 # temp root: the plan must parse and exit 0 either way.

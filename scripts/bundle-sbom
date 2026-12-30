@@ -713,6 +713,8 @@ def main(argv: list[str]) -> int:
     rest = list(argv)
     crates = None
     if "--crates" in rest:
+        if rest.count("--crates") > 1:
+            fail("--crates given more than once")
         index = rest.index("--crates")
         if index + 1 >= len(rest) or rest[index + 1].startswith("--"):
             fail("--crates needs a file")
