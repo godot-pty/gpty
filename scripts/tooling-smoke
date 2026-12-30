@@ -9097,6 +9097,43 @@ check_fix_forensics_sweep_fixture() {
 }
 check "fix-forensics sweep fixture" check_fix_forensics_sweep_fixture
 
+# BUILD-368: TEST_PATH omitted scripts/tooling-smoke, so a fix that landed its
+# regression fixture in the tooling harness was reported as test-less.
+check_fix_forensics_no_test_harness_fixture() {
+    local repo="$tmp/fix-forensics-harness" out base
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts"
+    cp scripts/fix-forensics "$repo/scripts/fix-forensics"
+    chmod +x "$repo/scripts/fix-forensics"
+    git -C "$repo" init -q
+    git -C "$repo" config user.name "Test"
+    git -C "$repo" config user.email "test@example.com"
+    git -C "$repo" config commit.gpgsign false
+    git -C "$repo" config core.hooksPath nohooks
+    git -C "$repo" add -A
+    git -C "$repo" commit -qm "chore: base"
+    base="$(git -C "$repo" rev-parse HEAD)"
+    printf 'fixture\n' >>"$repo/scripts/tooling-smoke"
+    git -C "$repo" add scripts/tooling-smoke
+    GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+        git -C "$repo" commit -qm "fix(ci): lands a harness fixture" -m "Cause: gate-lies"
+    printf 'script\n' >"$repo/scripts/other-script"
+    git -C "$repo" add scripts/other-script
+    GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+        git -C "$repo" commit -qm "fix(ci): touches no test" -m "Cause: race"
+    out="$("$repo/scripts/fix-forensics" --no-test --since "$base" 2>&1)" || {
+        printf 'fix-forensics --no-test failed on the harness fixture:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'fix(ci): lands a harness fixture' <<<"$out" ||
+        ! grep -q 'fix(ci): touches no test' <<<"$out" ||
+        ! grep -q '^1/2 fixes touched no test path$' <<<"$out"; then
+        printf 'fix-forensics --no-test misclassified scripts/tooling-smoke:\n%s\n' "$out"
+        return 1
+    fi
+}
+check "fix-forensics no-test harness fixture" check_fix_forensics_no_test_harness_fixture
+
 # BUILD-205: a loop header line and a one-line loop body were mis-scoped as
 # not in-loop, changing the score and dropping string-append/container hits.
 check_gdscript_audit_loop_fixture() {
