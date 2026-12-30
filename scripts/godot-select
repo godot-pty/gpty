@@ -33,6 +33,11 @@ usage() {
         '3 no Godot found anywhere (ci-check skips its Godot steps on 3).'
 }
 
+if [ "$#" -gt 1 ]; then
+    printf 'godot-select: unexpected argument %s\n' "$2" >&2
+    exit 2
+fi
+
 case "${1:-}" in
     "") ;;
     -h|--help) usage; exit 0 ;;
