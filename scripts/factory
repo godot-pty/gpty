@@ -5,10 +5,11 @@
 #        scripts/factory --resume
 #        scripts/factory selftest
 #
-# Selectors are mutually exclusive. The default is global roadmap priority.
-#   --row ID                 Run exactly this open roadmap row
-#   --release RELEASE        Drain open rows under this exact release heading
-#   --area AREA              Drain open rows with this roadmap ID prefix
+# Selectors are mutually exclusive. The default uses global roadmap priority and
+# skips REL release-time rows (use --area REL or --row to select one).
+#   --row ID                 Run exactly this open roadmap row (including a REL row)
+#   --release RELEASE        Drain open non-REL rows under this exact release heading
+#   --area AREA              Drain open rows with this roadmap ID prefix (REL selects release-time rows)
 #   --rounds N               Completed rounds (default 1; 0 drains the selection)
 #   --max-cost USD           Per-OMP-process cost cap (default 25)
 #   --max-time DURATION      Per-OMP-process timeout (default 45m)
