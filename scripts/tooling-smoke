@@ -9097,10 +9097,10 @@ check_fix_forensics_sweep_fixture() {
 }
 check "fix-forensics sweep fixture" check_fix_forensics_sweep_fixture
 
-# BUILD-368: TEST_PATH omitted scripts/tooling-smoke, so a fix that landed its
-# regression fixture in the tooling harness was reported as test-less.
+# BUILD-368: TEST_PATH omitted the one-file test harnesses under scripts/, so a
+# fix that landed its regression step in one of them was reported as test-less.
 check_fix_forensics_no_test_harness_fixture() {
-    local repo="$tmp/fix-forensics-harness" out base
+    local repo="$tmp/fix-forensics-harness" out base harness
     rm -rf "$repo"
     mkdir -p "$repo/scripts"
     cp scripts/fix-forensics "$repo/scripts/fix-forensics"
@@ -9113,10 +9113,12 @@ check_fix_forensics_no_test_harness_fixture() {
     git -C "$repo" add -A
     git -C "$repo" commit -qm "chore: base"
     base="$(git -C "$repo" rev-parse HEAD)"
-    printf 'fixture\n' >>"$repo/scripts/tooling-smoke"
-    git -C "$repo" add scripts/tooling-smoke
-    GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
-        git -C "$repo" commit -qm "fix(ci): lands a harness fixture" -m "Cause: gate-lies"
+    for harness in scripts/tooling-smoke scripts/factory-selftest scripts/smoke_pane_api.py; do
+        printf 'fixture\n' >"$repo/$harness"
+        git -C "$repo" add "$harness"
+        GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+            git -C "$repo" commit -qm "fix(ci): lands $harness fixture" -m "Cause: gate-lies"
+    done
     printf 'script\n' >"$repo/scripts/other-script"
     git -C "$repo" add scripts/other-script
     GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
@@ -9125,10 +9127,10 @@ check_fix_forensics_no_test_harness_fixture() {
         printf 'fix-forensics --no-test failed on the harness fixture:\n%s\n' "$out"
         return 1
     }
-    if grep -q 'fix(ci): lands a harness fixture' <<<"$out" ||
+    if grep -q 'fix(ci): lands .* fixture' <<<"$out" ||
         ! grep -q 'fix(ci): touches no test' <<<"$out" ||
-        ! grep -q '^1/2 fixes touched no test path$' <<<"$out"; then
-        printf 'fix-forensics --no-test misclassified scripts/tooling-smoke:\n%s\n' "$out"
+        ! grep -q '^1/4 fixes touched no test path$' <<<"$out"; then
+        printf 'fix-forensics --no-test misclassified a test harness:\n%s\n' "$out"
         return 1
     fi
 }
