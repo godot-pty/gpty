@@ -508,7 +508,7 @@ def main(argv):
         try:
             with crate.open("rb") as handle:
                 manifest = tomllib.load(handle)
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             die(f"cannot read the version from {crate.relative_to(ROOT)}: {exc}")
         package = manifest.get("package") if isinstance(manifest, dict) else None
         version = package.get("version") if isinstance(package, dict) else None
@@ -531,7 +531,7 @@ def main(argv):
             committed = OUT.read_text()
         except FileNotFoundError:
             die(f"{OUT.relative_to(ROOT)} does not exist - run scripts/render-cost-chart")
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             die(f"cannot read {OUT.relative_to(ROOT)}: {exc}")
         if committed != rendered:
             die(f"{OUT.relative_to(ROOT)} is not the ledger's render - run scripts/render-cost-chart")
