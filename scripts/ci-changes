@@ -53,8 +53,13 @@ case "${1:-}" in
         ;;
     "")
         ;;
-    *)
+    -*)
         echo "ci-changes: unknown option '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+    *)
+        echo "ci-changes: unexpected argument '$1'" >&2
         usage >&2
         exit 2
         ;;

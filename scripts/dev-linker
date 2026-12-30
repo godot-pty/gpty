@@ -57,8 +57,12 @@ for arg in ${1+"$@"}; do
             usage
             exit 0
             ;;
-        *)
+        -*)
             echo "dev-linker: unknown option '$arg'" >&2
+            die_usage
+            ;;
+        *)
+            echo "dev-linker: unexpected argument '$arg'" >&2
             die_usage
             ;;
     esac

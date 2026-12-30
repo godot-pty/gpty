@@ -905,7 +905,8 @@ cmd_open() {
             --body-file) [ $# -ge 2 ] || die "open: --body-file needs a value"; body=$2; shift 2 ;;
             --verbose) verbose=1; shift ;;
             -h|--help) usage; exit 0 ;;
-            *) die "open: unknown option $1" ;;
+            -*) die "open: unknown option $1" ;;
+            *) die "open: unexpected argument $1" ;;
         esac
     done
     [ -n "$key" ] && export GPTY_BOT_PRIVATE_KEY="$key"
@@ -1137,7 +1138,8 @@ cmd_prune() {
         case "$1" in
             --dry-run) dry=true; shift ;;
             -h|--help) usage; exit 0 ;;
-            *) die "prune: unknown option $1" ;;
+            -*) die "prune: unknown option $1" ;;
+            *) die "prune: unexpected argument $1" ;;
         esac
     done
     need_gh

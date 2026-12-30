@@ -74,8 +74,13 @@ for arg in ${1+"$@"}; do
             usage
             exit 0
             ;;
-        *)
+        -*)
             echo "accessibility-probe: unknown option '$arg' (see --help)" >&2
+            usage >&2
+            exit 2
+            ;;
+        *)
+            echo "accessibility-probe: unexpected argument '$arg' (see --help)" >&2
             usage >&2
             exit 2
             ;;

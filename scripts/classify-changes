@@ -31,8 +31,13 @@ while [ $# -gt 0 ]; do
             ;;
         "")
             ;;
-        *)
+        -*)
             echo "classify-changes: unknown option '$1'" >&2
+            usage >&2
+            exit 2
+            ;;
+        *)
+            echo "classify-changes: unexpected argument '$1'" >&2
             usage >&2
             exit 2
             ;;

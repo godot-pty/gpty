@@ -29,8 +29,13 @@ EOF
 case "${1:-}" in
     -h|--help) usage; exit 0 ;;
     "") ;;
-    *)
+    -*)
         printf 'docs-stamp: unknown option %s\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+    *)
+        printf 'docs-stamp: unexpected argument %s\n' "$1" >&2
         usage >&2
         exit 2
         ;;

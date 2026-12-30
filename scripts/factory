@@ -1045,7 +1045,8 @@ main() {
                 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
                 exec "$script_dir/factory-selftest" ;;
             -h | --help) usage; exit 0 ;;
-            *) printf 'factory: unknown option %s\n' "$arg" >&2; usage >&2; exit 2 ;;
+            -*) printf 'factory: unknown option %s\n' "$arg" >&2; usage >&2; exit 2 ;;
+            *) printf 'factory: unexpected argument %s\n' "$arg" >&2; usage >&2; exit 2 ;;
         esac
     done
     [ "$RESUME" -eq 0 ] || [ "$SELECTOR_GIVEN" -eq 0 ] || die '--resume uses the persisted selector'

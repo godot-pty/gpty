@@ -36,7 +36,8 @@ usage() {
 case "${1:-}" in
     "") ;;
     -h|--help) usage; exit 0 ;;
-    *) printf 'godot-select: unknown option %s\n' "$1" >&2; exit 2 ;;
+    -*) printf 'godot-select: unknown option %s\n' "$1" >&2; exit 2 ;;
+    *) printf 'godot-select: unexpected argument %s\n' "$1" >&2; exit 2 ;;
 esac
 
 if [ ! -r "$CONFIG" ]; then

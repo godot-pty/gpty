@@ -7,7 +7,8 @@ usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' 
 case ${1:-} in
     -h | --help) usage; exit 0 ;;
     '') ;;
-    *) printf 'factory-selftest: unknown option %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    -*) printf 'factory-selftest: unknown option %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    *) printf 'factory-selftest: unexpected argument %s\n' "$1" >&2; usage >&2; exit 2 ;;
 esac
 
 SOURCE_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
