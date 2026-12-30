@@ -6115,16 +6115,38 @@ tests verifying `OverlayPanel` focus/Escape behaviour and slot-swap commit keepi
 
 ## GUI-236
 
-**A SubViewport paused on focus loss can be photographed as a stale frame** - found fixing the
-GUI-222 capture pin. `VaultGraph3D._request_render` sets the graph SubViewport to `UPDATE_DISABLED`
-on `NOTIFICATION_APPLICATION_FOCUS_OUT` (routed through `_pause_for_hidden`), so a desktop focus
-steal landing between the settled render and the photo read leaves the capture reading a disabled
-viewport; the 395k-px viewport-wide diff recorded in the GUI-222 detail is exactly this stale frame,
-not subtle motion. The `pin_view` capture seam papers over it for the graph alone - the class is
-broader. Audit every `render_target_update_mode` writer for the same focus gate (the non-test
-writers are `godot/scenes/ui/vault_graph_3d.gd` and `godot/scenes/terminal/pane_effects.gd`),
-starting with the vault graph's sibling views - the Settings preview reuses the shipped view in
-embedded mode (GUI-193).
+**A SubViewport paused on focus loss can be photographed as a stale frame** - fixed 2026-12-30.
+
+Audit of every non-test `render_target_update_mode` writer:
+
+- `godot/scenes/ui/vault_graph_3d.gd` is the only `UPDATE_DISABLED` writer
+(`_request_render` on `NOTIFICATION_APPLICATION_FOCUS_OUT` through `_pause_for_hidden`). The view
+has two photographed surfaces: the wiki pane's orbital map and the Settings preview's embedded
+`VaultGraph3D` (GUI-193).
+- `godot/scenes/terminal/pane_effects.gd` writes `UPDATE_ONCE` only (pin,
+Motion Off, `_tick`, buffer construction); its focus gate stops the Timer and gates `_clock_wanted`,
+never disabling the buffer.
+
+What shipped: `godot/tests/bench/ui_capture.gd` now replaces the single-orbit `_pinned_graph` with a
+workspace tree walk (`_pin_views`) that pins every visible `CanvasItem` exposing `pin_view`, so both
+`VaultGraph3D` surfaces - the wiki pane graph and the Settings preview sample - stay renderable
+through a focus steal; the recorded views are unpinned right after the image read. The ad-hoc pin
+inside the wiki-graph orbit branch is gone, so a 3D graph state no longer depends on the `orbit`
+flag to be capture-pinned. The `pin_view` / `unpin_view` seam itself already cleared and restored
+the pause (GUI-222); tree visibility still owns the hidden pause.
+
+Tests: `test_pane_effects.gd::test_a_pinned_effect_buffer_survives_a_focus_steal` (pinned buffer
+stays `UPDATE_ONCE`, focus-in does not restart a pinned clock),
+`test_vault_graph_3d.gd::test_a_pinned_embedded_view_survives_a_focus_steal` (embedded pin holds
+through focus-out, visibility still disables, unpin returns the backgrounded pause), and
+`test_settings_preview.gd::test_the_graph_sample_pins_through_a_focus_steal` (the preview's embedded
+graph is the sibling view the capture photographs). Scoped GUT: `test_pane_effects.gd` 37/37,
+`test_vault_graph_3d.gd` 23/23, `test_settings_preview.gd` 19/19; `scripts/ui-capture --check` loads
+131 states with the negative probe refused. Evidence: `scripts/ui-capture-check --
+v089-performance-preview wiki-graph` passes both determinism runs and the perturb leg
+(`v089-performance-preview` changed only).
+
+Commits: 1284791
 
 ## GUI-237
 
