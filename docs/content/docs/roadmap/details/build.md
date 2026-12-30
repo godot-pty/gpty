@@ -6756,7 +6756,7 @@ to `queue=unknown` in both the read-retry and poll blocks through a shared `queu
 self-test covers a jq parse failure and rc 1 mapping. `cmd_status` already propagated rc 3
 (`4ca29fe`).
 - `scripts/bundle-sbom`: the degraded-build note now lands in SPDX 2.3
-`creationInfo.creatorComment` (docstring and self-test updated); `--note` rejects an empty value and
+`creationInfo.comment` (docstring and self-test updated); `--note` rejects an empty value and
 a duplicate flag; the self-test asserts the workspace crate glob found `gpty-core`.
 - `scripts/clean`: ss listener paths are cut verbatim from the raw row so tabs and
 repeated spaces survive comparison; lsof rc 1 is accepted as empty only with no stdout/stderr,
