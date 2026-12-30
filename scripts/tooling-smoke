@@ -11851,7 +11851,7 @@ check "media-deps interrupt fixture" check_media_deps_interrupt_fixture
 # overwrites it; it installs whatever version the checkout's port json
 # carries.
 check_media_deps_vcpkg_baseline_fixture() {
-    local base="$tmp/media-deps-vcpkg" out rc port_v prior_head field
+    local base="$tmp/media-deps-vcpkg" out rc port_v prior_head field enclosing_head
     local seed="$base/seed" repo="$base/repo"
     rm -rf "$base"
     mkdir -p "$base"
@@ -11954,6 +11954,34 @@ STUB
         echo 'dirty-checkout fixture did not restore the manifest'
         return 1
     }
+
+    # A VCPKG_ROOT merely nested inside an unrelated git work tree is not a
+    # vcpkg checkout root: refuse before any git command can fetch or move the
+    # enclosing repository's HEAD.
+    git init -q "$base/enclosing"
+    git -C "$base/enclosing" config user.email fixture@example.invalid
+    git -C "$base/enclosing" config user.name fixture
+    mkdir -p "$base/enclosing/nested/ports/ffmpeg"
+    printf '{"name":"ffmpeg","version":"9.1"}\n' \
+        > "$base/enclosing/nested/ports/ffmpeg/vcpkg.json"
+    git -C "$base/enclosing" add -A && git -C "$base/enclosing" commit -qm enclosing
+    git -C "$base/enclosing" remote add origin "$base/origin.git"
+    enclosing_head="$(git -C "$base/enclosing" rev-parse HEAD)"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixnested" \
+        VCPKG_ROOT="$base/enclosing/nested" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] \
+        || ! grep -qF 'not a vcpkg git checkout root' <<<"$out" \
+        || [ "$(git -C "$base/enclosing" rev-parse HEAD)" != "$enclosing_head" ] \
+        || [ -e "$base/enclosing/.git/FETCH_HEAD" ]; then
+        printf 'nested-in-repo case was not refused before touching the enclosing repo (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
 
     # A missing or malformed manifest dies instead of skipping the version guard.
     rm -f "$base/vcpkgroot/vcpkg-invoked"
