@@ -52,7 +52,7 @@ usage_error() { printf "  ${RED}ERROR${NC} %s\n" "$1" >&2; exit 2; }
 # ── Arguments ───────────────────────────────────────────────────────────
 DRY_RUN=false
 DEEP=false
-for arg in "$@"; do
+for arg in ${1+"$@"}; do
     case "$arg" in
         --dry-run|-n) DRY_RUN=true ;;
         --all|--deep) DEEP=true ;;

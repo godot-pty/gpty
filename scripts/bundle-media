@@ -317,7 +317,7 @@ macos_zip() {
 # Validate every argument before dispatching: --help and unknown options are
 # recognised in any position, and each command checks its exact arity instead
 # of silently ignoring trailing tokens.
-for arg in "$@"; do
+for arg in ${1+"$@"}; do
     case "$arg" in
         -h | --help) usage; exit 0 ;;
         -*) die_usage "unknown option '$arg'" ;;

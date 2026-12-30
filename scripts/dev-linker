@@ -48,7 +48,7 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-for arg in "$@"; do
+for arg in ${1+"$@"}; do
     case "$arg" in
         --check) select_mode check ;;
         --write) select_mode write ;;

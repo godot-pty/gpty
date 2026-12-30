@@ -10,7 +10,7 @@ usage() {
     awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
 }
 
-for arg in "$@"; do
+for arg in ${1+"$@"}; do
     case "$arg" in
         -h | --help)
             usage
