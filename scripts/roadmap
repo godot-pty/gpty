@@ -440,14 +440,47 @@ def anchor_index(page, rid, before):
     return row.line - 1 if before else row.line
 
 
-def first_rel_line(page, span):
-    """The 0-based line of the first REL row in a section, or None."""
+def rel_row_at(page, span, exclude=None):
+    """The `(line_index, id)` of the first REL row in a section, or None.
+
+    `exclude` skips the row being moved within its own section.
+    """
     start, end = span
     for i in range(start + 1, end):
         parsed = roadmap_lib.parse_row(page.lines[i])
-        if parsed and parsed.area_file.upper() == RELEASE_AREA:
-            return i
+        if (parsed and parsed.area_file.upper() == RELEASE_AREA
+                and parsed.rid != exclude):
+            return i, parsed.rid
     return None
+
+
+def first_rel_line(page, span):
+    """The 0-based line of the first REL row in a section, or None."""
+    found = rel_row_at(page, span)
+    return found[0] if found else None
+
+
+def line_section_span(page, index):
+    """The `(start, end)` span of the `## ` section around `index`; the whole
+    page when it has no heading above."""
+    if not page.lines:
+        return -1, 0
+    probe = min(max(index, 0), len(page.lines) - 1)
+    start = next((i for i in range(probe, -1, -1)
+                  if page.lines[i].startswith('## ')), None)
+    if start is None:
+        return -1, len(page.lines)
+    end = next((i for i in range(start + 1, len(page.lines))
+                if page.lines[i].startswith('## ')), len(page.lines))
+    return start, end
+
+
+def ensure_no_rel_row(page, span, exclude=None):
+    """Refuse a write that would put a second REL row in one release section."""
+    found = rel_row_at(page, span, exclude=exclude)
+    if found:
+        die(f'{page.name}: already has REL row {found[1]}; '
+            'one REL row per release section')
 
 
 def target_index(page, heading, after, before, area=None):
@@ -682,6 +715,8 @@ def cmd_rearea(args):
     area = ledger.check_area(args.area)
     if area == row.area:
         die(f'{row.id} is already in {area}')
+    if area == RELEASE_AREA:
+        ensure_no_rel_row(row.page, line_section_span(row.page, row.line - 1))
     new_id = ledger.next_id(area)
     src, dst = ledger.details[row.area.lower()], ledger.details.get(area.lower())
     sec = src.find(row.id)
@@ -699,8 +734,16 @@ def cmd_rearea(args):
     line = row.page.lines[row.line - 1]
     if old not in line:
         die(f'{rel(row.page.path)}:{row.line}: row link is not {old}')
-    row.page.lines[row.line - 1] = line.replace(
+    new_line = line.replace(
         old, f'[{new_id}](details/{area.lower()}.md#{new_id.lower()})', 1)
+    if area == RELEASE_AREA:
+        src_line = row.line - 1
+        row.page.lines.pop(src_line)
+        span = line_section_span(row.page, src_line - 1)
+        at = row_insert_line(row.page, *span)
+        row.page.lines.insert(at, new_line)
+    else:
+        row.page.lines[row.line - 1] = new_line
     writes = {
         row.page.path: '\n'.join(row.page.lines),
         src.path: src.text(),
@@ -754,6 +797,8 @@ def cmd_add(args):
     page = ledger.page(args.chain) if args.chain else first_open_page(ledger)
     heading = None if (args.after or args.before) else default_section(page)
     at = target_index(page, heading, args.after, args.before, area=area)
+    if area == RELEASE_AREA:
+        ensure_no_rel_row(page, line_section_span(page, at - 1))
     rid = ledger.next_id(area)
     line = f'| ⬜ | [{rid}]({roadmap_lib.detail_link(rid)}) | **{title}** |'
     size = len(line.encode('utf-8'))
@@ -805,6 +850,11 @@ def cmd_move(args):
         section_name = ledger.row(args.after or args.before).release
     else:
         section_name = heading
+    span = section_span(target, section_name) if section_name is not None else None
+    if span is None:
+        span = (-1, len(target.lines))
+    if row.area == RELEASE_AREA:
+        ensure_no_rel_row(target, span, exclude=row.id)
     if args.dry_run:
         print(f'would move {row.id}: {row.page.name} -> {target.name} ({holder})')
         return
@@ -1729,6 +1779,63 @@ def cmd_selftest(args):
         first_section = rel_move_text.split('## v0.0.1')[0]
         if first_section.index('[REL-1]') < first_section.index('[TEST-1]'):
             die('selftest: move did not append the REL row to the section end')
+
+        # One REL row per release section: add, move and rearea refuse a second
+        # one; rearea converting a row to REL places it at the section end.
+        rel_dup = os.path.join(root, 'rel-dup')
+        fixture(rel_dup)
+        rel_dup_queue = os.path.join(rel_dup, 'docs/content/docs/roadmap/v0.0.md')
+        rel_dup_rel = os.path.join(rel_dup, 'docs/content/docs/roadmap/details/rel.md')
+        rel_dup_test = os.path.join(rel_dup, 'docs/content/docs/roadmap/details/test.md')
+        write(rel_dup_queue, read(rel_dup_queue).replace(
+            "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n",
+            "| ❌ | [TEST-3](details/test.md#test-3) | **Won't-fix fixture row** |\n"
+            '| ⬜ | [REL-1](details/rel.md#rel-1) | **Release-time fixture row** |\n', 1))
+        write(rel_dup_rel, read(rel_dup_rel) +
+              '\n## REL-1\n\n**Release-time fixture row** - release-time body.\n')
+        expect(child(rel_dup, 'stats', '--write'), 0, 'chain counts updated',
+               'REL duplicate fixture counts update')
+        dup_before = (read(rel_dup_queue), read(rel_dup_rel), read(rel_dup_test))
+        expect(child(rel_dup, 'add', 'REL', '--body-file', rel_body), 1,
+               'already has REL row REL-1',
+               'add refuses a second REL row in a section')
+        expect(child(rel_dup, 'add', 'REL', '--body-file', rel_body,
+                     '--after', 'TEST-1'), 1, 'already has REL row REL-1',
+               'anchored add refuses a second REL row in a section')
+        expect(child(rel_dup, 'rearea', 'TEST-1', 'REL'), 1,
+               'already has REL row REL-1',
+               'rearea refuses a second REL row in the section')
+        if (read(rel_dup_queue), read(rel_dup_rel), read(rel_dup_test)) != dup_before:
+            die('selftest: a refused REL add or rearea wrote the ledger')
+        write(rel_dup_queue, read(rel_dup_queue) +
+              '\n## v0.0.1 - Two\n\n| Done | ID | Item |\n|:---:|---:|---|\n'
+              '| ⬜ | [REL-2](details/rel.md#rel-2) | **Second REL row** |\n')
+        write(rel_dup_rel, read(rel_dup_rel) +
+              '\n## REL-2\n\n**Second REL row** - release-time body.\n')
+        expect(child(rel_dup, 'stats', '--write'), 0, 'chain counts updated',
+               'REL move duplicate fixture counts update')
+        move_dup_before = read(rel_dup_queue)
+        expect(child(rel_dup, 'move', 'REL-1', 'v0.0.1'), 1,
+               'already has REL row REL-2',
+               'move refuses a second REL row in the target section')
+        if read(rel_dup_queue) != move_dup_before:
+            die('selftest: a refused REL move wrote the ledger')
+        rel_convert = os.path.join(root, 'rel-convert')
+        fixture(rel_convert)
+        rel_convert_queue = os.path.join(rel_convert, 'docs/content/docs/roadmap/v0.0.md')
+        rel_convert_rel = os.path.join(rel_convert, 'docs/content/docs/roadmap/details/rel.md')
+        expect(child(rel_convert, 'rearea', 'TEST-2', 'REL'), 0, 'REL-1',
+               'rearea converts an open row to REL')
+        converted = read(rel_convert_queue)
+        if not (converted.index('[TEST-1]') < converted.index('[TEST-3]')
+                < converted.index('[REL-1]')):
+            die('selftest: rearea to REL did not place the row at the section end')
+        if ('## TEST-2' in read(os.path.join(
+                rel_convert, 'docs/content/docs/roadmap/details/test.md'))
+                or '## REL-1' not in read(rel_convert_rel)):
+            die('selftest: rearea to REL did not move the detail section')
+        expect(audit(rel_convert), 0, 'roadmap audit: ok',
+               'rearea to REL keeps the ledger auditable')
 
         # audit refuses a REL row that is not last.
         rel_order = os.path.join(root, 'rel-order')
