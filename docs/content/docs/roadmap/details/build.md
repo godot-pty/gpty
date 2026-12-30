@@ -6812,10 +6812,11 @@ Commits: dd92a33, af8bccb
 ## BUILD-368
 
 **fix-forensics' no-test metric misses the tooling harness** - closed 2026-12-30: `TEST_PATH` in
-`scripts/fix-forensics` now matches the exact path `scripts/tooling-smoke` beside the existing
-`tests/`-dir and `*_test.*` patterns, and the `--no-test` docstring and `--help` text name the
-definition (`tests/`, `*_test.*`, `scripts/tooling-smoke`). No other copy of the test-path
-definition exists in `scripts/`, `githooks/`, or the guides.
+`scripts/fix-forensics` now matches the five one-file test harnesses under `scripts/` -
+`scripts/tooling-smoke`, `scripts/factory-selftest`, `scripts/smoke_pane_api.py`,
+`scripts/audit-probes.py`, `scripts/accessibility-probe` - beside the existing `tests/`-dir and
+`*_test.*` patterns, and the `--no-test` docstring and `--help` text name the same five. No other
+copy of the test-path definition exists in `scripts/`, `githooks/`, or the guides.
 
 The tooling harness is one file with inline fixtures, so a fix that landed its regression fixture
 there was reported as test-less. Measured over the same 100-commit range as the 2026-12-24 defect
@@ -6827,13 +6828,14 @@ The failure mode closed is a context metric that labels fixture-bearing tooling 
 `scripts/ui-capture-check` and the bench harnesses are unchanged: their inline assertions were not
 measured as a mislabelled class, per the row's scope.
 
-Tests: `scripts/tooling-smoke`'s `fix-forensics no-test harness fixture` (a fix touching
-`scripts/tooling-smoke` is not listed, a fix touching only another script is, summary `1/2 fixes
-touched no test path`); existing `fix-forensics check range fixture` and `fix-forensics sweep
-fixture` stay green. Verified: `./scripts/tooling-smoke` exit 0 (all checks), `python3
-scripts/fix-forensics --check --since v0.8.9` exit 0.
+Tests: `scripts/tooling-smoke`'s `fix-forensics no-test harness fixture` (a fix touching each of
+the five harnesses is not listed, a fix touching only another script is, summary `1/6 fixes
+touched no test path`; it also asserts `TEST_PATH` matches exactly that five-harness list under
+`scripts/`, so adding or dropping a harness fails it); existing `fix-forensics check range
+fixture` and `fix-forensics sweep fixture` stay green. Verified: `./scripts/tooling-smoke` exit 0
+(all checks), `python3 scripts/fix-forensics --check --since v0.8.9` exit 0.
 
-Commits: 15d8c04
+Commits: 15d8c04, b9afc08, 4c4327e
 
 ## BUILD-369
 

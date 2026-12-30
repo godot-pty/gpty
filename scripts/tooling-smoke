@@ -9100,7 +9100,14 @@ check "fix-forensics sweep fixture" check_fix_forensics_sweep_fixture
 # BUILD-368: TEST_PATH omitted the one-file test harnesses under scripts/, so a
 # fix that landed its regression step in one of them was reported as test-less.
 check_fix_forensics_no_test_harness_fixture() {
-    local repo="$tmp/fix-forensics-harness" out base harness
+    local repo="$tmp/fix-forensics-harness" out base harness total
+    local -a harnesses=(
+        scripts/tooling-smoke
+        scripts/factory-selftest
+        scripts/smoke_pane_api.py
+        scripts/audit-probes.py
+        scripts/accessibility-probe
+    )
     rm -rf "$repo"
     mkdir -p "$repo/scripts"
     cp scripts/fix-forensics "$repo/scripts/fix-forensics"
@@ -9113,8 +9120,34 @@ check_fix_forensics_no_test_harness_fixture() {
     git -C "$repo" add -A
     git -C "$repo" commit -qm "chore: base"
     base="$(git -C "$repo" rev-parse HEAD)"
-    for harness in scripts/tooling-smoke scripts/factory-selftest \
-        scripts/smoke_pane_api.py scripts/audit-probes.py scripts/accessibility-probe; do
+    # The fixture list must agree with the scripts/ entries TEST_PATH classifies
+    # as tests, so adding or dropping a harness there fails here instead of
+    # silently losing fixture coverage.
+    python3 - "$PWD/scripts/fix-forensics" "$PWD/scripts" "${harnesses[@]}" <<'PY'
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("fix_forensics", str(script))
+spec = importlib.util.spec_from_loader("fix_forensics", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+scripts_dir = Path(sys.argv[2])
+expected = sorted(sys.argv[3:])
+found = sorted(
+    f"scripts/{path.name}"
+    for path in scripts_dir.iterdir()
+    if path.is_file() and mod.TEST_PATH.search(f"scripts/{path.name}")
+)
+if found != expected:
+    raise SystemExit(
+        f"TEST_PATH matches {found} under scripts/, but the fixture covers {expected}"
+    )
+PY
+    for harness in "${harnesses[@]}"; do
         printf 'fixture\n' >"$repo/$harness"
         git -C "$repo" add "$harness"
         GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
@@ -9128,9 +9161,10 @@ check_fix_forensics_no_test_harness_fixture() {
         printf 'fix-forensics --no-test failed on the harness fixture:\n%s\n' "$out"
         return 1
     }
+    total=$(( ${#harnesses[@]} + 1 ))
     if grep -q 'fix(ci): lands .* fixture' <<<"$out" ||
         ! grep -q 'fix(ci): touches no test' <<<"$out" ||
-        ! grep -q '^1/6 fixes touched no test path$' <<<"$out"; then
+        ! grep -q "^1/${total} fixes touched no test path$" <<<"$out"; then
         printf 'fix-forensics --no-test misclassified a test harness:\n%s\n' "$out"
         return 1
     fi
