@@ -255,6 +255,21 @@ def self_test() -> int:
             (1, True),
         )
 
+        nested = root / "nested"
+        (nested / "godot").mkdir(parents=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = main(["--root", str(nested)])
+        expect("a --root below the repository toplevel is refused", rc, 2)
+
+    with tempfile.TemporaryDirectory(prefix="check-uid-pairs-norepo-") as tmp:
+        outside = Path(tmp)
+        (outside / "godot").mkdir()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = main(["--root", str(outside)])
+        expect("a --root outside a git repository is refused", rc, 2)
+
     if infra_failed:
         print("check-uid-pairs selftest: git infrastructure failure", file=sys.stderr)
         return 2
