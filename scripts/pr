@@ -296,8 +296,9 @@ queue_state() {
     printf '%s\n' "$parsed"
 }
 
-# Map queue_state's exit status to the line's queue field: every non-zero
-# status other than 2 (bad PR number) is "unknown", never "none" (BUILD-366).
+# Map queue_state's exit status to the line's queue field: any non-zero
+# status is "unknown", never "none" (BUILD-366). Callers return rc 2 (bad PR
+# number) before calling, so this helper never sees it.
 queue_text() {
     local rc=$1 queue=$2
     if [ "$rc" -ne 0 ]; then
@@ -1387,7 +1388,8 @@ STUB
         grep -q 'simulated auth failure' <<<"$qrc_out" \
             || die 'selftest: the gh failure diagnostic was lost'
         # BUILD-366: a jq parse failure is also queue-state-unknown (rc 3),
-        # and every non-zero status other than 2 maps to unknown text.
+        # and every non-zero status maps to unknown text (callers handle rc 2
+        # before calling queue_text).
         local jq_fail_stub="$tmp/gh-jq-fail-stub"
         mkdir -p "$jq_fail_stub"
         cat >"$jq_fail_stub/gh" <<'STUB'
@@ -1404,6 +1406,8 @@ STUB
             || die 'selftest: queue_state rc 3 did not map to unknown'
         [ "$(queue_text 1 '')" = unknown ] \
             || die 'selftest: an unexpected queue_state status did not map to unknown'
+        [ "$(queue_text 2 '')" = unknown ] \
+            || die 'selftest: queue_text rc 2 did not map to unknown'
         [ "$(queue_text 0 '')" = none ] \
             || die 'selftest: an empty queue read did not map to none'
         [ "$(queue_text 0 QUEUED)" = QUEUED ] \
