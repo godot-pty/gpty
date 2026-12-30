@@ -828,16 +828,32 @@ Commits: 1174a08
 
 ## DOCS-61
 
-**The v0.8.10 changelog records the atmosphere release** - release-time: write
-`docs/content/docs/changelog/v0.8.10.md`, link it from `CHANGELOG.md`, and cover the
-accent/smoke/blueprint shaders, the reactive shape+tone split and the three new shapes, the agent
-aura, the Reasoning/Inspector turn cards and tool chips, the audio waveform, the workspace arrival,
-the rail/sidebar width tween, the divider badge, the cursor fade and edge shadow, the dissolve, and
-the three pre-v0.9 guardrails.
-Use the v0.8.10 captures and the measured effect costs rather than re-deriving them.
+**The v0.8.10 changelog records the atmosphere release** - release-time, done.
 
-Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
-index and the release page agree on the linked version.
+Shipped `docs/content/docs/changelog/v0.8.10.md` (front matter `title: "v0.8.10 - 2026-12-30"` /
+`date: 2026-12-30`, compare link `v0.8.9...v0.8.10`, no weight) in the v0.8.8/v0.8.9 page shape:
+intro, then `Added`, `Changed` and `Fixed` with `**Claim.** detail (ID).` bullets, linked from
+`CHANGELOG.md` and folded into the rebuilt docs bundle.
+
+Coverage follows the row checklist and the release's closed rows: the accent/smoke/blueprint ambient
+entries with GUI-209's measured numbers (smoke 1080p Forward+ 197 -> 211 (+14) us, 4K Forward+ 195
+-> 374 (+179) us, 1080p Compatibility 214 -> 199 (0) us, 4K Compatibility 217 -> 425 (+208) us;
+blueprint 0/1/0/0 us; animated 0.05 ms floor, static 0, smoke 4K 0.2 ms); the weather family
+(GUI-221, GUI-223); the reactive shape+tone split and the edge_sweep, smoke_puff and corner_flare
+shapes (GUI-201); the agent aura and its colours and gate (GUI-202); the Reasoning/Inspector turn
+cards and tool chips (GUI-203); the audio waveform (GUI-204); the workspace arrival (GUI-205); the
+divider badge (GUI-206); the cursor fade and scrollback edge shadow (GUI-207); the noise-veil
+dissolve (GUI-208); the rail/sidebar width tween (GUI-194); the three pre-v0.9 guardrails and the
+23-state, 253-pair, audited catalog (GUI-209); the backdrop-under-effect and dialog-shadow fixes
+(GUI-186, GUI-187); the capture determinism and uniqueness gates (GUI-222, BUILD-179); OMP EOF retry
+(AGENT-48); and the pr/uid/factory tooling rows (BUILD-180, BUILD-181, BUILD-182, BUILD-194,
+PROJECT-21, PROJECT-22).
+
+Verification: `python3 scripts/docs-check` passed (272 markdown files, 1192 roadmap rows),
+`./scripts/build-docs --check` passed on the rebuilt bundle, `./scripts/roadmap audit` passed (1192
+rows on 16 pages).
+
+Commits: 45c0219
 
 ## DOCS-62
 
