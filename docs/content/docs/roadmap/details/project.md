@@ -407,20 +407,34 @@ Commits: e555581
 
 ## PROJECT-22
 
-**Make factory OCR budgets deterministic and recoverable** - The BUILD-366 round used four OCR scans
-and 18 confirmed fixes before stopping at `OCR repair-cycle budget exhausted` (actually attempting
-scan 5 of `max-ocr-rounds` 4) with both the scan cap and 1,000,000-token reservation exhausted. All
-25 findings were distinct by fingerprint, so this was an expanding review surface rather than an
-identical repeat. Rename the option/state field to `--max-ocr-scans`/`max_ocr_scans`, report the
-exact used/limit and why another scan is required, and migrate v1 interrupted rounds in place. Allow
-explicit budget-limit flags on `--resume` to override and persist into the active round
-(provider/model changes stay refused). Persist OCR scan number and reservation only after a valid
-report so failed/malformed calls retry the same scan without consuming budget, and print reserved
-caps with the explicit warning that actual OCR token/dollar usage is unavailable. Carry prior triage
-outcomes by finding fingerprint (skip triage when all decisions are carried; preserve carried
-entries against worker edits), bind `ocr-triage.json` to its scan, and stop at `OCR non-convergence`
-when an identical confirmed finding survives two fixes. Continue OMP sessions for triage/fix on
-resume, allowing a dirty worktree only for a resumable phase/session, and report provider-reported
-OMP cost with its subscription-unpriced caveat. Add isolated fixtures for each transition plus a
-`--max-ocr-scans` and full tooling/docs/licence gate pass; update operator and contributor
-documentation.
+**Make factory OCR budgets deterministic and recoverable** - The driver now distinguishes total OCR
+scans from fix batches: `--max-ocr-scans` / state `max_ocr_scans` replace the ambiguous
+`max-ocr-rounds` and `OCR repair-cycle` wording, error messages report scans used and why another is
+required, and v1 rounds migrate in place. Explicit budget-limit flags supplied with `--resume`
+override and persist into the active round; provider/model changes remain refused. OCR scan number
+and token reservation are committed only after a valid report, so failed or malformed calls retry
+the same scan without consuming budget. Output labels reservations explicitly and states that actual
+OCR token/dollar telemetry is unavailable; OMP cost is reported as provider-reported spend (possibly
+0 on an unpriced subscription).
+
+`ocr-triage.json` is bound to its current scan. Prior dispositions are indexed across completed
+scans by exact finding fingerprint: unconfirmed decisions carry forward without another triage
+worker, carried entries are protected from worker edits, and an identical confirmed finding gets at
+most two fix attempts before an explicit `OCR non-convergence` stop that does not count the
+attempted scan. Resume now continues implementation, triage, fix, and gate-repair OMP sessions when
+their session directory exists; a dirty worktree is accepted only for a resumable session/phase.
+Recovery retains the no-reset/no-clean/no-discard guarantees.
+
+Verification: `scripts/factory selftest` passed all 31 groups, including new isolated fixtures for
+failed-OCR retry without budget use, persisted resume overrides plus v1 migration, carried
+unconfirmed dispositions with skipped triage, bounded repeated-confirmed non-convergence, and
+partial triage/fix continuation with `--continue`; `scripts/tooling-smoke` passed all
+factory/roadmap/doc/tooling fixtures (177s); `python3 scripts/docs-check` passed 270 files and 1,192
+rows; `./scripts/roadmap audit` and `./scripts/build-docs --check` passed; `git diff --check` and
+`reuse lint` passed 1,660/1,660 files. The preserved BUILD-366 round was migrated without a
+model/OCR call: state version 2, `max_ocr_scans` 4, scan 4, reservation 1,000,000. Cross-scan
+analysis found all 25 OCR findings distinct (7/5/9/4 findings; 6/4/5/3 confirmed), proving no
+repeated fingerprint caused its stop; explicit `--resume` budget overrides are required to continue
+it.
+
+Commits: 230f27b
