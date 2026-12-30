@@ -314,18 +314,40 @@ macos_zip() {
     step "FFmpeg runtime injected into $(basename "$zip")"
 }
 
+# Validate every argument before dispatching: --help and unknown options are
+# recognised in any position, and each command checks its exact arity instead
+# of silently ignoring trailing tokens.
+for arg in "$@"; do
+    case "$arg" in
+        -h | --help) usage; exit 0 ;;
+        -*) die_usage "unknown option '$arg'" ;;
+    esac
+done
+
 command="${1:-}"
 case "$command" in
-    -h | --help) usage; exit 0 ;;
-    linux)       [ $# -ge 2 ] || die_usage "linux needs <target-dir> [ffmpeg-prefix]"; bundle_linux "$2" "${3:-$(default_prefix linux)}" ;;
-    windows)     [ $# -ge 2 ] || die_usage "windows needs <target-dir> [ffmpeg-prefix]"; bundle_windows "$2" "${3:-$(default_prefix windows)}" ;;
-    macos-libs)  [ $# -ge 4 ] || die_usage "macos-libs needs <output-dir> <arm-prefix> <x86-prefix>"; macos_libs "$2" "$3" "$4" ;;
-    macos-zip)   [ $# -ge 3 ] || die_usage "macos-zip needs <export.zip> <universal-prefix>"; macos_zip "$2" "$3" ;;
+    linux)
+        [ $# -ge 2 ] || die_usage "linux needs <target-dir> [ffmpeg-prefix]"
+        [ $# -le 3 ] || die_usage "too many arguments for linux: expected <target-dir> [ffmpeg-prefix]"
+        bundle_linux "$2" "${3:-$(default_prefix linux)}"
+        ;;
+    windows)
+        [ $# -ge 2 ] || die_usage "windows needs <target-dir> [ffmpeg-prefix]"
+        [ $# -le 3 ] || die_usage "too many arguments for windows: expected <target-dir> [ffmpeg-prefix]"
+        bundle_windows "$2" "${3:-$(default_prefix windows)}"
+        ;;
+    macos-libs)
+        [ $# -ge 4 ] || die_usage "macos-libs needs <output-dir> <arm-prefix> <x86-prefix>"
+        [ $# -le 4 ] || die_usage "too many arguments for macos-libs: expected <output-dir> <arm-prefix> <x86-prefix>"
+        macos_libs "$2" "$3" "$4"
+        ;;
+    macos-zip)
+        [ $# -ge 3 ] || die_usage "macos-zip needs <export.zip> <universal-prefix>"
+        [ $# -le 3 ] || die_usage "too many arguments for macos-zip: expected <export.zip> <universal-prefix>"
+        macos_zip "$2" "$3"
+        ;;
     "")
         die_usage "missing command <linux|windows|macos-libs|macos-zip>"
-        ;;
-    -*)
-        die_usage "unknown option '$command'"
         ;;
     *)
         die_usage "unknown command '$command'"

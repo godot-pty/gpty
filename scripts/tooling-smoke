@@ -2902,6 +2902,65 @@ check_bundle_media_windows_guard_fixture() {
 }
 check "bundle-media windows guard fixture" check_bundle_media_windows_guard_fixture
 
+# BUILD-367: bundle-media validates every argument before dispatch. --help is
+# recognised after the command, an unknown option in any position is a named
+# exit-2 refusal with no side effects, and each command rejects extra
+# positionals instead of silently ignoring them.
+check_bundle_media_args_fixture() {
+    local base="$tmp/bundle-args" repo bm dest prefix out rc
+    rm -rf "$base"
+    repo="$base/repo"
+    dest="$base/stage"
+    prefix="$base/ffmpeg"
+    mkdir -p "$repo/scripts"
+    cp scripts/bundle-media "$repo/scripts/bundle-media"
+    bm="$repo/scripts/bundle-media"
+    check_usage_error() {
+        local label="$1" pattern="$2"
+        shift 2
+        local out="" rc=0
+        out="$("$bm" "$@" 2>&1)" || rc=$?
+        if [ "$rc" -ne 2 ] || ! grep -q -- "$pattern" <<<"$out"; then
+            printf 'bundle-media %s: expected exit 2 matching %s (rc=%s):\n%s\n' \
+                "$label" "$pattern" "$rc" "$out"
+            return 1
+        fi
+    }
+    out="$("$bm" linux --help 2>&1)" || rc=$?
+    if [ "${rc:-0}" -ne 0 ] || ! grep -q 'bundle-media: place the pinned' <<<"$out"; then
+        printf 'bundle-media linux --help did not print usage (rc=%s):\n%s\n' "${rc:-0}" "$out"
+        return 1
+    fi
+    out="$("$bm" macos-zip --help 2>&1)" || rc=$?
+    if [ "${rc:-0}" -ne 0 ] || ! grep -q 'bundle-media: place the pinned' <<<"$out"; then
+        printf 'bundle-media macos-zip --help did not print usage (rc=%s):\n%s\n' "${rc:-0}" "$out"
+        return 1
+    fi
+    check_usage_error "trailing linux option" "unknown option '--bogus'" \
+        linux "$dest" "$prefix" --bogus || return 1
+    check_usage_error "linux option as prefix" "unknown option '--bogus'" \
+        linux "$dest" --bogus || return 1
+    check_usage_error "trailing windows option" "unknown option '--bogus'" \
+        windows "$dest" "$prefix" --bogus || return 1
+    check_usage_error "trailing macos-libs option" "unknown option '--bogus'" \
+        macos-libs "$dest" "$prefix" "$prefix" --bogus || return 1
+    check_usage_error "trailing macos-zip option" "unknown option '--bogus'" \
+        macos-zip "$dest" "$prefix" --bogus || return 1
+    check_usage_error "extra linux positional" "too many arguments for linux" \
+        linux "$dest" "$prefix" extra || return 1
+    check_usage_error "extra windows positional" "too many arguments for windows" \
+        windows "$dest" "$prefix" extra || return 1
+    check_usage_error "extra macos-libs positional" "too many arguments for macos-libs" \
+        macos-libs "$dest" "$prefix" "$prefix" extra || return 1
+    check_usage_error "extra macos-zip positional" "too many arguments for macos-zip" \
+        macos-zip "$dest" "$prefix" extra || return 1
+    if [ -e "$dest" ] || [ -e "$prefix" ]; then
+        echo "bundle-media created artifacts while refusing invalid arguments"
+        return 1
+    fi
+}
+check "bundle-media args fixture" check_bundle_media_args_fixture
+
 # BUILD-247: check-macos-minos prefers LC_BUILD_VERSION over
 # LC_VERSION_MIN_MACOSX when a slice carries both, and a truncated fat header
 # reports a named error instead of a raw struct.error.
