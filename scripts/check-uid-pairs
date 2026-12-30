@@ -58,7 +58,8 @@ def git_env() -> dict[str, str]:
 
 def display(path: str) -> str:
     """A path safe to print on a strict-encoding stdout."""
-    return os.fsencode(path).decode("utf-8", "backslashreplace")
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return os.fsencode(path).decode(encoding, "backslashreplace")
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -199,6 +200,15 @@ def self_test() -> int:
             ]
         ),
         (["godot/scenes/b.gd"], ["godot/scenes/z.gd.uid"]),
+    )
+    with contextlib.redirect_stdout(
+        io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    ):
+        rendered = display("godot/scenes/caf\u00e9.gd")
+    expect(
+        "display escapes non-ASCII on a strict stdout",
+        rendered,
+        "godot/scenes/caf\\xc3\\xa9.gd",
     )
 
     # End to end through git: the gate judges the index, which is the content
