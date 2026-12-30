@@ -6784,37 +6784,30 @@ Commits: 6135102
 
 ## BUILD-367
 
-**Eleven tooling scripts still sit outside the help/exit-2 contract** - measured in the 2026-12-24
-defect review (v0.8.9..HEAD, 269 fixes, 60.3% of 446 commits): `scripts/tooling-smoke`'s derived
-help contract exempts 18 scripts (`help_exempt`, scripts/tooling-smoke:5701). Probing the exempt
-check scripts with `--definitely-not-an-option` on 2026-12-24: `scripts/check-capabilities`,
-`scripts/check-conflict-markers`, `scripts/check-ffi-surface`, `scripts/check-test-guards` and
-`scripts/check-theme-tokens` ignore it, run the default check and exit 0 - a typo'd CI invocation
-passes silently; `scripts/check-log-hygiene` and `scripts/check-macos-minos` exit 2 on an unknown
-option but answer `--help` with exit 2. The mechanism is the BUILD-349 one (91689e7): an invocation
-error that reaches neither the user nor the gate.
+**Eleven tooling scripts still sit outside the help/exit-2 contract** - closed 2026-12-30: the ten
+remaining command scripts adopt the derived tooling help/exit-2 contract, and `scripts/ui-sandbox`
+is the single classified sourced-library exception in `scripts/tooling-smoke`'s `help_exempt` list.
 
-Fix direction: the seven check scripts adopt the house Python pattern
-(`scripts/audit-probes.py:884`: `print(__doc__)` for `-h`/`--help`, exit 2 with a named message for
-unknown arguments, existing flags like `--selftest` preserved) and leave `help_exempt`; the derived
-contract then asserts them. Eleven remain: `scripts/accessibility-probe`, `scripts/build`,
-`scripts/bundle-media`, `scripts/bundle-sbom`, `scripts/install-hooks`, `scripts/lint-workflows`,
-`scripts/mcp-registry`, `scripts/media-deps`, `scripts/screenshot-gpty`,
-`scripts/smoke_pane_api.py`, `scripts/ui-sandbox`. Each either adopts the contract and leaves the
-list, or is classified in it as a sourced library/harness with a one-line reason. Read the argument
-parsing of the side-effectful scripts (build, bundle-media, bundle-sbom, media-deps,
-screenshot-gpty, ui-sandbox, accessibility-probe) before probing them - never a junk-argument
-invocation that does work.
+Each script now answers `-h`/`--help` with its leading usage header (exit 0, non-empty, non-blank
+first line) and rejects an unknown option with a named stderr message and exit 2 before any
+side-effecting work: bash `accessibility-probe`, `build`, `bundle-media`, `install-hooks`,
+`lint-workflows`, `media-deps`, `screenshot-gpty` (only the leading output argument is
+contract-parsed; options after `<output.png>` stay passthrough to the app command); Python
+`bundle-sbom` (existing `--self-test`, `--crates`, `--note` and BUILD-360 missing-value rc 1 pins
+preserved), `mcp-registry` (`check [ROOT]` preserved), and `smoke_pane_api.py` (`--renderer-smoke`
+and its driver validation preserved). `ui-sandbox` is sourced, not run, and stays in `help_exempt`
+with its one-line reason; the list is now one entry.
 
-Acceptance: `help_exempt` holds only classified exceptions, and the derived contract asserts every
-adopted script's `--help` (exit 0, non-empty usage, non-blank first line) and unknown-option exit 2.
-The derivation already forces every new shebang script to be checked or classified, so the list can
-only shrink; the gate is `./scripts/tooling-smoke` (the `tooling` step of `scripts/ci-check`).
+The derivation covers every other shebang script in `scripts/`, so the existing `help <script>` and
+`unknown option <script>` loops assert all ten. Verified: direct probes on all ten return help rc 0
+with a non-blank first line and unknown-option rc 2 (without executing side effects);
+`./scripts/tooling-smoke` exit 0 (369 ok checks). The failure mode closed is the silent typo'd CI
+invocation and the parse-error exit 1 that no gate saw.
 
-Progress 2026-12-24: dd92a33 adopted the contract for the seven check scripts
-(check-capabilities, check-conflict-markers, check-ffi-surface, check-log-hygiene,
-check-macos-minos, check-test-guards, check-theme-tokens) and removed their exemptions;
-probes rc 0/2, tooling-smoke exit 0 (299 checks). Eleven scripts remain.
+Docs mirror: `docs/content/docs/agents/defect-classes.md` now names the single classified exception
+instead of an open BUILD-367 burn-down.
+
+Commits: dd92a33, af8bccb
 
 ## BUILD-368
 
