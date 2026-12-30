@@ -33,6 +33,9 @@ strings and char literals versus lifetimes.
 
 Exit codes: 0 clean, 1 violations or unreadable files, 2 layout error. Reads
 only; never writes.
+
+`--selftest` runs the lexer's own cases and exits 0/1; it reads nothing
+outside this file.
 """
 
 from __future__ import annotations

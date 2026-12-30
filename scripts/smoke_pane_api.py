@@ -15,6 +15,15 @@ and whose interpreter is `python`). The pane commands it injects are the only
 branch that has to know the shell family: the Windows default shell is
 `cmd.exe`, which has no `seq`.
 
+Usage:
+  python3 scripts/smoke_pane_api.py
+  python3 scripts/smoke_pane_api.py --renderer-smoke [driver ...]
+
+`--renderer-smoke` runs the real-display renderer launches instead of the pane
+API flow: one default launch, then one per named driver (none unless given),
+the Settings `override.cfg` launch, and the restart-wrapper boot leg. A named
+driver must be one of: vulkan, d3d12, opengl3, opengl3_angle, opengl3_es.
+
 The event listener has no auth and is read-only, so the client here is a plain
 line-delimited JSON-RPC call over the platform transport.
 
