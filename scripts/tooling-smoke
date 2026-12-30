@@ -13749,6 +13749,14 @@ SH
             return 1
         }
     done
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 \
+        "$root/scripts/screenshot-gpty" "$root/out.png" --state 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q '^screenshot-gpty: --state needs a value' <<<"$out" || {
+        printf -- '--state without a value was not refused cleanly (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
 
     # The tree version comes from the script directory, not CWD: with no
     # release-prepare beside the copy, it fails before the IPC probe even

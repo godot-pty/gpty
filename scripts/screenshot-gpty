@@ -72,7 +72,12 @@ fi
 shift
 STATE=""
 if [[ "${1:-}" == "--state" ]]; then
-    STATE="${2:?--state needs a value}"
+    if [[ -z "${2:-}" ]]; then
+        echo "screenshot-gpty: --state needs a value (see --help)" >&2
+        usage >&2
+        exit 2
+    fi
+    STATE="$2"
     shift 2
 fi
 [[ $# -ge 1 ]] || {
