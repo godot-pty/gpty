@@ -704,7 +704,7 @@ def self_test() -> None:
 
 
 def main(argv: list[str]) -> int:
-    if argv in (["-h"], ["--help"]):
+    if "-h" in argv or "--help" in argv:
         print(__doc__)
         return 0
     if argv == ["--self-test"]:

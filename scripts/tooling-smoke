@@ -5982,6 +5982,28 @@ check_help() {
 for f in "${help_scripts[@]+"${help_scripts[@]}"}"; do
     check "help $f" check_help "$f"
 done
+# Help is recognised anywhere in argv, not only when it is the whole argv:
+# these Python tools compared the argument list against ["-h"] / ["--help"]
+# and exited 2 when a flag or positional accompanied it.
+check_help_anywhere() {
+    local script=$1 out rc=0
+    out="$("$script" --help ignored 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "${out//[[:space:]]/}" ]; then
+        printf '%s --help ignored: exited %s\n%s\n' "$script" "$rc" "$out"
+        return 1
+    fi
+    out="$("$script" ignored --help 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "${out//[[:space:]]/}" ]; then
+        printf '%s ignored --help: exited %s\n%s\n' "$script" "$rc" "$out"
+        return 1
+    fi
+}
+for f in scripts/bundle-sbom scripts/check-capabilities \
+    scripts/check-conflict-markers scripts/check-ffi-surface \
+    scripts/check-log-hygiene scripts/check-test-guards \
+    scripts/check-theme-tokens scripts/smoke_pane_api.py; do
+    check "help in any position $f" check_help_anywhere "$f"
+done
 for f in "${help_scripts[@]+"${help_scripts[@]}"}"; do
     [[ "$f" == scripts/git-askpass-token ]] && continue
     check_fails "unknown option $f" 2 "$f" --definitely-not-an-option

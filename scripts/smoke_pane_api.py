@@ -2030,7 +2030,7 @@ class Smoke:
 
 
 def main() -> int:
-    if sys.argv[1:] in (["-h"], ["--help"]):
+    if "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
         print(__doc__)
         return 0
     if sys.argv[1:2] != ["--renderer-smoke"] and sys.argv[1:]:
