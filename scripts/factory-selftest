@@ -206,7 +206,9 @@ case "$prompt" in
         selected=$(printf '%s\n' "$prompt" | sed -n 's/^- Selected rows: \([^, ]*\).*/\1/p' | head -1)
         if [ "$scenario" != no-commit ]; then
             if [ "$scenario" = control ]; then
-                printf '# control-plane fixture\n' >> scripts/factory
+                # A `)` beyond the old EOF catches a driver that returns from
+                # main after a control-plane round and rereads its rewritten script.
+                printf '# control-plane fixture\n)\n' >> scripts/factory
             elif [ "$scenario" = gdscript ]; then
                 printf 'extends Node\n' > foo.gd
             else

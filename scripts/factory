@@ -1160,4 +1160,7 @@ main() {
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     main "$@"
+    # A round may rewrite this control-plane script; do not let the parser
+    # read the rewritten tail after main returns.
+    exit $?
 fi
