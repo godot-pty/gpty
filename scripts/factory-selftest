@@ -82,6 +82,13 @@ SH
 set -euo pipefail
 cmd=$1
 shift || true
+check_row_id() {
+    local id=$1 area=$2
+    [ "${id%%-*}" = "$area" ] || {
+        printf 'roadmap: %s: row area %s does not match its ID prefix\n' "$id" "$area" >&2
+        exit 1
+    }
+}
 case $cmd in
     next)
         area=
@@ -95,6 +102,7 @@ case $cmd in
             esac
         done
         while IFS='|' read -r id row_release row_area _; do
+            check_row_id "$id" "$row_area"
             status=⬜
             [ ! -f "$FIXTURE/closed/$id" ] || status=✅
             [ "$status" = ⬜ ] || continue
@@ -112,6 +120,7 @@ case $cmd in
         line=$(grep "^$id|" "$FIXTURE/queue" || true)
         [ -n "$line" ] || exit 1
         IFS='|' read -r _ release area _ <<< "$line"
+        check_row_id "$id" "$area"
         status=⬜
         [ ! -f "$FIXTURE/closed/$id" ] || status=✅
         jq -n --arg id "$id" --arg release "$release" --arg area "$area" --arg status "$status" \
@@ -520,16 +529,16 @@ test_empty_queue() {
 
 test_only_rel_drain() {
     local dir="$TMP/only-rel-release"
-    make_fixture "$dir" 'TEST-1|v0.0.0|REL'
+    make_fixture "$dir" 'REL-1|v0.0.0|REL'
     invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
     [ "$RC" -eq 0 ] && grep -q 'release-check v0.0.0: 1 open of 1 row(s)' <<<"$OUT" \
-        && grep -q 'TEST-1  fixture' <<<"$OUT" \
+        && grep -q 'REL-1  fixture' <<<"$OUT" \
         && grep -q 'no open rows outside REL' <<<"$OUT" \
         || fail "only-REL release drain failed: $OUT"
     [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
         || fail 'only-REL release drain invoked work or push'
     dir="$TMP/only-rel-global"
-    make_fixture "$dir" 'TEST-1|v0.0.0|REL'
+    make_fixture "$dir" 'REL-1|v0.0.0|REL'
     invoke "$dir" --rounds 0 $(hosted)
     [ "$RC" -eq 0 ] && grep -q 'no open rows outside REL' <<<"$OUT" \
         && ! grep -q 'release-check' <<<"$OUT" \
@@ -537,9 +546,9 @@ test_only_rel_drain() {
     [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
         || fail 'only-REL global drain invoked work or push'
     dir="$TMP/only-rel-area"
-    make_fixture "$dir" 'TEST-1|v0.0.0|REL'
+    make_fixture "$dir" 'REL-1|v0.0.0|REL'
     invoke "$dir" --area REL --dry-run
-    [ "$RC" -eq 0 ] && grep -q 'factory: selected TEST-1' <<<"$OUT" \
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected REL-1' <<<"$OUT" \
         || fail "only-REL area selection failed: $OUT"
     [ ! -e "$dir/repo/TEMP/factory" ] || fail 'only-REL area dry-run created factory state'
 }
