@@ -438,3 +438,50 @@ repeated fingerprint caused its stop; explicit `--resume` budget overrides are r
 it.
 
 Commits: 230f27b
+
+## PROJECT-23
+
+**Release-time rows carry the REL area and stay out of the implementation queue** - filed 2026-12-30
+after the factory picked `DOCS-61` mid-cycle in v0.8.10.
+
+`45c0219` wrote `docs/content/docs/changelog/v0.8.10.md` and `4bf3d97` closed `DOCS-61` while 106
+v0.8.10 rows remained open. `scripts/roadmap` never treats a release-time row specially: `add`
+appends after a section's last row (`row_insert_line`/`target_index`), so every later row landed
+below the changelog row, and `next` returned the first ⬜ in file order. The `REL` area and
+`docs/content/docs/roadmap/details/rel.md` now exist; this row makes `REL` mean release-time work
+for one release and repairs every unreleased row.
+
+Scope:
+
+- Leave released chains alone: closed changelog rows in v0.8.0-v0.8.9 (`DOCS-22`, `DOCS-59`,
+`DOCS-60` and earlier) stay `DOCS`. Leave `DOCS-61` as the closed record and keep the v0.8.10
+replacement `REL-1` at the end of v0.8.10. Leave non-release `DOCS` rows (for example `DOCS-41`) in
+`DOCS`.
+- Convert every open release-time row in an unreleased chain from `DOCS` to `REL` with
+`./scripts/roadmap rearea <ID> REL`: v0.8.11 `DOCS-31`; v0.8.13 `DOCS-73`; v0.9.0 `DOCS-23`; v0.9.1
+`DOCS-24`; v0.9.2 `DOCS-25`; v0.9.3 `DOCS-26`; v0.9.4 `DOCS-30`; v0.9.6 `DOCS-35`; v0.9.7 `DOCS-37`;
+v0.10.0 `DOCS-65`; v0.10.1 `DOCS-66`; v0.10.2 `DOCS-67`; v0.11.0 `DOCS-38`; v0.11.1 `DOCS-39`;
+v0.12.0 `DOCS-62`; v0.12.1 `DOCS-63`; v0.13.0 `DOCS-64`; v0.14.0 `DOCS-40`; v0.14.1 `DOCS-42`.
+v0.8.12 has no changelog row; add one as `REL` at the end of v0.8.12 for the Godot 4.8 uplift
+changelog and captures. `DOCS-30` is not last in v0.9.4 (closed `BUILD-151`.. `BUILD-156` and
+`PROJECT-20` follow it); move its converted row to the end of that section.
+- Treat `area == REL` as release-time in `scripts/roadmap`: `next` skips `REL` rows for global,
+`--release` and `--json` selection (factory drains stop when only `REL` rows remain; `--area REL`
+still returns them and `--row ID` selects one); `add` without an anchor and `move` keep `REL` rows
+the last row of a release section; `close` refuses a `REL` row while another row under the same
+release heading is still open unless `--force`; `audit` fails a `REL` row that is not last in its
+section or was closed with open siblings. Add selftest coverage for each rule and a
+`scripts/factory`/`scripts/factory-selftest` case for the only-`REL`-rows drain exit.
+- Update the workflow guidance: `ROADMAP.md` (REL is release-time work for one release),
+`docs/content/docs/agents/roadmap-workflow.md` (anatomy, queue rules, priority ordering, adding and
+closing a row, review-sweep anchoring), `skill://gpty-roadmap-add`, `skill://gpty-roadmap-task`,
+`skill://gpty-feature-wrap-up`, `skill://gpty-session-plan`, `skill://release`, `RELEASING.md` §2/§4
+and `scripts/factory-readme.md`. Rebuild `godot/docs.json` with `./scripts/build-docs`.
+- After `rearea` renumbers the converted rows, update this row's detail and closing record to cite
+only IDs that still exist; the old `DOCS-*` IDs must not remain cited in the ledger.
+- Apply the `scripts/**` tooling-review checklist before committing.
+
+Acceptance: `./scripts/roadmap selftest`, `./scripts/roadmap audit`, `python3 scripts/docs-check`,
+`./scripts/build-docs --check` and `./scripts/factory-selftest` pass; `./scripts/roadmap next --json
+--release v0.8.11` omits the converted `REL` row and returns `[]` when only `REL` rows are open; no
+open `REL` row sits before a non-`REL` row in its release.
