@@ -526,6 +526,24 @@ func test_ui_colors_apply_live_to_existing_wrappers():
 		"pane title ink follows the bar colour live")
 	assert_eq(ws._sidebar_bg.color, Color(0.1, 0.1, 0.9),
 		"sidebar bg must update live")
+	# GUI-233: the same user colour is the ground behind the sidebar's
+	# unplated ink, so the headings and glyphs re-derive with it.
+	var sidebar = ws._sidebar
+	var add_heading := sidebar.find_child("AddPaneHeading", true, false) as Label
+	assert_not_null(add_heading, "the sidebar carries its Add Pane heading")
+	if add_heading != null:
+		var want_ink := UiPalette.readable_ink(Color(0.1, 0.1, 0.9))
+		assert_eq(add_heading.get_theme_color("font_color"), want_ink,
+			"sidebar heading ink follows the sidebar ground live")
+		assert_gte(UiTokens.contrast_ratio(want_ink, Color(0.1, 0.1, 0.9)), 4.5,
+			"the re-derived sidebar ink clears the pair minimum")
+	var add_glyph := sidebar._workspaces_add_btn.get_node_or_null(
+		NodePath(Icons.GLYPH_NAME)) as Label
+	assert_not_null(add_glyph, "the sidebar carries a section action glyph")
+	if add_glyph != null:
+		assert_eq(add_glyph.get_theme_color("font_color"),
+			UiPalette.readable_ink(Color(0.1, 0.1, 0.9)),
+			"sidebar glyph ink follows the sidebar ground live")
 	var before_working := SettingsManager.cfg_agent_working
 	var before_attention := SettingsManager.cfg_agent_attention
 	SettingsManager.cfg_agent_working = Color(0.8, 0.2, 0.1, 0.6)

@@ -169,8 +169,51 @@ func build(bg_rect: ColorRect):
 	_add_icon_rail()
 	_record_section_homes()
 	_sync_mode_controls()
+	apply_colors()
 
 	SettingsManager.settings_changed.connect(_sync_window_mode)
+
+## Re-derive the ink of everything that sits directly on the sidebar's user
+## colour (GUI-233): the header and section headings, the Add Pane glyph grid,
+## the row action glyphs, the section Help/fold controls and the icon rail.
+## Plated controls (the window-mode dropdown, the text-button rows, the inline
+## rename field) sit on themed surfaces already graded in `CONTRAST_PAIRS` and
+## keep the theme's ink. A section taken into the icons-mode flyout sits on the
+## card's `SURFACE` instead, so it gets that surface's derived ink until it
+## returns to the column.
+func apply_colors() -> void:
+	var ink := _sidebar_ink()
+	_ink_tree(_content_margin, ink)
+	_ink_tree(_icon_rail, ink)
+	var card_ink := UiPalette.readable_ink(UiPalette.active().SURFACE)
+	for id in _section_nodes:
+		var node: Control = _section_nodes[id] as Control
+		if node != null and is_instance_valid(node) and not is_ancestor_of(node):
+			_ink_tree(node, card_ink)
+
+func _sidebar_ink() -> Color:
+	return UiPalette.readable_ink(SettingsManager.cfg_sidebar_bg)
+
+## Ink only the controls that draw directly on the given ground: an
+## `ICON_BUTTON` (its glyph is a child Label that `UiWidgets.bar_ink` reaches)
+## and a bare Label. A text `Button` (and an `OptionButton`, or the inline
+## `LineEdit`) carries its own themed plate, so the walk stops there.
+static func _ink_tree(root: Node, ink: Color) -> void:
+	if root == null or not is_instance_valid(root):
+		return
+	for child in root.get_children():
+		if not child is Control:
+			continue
+		if child is Button:
+			if (child as Button).theme_type_variation == UiTheme.ICON_BUTTON:
+				UiWidgets.bar_ink(child as Button, ink)
+			continue
+		if child is Label:
+			UiWidgets.bar_ink(child as Label, ink)
+			continue
+		if child is LineEdit:
+			continue
+		_ink_tree(child, ink)
 
 func update_pane_list(panes: Array, active_body: Control = null):
 	if not _pane_list: return
@@ -229,6 +272,7 @@ func _make_pane_row(body: Control, is_active: bool) -> HBoxContainer:
 	var confirm := _confirm_row("CloseConfirmOk", "CloseConfirmCancel", "'%s'" % label)
 	row.add_child(confirm)
 	_apply_row_pending(row, _pending_pane(body))
+	_ink_tree(row, _sidebar_ink())
 	return row
 
 ## The label a pane's row wears: its addressable label, or the type's prefix when
@@ -915,6 +959,7 @@ func _make_workspace_row(idx: int, ws_name: String, is_active: bool, cwd := "") 
 	confirm.visible = pending
 	if pending:
 		_pending_close["ok"] = confirm.get_child(0)
+	_ink_tree(row, _sidebar_ink())
 	return row
 
 ## Swap a row label Button for an inline LineEdit; commits exactly once
@@ -1244,6 +1289,8 @@ func take_section(id: String) -> Control:
 		return null
 	if node.get_parent() != null:
 		node.get_parent().remove_child(node)
+	# The flyout card is a themed `SURFACE`, not the sidebar's user colour.
+	_ink_tree(node, UiPalette.readable_ink(UiPalette.active().SURFACE))
 	return node
 
 func release_section(id: String) -> void:
@@ -1257,6 +1304,7 @@ func release_section(id: String) -> void:
 	var index := clampi(int(home["index"]), 0, parent.get_child_count())
 	parent.add_child(node)
 	parent.move_child(node, index)
+	_ink_tree(node, _sidebar_ink())
 
 func rail_button(id: String) -> Button:
 	return _rail_buttons.get(id) as Button
@@ -1388,6 +1436,7 @@ func _render_profiles(created: Array[int] = []):
 			var x := UiWidgets.icon_button(Icons.DELETE, "Delete profile")
 			x.pressed.connect(func(): request_delete_profile.emit(user_index))
 			row.add_child(x)
+		_ink_tree(row, _sidebar_ink())
 		_profile_list.add_child(row)
 		if created.has(i):
 			UiMotion.arrive(row, UiMotion.ARRIVAL_MS, 0.0,

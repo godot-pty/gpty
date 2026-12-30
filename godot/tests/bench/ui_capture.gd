@@ -844,6 +844,14 @@ const STATES := {
 		"size": DEFAULT_SIZE, "panes": 4,
 		"settings": {"cfg_window_mode": 1, "cfg_title_bar_bg": Color("d6d7dd")},
 	},
+	"v0810-sidebar-contrast": {
+		# GUI-233's evidence frame: a user-light sidebar under dark chrome.
+		# The headings, the Add Pane glyph grid, the row action glyphs and the
+		# icon rail derive their ink from the sidebar colour; plated rows keep
+		# their themed surface.
+		"size": DEFAULT_SIZE, "panes": 4,
+		"settings": {"cfg_sidebar_bg": Color("d6d7dd")},
+	},
 	# GUI-202's agent aura: a synthetic badge state and a pinned phase on one
 	# pane, with the focus border pinned off so only the aura owns the frame.
 	"agent-aura-working": {"size": Vector2i(1280, 760), "panes": 1,

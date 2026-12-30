@@ -1129,6 +1129,70 @@ func test_a_refused_catalog_open_copies_the_url_and_warns():
 	assert_string_contains(str(toast["text"]), "gpty.dev/plugins",
 		"the toast names the link that could not open")
 
+## GUI-233: the sidebar's user colour (cfg_sidebar_bg) is arbitrary, so every
+## ink drawn directly on it - the headings, the Add Pane glyph grid, the row
+## action glyphs and the icon rail - derives from UiPalette.readable_ink, in
+## both palettes. Plated controls keep their themed surface ink, and a section
+## taken into the icons-mode flyout card uses the card's ink instead.
+func test_the_sidebar_ink_follows_the_user_sidebar_colour():
+	var original := SettingsManager.cfg_sidebar_bg
+	var heading := _sidebar.find_child("AddPaneHeading", true, false) as Label
+	var section_heading := _sidebar.find_child("WorkspacesHeading", true, false) as Label
+	var pane_row := _sidebar.find_child("PaneTypeRow", true, false)
+	assert_not_null(heading, "the Add Pane heading exists")
+	assert_not_null(section_heading, "a section heading exists")
+	assert_not_null(pane_row, "the Add Pane grid exists")
+	if heading == null or section_heading == null or pane_row == null \
+			or pane_row.get_child_count() == 0:
+		return
+	var grid_glyph := (pane_row.get_child(0) as Button).get_node_or_null(
+		NodePath(Icons.GLYPH_NAME)) as Label
+	var action_glyph := _sidebar._workspaces_add_btn.get_node_or_null(
+		NodePath(Icons.GLYPH_NAME)) as Label
+	var rail_glyph := (_sidebar._rail_buttons["add_pane"] as Button).get_node_or_null(
+		NodePath(Icons.GLYPH_NAME)) as Label
+	var search_text := UiWidgets.icon_text_label(_icon_text_button("Search"))
+	assert_not_null(grid_glyph, "an Add Pane glyph is a child Label")
+	assert_not_null(action_glyph, "a section action glyph is a child Label")
+	assert_not_null(rail_glyph, "an icon rail glyph is a child Label")
+	assert_not_null(search_text, "the plated Search row carries its text Label")
+	for which in [UiPalette.MODE_DARK, UiPalette.MODE_LIGHT]:
+		UiPalette.use(which)
+		_scene.theme = UiTheme.build()
+		var bg := Color("d6d7dd") if which == UiPalette.MODE_DARK else Color("1a1a1a")
+		SettingsManager.cfg_sidebar_bg = bg
+		_sidebar.apply_colors()
+		var ink := UiPalette.readable_ink(bg)
+		var mode := "dark" if which == UiPalette.MODE_DARK else "light"
+		assert_gte(UiTokens.contrast_ratio(ink, bg), 4.5,
+			"%s: the derived sidebar ink clears the pair minimum" % mode)
+		assert_eq(heading.get_theme_color("font_color"), ink,
+			"%s: the Add Pane heading follows the sidebar colour" % mode)
+		assert_eq(section_heading.get_theme_color("font_color"), ink,
+			"%s: a section heading follows the sidebar colour" % mode)
+		if grid_glyph != null:
+			assert_eq(grid_glyph.get_theme_color("font_color"), ink,
+				"%s: the Add Pane grid glyph follows the sidebar colour" % mode)
+		if action_glyph != null:
+			assert_eq(action_glyph.get_theme_color("font_color"), ink,
+				"%s: a section action glyph follows the sidebar colour" % mode)
+		if rail_glyph != null:
+			assert_eq(rail_glyph.get_theme_color("font_color"), ink,
+				"%s: an icon rail glyph follows the sidebar colour" % mode)
+		if search_text != null:
+			assert_eq(search_text.get_theme_color("font_color"), UiPalette.active().TEXT,
+				"%s: a plated row keeps the theme ink" % mode)
+		_sidebar.take_section("workspaces")
+		assert_eq(section_heading.get_theme_color("font_color"),
+			UiPalette.readable_ink(UiPalette.active().SURFACE),
+			"%s: the flyout section takes the card ink" % mode)
+		_sidebar.release_section("workspaces")
+		assert_eq(section_heading.get_theme_color("font_color"), ink,
+			"%s: returning to the column restores the sidebar ink" % mode)
+	SettingsManager.cfg_sidebar_bg = original
+	UiPalette.use(UiPalette.MODE_DARK)
+	_sidebar.apply_colors()
+
 ## The gate reads sources; this walk reads the tree the sidebar actually builds,
 ## including nodes a scene scan would miss.
 func test_every_button_the_sidebar_builds_comes_from_the_factory():
