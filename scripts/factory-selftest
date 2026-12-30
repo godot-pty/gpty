@@ -569,6 +569,10 @@ test_only_rel_drain() {
     [ "$RC" -eq 0 ] && grep -q 'factory: selected REL-1' <<<"$OUT" \
         || fail "only-REL area selection failed: $OUT"
     [ ! -e "$dir/repo/TEMP/factory" ] || fail 'only-REL area dry-run created factory state'
+    invoke "$dir" --row REL-1 --dry-run
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected REL-1' <<<"$OUT" \
+        || fail "REL row selection failed: $OUT"
+    [ ! -e "$dir/repo/TEMP/factory" ] || fail 'REL row dry-run created factory state'
     dir="$TMP/mixed-release"
     make_fixture "$dir" $'TEST-1|v0.0.0|TEST\nREL-1|v0.0.0|REL'
     invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
