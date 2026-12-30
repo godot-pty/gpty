@@ -13528,6 +13528,32 @@ SH
         printf 'missing python3-xlib did not name the tool:\n%s\n' "$out"
         return 1
     }
+    # The output path is the only positional: a dash-leading path needs `--`,
+    # and `--` without an output path is the missing-path refusal.
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import STUB_PY_MODE=missing \
+        "$root/scripts/screenshot-gpty" -out.png /bin/true 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q "unknown option '-out.png'" <<<"$out" || {
+        printf 'dash-leading output without -- exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import STUB_PY_MODE=missing \
+        "$root/scripts/screenshot-gpty" -- -out.png /bin/true 2>&1)" || rc=$?
+    [ "$rc" -eq 3 ] && grep -q 'missing tool: python3-xlib' <<<"$out" || {
+        printf 'dash-leading output after -- exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import STUB_PY_MODE=missing \
+        "$root/scripts/screenshot-gpty" -- 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'missing output path' <<<"$out" || {
+        printf 'screenshot-gpty -- without an output path exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
     rc=0
     out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
         SCREENSHOT_CAPTURE=import STUB_PY_MODE=lookup-fail \

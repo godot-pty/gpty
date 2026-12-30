@@ -10,6 +10,9 @@
 #        scripts/screenshot-gpty <output.png> --state <name> <app-command...>
 #   e.g. scripts/screenshot-gpty docs/static/images/v0.5.1_1.png godot --path godot
 #
+# An output path that begins with `-` must follow a `--` end-of-options marker,
+# e.g. `scripts/screenshot-gpty -- -out.png godot --path godot`.
+#
 # `--state <name>` stages a committed UI state through
 # godot/tests/bench/ui_capture.gd before the grab (scripts/ui-capture --list
 # prints the names): the harness keeps the window open and reports the state
@@ -51,13 +54,21 @@ case "${1:-}" in
         usage >&2
         exit 2
         ;;
+    --)
+        shift
+        ;;
     -*)
         echo "screenshot-gpty: unknown option '$1' (see --help)" >&2
         usage >&2
         exit 2
         ;;
 esac
-OUT="$1"
+OUT="${1:-}"
+if [[ -z "$OUT" ]]; then
+    echo "screenshot-gpty: missing output path (see --help)" >&2
+    usage >&2
+    exit 2
+fi
 shift
 STATE=""
 if [[ "${1:-}" == "--state" ]]; then
