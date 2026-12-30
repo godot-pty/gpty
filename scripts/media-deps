@@ -423,9 +423,9 @@ if [ "$PLATFORM" = "windows" ]; then
     if [ "$port_version" != "$VERSION" ]; then
         [ -n "${VCPKG_BASELINE:-}" ] \
             || die "vcpkg's ffmpeg port is $port_version, expected $VERSION; set VCPKG_BASELINE to the vcpkg release tag whose ports/ffmpeg carries $VERSION"
-        vcpkg_toplevel="$(git -C "$VCPKG_ROOT" rev-parse --show-toplevel 2>/dev/null || true)"
-        [ -n "$vcpkg_toplevel" ] \
-            && [ "$vcpkg_toplevel" = "$(cd "$VCPKG_ROOT" && pwd -P)" ] \
+        vcpkg_prefix="$(git -C "$VCPKG_ROOT" rev-parse --show-prefix 2>/dev/null)" \
+            || die "cannot pin $VCPKG_ROOT to vcpkg baseline $VCPKG_BASELINE: it is not a vcpkg git checkout root"
+        [ -z "$vcpkg_prefix" ] \
             || die "cannot pin $VCPKG_ROOT to vcpkg baseline $VCPKG_BASELINE: it is not a vcpkg git checkout root"
         dirty="$(git -C "$VCPKG_ROOT" status --porcelain --untracked-files=no)" \
             || die "cannot read the vcpkg checkout status at $VCPKG_ROOT"
