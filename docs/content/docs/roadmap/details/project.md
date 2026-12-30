@@ -483,3 +483,28 @@ rows) and `./scripts/build-docs --check` OK (101 documents); `./scripts/roadmap 
 returns `[]` with exit 0.
 
 Commits: 31c9c03
+
+## PROJECT-24
+
+**The factory driver rereads its rewritten script after a control-plane round** - the 2026-12-30
+`--release v0.8.10 --rounds 0 --max-ocr-scans 0 --max-total-ocr-tokens 0` run completed PROJECT-23
+at 8674138 and logged `factory: control plane changed; restart factory`, then Bash exited 2 with
+`scripts/factory: line 1152: syntax error near unexpected token ')'`.
+
+The round had already pushed (`origin/dev` = `8674138`), removed `TEMP/factory/active.json`,
+released the lock and left the worktree clean; only the driver exit was wrong. During the round the
+worker rewrote the control-plane script `scripts/factory` by adding lines before its old EOF. After
+the round, the non-resume loop printed the restart message and `break`ed at
+`scripts/factory:1154-1157`, returning from `main` to the top-level `if` at
+`scripts/factory:1161-1163`. Bash 5.3 then resumed reading the script at its stale byte offset, now
+inside the rewritten file, and parsed `)` as a command. `scripts/factory-selftest:209` only appended
+a valid comment after the old EOF (`# control-plane fixture`), so the existing
+`test_control_plane_stop` (`scripts/factory-selftest:497-503`) never exercised the post-main read.
+
+Fix: after `main "$@"` inside the `BASH_SOURCE[0] == "$0"` guard, `exit $?` immediately so a
+rewritten script is never read again by the returning parser; keep the sourced path (used by
+`scripts/factory-selftest:812,838`) non-exiting. The resume branch already ends with `exit 0`
+(`scripts/factory:1123-1124`), and `die`/`--dry-run` exit directly. Change the selftest fixture to
+append an invalid `)` after the old EOF and assert exit 0 with the restart message; the old driver
+fails it with the same syntax error. Run `bash -n scripts/factory`, `scripts/factory-selftest`,
+`python3 scripts/docs-check`, `./scripts/build-docs --check` and `./scripts/roadmap audit`.
