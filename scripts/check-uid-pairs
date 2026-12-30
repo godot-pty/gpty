@@ -72,7 +72,7 @@ def tracked_files(root: Path) -> list[str]:
     if top.returncode != 0:
         detail = top.stderr.decode("utf-8", "replace").strip()
         raise RuntimeError(detail or f"git rev-parse --show-toplevel exited {top.returncode}")
-    toplevel = Path(top.stdout.decode("utf-8", "replace").strip()).resolve()
+    toplevel = Path(os.fsdecode(top.stdout).rstrip("\r\n")).resolve()
     if toplevel != root.resolve():
         raise RuntimeError(
             f"--root must be the repository toplevel ({toplevel}), got {root}"
