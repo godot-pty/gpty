@@ -105,8 +105,8 @@ detect_ss() {
         path = $0
         sub(/^[ \t]+/, "", path)
         for (i = 0; i < 4; i++) sub(/^[^ \t]+[ \t]+/, "", path)
-        for (i = 0; i < 3; i++) sub(/[ \t]+[^ \t]+$/, "", path)
         sub(/[ \t]+$/, "", path)
+        for (i = 0; i < 3; i++) sub(/[ \t]+[^ \t]+$/, "", path)
         if (path ~ /^\//) print path
     }'
 }

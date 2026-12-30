@@ -14093,9 +14093,11 @@ STUB
     }
     # BUILD-319/366: a listener path containing tabs or repeated spaces is
     # cut from the raw ss line (path = fields 5..NF-3), preserving every
-    # separator instead of collapsing them to single spaces.
+    # separator instead of collapsing them to single spaces; trailing blanks
+    # on the row are stripped before the field cuts so they cannot turn the
+    # cuts into no-ops.
     local ws_sock="$base/tmp/gpty-ipc-42  two space"$'\t'"sock.sock"
-    printf '#!/bin/sh\nprintf "u_str LISTEN 0 1 %%s 3375482 * 0\\n" %s\n' \
+    printf '#!/bin/sh\nprintf "u_str LISTEN 0 1 %%s 3375482 * 0  \\t\\n" %s\n' \
         "'$ws_sock'" > "$bin/ss"
     chmod +x "$bin/ss"
     : >"$ws_sock"
