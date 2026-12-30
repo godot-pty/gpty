@@ -515,7 +515,9 @@ impl TermGrid {
         }
         let old_rows = self.rows;
         let was_following = self.term.grid().display_offset() == 0;
-        let cursor = self.cursor_position();
+        // Read the cursor without the SHOW_CURSOR gate: the surgery below
+        // moves the cursor, so a hidden-cursor app must still be restored.
+        let cursor = self.viewport_cursor();
         let alt_screen = self.is_alt_screen();
         self.rows = rows;
         self.cols = cols;
@@ -547,14 +549,16 @@ impl TermGrid {
         // here and these raw CUP/DL escapes land in its screen. Only the
         // alternate-screen check catches real full-screen apps.
         if was_following && rows > old_rows && !alt_screen && self.term.grid().history_size() > 0 {
-            let growth = rows - old_rows;
-            let mut seq = String::from("\x1b[H"); // cursor home
-            seq.push_str(&format!("\x1b[{growth}M")); // delete revealed history
+            // Without a cursor position the delete would strand the app's
+            // cursor at the origin; skip the surgery instead.
             if let Some((cursor_row, cursor_col)) = cursor {
+                let growth = rows - old_rows;
+                let mut seq = String::from("\x1b[H"); // cursor home
+                seq.push_str(&format!("\x1b[{growth}M")); // delete revealed history
                 seq.push_str(&format!("\x1b[{cursor_row}B")); // back to old row
                 seq.push_str(&format!("\x1b[{}G", cursor_col + 1)); // restore column
+                self.feed_parser(seq.as_bytes());
             }
-            self.feed_parser(seq.as_bytes());
         }
         // alacritty clamps the offset during its own row/column reflow; keep
         // the invariant explicit for the paths that resize without feeding
@@ -657,6 +661,15 @@ impl TermGrid {
         {
             return None;
         }
+        self.viewport_cursor()
+    }
+
+    /// Cursor position in viewport coordinates, ignoring SHOW_CURSOR.
+    ///
+    /// Returns `None` when the cursor is outside the visible viewport
+    /// (scrolled back past it). The resize surgery needs the position even
+    /// while the cursor is hidden, because it moves the cursor itself.
+    fn viewport_cursor(&self) -> Option<(usize, usize)> {
         let content = self.term.renderable_content();
         // Report viewport coordinates. While scrolled back the cursor sits
         // below the viewport, and painting it at its grid row draws it over
@@ -1136,6 +1149,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn resize_growth_restores_hidden_cursor() {
+        let mut grid = TermGrid::new(8, 20);
+        for i in 0..20 {
+            grid.feed(format!("line-{:02}\r\n", i).as_bytes());
+        }
+        assert!(grid.history_size() > 0, "need scrollback for the surgery");
+        grid.feed(b"\x1b[?25l\x1b[5;10H");
+        assert!(grid.cursor_position().is_none(), "cursor must be hidden");
+
+        grid.resize(12, 20);
+
+        grid.feed(b"\x1b[?25h");
+        assert_eq!(
+            grid.cursor_position(),
+            Some((4, 9)),
+            "growth surgery must restore a hidden cursor's position"
+        );
+    }
+
+    #[test]
+    fn resize_growth_restores_cursor_under_scroll_region() {
+        let mut grid = TermGrid::new(8, 20);
+        for i in 0..20 {
+            grid.feed(format!("line-{:02}\r\n", i).as_bytes());
+        }
+        grid.feed(b"\x1b[2;7r\x1b[5;10H");
+        assert_eq!(grid.cursor_position(), Some((4, 9)));
+
+        grid.resize(12, 20);
+
+        assert_eq!(
+            grid.cursor_position(),
+            Some((4, 9)),
+            "stale DECSTBM margins must not scatter the post-growth cursor"
+        );
     }
 
     #[test]
