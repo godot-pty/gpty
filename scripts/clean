@@ -113,10 +113,12 @@ detect_ss() {
 
 detect_lsof() {
     local out rc=0
+    # `-w` suppresses benign warnings (e.g. `can not stat()` mount-point
+    # messages) that would otherwise turn an empty rc=1 scan into a failure.
     # lsof exits 1 both for "no files matched" and for some errors, so only
     # an rc 1 with no output at all (stdout or stderr) is treated as a valid
     # empty listener list; any output on rc 1 fails closed (BUILD-366).
-    out="$(lsof -U -Fn 2>&1)" || rc=$?
+    out="$(lsof -w -U -Fn 2>&1)" || rc=$?
     if [ "$rc" -gt 1 ]; then
         return 1
     fi

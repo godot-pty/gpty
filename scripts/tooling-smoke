@@ -14110,13 +14110,39 @@ STUB
         printf 'the rc=1 lsof was treated as a detection failure:\n%s\n' "$out"
         return 1
     fi
+    # lsof -w suppresses benign warnings, so a warning-only rc 1 scan is an
+    # empty listener list: the stub warns only when run without -w.
+    mkdir -p "$base/tmp-lsof-warn"
+    : >"$base/tmp-lsof-warn/gpty.sock"
+    cat >"$lsof_bin/lsof" <<'STUB'
+#!/bin/sh
+case " $* " in
+    *" -w "*) exit 1 ;;
+esac
+echo 'lsof: WARNING: can not stat() /proc/1/fd: Permission denied' >&2
+exit 1
+STUB
+    chmod +x "$lsof_bin/lsof"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$lsof_bin" TMPDIR="$base/tmp-lsof-warn" \
+        "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)" || {
+        printf 'clean --dry-run failed with a benign lsof warning:\n%s\n' "$out"
+        return 1
+    }
+    grep 'would remove' <<<"$out" | grep -qF "$base/tmp-lsof-warn/gpty.sock" || {
+        printf 'a suppressed lsof warning blocked socket cleanup:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'lsof failed' <<<"$out"; then
+        printf 'a suppressed lsof warning was treated as a detection failure:\n%s\n' "$out"
+        return 1
+    fi
     # BUILD-366: an lsof error that also exits 1 must fail closed instead of
     # reading as an empty listener list.
     mkdir -p "$base/tmp-lsof-err"
     : >"$base/tmp-lsof-err/gpty.sock"
     cat >"$lsof_bin/lsof" <<'STUB'
 #!/bin/sh
-echo 'lsof: WARNING: can not stat() /proc/1/fd: Permission denied' >&2
+echo 'lsof: can not open /proc/1/fd: Permission denied' >&2
 exit 1
 STUB
     chmod +x "$lsof_bin/lsof"
