@@ -364,9 +364,11 @@ func _style_strip() -> void:
 	var in_scope := UiEffects.sidebar_in_scope()
 	_strip.visible = in_scope
 	_strip_ground.color = SettingsManager.cfg_sidebar_bg
-	var pal := UiPalette.active()
+	# The bars stand in for the sidebar's text on its user-chosen ground, so
+	# they take the same derived ink the sidebar itself uses (GUI-233).
+	var ink := UiPalette.readable_ink(SettingsManager.cfg_sidebar_bg)
 	for bar in _strip_bars:
-		bar.color = pal.TEXT_MUTED
+		bar.color = ink
 	if _strip_effect == null or not is_instance_valid(_strip_effect):
 		return
 	_strip_effect.pin(false)

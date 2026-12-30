@@ -133,6 +133,24 @@ func test_the_scope_strip_appears_only_when_the_sidebar_carries_it():
 	assert_false(_sample().effect_surface().wants_backdrop(),
 		"sidebar-only leaves the pane's ground plain")
 
+## GUI-233: the strip stands in for the sidebar's text on the user's sidebar
+## colour, so its bars follow the same derived ink instead of the theme's muted
+## ink that washes out on a light sidebar under dark chrome.
+func test_the_strip_bars_take_the_sidebar_derived_ink():
+	SettingsManager.cfg_effect = "crt"
+	SettingsManager.cfg_effect_intensity = UiEffects.FULL
+	SettingsManager.cfg_effect_scope = UiEffects.SCOPE_BOTH
+	SettingsManager.cfg_sidebar_bg = Color("d6d7dd")
+	_preview.refresh()
+	assert_eq(_preview._strip_bars.size(), 3, "the preview draws three sample bars")
+	if _preview._strip_bars.is_empty():
+		return
+	var ink := UiPalette.readable_ink(Color("d6d7dd"))
+	assert_eq((_preview._strip_bars[0] as ColorRect).color, ink,
+		"the sidebar strip bars use the sidebar's derived ink")
+	assert_gte(UiTokens.contrast_ratio(ink, Color("d6d7dd")), 4.5,
+		"the derived strip ink clears the pair minimum on the sidebar ground")
+
 func test_a_cue_test_is_rate_limited_like_a_concept_fire():
 	assert_true(_preview.play_cue("tint", "DANGER"), "the first cue starts")
 	var cue := _sample().cue_layer()
