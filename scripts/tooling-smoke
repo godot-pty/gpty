@@ -7119,6 +7119,15 @@ def expect(name, server, want_ok, needle=None, manifest_text=GOOD_MANIFEST):
             raise SystemExit(f"{name}: output missing {needle!r}: {out}")
 
 
+for help_args in (["--help"], ["check", "--help"], ["check", "-h"]):
+    r = subprocess.run(
+        [sys.executable, str(script), *help_args],
+        capture_output=True,
+        text=True,
+    )
+    out = r.stdout + r.stderr
+    if r.returncode != 0 or "Usage:" not in out or "Traceback" in out:
+        raise SystemExit(f"help {help_args} failed: rc={r.returncode}: {out}")
 expect("base valid", copy.deepcopy(BASE_SERVER), True)
 s = copy.deepcopy(BASE_SERVER)
 s["packages"] = ["gpty"]

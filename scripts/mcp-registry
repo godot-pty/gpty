@@ -190,7 +190,7 @@ def check_placeholders(server):
 
 def main():
     global ROOT
-    if sys.argv[1:] in (["-h"], ["--help"]):
+    if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
         print(__doc__)
         return 0
     if len(sys.argv) not in (2, 3) or sys.argv[1] != "check":
