@@ -35,8 +35,29 @@
 # session with XWayland (DISPLAY set). Used by the release skill.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+self="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
 
-OUT="${1:?output path}"
+usage() {
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    "")
+        echo "screenshot-gpty: missing output path (see --help)" >&2
+        usage >&2
+        exit 2
+        ;;
+    -*)
+        echo "screenshot-gpty: unknown option '$1' (see --help)" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+OUT="$1"
 shift
 STATE=""
 if [[ "${1:-}" == "--state" ]]; then

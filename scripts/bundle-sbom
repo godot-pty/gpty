@@ -704,6 +704,9 @@ def self_test() -> None:
 
 
 def main(argv: list[str]) -> int:
+    if argv in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
     if argv == ["--self-test"]:
         self_test()
         return 0
@@ -726,6 +729,13 @@ def main(argv: list[str]) -> int:
         if not note:
             fail("--note needs non-empty text")
         del rest[index : index + 2]
+    unknown = [arg for arg in rest if arg.startswith("-")]
+    if unknown:
+        print(
+            f"bundle-sbom: unknown argument(s): {' '.join(unknown)}",
+            file=sys.stderr,
+        )
+        return 2
     if len(rest) != 3:
         fail(
             "usage: bundle-sbom <stage-dir> <version> <output.spdx.json> "

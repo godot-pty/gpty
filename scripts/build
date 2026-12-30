@@ -14,7 +14,27 @@ set -euo pipefail
 # Env overrides:
 #   GODOT_BIN   Godot executable (default: godot)
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+
+usage() {
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "build: unknown option '$arg' (see --help)" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+REPO_ROOT="$(cd "$(dirname "$self")/.." && pwd)"
 cd "$REPO_ROOT"
 
 # ── Color helpers ───────────────────────────────────────────────────────

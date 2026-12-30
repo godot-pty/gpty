@@ -2021,6 +2021,15 @@ class Smoke:
 
 
 def main() -> int:
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if sys.argv[1:2] != ["--renderer-smoke"] and sys.argv[1:]:
+        print(
+            f"smoke_pane_api: unknown argument(s): {' '.join(sys.argv[1:])}",
+            file=sys.stderr,
+        )
+        return 2
     smoke = Smoke()
     subscription = None
     try:

@@ -62,6 +62,26 @@
 # which), 3 a prerequisite is missing.
 set -euo pipefail
 
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+
+usage() {
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "accessibility-probe: unknown option '$arg' (see --help)" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="${GPTY_A11Y_BIN:-$ROOT/dist/gpty}"
 PROBE_TIMEOUT="${A11Y_PROBE_TIMEOUT:-90}"

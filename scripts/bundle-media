@@ -15,7 +15,18 @@ set -euo pipefail
 # injects those pre-signed libraries into the exported `.app`, which is why it
 # can run on the Linux export job.
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+
+usage() {
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
+}
+
+die_usage() {
+    echo "bundle-media: $* (see --help)" >&2
+    exit 2
+}
+
+REPO_ROOT="$(cd "$(dirname "$self")/.." && pwd)"
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
 step() { printf "\n${GREEN}── %s ──${NC}\n" "$1"; }
 die()  { printf "${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
@@ -305,9 +316,18 @@ macos_zip() {
 
 command="${1:-}"
 case "$command" in
-    linux)       [ $# -ge 2 ] || die "usage: $0 linux <target-dir> [ffmpeg-prefix]"; bundle_linux "$2" "${3:-$(default_prefix linux)}" ;;
-    windows)     [ $# -ge 2 ] || die "usage: $0 windows <target-dir> [ffmpeg-prefix]"; bundle_windows "$2" "${3:-$(default_prefix windows)}" ;;
-    macos-libs)  [ $# -ge 4 ] || die "usage: $0 macos-libs <output-dir> <arm-prefix> <x86-prefix>"; macos_libs "$2" "$3" "$4" ;;
-    macos-zip)   [ $# -ge 3 ] || die "usage: $0 macos-zip <export.zip> <universal-prefix>"; macos_zip "$2" "$3" ;;
-    *) die "usage: $0 <linux|windows|macos-libs|macos-zip> ..." ;;
+    -h | --help) usage; exit 0 ;;
+    linux)       [ $# -ge 2 ] || die_usage "linux needs <target-dir> [ffmpeg-prefix]"; bundle_linux "$2" "${3:-$(default_prefix linux)}" ;;
+    windows)     [ $# -ge 2 ] || die_usage "windows needs <target-dir> [ffmpeg-prefix]"; bundle_windows "$2" "${3:-$(default_prefix windows)}" ;;
+    macos-libs)  [ $# -ge 4 ] || die_usage "macos-libs needs <output-dir> <arm-prefix> <x86-prefix>"; macos_libs "$2" "$3" "$4" ;;
+    macos-zip)   [ $# -ge 3 ] || die_usage "macos-zip needs <export.zip> <universal-prefix>"; macos_zip "$2" "$3" ;;
+    "")
+        die_usage "missing command <linux|windows|macos-libs|macos-zip>"
+        ;;
+    -*)
+        die_usage "unknown option '$command'"
+        ;;
+    *)
+        die_usage "unknown command '$command'"
+        ;;
 esac

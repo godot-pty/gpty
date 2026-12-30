@@ -29,7 +29,27 @@ set -euo pipefail
 # After a build the script writes `<prefix>/env.sh` and, in GitHub Actions,
 # appends FFMPEG_DIR/PKG_CONFIG_PATH/LD_LIBRARY_PATH/PATH to the job env.
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+
+usage() {
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "media-deps: unknown option '$arg' (see --help)" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+REPO_ROOT="$(cd "$(dirname "$self")/.." && pwd)"
 VERSION="9.0.2"
 VCPKG_BASELINE="${VCPKG_BASELINE-2026.10.16}"
 SHA256="8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"

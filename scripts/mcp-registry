@@ -190,8 +190,17 @@ def check_placeholders(server):
 
 def main():
     global ROOT
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
     if len(sys.argv) not in (2, 3) or sys.argv[1] != "check":
-        print("usage: mcp-registry check [ROOT]", file=sys.stderr)
+        if len(sys.argv) >= 2 and sys.argv[1] != "check":
+            print(
+                f"mcp-registry: unknown argument(s): {' '.join(sys.argv[1:])}",
+                file=sys.stderr,
+            )
+        else:
+            print("usage: mcp-registry check [ROOT]", file=sys.stderr)
         return 2
     if len(sys.argv) == 3:
         ROOT = os.path.abspath(sys.argv[2])

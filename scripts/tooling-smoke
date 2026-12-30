@@ -5861,15 +5861,13 @@ check "roadmap clean/rollback fixture" check_roadmap_clean_rollback_fixture
 # option with exit 2. git-askpass-token is the exception: its argument is git's
 # prompt, so only --help is special.
 # Every shebang script answers the contract unless it is listed here as a
-# sourced library/harness or a tool that has not adopted --help yet. A new
-# script is therefore checked (or must be classified here) instead of slipping
-# past a hard-coded inventory.
-# BUILD-367 tracks burning this list down to classified exceptions; the seven
-# check scripts adopted the contract in the 2026-12-24 defect review.
+# classified sourced library/harness. A new script is therefore checked (or must
+# be classified here with a reason) instead of slipping past a hard-coded
+# inventory.
+# BUILD-367: the remaining scripts adopted the contract in 2026-12-30.
 help_exempt=(
-    scripts/accessibility-probe scripts/build scripts/bundle-media scripts/bundle-sbom
-    scripts/install-hooks scripts/lint-workflows scripts/mcp-registry scripts/media-deps
-    scripts/screenshot-gpty scripts/smoke_pane_api.py scripts/ui-sandbox
+    # Sourced library: defines sandbox helpers into the caller's shell; no command surface.
+    scripts/ui-sandbox
 )
 help_scripts=()
 help_exempt_list=" ${help_exempt[*]+"${help_exempt[*]}"} "
