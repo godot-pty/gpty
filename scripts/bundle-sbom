@@ -704,9 +704,18 @@ def self_test() -> None:
 
 
 def main(argv: list[str]) -> int:
-    if "-h" in argv or "--help" in argv:
-        print(__doc__)
-        return 0
+    # A help flag is recognised anywhere, but a token consumed as the value of
+    # --crates or --note is data, not a request to print usage.
+    expects_value = False
+    for arg in argv:
+        if expects_value:
+            expects_value = False
+            continue
+        if arg in ("--crates", "--note"):
+            expects_value = True
+        elif arg in ("-h", "--help"):
+            print(__doc__)
+            return 0
     if argv == ["--self-test"]:
         self_test()
         return 0
