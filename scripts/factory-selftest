@@ -569,6 +569,31 @@ test_only_rel_drain() {
     [ "$RC" -eq 0 ] && grep -q 'factory: selected REL-1' <<<"$OUT" \
         || fail "only-REL area selection failed: $OUT"
     [ ! -e "$dir/repo/TEMP/factory" ] || fail 'only-REL area dry-run created factory state'
+    dir="$TMP/mixed-release"
+    make_fixture "$dir" $'TEST-1|v0.0.0|TEST\nREL-1|v0.0.0|REL'
+    invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected TEST-1' <<<"$OUT" \
+        && ! grep -q 'factory: selected REL-1' <<<"$OUT" \
+        && grep -q 'release-check v0.0.0: 1 open of 2 row(s)' <<<"$OUT" \
+        && grep -q 'REL-1  fixture' <<<"$OUT" \
+        && grep -q 'no open rows outside REL' <<<"$OUT" \
+        || fail "mixed release drain failed: $OUT"
+    [ -f "$dir/closed/TEST-1" ] && [ ! -f "$dir/closed/REL-1" ] \
+        || fail 'mixed release drain did not close only TEST-1'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] \
+        || fail 'mixed release drain did not push exactly one non-REL round'
+    dir="$TMP/mixed-global"
+    make_fixture "$dir" $'TEST-1|v0.0.0|TEST\nREL-1|v0.0.0|REL'
+    invoke "$dir" --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected TEST-1' <<<"$OUT" \
+        && ! grep -q 'factory: selected REL-1' <<<"$OUT" \
+        && grep -q 'no open rows outside REL' <<<"$OUT" \
+        && ! grep -q 'release-check' <<<"$OUT" \
+        || fail "mixed global drain failed: $OUT"
+    [ -f "$dir/closed/TEST-1" ] && [ ! -f "$dir/closed/REL-1" ] \
+        || fail 'mixed global drain did not close only TEST-1'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] \
+        || fail 'mixed global drain did not push exactly one non-REL round'
 }
 
 test_worker_output_refusals() {
@@ -889,7 +914,7 @@ check 'control plane pushes then stops' test_control_plane_stop
 check 'landed push resume does not repeat push' test_ready_push_resume_no_duplicate
 check 'preflight refusals happen before OMP' test_preflight_refusals
 check 'empty queue exits without OMP' test_empty_queue
-check 'only-REL rows drain without OMP' test_only_rel_drain
+check 'only-REL and mixed rows drain without pushing REL' test_only_rel_drain
 check 'no-commit and dirty workers refuse push' test_worker_output_refusals
 check 'release and exact-row scope enforcement' test_scope_enforcement
 check 'unknown release headings refuse selection and release-check' test_release_heading_refusal
