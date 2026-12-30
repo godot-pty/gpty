@@ -586,3 +586,24 @@ func test_application_focus_out_stops_the_clock_and_in_restarts_it():
 		"a save cannot restart the clock while backgrounded")
 	_probe._effects.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
 	assert_false(_probe._effects._timer.is_stopped(), "focus-in restarts it")
+
+func test_a_pinned_effect_buffer_survives_a_focus_steal():
+	# GUI-236 audit: PaneEffects never writes UPDATE_DISABLED; its focus gate
+	# only stops the clock, so a pinned capture buffer keeps its one-shot
+	# request through a desktop focus steal and the clock does not restart
+	# while pinned.
+	_seed_cache(2, 4)
+	_apply("grain", UiEffects.FULL)
+	await _mount_probe()
+	_probe._effects.pin(true)
+	_probe._effects.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	assert_true(_probe._effects._backgrounded, "focus-out records the background")
+	assert_eq(_probe._effects._buffer.render_target_update_mode, SubViewport.UPDATE_ONCE,
+		"the pinned buffer keeps its one-shot frame request, never UPDATE_DISABLED")
+	assert_true(_probe._effects._timer.is_stopped(), "the pinned clock stays stopped")
+	_probe._effects.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	assert_true(_probe._effects._timer.is_stopped(),
+		"focus-in cannot restart a pinned clock")
+	_probe._effects.pin(false)
+	assert_false(_probe._effects._timer.is_stopped(),
+		"unpinning in the foreground restarts the clock")

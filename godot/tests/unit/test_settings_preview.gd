@@ -257,6 +257,24 @@ func test_graph_sample_shows_a_static_fixture_graph():
 	assert_eq(str(graph.accessibility_name), _preview.caption_text(),
 		"the sample's accessible name is the caption the reader announces")
 
+func test_the_graph_sample_pins_through_a_focus_steal():
+	# GUI-236: the preview's embedded VaultGraph3D is the sibling view a
+	# capture photographs; pin_view keeps its SubViewport renderable through a
+	# desktop focus steal and unpinning hands the pause back.
+	_preview.show_graph_sample()
+	await wait_frames(3)
+	var graph := _preview._graph
+	assert_not_null(graph, "the Performance preview builds the real graph view")
+	if graph == null:
+		return
+	graph.pin_view()
+	graph.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	assert_ne(graph._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"the pinned preview sample keeps its render alive through a focus steal")
+	graph.unpin_view()
+	assert_eq(graph._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"unpinning hands the focus-out pause back to production behavior")
+
 func test_graph_caption_follows_the_store():
 	_preview.show_graph_sample()
 	SettingsManager.cfg_graph_scale = 75

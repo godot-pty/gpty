@@ -84,10 +84,11 @@ extends SceneTree
 ##   - The capture waits for every terminal grid generation, every pane title
 ##     and the toast queue to stop changing, then parks the pointer so no
 ##     hover highlight depends on the desktop's mouse position.
-##   - A settled wiki graph view is pinned (`VaultGraph3D.pin_view`), so a
-##     desktop focus steal between its one render and the shot cannot leave its
-##     SubViewport stale; the shot then waits for two rendered frames so the
-##     last pin's redraw has landed before the image is read.
+##   - Every visible SubViewport-backed view (the wiki pane's orbital map and
+##     the Settings preview's embedded sample, both VaultGraph3D) is pinned
+##     (`pin_view`), so a desktop focus steal between its one render and the
+##     shot cannot leave that SubViewport stale; the pin is released right
+##     after the image is read (GUI-222, GUI-236).
 ##   - Window size comes from the state table, not the WM: the root viewport
 ##     is resized and the capture is of that render target, so a desktop that
 ##     clamps windows cannot change the image.
@@ -288,8 +289,9 @@ const STATES := {
 	"settings-performance-150": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Performance", "scroll_to": "LowProcessorCb", "ui_scale": 150, "cwd": "/"},
 	# The Performance section at its top (GUI-193): the graph quality rows
-	# beside the scratch-graph preview that is the row's subject. The fixture
-	# map settles at construction, so the image repeats without a pin.
+	# beside the scratch-graph preview that is the row's subject. The capture
+	# pins every visible VaultGraph3D (GUI-236), so a focus steal cannot leave
+	# the embedded sample stale.
 	"v089-performance-preview": {"size": DEFAULT_SIZE, "panes": 1, "open": "settings",
 		"tab": "Performance", "cwd": "/",
 		"settings": {"cfg_graph_scale": 75, "cfg_graph_upscale": "fsr"}},
@@ -993,9 +995,11 @@ var _workspace: Control = null
 ## `Identifier not found: SettingsManager`), so they are resolved as nodes.
 var _settings: Node = null
 var _store: Node = null
-## The graph view a state pinned for its photo; cleared right after the image
-## read so no run leaves the capture pin latched (GUI-222).
-var _pinned_graph: Control = null
+## Every SubViewport-backed view a state pinned for its photo; unpinned right
+## after the image read so no run leaves a capture pin latched (GUI-222,
+## GUI-236). The wiki pane's orbital map and the Settings preview's embedded
+## sample are both VaultGraph3D, so the tree walk covers both.
+var _pinned_graphs: Array = []
 ## Set by `_fail` and checked after every staging call and await in `_run`:
 ## `quit(2)` is honoured at the next suspension point, so without the checks
 ## the synchronous work in between - further pins, perturbation, the capture -
@@ -1109,6 +1113,7 @@ func _run(state_name: String, state: Dictionary, args: Dictionary) -> void:
 	_pin_preview(state)
 	if _failed:
 		return
+	_pin_views()
 	_pin_width_tween(state)
 	if _failed:
 		return
@@ -1447,6 +1452,23 @@ func _pin_preview(state: Dictionary) -> void:
 		panel._preview.pin_effect()
 	if state.get("sidebar_effect", false):
 		_workspace._sidebar_coordinator.pin_effect()
+
+
+## GUI-236: pin every visible SubViewport-backed view for the photo, not just
+## the wiki pane's orbital map - the Settings preview embeds the same
+## VaultGraph3D and its focus-out pause would leave that capture stale. The
+## `has_method` walk keeps this `-s` entry point free of class references (see
+## the file header) and reaches a view swapped in by any staging step.
+func _pin_views() -> void:
+	var stack: Array = [_workspace]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if node is CanvasItem and (node as CanvasItem).is_visible_in_tree() \
+				and node.has_method("pin_view"):
+			node.pin_view()
+			_pinned_graphs.append(node)
+		for child in node.get_children():
+			stack.append(child)
 
 
 ## Pin the chrome ramps that are meant to be visible at their final frame, so a
@@ -1947,9 +1969,6 @@ func _apply_state(state_name: String, state: Dictionary) -> bool:
 					graph._travel_depth(float(state["depth"]))
 				graph._rebuild_links()
 				await _wait_frames(2)
-				graph.pin_view()
-				await _wait_frames(2)
-				_pinned_graph = graph
 		"concept-editor":
 			await _click(_button_with_label(_workspace._sidebar, "Settings"))
 			await _wait_frames(3)
@@ -2954,9 +2973,10 @@ func _capture(state_name: String, out_dir: String) -> bool:
 		return false
 	await RenderingServer.frame_post_draw
 	var image: Image = root.get_texture().get_image()
-	if _pinned_graph != null:
-		_pinned_graph.unpin_view()
-		_pinned_graph = null
+	for view in _pinned_graphs:
+		if is_instance_valid(view):
+			view.unpin_view()
+	_pinned_graphs.clear()
 	if image == null:
 		_fail("the root viewport produced no image (a display driver is required)")
 		return false
