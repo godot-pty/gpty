@@ -296,16 +296,13 @@ def run(cmd: list[str], timeout: float | None = None) -> tuple[bool, str]:
         except subprocess.TimeoutExpired:
             drained = None
         # The FAIL line carries the gate's partial output like every other
-        # failure: CPython raises TimeoutExpired with its streams None on this
-        # path, so the post-kill drain is the primary source and the
-        # exception is preferred only when it did carry bytes (BUILD-332).
-        # Bounded so a chatty gate cannot swamp the line.
-        partial = _decode_stream(exc.stdout) or _decode_stream(
-            drained[0] if drained else None
-        )
-        partial += _decode_stream(exc.stderr) or _decode_stream(
-            drained[1] if drained else None
-        )
+        # failure: CPython raises TimeoutExpired with whatever it read before
+        # the timeout, and the post-kill drain returns the complete output
+        # (including whatever the gate flushed after the timeout), so prefer
+        # the drain and fall back to the exception only when the drain itself
+        # timed out (BUILD-332). Bounded so a chatty gate cannot swamp the line.
+        partial = _decode_stream(drained[0] if drained else exc.stdout)
+        partial += _decode_stream(drained[1] if drained else exc.stderr)
         message = f"{cmd[0]} timed out after {timeout:g}s"
         lines = tail(partial, 8)
         if lines:
@@ -525,6 +522,18 @@ def selftest() -> int:
     )
     if ok or "timed out" not in output:
         problems.append(f"a hung gate was not a clean failure: {ok} {output!r}")
+    ok, output = run(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('GATE-OUTPUT-MARKER', flush=True); time.sleep(2)",
+        ],
+        timeout=0.2,
+    )
+    if ok or "GATE-OUTPUT-MARKER" not in output:
+        problems.append(
+            f"a timed-out gate lost its partial output: {ok} {output!r}"
+        )
     old_timeout_env = os.environ.get("PREFLIGHT_TIMEOUT_S")
     os.environ["PREFLIGHT_TIMEOUT_S"] = "0.2"
     try:
