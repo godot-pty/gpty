@@ -9,7 +9,8 @@ This file holds the rules every change needs. The detailed rules live in one pag
 | Guide | Read it when |
 |---|---|
 | [Quick reference](docs/content/docs/agents/quick-reference.md) | Invariable rules cheat sheet for Rust, GDScript, PTY, security and CI |
-| [Testing](docs/content/docs/agents/testing.md) | Writing or running tests, the gate commands, the UI/UX assessment method |
+ | [Testing](docs/content/docs/agents/testing.md) | Writing or running tests, the gate commands, the UI/UX assessment method |
+ | [Script & tooling review](docs/content/docs/agents/tooling-review.md) | Changing scripts, hooks, or tooling tests; sweeping sibling paths before committing |
 | [Defect classes](docs/content/docs/agents/defect-classes.md) | Writing a bug fix, triaging a defect, or running the per-release defect review |
 | [Rust conventions](docs/content/docs/agents/rust.md) | Touching anything under `crates/` |
 | [GDScript conventions](docs/content/docs/agents/gdscript.md) | Touching anything under `godot/` |

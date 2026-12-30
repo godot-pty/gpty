@@ -720,6 +720,7 @@ Triage every new OCR finding before changing any code. Read $ROUND_DIR/ocr-findi
 Fill every pending disposition in ocr-triage.json in place, preserving index and fingerprint.
 Do not alter a disposition already marked confirmed or unconfirmed: prior scans carried those decisions forward by identical finding fingerprint.
 Use status "confirmed" only with concrete code evidence that the finding is a real defect in this round.
+When confirming, inspect sibling paths, callers, and platform branches for the same mechanism and include any affected sibling locations in the evidence; do not edit code or add dispositions.
 Use status "unconfirmed" when the evidence does not confirm a defect; record the investigation evidence.
 Every evidence string must be non-empty. Every commit stays empty. Do not edit source, tests, docs, or Git state.
 Do not ask questions. If a finding cannot be classified, yield status blocked with the exact decision needed.
@@ -780,7 +781,8 @@ run_triage() {
 fix_prompt() {
     cat <<EOF
 Fix exactly one confirmed OCR finding. Read disposition index $FIX_INDEX in $ROUND_DIR/ocr-triage.json and its matching finding in $ROUND_DIR/ocr-findings-$CURRENT_SCAN.json.
-The disposition evidence is the confirmation; do not reclassify it or fix any other finding.
+For a script or tooling change, read docs/content/docs/agents/tooling-review.md and walk the sibling paths, platform branches, and direct callers named in the evidence for the same defect mechanism.
+The disposition evidence is the confirmation; do not reclassify it. Fix the reported finding and directly equivalent siblings of the same mechanism that are not separately listed confirmed findings. Leave a separately listed confirmed finding to its own step, and name the sibling sweep in the commit body.
 Make the smallest source fix, update directly affected tests and documentation, run the focused check, and create exactly one signed commit with the required Conventional Commit trailers.
 Do not push, open a PR, merge, close unrelated roadmap rows, or change the OCR report/triage artifacts.
 If the finding cannot be fixed safely, yield status blocked with the exact reason and leave the worktree clean.
@@ -848,7 +850,7 @@ gate_repair_prompt() {
 Diagnose and repair the failed pre-push gate for this factory round. Do not ask questions.
 Read the preserved command output in $ROUND_DIR/push-$GATE_REPAIRS.stdout.log and $ROUND_DIR/push-$GATE_REPAIRS.stderr.log and the detailed gate logs under $ROUND_DIR/ci-check-$GATE_REPAIRS/.
 First establish the failing mechanism from the logs and source. Do not rerun the reported slow failure merely to confirm it, and do not retry to fish for green.
-If it is a repository defect, make the smallest root-cause fix with directly affected tests and documentation. If it is unrelated to the selected row, file a new prioritized roadmap row with the evidence before fixing it. Create focused signed commits with the required Conventional Commit, Cause and Roadmap trailers, then close any row you completed with its ledger commit.
+If it is a repository defect, make the smallest root-cause fix with directly affected tests and documentation. For a script or tooling fix, read docs/content/docs/agents/tooling-review.md and sweep sibling paths, platform variants, and direct callers for the same mechanism before committing. If it is unrelated to the selected row, file a new prioritized roadmap row with the evidence before fixing it. Create focused signed commits with the required Conventional Commit, Cause and Roadmap trailers, then close any row you completed with its ledger commit.
 Run only the focused failing test and its affected callers before yielding; the driver owns OCR and the next full pre-push gate.
 If the logs show an external, credential, network, or non-repository blocker, change nothing and yield status blocked with the exact action required. If you cannot establish a repository fix, leave the worktree clean and yield blocked.
 Do not push, open a PR, merge, amend or discard existing commits, weaken a test, suppress an error, or change unrelated code.

@@ -349,6 +349,8 @@ test_empty_success() {
       "$("$REAL_GIT" -C "$dir/repo" rev-parse origin/dev)" ] || fail 'origin/dev differs from HEAD'
     [ ! -e "$dir/repo/TEMP/factory/active.json" ] || fail 'completed round left active state'
     grep -q 'selected TEST-1' <<<"$OUT" || fail 'selection was not reported'
+    grep -q 'docs/content/docs/agents/tooling-review.md' "$dir/omp.log" \
+        || fail 'implementation prompt omitted the tooling review checklist'
 }
 
 test_unconfirmed_disposition() {
@@ -374,6 +376,10 @@ test_confirmed_fix() {
     state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
     jq -e '.dispositions[0].status == "confirmed" and (.dispositions[0].commit | length == 40)' \
         "$(dirname "$state")/ocr-triage-1.json" >/dev/null || fail 'fix commit was not recorded'
+    grep -q 'include any affected sibling locations' "$dir/omp.log" \
+        || fail 'triage prompt omitted sibling-location evidence'
+    grep -q 'directly equivalent siblings' "$dir/omp.log" \
+        || fail 'fix prompt omitted the sibling-path sweep'
 }
 
 test_blocked_resume() {
@@ -671,6 +677,8 @@ test_gate_repair_recovers() {
     round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
     [ -f "$round/ci-check-1/tests.log" ] || fail 'failed gate log was not preserved in the round'
     [ "$("$REAL_GIT" -C "$dir/repo" rev-list --count HEAD~2..HEAD)" -eq 2 ] || fail 'gate repair did not add its own commit'
+    grep -q 'sweep sibling paths, platform variants' "$dir/omp.log" \
+        || fail 'gate-repair prompt omitted the sibling-path sweep'
 }
 
 test_gate_failure_bounds() {

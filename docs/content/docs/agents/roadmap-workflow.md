@@ -75,6 +75,13 @@ cap because OCR reports do not expose dollar-cost telemetry. The auto-approved w
 is not a sandbox and hosted OCR receives the selected source diff; the trust boundary
 and credential rules live in [Security rules](security.md).
 
+Every worker that changes `scripts/**`, `githooks/**`, or a tooling schema/test applies
+the [Script & tooling review](tooling-review.md) checklist before committing: walk
+sibling paths, platform variants, and direct callers for each hazard, and put
+directly equivalent fixes in the same root-cause commit. Triage records sibling
+locations in a confirmed finding's evidence; a separately confirmed finding still
+gets its own fix step and commit.
+
 Every OCR finding is triaged before any fix. A triage-only worker records confirmed
 or unconfirmed dispositions with evidence in `ocr-triage.json`; per-scan copies
 preserve earlier evidence, and identical findings carry their prior disposition

@@ -321,20 +321,25 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
 2. **Lock and state:** create a per-checkout lock and a private round directory.
 3. **Implementation:** start a fresh OMP worker with the configured default model.
    The worker plans, implements, tests, commits, closes roadmap rows, updates
-   documentation bundles, and performs feature wrap-up. A retrospective runs only
-   for a concrete process finding.
+   documentation bundles, and performs feature wrap-up. For changes under
+   `scripts/**` or `githooks/**`, it applies the
+   [Script & tooling review](../docs/content/docs/agents/tooling-review.md) checklist,
+   including a sibling-path/caller/platform sweep before committing. A
+   retrospective runs only for a concrete process finding.
 4. **Local verification:** the driver, not the model, verifies clean Git state,
    signed descendant commits, selected-row closure, and scope compliance.
 5. **Hosted OCR:** scan exactly `round_start_sha..HEAD`. GDScript changes receive
    the additional mirror review.
 6. **Triage:** a separate worker classifies every *new* finding as confirmed or
-   unconfirmed and records evidence before any fix is allowed. Identical findings
-   are matched across scans by fingerprint: prior unconfirmed evidence is carried
-   without another worker, and a prior confirmed finding that recurs is carried as
-   still confirmed for another bounded fix.
+   unconfirmed and records evidence before any fix is allowed. Confirmed evidence
+   names adjacent sibling paths and platform branches checked for the same
+   mechanism. Identical findings are matched across scans by fingerprint: prior
+   unconfirmed evidence is carried without another worker, and a prior confirmed
+   finding that recurs is carried as still confirmed for another bounded fix.
 7. **Confirmed fixes:** each confirmed finding gets a fresh worker, the smallest
-   source fix, a focused check, and exactly one commit. Unconfirmed findings cause
-   no code change.
+   source fix that includes directly equivalent siblings of the same mechanism,
+   a focused check, and exactly one commit. A separately confirmed finding stays
+   for its own step. Unconfirmed findings cause no code change.
 8. **Rescan:** only a confirmed fix triggers another OCR scan. An all-clean or
    all-unconfirmed scan can proceed to push. An identical confirmed finding that
    persists after two confirmed fixes stops with `OCR non-convergence` before
