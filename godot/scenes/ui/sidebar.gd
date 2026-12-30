@@ -185,14 +185,22 @@ func apply_colors() -> void:
 	var ink := _sidebar_ink()
 	_ink_tree(_content_margin, ink)
 	_ink_tree(_icon_rail, ink)
-	var card_ink := UiPalette.readable_ink(UiPalette.active().SURFACE)
 	for id in _section_nodes:
 		var node: Control = _section_nodes[id] as Control
 		if node != null and is_instance_valid(node) and not is_ancestor_of(node):
-			_ink_tree(node, card_ink)
+			_ink_tree(node, _section_ink(id))
 
 func _sidebar_ink() -> Color:
 	return UiPalette.readable_ink(SettingsManager.cfg_sidebar_bg)
+
+## The ink a section's rows draw on: the flyout card is a themed `SURFACE`, not
+## the sidebar's user colour. A row rebuilt while its section is detached must
+## derive the same ink `take_section` gives the rows already there.
+func _section_ink(id: String) -> Color:
+	var node: Control = _section_nodes.get(id) as Control
+	if node != null and is_instance_valid(node) and not is_ancestor_of(node):
+		return UiPalette.readable_ink(UiPalette.active().SURFACE)
+	return _sidebar_ink()
 
 ## Ink only the controls that draw directly on the given ground: an
 ## `ICON_BUTTON` (its glyph is a child Label that `UiWidgets.bar_ink` reaches)
@@ -272,7 +280,7 @@ func _make_pane_row(body: Control, is_active: bool) -> HBoxContainer:
 	var confirm := _confirm_row("CloseConfirmOk", "CloseConfirmCancel", "'%s'" % label)
 	row.add_child(confirm)
 	_apply_row_pending(row, _pending_pane(body))
-	_ink_tree(row, _sidebar_ink())
+	_ink_tree(row, _section_ink("panes"))
 	return row
 
 ## The label a pane's row wears: its addressable label, or the type's prefix when
@@ -959,7 +967,7 @@ func _make_workspace_row(idx: int, ws_name: String, is_active: bool, cwd := "") 
 	confirm.visible = pending
 	if pending:
 		_pending_close["ok"] = confirm.get_child(0)
-	_ink_tree(row, _sidebar_ink())
+	_ink_tree(row, _section_ink("workspaces"))
 	return row
 
 ## Swap a row label Button for an inline LineEdit; commits exactly once
@@ -1436,7 +1444,7 @@ func _render_profiles(created: Array[int] = []):
 			var x := UiWidgets.icon_button(Icons.DELETE, "Delete profile")
 			x.pressed.connect(func(): request_delete_profile.emit(user_index))
 			row.add_child(x)
-		_ink_tree(row, _sidebar_ink())
+		_ink_tree(row, _section_ink("profiles"))
 		_profile_list.add_child(row)
 		if created.has(i):
 			UiMotion.arrive(row, UiMotion.ARRIVAL_MS, 0.0,

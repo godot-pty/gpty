@@ -1189,6 +1189,41 @@ func test_the_sidebar_ink_follows_the_user_sidebar_colour():
 		_sidebar.release_section("workspaces")
 		assert_eq(section_heading.get_theme_color("font_color"), ink,
 			"%s: returning to the column restores the sidebar ink" % mode)
+
+		var card_ink := UiPalette.readable_ink(UiPalette.active().SURFACE)
+		_sidebar.take_section("workspaces")
+		_sidebar.update_workspace_list(["Detached %s" % mode], 0, ["/tmp/%s" % mode])
+		var ws_glyph := _last_row_glyph(_sidebar._workspace_list, 1)
+		assert_not_null(ws_glyph, "%s: the rebuilt workspace row has an action glyph" % mode)
+		if ws_glyph != null:
+			assert_eq(ws_glyph.get_theme_color("font_color"), card_ink,
+				"%s: a workspace row rebuilt in the flyout takes the card ink" % mode)
+		_sidebar.release_section("workspaces")
+		if ws_glyph != null:
+			assert_eq(ws_glyph.get_theme_color("font_color"), ink,
+				"%s: the released workspace row returns to the sidebar ink" % mode)
+
+		_sidebar.take_section("panes")
+		var detached_body = autofree(PaneBody.new())
+		detached_body.pane_label = "Detached %s" % mode
+		_sidebar.update_pane_list([detached_body])
+		var pane_glyph := _last_row_glyph(_sidebar._pane_list, 1)
+		assert_not_null(pane_glyph, "%s: the rebuilt pane row has an action glyph" % mode)
+		if pane_glyph != null:
+			assert_eq(pane_glyph.get_theme_color("font_color"), card_ink,
+				"%s: a pane row rebuilt in the flyout takes the card ink" % mode)
+		_sidebar.release_section("panes")
+
+		_sidebar.take_section("profiles")
+		var detached_profiles: Array[Dictionary] = [{"name": "Detached %s" % mode}]
+		_sidebar.update_profile_list(detached_profiles, "")
+		var profile_glyph := _last_row_glyph(_sidebar._profile_list, 1)
+		assert_not_null(profile_glyph,
+			"%s: the rebuilt profile row has an action glyph" % mode)
+		if profile_glyph != null:
+			assert_eq(profile_glyph.get_theme_color("font_color"), card_ink,
+				"%s: a profile row rebuilt in the flyout takes the card ink" % mode)
+		_sidebar.release_section("profiles")
 	SettingsManager.cfg_sidebar_bg = original
 	UiPalette.use(UiPalette.MODE_DARK)
 	_sidebar.apply_colors()
@@ -1198,6 +1233,18 @@ func test_the_sidebar_ink_follows_the_user_sidebar_colour():
 func test_every_button_the_sidebar_builds_comes_from_the_factory():
 	var checked := _assert_factory_controls(_sidebar)
 	assert_gt(checked, 10, "the walk actually reached the sidebar's controls")
+
+## The glyph Label inside the newest row of a sidebar list whose `child_index`
+## child is an action button.
+func _last_row_glyph(list: Node, child_index: int) -> Label:
+	for i in range(list.get_child_count() - 1, -1, -1):
+		var row := list.get_child(i)
+		if row.is_queued_for_deletion() or child_index >= row.get_child_count():
+			continue
+		var btn := row.get_child(child_index) as Button
+		if btn != null:
+			return btn.get_node_or_null(NodePath(Icons.GLYPH_NAME)) as Label
+	return null
 
 func _assert_factory_controls(root: Node) -> int:
 	var seen := 0
