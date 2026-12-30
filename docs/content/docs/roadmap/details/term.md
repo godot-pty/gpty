@@ -1140,20 +1140,21 @@ wrap-up audit.
 
 ## TERM-68
 
-**Read cursor position independently of SHOW_CURSOR** - cursor_position() (term.rs:578) returns None
-whenever SHOW_CURSOR is cleared, but resize()'s surgery block (term.rs:488-491) feeds \x1b[H plus
-\x1b[{growth}M unconditionally and gates only the B/G restore on if let Some(cursor), so with a
-hidden cursor the app's cursor is left at (0,0) after the top rows are deleted. Read
-content.cursor.point via point_to_viewport without the SHOW_CURSOR gate, or skip the surgery
-entirely when coordinates cannot be obtained; note also that the injected CUP/CUD/DL are
-margin-relative, so an active DECSTBM region clamps \x1b[H to the top margin and the DL/CUD hit
-margin rows rather than the viewport rows this surgery assumes. Add a headless test feeding
-\x1b[?25l\x1b[5;10H then shrinking the grid so growth > 0 and asserting the cursor returns to row 4,
-col 9; recipe only, not run.
+**Read cursor position independently of SHOW_CURSOR** - `TermGrid::resize`'s growth anchoring
+surgery read the cursor through `cursor_position()`, whose `SHOW_CURSOR` gate belongs to painting:
+when an app hid its cursor (`\x1b[?25l`) the surgery still injected `\x1b[H` and `\x1b[{growth}M`
+but skipped the restore, leaving the cursor at (0, 0). Fixed 2026-12-30: `viewport_cursor()` reads
+`renderable_content().cursor.point` through `point_to_viewport` without the visibility gate (bounded
+by the viewport), `cursor_position()` keeps the gate for rendering/FFI and delegates to it, and
+`resize()` uses the ungated position and skips the whole surgery when no coordinates are available,
+so the delete cannot strand the cursor. The injected CUP/CUD/DL are margin-relative, but alacritty's
+`Term::resize` resets the scroll region to the full screen before the surgery runs, so a stale
+DECSTBM region does not clamp them (pinned by test). Tests: `resize_growth_restores_hidden_cursor`
+(pre-fix observed `(0, 0)`, expects `(4, 9)`) and
+`resize_growth_restores_cursor_under_scroll_region`; existing visibility and growth tests stay
+green.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: visible-cursor resize restore -> Some((4, 9))
-(expect (4, 9)) hidden-cursor resize result -> Some((0, 0)). Command: `cargo test -p gpty-core --lib
-ocr_repro_17 -- --nocapture`.
+Commits: 40353d8
 
 ## TERM-69
 
