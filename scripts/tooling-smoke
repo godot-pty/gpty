@@ -2936,6 +2936,16 @@ check_bundle_media_args_fixture() {
         printf 'bundle-media macos-zip --help did not print usage (rc=%s):\n%s\n' "${rc:-0}" "$out"
         return 1
     fi
+    check_usage_error "missing command" "missing command" || return 1
+    check_usage_error "unknown command" "unknown command 'bogus'" bogus || return 1
+    check_usage_error "missing linux positional" "linux needs <target-dir>" \
+        linux || return 1
+    check_usage_error "missing windows positional" "windows needs <target-dir>" \
+        windows || return 1
+    check_usage_error "missing macos-libs positional" "macos-libs needs <output-dir>" \
+        macos-libs || return 1
+    check_usage_error "missing macos-zip positional" "macos-zip needs <export.zip>" \
+        macos-zip || return 1
     check_usage_error "trailing linux option" "unknown option '--bogus'" \
         linux "$dest" "$prefix" --bogus || return 1
     check_usage_error "linux option as prefix" "unknown option '--bogus'" \
