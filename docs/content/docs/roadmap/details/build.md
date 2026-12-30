@@ -6811,25 +6811,29 @@ Commits: dd92a33, af8bccb
 
 ## BUILD-368
 
-**fix-forensics' no-test metric misses the tooling harness** - measured 2026-12-24 (defect review,
-default `--no-test` range): 65 of 72 fixes "touched no test path", but `TEST_PATH`
-(scripts/fix-forensics:77) matches only `tests/` dirs and `*_test.*` files - not
-`scripts/tooling-smoke`, where the tooling fixes land their regression fixtures (22 of the
-v0.8.9..HEAD range's fixes touched it, the top hotspot). A fix that added a fixture to the harness
-is reported as test-less, so the metric undercounts exactly the class of fix this release range is
-made of. `skill://gpty-defect-review` frames the rate as context, not a target - but a context
-figure that mislabels the harness is wrong, not imprecise.
+**fix-forensics' no-test metric misses the tooling harness** - closed 2026-12-30: `TEST_PATH` in
+`scripts/fix-forensics` now matches the exact path `scripts/tooling-smoke` beside the existing
+`tests/`-dir and `*_test.*` patterns, and the `--no-test` docstring and `--help` text name the
+definition (`tests/`, `*_test.*`, `scripts/tooling-smoke`). No other copy of the test-path
+definition exists in `scripts/`, `githooks/`, or the guides.
 
-Fix direction: add `scripts/tooling-smoke` to `TEST_PATH` as an exact-path alternative (the harness
-is one file with inline fixtures, not a `tests/` dir), and name it in the `--no-test` docstring so
-the definition is discoverable. Do not widen further without a measured instance:
-`scripts/ui-capture-check` and the bench harnesses are gates whose fixes are gate fixes; whether
-their inline assertions count is the row's open question, answered by re-running `--no-test` and
-reading the delta, not by guessing.
+The tooling harness is one file with inline fixtures, so a fix that landed its regression fixture
+there was reported as test-less. Measured over the same 100-commit range as the 2026-12-24 defect
+review (HEAD `8bfbb99`, 72 non-merge fixes): the corrected figure is **43/72** beside the old
+**65/72** - 22 fixes touched `scripts/tooling-smoke` and now count as touched-test. The range was
+re-verified at the review's measurement tree; the default range at this commit reads 42/46.
 
-Acceptance: a fix commit that touches `scripts/tooling-smoke` counts as touched-test; `--no-test`
-re-run over the same 100-commit range reports the corrected figure beside the old 65/72 in this
-section; `python3 scripts/fix-forensics --check --since v0.8.9` still exits 0.
+The failure mode closed is a context metric that labels fixture-bearing tooling fixes as test-less.
+`scripts/ui-capture-check` and the bench harnesses are unchanged: their inline assertions were not
+measured as a mislabelled class, per the row's scope.
+
+Tests: `scripts/tooling-smoke`'s `fix-forensics no-test harness fixture` (a fix touching
+`scripts/tooling-smoke` is not listed, a fix touching only another script is, summary `1/2 fixes
+touched no test path`); existing `fix-forensics check range fixture` and `fix-forensics sweep
+fixture` stay green. Verified: `./scripts/tooling-smoke` exit 0 (all checks), `python3
+scripts/fix-forensics --check --since v0.8.9` exit 0.
+
+Commits: 15d8c04
 
 ## BUILD-369
 
