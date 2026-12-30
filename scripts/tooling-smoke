@@ -9123,7 +9123,7 @@ check_fix_forensics_no_test_harness_fixture() {
     # The fixture list must agree with the scripts/ entries TEST_PATH classifies
     # as tests, so adding or dropping a harness there fails here instead of
     # silently losing fixture coverage.
-    python3 - "$PWD/scripts/fix-forensics" "$PWD/scripts" "${harnesses[@]}" <<'PY'
+    python3 - "$PWD/scripts/fix-forensics" "$PWD/scripts" "${harnesses[@]}" <<'PY' || return 1
 import importlib.machinery
 import importlib.util
 import sys
