@@ -17,6 +17,8 @@
 //! {"type":"error","message":"..."}
 //! {"type":"status","message":"..."}
 //! ```
+//! `done` and `error` are terminal: the bridge stops reading, closes the
+//! child's stdin, and does not add an exit-status error of its own.
 //!
 //! Adapters (ecosystem) translate a CLI's documented hooks into this
 //! contract — never tokens, never TUI scraping. One child process serves
@@ -160,7 +162,8 @@ fn spawn_child(config: &SessionOpenRequest) -> Result<Child, String> {
 
 struct CliChild {
     child: Child,
-    stdin: ChildStdin,
+    /// Closed (dropped) when a terminal frame ends the exchange.
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     /// Keeps the adapter's stderr pipe drained for the child's whole life.
     stderr_task: tokio::task::JoinHandle<()>,
@@ -185,7 +188,7 @@ async fn drive_child(
     run_id: &str,
     sink: &EventSink,
 ) -> Result<(), String> {
-    let stdin = child
+    let mut stdin = child
         .stdin
         .take()
         .ok_or_else(|| "cli backend: no stdin".to_string())?;
@@ -199,13 +202,6 @@ async fn drive_child(
         .ok_or_else(|| "cli backend: no stderr".to_string())?;
     let stderr_tail = Arc::new(StderrTail::new());
     let stderr_task = spawn_drain(stderr, "cli backend", Arc::clone(&stderr_tail));
-    let mut bridge = CliChild {
-        child,
-        stdin,
-        stdout: BufReader::new(stdout),
-        stderr_task,
-        stderr_tail,
-    };
 
     let request_line = serde_json::json!({
         "capture": request.capture,
@@ -215,17 +211,23 @@ async fn drive_child(
         "model": config.model,
     })
     .to_string();
-    bridge
-        .stdin
+    stdin
         .write_all(request_line.as_bytes())
         .await
         .map_err(|e| format!("cli backend write: {e}"))?;
-    bridge
-        .stdin
+    stdin
         .write_all(b"\n")
         .await
         .map_err(|e| format!("cli backend write: {e}"))?;
+    let mut bridge = CliChild {
+        child,
+        stdin: Some(stdin),
+        stdout: BufReader::new(stdout),
+        stderr_task,
+        stderr_tail,
+    };
 
+    let mut relayed_terminal = false;
     loop {
         if cancel.is_cancelled() {
             bridge.child.kill().await.ok();
@@ -248,15 +250,26 @@ async fn drive_child(
             Ok(Ok(None)) => break,
             Ok(Ok(Some(line))) => line,
         };
-        relay_frame(&line, turn_id, run_id, sink)?;
+        if relay_frame(&line, turn_id, run_id, sink)? {
+            // The adapter has delivered its final answer. Drop stdin so one
+            // waiting for another request sees EOF and can exit, and stop
+            // reading: its child's lingering stdout is not a missing frame.
+            // (tokio's ChildStdin::shutdown is a no-op; dropping closes it.)
+            relayed_terminal = true;
+            drop(bridge.stdin.take());
+            break;
+        }
     }
-    // Child exited (EOF). Surface a non-zero exit as an error.
+    // Child exited (EOF). Surface a non-zero exit as an error, unless the
+    // adapter already ended the turn with a terminal frame (an error frame
+    // is commonly followed by a non-zero exit and must not produce a second
+    // terminal event).
     let status = bridge
         .child
         .wait()
         .await
         .map_err(|e| format!("cli backend wait: {e}"))?;
-    if !status.success() {
+    if !relayed_terminal && !status.success() {
         let code = status
             .code()
             .map(|c| c.to_string())
@@ -323,10 +336,11 @@ fn relay_frame(line: &str, turn_id: u64, run_id: &str, sink: &EventSink) -> Resu
                 .unwrap_or("")
                 .to_string(),
         },
-        _ => return Ok(()),
+        _ => return Ok(false),
     };
+    let terminal = event.is_terminal();
     sink.emit(turn_id, run_id, event);
-    Ok(())
+    Ok(terminal)
 }
 
 #[cfg(all(test, unix))]
@@ -447,13 +461,80 @@ mod tests {
         )
         .unwrap();
         session.prompt(prompt("x")).unwrap();
-        let events = wait_terminal(&session).await;
+        let mut events = wait_terminal(&session).await;
+        // Give an uncoupled exit-status error a chance to land: the child
+        // exits non-zero right after its error frame.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(800);
+        while tokio::time::Instant::now() < deadline
+            && events.iter().filter(|e| e.event.is_terminal()).count() < 2
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            events.extend(session.poll(128));
+        }
+        let terminals: Vec<_> = events
+            .iter()
+            .filter(|e| e.event.is_terminal())
+            .map(|e| &e.event)
+            .collect();
+        assert_eq!(
+            terminals.len(),
+            1,
+            "an error frame followed by a non-zero exit must produce exactly one terminal event: {events:?}"
+        );
+        assert!(
+            matches!(terminals[0], AiEvent::Error { message } if message == "adapter exploded"),
+            "the adapter's own error frame must be the terminal event: {events:?}"
+        );
+        session.close();
+    }
+
+    /// A terminal frame ends the exchange: an adapter that emits `done` and
+    /// then lingers with stdout open must not hit the frame timeout and turn
+    /// the delivered answer into a second terminal Error.
+    #[tokio::test]
+    async fn cli_session_done_lingering_child_emits_only_done() {
+        let (_script, command) = fake_adapter(
+            "#!/bin/sh\nread line\n\
+             printf '%s\\n' '{\"type\":\"done\",\"text\":\"delivered\"}'\n\
+             sleep 15\n",
+        );
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Cli,
+                command,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        session.prompt(prompt("x")).unwrap();
+        let mut events = wait_terminal(&session).await;
         assert!(
             events
                 .iter()
-                .any(|e| matches!(&e.event, AiEvent::Error { message } if message.contains("adapter exploded")
-                    || message.contains("exited with"))),
-            "expected the adapter's error frame or the non-zero exit, got: {events:?}"
+                .any(|e| matches!(&e.event, AiEvent::Done { text } if text == "delivered")),
+            "expected the Done frame among: {events:?}"
+        );
+        // Watch past FRAME_TIMEOUT (10 s): the old loop timed the lingering
+        // child out and added an Error after the answer had been delivered.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(10_500);
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            events.extend(session.poll(128));
+        }
+        let terminals: Vec<_> = events
+            .iter()
+            .filter(|e| e.event.is_terminal())
+            .map(|e| &e.event)
+            .collect();
+        assert_eq!(
+            terminals.len(),
+            1,
+            "a lingering child after Done must not add a timeout Error: {events:?}"
+        );
+        assert!(
+            matches!(terminals[0], AiEvent::Done { text } if text == "delivered"),
+            "the Done frame must be the only terminal event: {events:?}"
         );
         session.close();
     }

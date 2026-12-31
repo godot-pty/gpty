@@ -43,7 +43,7 @@ Backends:
 
 Pane Settings lists these from `GptyAi.list_backends()` as a row of radio options rather than a free-text field, so a typo cannot survive until the first prompt: a program this machine does not have stays listed and selectable with a ` (not found)` suffix, and a value the list does not know is kept visible as `Custom: <value>` instead of being reset to a default you did not choose.
 
-The CLI bridge contract is one JSON request line in for a prompt and JSON event lines out (`thinking`, `delta`, `done`, `error`, `status`). Adapters translate a tool's documented hooks; nothing scrapes a TUI and nothing counts tokens.
+The CLI bridge contract is one JSON request line in for a prompt and JSON event lines out (`thinking`, `delta`, `done`, `error`, `status`). `done` and `error` end the exchange: gpty stops reading and closes the adapter's stdin, and a later non-zero exit does not add a second error. Adapters translate a tool's documented hooks; nothing scrapes a TUI and nothing counts tokens.
 
 A capture routed from a terminal concept can reach the pane only when you enable **Accept terminal concept captures**. That gate is off by default and is the whole security story of the feature: a capture is terminal output, and delivering it means that text leaves the pane and goes to a model. With the gate on, captures queue in the pane; **Auto-run** decides whether a capture starts a turn immediately, and **Run on last capture** replays the most recent one by hand. Auto-run is off by default and no file can turn it on; when you set it in the pane panel it is stored as your own preference for that pane and comes back with it after a restart, so a capture arriving on a restored pane follows the choice you made rather than a file's.
 
