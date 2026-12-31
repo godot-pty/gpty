@@ -622,22 +622,16 @@ alive=true elapsed=4.050155458s. Command: `cargo test -p gpty-ai ocr_repro_5 -- 
 
 ## AGENT-40
 
-**Fix the CancelSignal lost-wakeup race** - cancel() signals via notify_waiters(), which wakes only
-already-registered waiters and stores no permit, so if it runs between is_cancelled() returning
-false and the Notified future registering on its first poll (crates/gpty-ai/src/registry.rs:96-101)
-the wakeup is lost and the task awaits notified() forever even though is_cancelled() is now true.
-Register the waiter before checking the flag (e.g. Notified::enable()) or switch to
-watch/Notify::notify_one semantics that retain a permit. Gate with a tokio race harness: a task
-obtains cancel.notified() but is not polled yet, another thread calls cancel() inside that window,
-then the task is polled and notified() must resolve.
+**Fix the CancelSignal lost-wakeup race** - `CancelSignal::notified()` checked `is_cancelled()`
+before creating the `Notified` future, so a `cancel()` landing between the check and waiter
+registration was lost: `cancel()` stores the flag then calls `Notify::notify_waiters()`, which
+stores no permit and wakes only already-registered waiters. `notified()` now pins the `Notified`
+future, calls `enable()` to register it, then checks the flag before awaiting, so either the flag is
+observed or the registered waiter is woken. This covers both cancellable selects in `cli.rs` (frame
+read and post-EOF/post-terminal exit wait) and the `omp.rs` prompt select; `mock.rs` only polls
+`is_cancelled()` synchronously.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro (deterministic interleaving): a temporary registry.rs
-test asserting `!sig.is_cancelled(); sig.cancel(); timeout(150ms, sig.notify.notified())` timed out
-— tokio 1.54.1's Notified captures notify_waiters_calls at construction, so a cancel() landing
-between the is_cancelled() check and Notified creation increments the count before creation and the
-await never resolves. The three orderings tried earlier (created-before-cancel, cancel-before-check,
-registered waiter) all resolve but miss that window; hitting the concurrent window from another
-thread is rate-limited, and PROMPT_TIMEOUT 120s still mitigates.
+Commits: 358a11f
 
 ## AGENT-41
 
