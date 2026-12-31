@@ -256,12 +256,25 @@ impl TermGrid {
         }
     }
 
-    /// Take pending emulator-generated PTY replies (cursor reports, mode
+    /// Take up to `limit` pending emulator-generated PTY replies (cursor
+    /// reports, mode reports), leaving any remainder queued. The engine
+    /// writes them to the child PTY.
+    pub fn drain_replies_up_to(&mut self, limit: usize) -> Vec<Vec<u8>> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        lock_or_warn(&self.replies, "terminal replies")
+            .map(|mut q| {
+                let end = limit.min(q.len());
+                q.drain(..end).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Take all pending emulator-generated PTY replies (cursor reports, mode
     /// reports). The engine writes them to the child PTY.
     pub fn drain_replies(&mut self) -> Vec<Vec<u8>> {
-        lock_or_warn(&self.replies, "terminal replies")
-            .map(|mut q| q.drain(..).collect())
-            .unwrap_or_default()
+        self.drain_replies_up_to(usize::MAX)
     }
 
     /// Feed raw PTY output bytes into the terminal state machine.
@@ -1240,6 +1253,27 @@ mod tests {
             top_before, top_after,
             "resize must not delete rows on the alternate screen"
         );
+    }
+
+    #[test]
+    fn drain_replies_up_to_bounds_the_batch_and_keeps_the_remainder() {
+        let mut g = TermGrid::new(5, 20);
+        g.feed(b"\x1b[6n\x1b[6n\x1b[6n");
+        assert_eq!(
+            g.drain_replies_up_to(2).len(),
+            2,
+            "a bounded drain takes at most the limit"
+        );
+        assert_eq!(
+            g.drain_replies().len(),
+            1,
+            "the replies past the limit stay queued"
+        );
+        assert!(
+            g.drain_replies_up_to(0).is_empty(),
+            "a zero limit drains nothing"
+        );
+        assert!(g.drain_replies().is_empty(), "queue must drain");
     }
 
     #[test]

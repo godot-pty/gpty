@@ -1204,32 +1204,57 @@ async fn run_terminal_task(
         // dropped: writing them while holding the grid mutex would stall every
         // consumer of that grid — including the GDScript render poll —
         // whenever the child stops draining its stdin.
-        let drain_replies =
-            !writer_alive || pending_writes.len() < MAX_PENDING_WRITES || child_exit.is_some();
-        let replies = if drain_replies {
-            match &grid {
-                Some(g) => lock_or_warn(g, "pane grid")
-                    .map(|mut locked| locked.drain_replies())
-                    .unwrap_or_default(),
-                None => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
-        for reply in replies {
-            if !writer_alive {
+        //
+        // Drain in batches that fit the remaining pending-write budget so a
+        // single output chunk full of queries (up to READ_BUF_SIZE bytes can
+        // produce hundreds of replies) cannot push `pending_writes` past
+        // MAX_PENDING_WRITES; replies that do not fit stay queued in the grid.
+        loop {
+            let budget = if !writer_alive || child_exit.is_some() {
+                usize::MAX
+            } else {
+                MAX_PENDING_WRITES.saturating_sub(pending_writes.len())
+            };
+            if budget == 0 {
                 break;
             }
-            // No reader remains once the child has exited: dropping the reply
-            // keeps the pending queue bounded even though buffered output keeps
-            // draining past MAX_PENDING_WRITES.
-            if child_exit.is_some() {
-                continue;
+            let replies = match &grid {
+                Some(g) => lock_or_warn(g, "pane grid")
+                    .map(|mut locked| locked.drain_replies_up_to(budget))
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let drained = replies.len();
+            for reply in replies {
+                if !writer_alive {
+                    break;
+                }
+                // No reader remains once the child has exited: dropping the reply
+                // keeps the pending queue bounded even though buffered output keeps
+                // draining past MAX_PENDING_WRITES.
+                if child_exit.is_some() {
+                    continue;
+                }
+                // A query's answer is not optional: dropping it leaves the TUI
+                // re-anchoring against a cursor position it never learned. Queue it
+                // behind any pending write so it keeps the same backpressure.
+                pending_writes.push_back(PendingWrite::Reply(reply));
             }
-            // A query's answer is not optional: dropping it leaves the TUI
-            // re-anchoring against a cursor position it never learned. Queue it
-            // behind any pending write so it keeps the same backpressure.
-            pending_writes.push_back(PendingWrite::Reply(reply));
+            if !writer_alive || child_exit.is_some() || drained < budget {
+                break;
+            }
+            // The batch filled the budget. Flush before draining the next one
+            // so the cap holds throughout the drain; stop if the writer is
+            // backed up.
+            writer_alive = flush_pending_writes(
+                &mut pending_writes,
+                |op| op.write(&mut pty_handle),
+                &mut stdin_rx,
+                ctx.id,
+            );
+            if !writer_alive || pending_writes.len() >= MAX_PENDING_WRITES {
+                break;
+            }
         }
         if writer_alive {
             writer_alive = flush_pending_writes(
