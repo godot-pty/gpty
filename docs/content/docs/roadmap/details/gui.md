@@ -5230,34 +5230,54 @@ Commits: ceb932e
 
 ## GUI-209
 
-**The v0.8.10 catalog is pinned, measured, and captured** - the pre-v0.9 close-out. GUI-194's
-rail/sidebar width tween adds its own capture seam and the `settings-rail-width` state. Every effect
-and cue is reachable only through its table entry: `UiEffects.AMBIENT` carries `smoke` and `blueprint`
-with `budget_ms_1080p`/`budget_ms_4k`; `UiEffects.REACTIVE` carries all six shapes;
-`PaneTransitions.ANIMATIONS` carries `dissolve`. `effect_bench.gd` runs `smoke` and `blueprint` at
-1080p and 4K on Forward+ and Compatibility (the existing `Effect frame cost` invocations); record
-the raw baseline→effect (delta) cells in `docs/content/docs/agents/testing.md` and set animated
-budgets to 0.05 ms (the table's positive floor) and static to 0.
+**The v0.8.10 catalog is pinned, measured, and captured** - shipped 2026-12-29. The catalog is
+closed and its seams hold: `UiEffects.AMBIENT` carries the eleven ids (`smoke`, `fog`, `snow`,
+`rain`, `ember` animated; `blueprint` static join the original five), `UiEffects.REACTIVE` carries
+all six shapes (`tint`, `pulse`, `particles`, `edge_sweep`, `smoke_puff`, `corner_flare`) and
+`PaneTransitions.ANIMATIONS` carries `dissolve`; every new animated surface exposes its capture seam
+(`PaneEffects.pin`/`pin_cue`, `PaneTransitions.pin`, `UiMotion.pin_arrival`, `pin_agent_aura`,
+`pin_audio_scope`, `pin_divider_drag`, `pin_cursor_blink`, `pin_width_tween`).
 
-Pins and captures: every new animated surface has its seam (`PaneEffects.pin`, `pin_cue`,
-`PaneTransitions.pin`, `pin_arrival`, `pin_agent_aura`, `pin_audio_scope`, `pin_divider_drag`,
-`pin_cursor_blink`, `pin_width_tween`); `ui_capture.gd` adds only the v0.8.10 states
-`effect-gradient-static`, `effect-gradient-animated`, `effect-smoke`, `effect-fog`, `effect-snow`,
-`effect-rain`, `effect-ember`, `effect-blueprint`,
-`cue-tint-danger`, `cue-edge-sweep-accent`, `cue-smoke-puff-success`, `cue-corner-flare-warning`,
-`agent-aura-working`, `agent-aura-attention`, `reasoning-tools`, `reasoning-turn-live`,
-`inspector-thinking`, `media-audio`, `workspace-arrival`, `settings-rail-width`, `divider-drag`,
-`scrollback-hints`, `pane-dissolve`; the v0.8.8/v0.8.9 states belong to GUI-198/199.
-`scripts/ui-capture-check` passes every one.
+Measured 2026-12-29 with `effect_bench.gd` on the RTX 5070 Ti (Godot 4.7.2, 120 frames after 20
+warmup, median of three runs); the raw cells are recorded in `docs/content/docs/agents/testing.md`
+("Effect frame cost"): `smoke` (animated) 1080p Forward+ `197 -> 211 (14)` us, 4K Forward+ `195 ->
+374 (179)` us, 1080p Compatibility `214 -> 199 (0)` us, 4K Compatibility `217 -> 425 (208)` us;
+`blueprint` (static) 1080p Forward+ `219 -> 178 (0)` us, 4K Forward+ `193 -> 194 (1)` us, 1080p
+Compatibility `202 -> 196 (0)` us, 4K Compatibility `226 -> 212 (0)` us. Animated entries declare
+the table's 0.05 ms positive floor and static entries declare 0; the 208 us smoke 4K Compatibility
+cell is why smoke's 4K budget declares 0.2 ms (ember's 4K 0.1 ms is unchanged from GUI-223).
 
-Audits: `--audit-focus` and `--audit-accessibility` on the new surfaces report `unaccounted=0`,
-`unnamed=0`, `escape overlay ... closed=true`, and `reached == focusable` (except the known
-concept-editor first-member count); no `SCRIPT ERROR`. The screenshots page
-`docs/content/docs/roadmap/screenshots/v0.8.md` gains a `## v0.8.10 atmosphere and fluidity` section
-with `v0.8.10_<n>.png` images and captions naming each row and its numbered boxes.
-Hidden/minimized/Off: each new animated surface stops its clock under the same predicate as GUI-202
-(`_aura_allowed`) or `PaneEffects._sync_clock`; a test asserts no timer/redraw remains when the pane
-is hidden and Motion is Off.
+Captures: the 23 v0.8.10 states are staged in `godot/tests/bench/ui_capture.gd` and
+`scripts/ui-capture-check --unique <the 23 states> -- <the 23 states>` passes - every state's two
+runs are pixel-identical, perturbing `effect-gradient-static` changes only that state, all 253 pairs
+are distinct frames, and the unpinned-arrival control is refused. The screenshots page's `v0.8.10
+atmosphere and fluidity` section now carries the missing five images - `v0.8.10_19_media-audio`,
+`_20_settings-rail-width`, `_21_divider-drag`, `_22_scrollback-hints`, `_23_pane-dissolve` - with
+captions naming each row, and all 23 release images were re-captured from this pinned tree (earlier
+frames carried the unpinned focus border or a pre-tweak sidebar glyph). The capture harness's
+`_pin_focus_sweep` now pins each pane body's settled focus alpha (1.0 focused, 0.0 unfocused) for
+ordinary states, while a state's explicit `focus_sweep` fraction and the agent-aura states'
+border-off pin still win: a background capture run can be denied desktop window focus, which made
+the live focus border flake on `effect-blueprint` in the first check run.
+
+Audits: `--audit-focus` and `--audit-accessibility` over all 23 states report `unaccounted=0`,
+`unnamed=0`, `reached == focusable` (`39/39` on the effect, cue, aura, rail, scrollback and dissolve
+surfaces; `41/41` on reasoning, inspector and media; `42/42` on workspace-arrival; `47/47` on
+divider-drag), `escape overlay=SettingsPanel closed=true` on the two Settings states
+(`settings-rail-width`, `pane-dissolve`), and no `SCRIPT ERROR`.
+
+Hidden/minimized/Off: `test_a_hidden_pane_with_motion_off_keeps_the_animated_clock_stopped` proves
+`PaneEffects._sync_clock` stops the Timer on hide and stays stopped through Motion Off until visible
+and in motion again; `test_hiding_the_audio_scope_stops_the_redraw_clock` proves
+`AudioScope._sync_process` stops per-frame work when hidden; `test_hiding_resets_the_aura_phase`
+adds the hidden `_aura_allowed()` refusal beside the existing `_aura_gate`
+hidden/Motion-Off/minimized truth table. Scoped GUT: `test_pane_effects.gd` 36/36,
+`test_media_pane.gd` 29/29.
+
+Screenshot: *The v0.8.10 atmosphere and fluidity catalog*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 012f104, 98d18bb, fdfdb69
 
 ## GUI-210
 
@@ -5987,22 +6007,54 @@ Commits: 8a3dc8b
 
 ## GUI-233
 
-**The sidebar's user colour has the title bar's ungraded-ink defect** - found 2026-12-08 during
-GUI-220's class fix: `cfg_sidebar_bg` paints the sidebar while its text and control inks are the
-theme's TEXT/TEXT_MUTED, graded only against the page surfaces (`CONTRAST_PAIRS` has no
-sidebar-vs-user entry), so a user-chosen light sidebar under dark chrome reproduces the
-unreadable-ink defect for every sidebar surface - the Add Pane glyph grid, the workspace/profile
-rows and the pane list. `StatusBar.apply_chrome_colors` needs the same audit. Fix direction: reuse
-`UiPalette.readable_ink` and `UiWidgets.bar_ink` over the sidebar's clusters (plated children
-excluded the way the pill is), graded in both palettes, plus a capture state with a light sidebar
-under dark chrome. Test: colour assertions beside `test_window_chrome.gd`'s
-`test_the_wordmark_ink_follows_the_bar_colour` and in `test_workspace_settings.gd`'s live-re-apply
-pass.
+**The sidebar's user colour has the title bar's ungraded-ink defect** - fixed 2026-12-30.
 
-Placement decision (2026-12-08, release review pause): moving to v0.8.10 rather than blocking the
-v0.8.9 tag. GUI-220 closed the title-bar half of the class; fixing the sidebar now would re-shoot
-every release capture (all five frames carry the sidebar) hours before the cut. Not declined - the
-ink walk (`UiWidgets.bar_ink`) and the grading pattern exist and the fix direction stands.
+Before: `cfg_sidebar_bg` paints the sidebar's ground, but the ink drawn directly on it - the header
+and section headings, the Add Pane glyph grid, the row action glyphs, the section Help and fold
+controls and the icon rail - resolved the theme's `TEXT`, graded only against the page tokens in
+`CONTRAST_PAIRS`. A user-light sidebar (`d6d7dd`) under dark chrome put `e6e8ec` on it at 1.17:1,
+the same class GUI-220 closed for `cfg_title_bar_bg`.
+
+What shipped: `Sidebar.apply_colors()` derives the ink with
+`UiPalette.readable_ink(SettingsManager.cfg_sidebar_bg)` and `Sidebar._ink_tree()` pushes it through
+`UiWidgets.bar_ink` over only the controls that draw directly on that ground (`ICON_BUTTON` glyph
+buttons and bare `Label`s). Plated controls - the window-mode `OptionButton`, the text-button rows
+(`Search`/`Settings`/`Feedback`, workspace, profile and pane labels, the catalog hint) and the
+inline rename `LineEdit` - sit on themed `SURFACE_RAISED` already graded in `CONTRAST_PAIRS` and
+keep their theme ink, so the active-row `ACCENT_BUTTON` role is untouched. `Sidebar.build()` runs
+the pass at the end of construction, new/rebuilt rows ink as they are created, and
+`WorkspaceSidebarCoordinator.apply_colors()` reaches it from `Workspace._apply_ui_colors` - the one
+funnel for colour and palette changes - so startup, a live `cfg_sidebar_bg` change and a palette
+switch all re-push. A section taken into the icons-mode flyout card is re-inked for the card's
+`SURFACE` on `take_section` and palette changes, and returns to the sidebar ink on
+`release_section`. The sibling in `settings_preview.gd::_style_strip` - the three Appearance
+preview-strip bars that stand in for sidebar text on the same `cfg_sidebar_bg` - now draws with that
+derived ink instead of `TEXT_MUTED` (1.83:1 on `d6d7dd` before).
+
+StatusBar audit: `apply_chrome_colors` paints `UiPalette.active().SURFACE_RAISED`, a palette token
+rather than a user colour, and its `TEXT`/`TEXT_MUTED` labels are graded against that surface in
+`CONTRAST_PAIRS` (4.5:1, both sets) - no code change needed.
+
+Tests: `test_sidebar.gd::test_the_sidebar_ink_follows_the_user_sidebar_colour` (both palettes x
+cross-colour ground `d6d7dd`/`1a1a1a`; heading, Add Pane glyph, section action glyph and rail glyph
+equal `UiPalette.readable_ink(bg)` and clear 4.5:1; the plated Search row keeps the theme ink;
+`take_section`/`release_section` switch between card and sidebar ink) and the live-re-apply
+assertions in `test_workspace_settings.gd::test_ui_colors_apply_live_to_existing_wrappers` (heading
+and section glyph follow `cfg_sidebar_bg = Color(0.1,0.1,0.9)` after `save_settings()`, clearing
+4.5:1), plus `test_settings_preview.gd::test_the_strip_bars_take_the_sidebar_derived_ink` (the strip
+bars equal the derived ink and clear 4.5:1). Scoped `./scripts/gut-check`: `test_sidebar.gd` 56/56,
+`test_workspace_settings.gd` 52/52, `test_sidebar_modes.gd` 24/24, `test_settings_preview.gd` 18/18;
+`./scripts/check-theme-tokens` clean. Evidence: capture state `v0810-sidebar-contrast` (a user-light
+sidebar under dark chrome, four panes); the PNG shows the unplated sidebar ink dark and readable
+over `d6d7dd` while plated rows keep their themed surface, and `scripts/ui-capture-check --unique
+v0810-sidebar-contrast v089-brand-contrast -- v0810-sidebar-contrast v089-brand-contrast` passes
+(both states repeat pixel-identically, the perturb changes only its own frame, the pair is distinct,
+the unpinned arrival is refused).
+
+Screenshot: *v0.8.10: readable sidebar ink over a user-chosen sidebar colour*
+([captures](../screenshots/v0.8.md#screenshots)).
+
+Commits: 05236d2, 4b0e3d5
 
 ## GUI-234
 
@@ -6063,34 +6115,65 @@ tests verifying `OverlayPanel` focus/Escape behaviour and slot-swap commit keepi
 
 ## GUI-236
 
-**A SubViewport paused on focus loss can be photographed as a stale frame** - found fixing the
-GUI-222 capture pin. `VaultGraph3D._request_render` sets the graph SubViewport to `UPDATE_DISABLED`
-on `NOTIFICATION_APPLICATION_FOCUS_OUT` (routed through `_pause_for_hidden`), so a desktop focus
-steal landing between the settled render and the photo read leaves the capture reading a disabled
-viewport; the 395k-px viewport-wide diff recorded in the GUI-222 detail is exactly this stale frame,
-not subtle motion. The `pin_view` capture seam papers over it for the graph alone - the class is
-broader. Audit every `render_target_update_mode` writer for the same focus gate (the non-test
-writers are `godot/scenes/ui/vault_graph_3d.gd` and `godot/scenes/terminal/pane_effects.gd`),
-starting with the vault graph's sibling views - the Settings preview reuses the shipped view in
-embedded mode (GUI-193).
+**A SubViewport paused on focus loss can be photographed as a stale frame** - fixed 2026-12-30.
+
+Audit of every non-test `render_target_update_mode` writer:
+
+- `godot/scenes/ui/vault_graph_3d.gd` is the only `UPDATE_DISABLED` writer
+(`_request_render` on `NOTIFICATION_APPLICATION_FOCUS_OUT` through `_pause_for_hidden`). The view
+has two photographed surfaces: the wiki pane's orbital map and the Settings preview's embedded
+`VaultGraph3D` (GUI-193).
+- `godot/scenes/terminal/pane_effects.gd` writes `UPDATE_ONCE` only (pin,
+Motion Off, `_tick`, buffer construction); its focus gate stops the Timer and gates `_clock_wanted`,
+never disabling the buffer.
+
+What shipped: `godot/tests/bench/ui_capture.gd` now replaces the single-orbit `_pinned_graph` with a
+workspace tree walk (`_pin_views`) that pins every visible `CanvasItem` exposing `pin_view`, so both
+`VaultGraph3D` surfaces - the wiki pane graph and the Settings preview sample - stay renderable
+through a focus steal; the recorded views are unpinned right after the image read. The ad-hoc pin
+inside the wiki-graph orbit branch is gone, so a 3D graph state no longer depends on the `orbit`
+flag to be capture-pinned. The `pin_view` / `unpin_view` seam itself already cleared and restored
+the pause (GUI-222); tree visibility still owns the hidden pause.
+
+Tests: `test_pane_effects.gd::test_a_pinned_effect_buffer_survives_a_focus_steal` (pinned buffer
+stays `UPDATE_ONCE`, focus-in does not restart a pinned clock),
+`test_vault_graph_3d.gd::test_a_pinned_embedded_view_survives_a_focus_steal` (embedded pin holds
+through focus-out, visibility still disables, unpin returns the backgrounded pause), and
+`test_settings_preview.gd::test_the_graph_sample_pins_through_a_focus_steal` (the preview's embedded
+graph is the sibling view the capture photographs). Scoped GUT: `test_pane_effects.gd` 37/37,
+`test_vault_graph_3d.gd` 23/23, `test_settings_preview.gd` 19/19; `scripts/ui-capture --check` loads
+131 states with the negative probe refused. Evidence: `scripts/ui-capture-check --
+v089-performance-preview wiki-graph` passes both determinism runs and the perturb leg
+(`v089-performance-preview` changed only).
+
+Commits: 1284791
 
 ## GUI-237
 
-**Effect look capture harness** - visual tweaks to an ambient shader need a one-command look check:
-effect id plus a pinned phase list rendered to PNG on a dark ground, no full app. The committed
-harnesses answer other questions - `ui_capture` pins whole UI states (minutes, full window),
-`effect_bench` measures GPU frame cost (no pixels) - so every look round hand-builds a throwaway
-capture instead.
+**Effect look capture harness** - shipped 2026-12-30 as `effect_bench.gd`'s `BENCH_LOOK=1` mode:
+`BENCH_LOOK=1 BENCH_EFFECT=<id> BENCH_PHASES=0,2.7,5.3,8.0 BENCH_OUT=<abs dir> godot --path godot
+--disable-vsync -s res://tests/bench/effect_bench.gd` renders one PNG per pinned phase
+(`<effect>-<phase>.png`) on the dark SURFACE ground in the existing offscreen SubViewport, no full
+app and no timing. The static path draws a ground-coloured ColorRect (shaders read `COLOR.rgb`), the
+animated path a `GradientTexture2D` TextureRect (shaders read `texture(TEXTURE, UV)`), matching
+`PaneEffects`; both receive the Full uniforms (`strength` 1.0, the dark palette accent, `rows` from
+an 18 px cell, `quad_px`, `cell_px`, and `phase` for animated shaders) and the readback is converted
+to RGBA8 before `save_png`. Static ids have no `phase` uniform and render once as `<effect>.png`;
+the look defaults to 1280x720 (`BENCH_SIZE` overrides) and refuses headless, a missing/relative
+`BENCH_OUT`, `BENCH_EFFECT=none`, an unknown id and a non-float `BENCH_PHASES` with exit 2. The
+timing path is unchanged.
 
-Evidence (2026-12-11, effect-polish session): the multi-phase strip review was a throwaway `-s`
-script written and deleted, then the snow radius tweak rebuilt the same idea from scratch as a
-`/tmp` minimal project (two parse-error rounds on `SceneTree._process` and `Image.resize`
-signatures), and the final re-pin still went through `ui_capture`. A committed
-`godot/tests/bench/effect_look.gd` (`-s`, env-gated effect id and phases, one PNG per phase) or a
-`LOOK` mode on `effect_bench` would own the sequence; the throwaway scripts are the signal.
+Tests: `test_ui_effects.gd::test_the_bench_preloads_the_same_effect_shaders` pins
+`effect_bench.gd`'s preloaded `SHADERS` table to `UiEffects.AMBIENT`; the GUT bench compile smoke
+loads the modified `-s` entry point. Scoped GUT: `test_ui_effects.gd` 14/14. Verification on Godot
+4.7.2 Forward+ (RTX 5070 Ti): snow at phases 0, 2.7, 5.3, 8.0 wrote four 1280x720 PNGs with
+pixel-differing frames across the ground; `crt` and `blueprint` wrote one frame each (`crt.png`,
+`blueprint.png`); aurora at 320x180 with phases `0, 0.5, 1.25` wrote `aurora-0.png`,
+`aurora-0.5.png`, `aurora-1.25.png`; headless, relative/missing out, invalid phases, `none` and
+unknown-id runs all exited 2; the timing mode still printed `baseline_us/effect_us/delta_us` (grain
+at 64x64).
 
-Polish position: nothing breaks without it, but it is the verification seam every future shader
-tweak will rebuild by hand.
+Commits: bb5d961
 
 ## GUI-238
 
@@ -6107,19 +6190,25 @@ and all tables agree.
 
 ## GUI-239
 
-**Rank only visible panes for Alt+Arrow focus** - _shift_focus collects get_nodes_in_group("panes")
-tree-wide with no visibility or workspace filter (godot/scenes/autoloads/focus_manager.gd:19-21),
-while hidden-workspace panes stay in that group (pane_body.gd:58) and Workspace only toggles
-grid.visible and process_mode (workspace.gd:1933-1934). A hidden pane can win best, where
-grab_focus() is a no-op or raises an engine error — the same failure worked around at
-workspace.gd:1947-1949 — and its never-laid-out zero-sized get_global_rect() puts its centre at
-(0,0), skewing the distance ranking. Filter candidates to panes that are visible in the tree within
-the active workspace before ranking. Add a headless test with two workspaces asserting Alt+Arrow
-lands on a pane in the active workspace.
+**Rank only visible panes for Alt+Arrow focus** - fixed 2026-12-31. `FocusManager._shift_focus`
+collected the whole `panes` group and ranked every control, including panes in hidden workspaces
+whose stale layout rects could sit closer than the visible neighbour. The candidate loop now drops
+any pane that is not `is_visible_in_tree()` (the active workspace's grid is the only visible one, so
+hidden-workspace panes no longer compete) and skips the current focus owner there, before the
+direction and distance ranking. A hidden pane can no longer win and `grab_focus()` never targets
+one.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: OCR31 owner after _shift_focus(RIGHT):
-HiddenPane:<Control#161732364327> OCR31 owner==hidden_pane: true OCR31 owner==visible_pane: false
-1/1 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_31.gd`.
+Headless regression tests: `test_alt_left_lands_on_the_visible_left_pane` and
+`test_alt_right_lands_on_the_visible_right_pane` in
+`godot/tests/integration/test_focus_navigation.gd` restore two workspaces (one hidden full-width
+pane whose laid-out centre sits between the active workspace's two side-by-side panes), switch to
+the active workspace, focus a visible pane and dispatch real Alt+Left/Alt+Right key events. Before
+the fix the hidden pane won the ranking and the focus owner became null; after the fix focus lands
+on the visible neighbour in the active workspace. `test_focus_navigation.gd` 2/2 passed;
+`test_keyboard_focus.gd` 14/14, `test_startup_focus.gd` 3/3 and `test_workspace_switch_arrival.gd`
+4/4 passed; `check-uid-pairs`, `check-workspace-extraction` and `check-ui-widgets` passed.
+
+Commits: 9719b26
 
 ## GUI-240
 
@@ -6139,17 +6228,20 @@ Commits: d499c6d
 
 ## GUI-241
 
-**Reset graph node modulate to neutral white** - _update_error_display resets non-error nodes with
-self_modulate = UiPalette.active().TEXT (godot/scenes/ui/concept_graph_editor.gd:615-618), but TEXT
-is label ink (#e6e8ec dark, #1b1e24 light per ui_palette.gd), not white; because self_modulate
-multiplies the rendered colour, every clean node is permanently tinted — slightly dim in dark mode,
-almost black in light mode. Use Color(1,1,1,1) or a named neutral constant for the reset. Add a
-headless assertion that after a rebuild with no errors every node's self_modulate equals
-Color(1,1,1,1) under both palettes.
+**Reset graph node modulate to neutral white** - fixed 2026-12-31. `_update_error_display()` reset
+clean nodes' `self_modulate` to `UiPalette.active().TEXT` (label ink, `#e6e8ec` dark / `#1b1e24`
+light); because `self_modulate` multiplies the rendered colour, every clean graph node was
+permanently tinted — dim in dark mode, near-black in light mode. The clean reset is now identity
+white `Color(1, 1, 1, 1)`; error-referenced nodes still take `UiPalette.active().DANGER`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_41.gd *
-test_clean_node_is_reset_to_ink_instead_of_white 1/1 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot
-./scripts/gut-check test_ocr_repro_41.gd`.
+Headless regression test: `test_clean_nodes_reset_to_neutral_white_under_both_palettes` in
+`godot/tests/integration/test_concept_graph_editor.gd` opens a clean rule set, rebuilds the canvas
+under `UiPalette.MODE_DARK` and `UiPalette.MODE_LIGHT`, asserts no errors, and asserts every node's
+`self_modulate == Color(1, 1, 1, 1)`. Before the fix it failed under both palettes (dark `#e6e8ec`,
+light `#1b1e24`); after the fix `GODOT=<pinned 4.7.2> ./scripts/gut-check
+test_concept_graph_editor.gd` passed 12/12 tests with 135 asserts.
+
+Commits: 7b0ae19
 
 ## GUI-242
 
@@ -6191,21 +6283,24 @@ Commits: 512ea02
 
 ## GUI-244
 
-**Check double_click before pressed in the window chrome mouse handler** - In
-godot/scenes/ui/window_chrome.gd:358-362 the drag branch tests `pressed` and `button_index ==
-MOUSE_BUTTON_LEFT` first, so Godot's second press of a double click (which carries `double_click ==
-true` and `pressed == true`) matches it and only starts a window drag; the `elif` that calls
-`toggle_fullscreen()` is unreachable, and the drag also kicks in on the first press, which is what
-makes the gesture feel broken. Reorder the handler to test `event.double_click` before `pressed`,
-and suppress drag start while the press is part of a double click. Gate with a unit test that feeds
-`InputEventMouseButton{pressed=true, button_index=MOUSE_BUTTON_LEFT, double_click=true}` and asserts
-`toggle_fullscreen()` fires and no drag begins; note the recipe is written but not yet executed, and
-Godot only sets `double_click` on the second press (godotengine/godot#88872, still open), so the
-test must model that.
+**Check double_click before pressed in the window chrome mouse handler** - fixed 2026-12-31.
+`_on_titlebar_gui_input()` tested the left-button `pressed` branch first, so Godot's second press of
+a double-click (`double_click == true` and `pressed == true`) started a window drag and the
+`toggle_fullscreen()` branch was unreachable. The handler now tests `double_click` before `pressed`,
+calls `toggle_fullscreen()` for that press, and returns without starting a drag; normal single
+presses route through the overridable `_start_window_drag()` seam to
+`DisplayServer.window_start_drag()`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_53.gd *
-test_second_press_of_a_double_click_never_reaches_the_toggle_branch 1/1 passed.. Command:
-`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_53.gd`.
+Headless regression test `test_the_second_press_of_a_double_click_toggles_without_dragging` in
+`godot/tests/unit/test_window_chrome.gd` models Godot's two-press sequence (only the second press
+carries `double_click = true`): the first left press starts one drag and no toggle, the second
+starts no additional drag and toggles fullscreen once. Against the old handler the new test failed
+(7/8 unit tests, with 0 toggles observed and the old direct `DisplayServer` drag call bypassing the
+seam), and after the fix `GODOT=<pinned 4.7.2> ./scripts/gut-check -d unit -s test_window_chrome.gd`
+passed 8/8 tests with 30 asserts; `./scripts/gut-check -d integration -s test_window_chrome.gd`
+passed 10/10.
+
+Commits: 233d178
 
 ## GUI-245
 
@@ -6679,17 +6774,22 @@ cards, edit raw column names, reorder within a column, and drag or keyboard-move
 columns. The property editor supports generic open/in_progress/blocked/done status, priority/badges,
 assignees, tags, labels, and extensible typed dates without discarding unknown fields.
 
-All edits operate on the source-span model and return a fresh stamp/document. Optimistic updates
-roll back on refusal; conflicts leave the user's draft intact and offer reload/review rather than
-clobbering terminal edits. Raw-column drag/drop has a drop indicator and equivalent keyboard
-operation. Do not move files, infer virtual-lane mutations, edit detail bodies, or interpret roadmap
-statuses specially in this generic editor.
+All edits operate on the source-span model and return a fresh stamp/document. Use commit-then-apply:
+call IPC-55 first, leave the current model/selection/focus unchanged while the bounded synchronous
+write runs, and update the model only from the returned document/stamp after success. There is no
+optimistic mutation or rollback. Refusal/conflict leaves the displayed board unchanged and the
+user's draft intact, with reload/review offered instead of clobbering terminal edits. Raw-column
+drag/drop has a drop indicator and equivalent keyboard operation. Do not move files, infer
+virtual-lane mutations, edit detail bodies, or interpret roadmap statuses specially in this generic
+editor.
 
 Add model/GUT tests for every field, literal-sigil escaping, invalid dates, duplicate metadata
-warnings, keyboard and pointer moves, create/delete, conflict rollback, and untouched-source golden
-files through the real FFI. Verify unknown fields/comments/prose remain byte-identical outside
-touched spans. Acceptance: scoped Kanban tests and `cargo test -p gpty-gdext` pass, and a live smoke
-demonstrates save followed by terminal-side observation of the expected one-file change.
+warnings, keyboard and pointer moves, create/delete, success applying exactly the returned
+document/stamp, refusal leaving model and focus unchanged, conflict preserving drafts, and
+untouched-source golden files through the real FFI. Verify unknown fields/comments/prose remain
+byte-identical outside touched spans. Acceptance: scoped Kanban tests and `cargo test -p gpty-gdext`
+pass, and a live smoke demonstrates save followed by terminal-side observation of the expected
+one-file change.
 
 ## GUI-269
 
@@ -6699,17 +6799,24 @@ bounded section reads/writes and GUI-268 supplies card editing. Add the correspo
 linked section. Reuse CodeEdit, MarkdownView preview, MarkdownAnchors, ScrollHints, and the
 Wiki-style dirty-buffer leave guard rather than building another Markdown editor.
 
-Opening a card retains board/source identity and fragment. Save uses the loaded section stamp,
-leaves all bytes outside the section untouched, and returns conflict without replacing the dirty
-buffer. Closing, switching cards, reloading, or pane teardown with a dirty draft requires an
-explicit non-destructive choice. Large parent detail files are never loaded wholesale into GDScript.
+Opening a card retains board/source identity, fragment, and effective `detail_edit: full |
+prose_only | read_only` capability. Save uses the loaded section stamp and commit-then-apply: the
+backend writes first and the drawer replaces its clean model only from the returned section/stamp;
+there is no optimistic mutation or rollback. All bytes outside the section remain untouched.
+`prose_only` delegates protected-field enforcement to CORE-62 and displays that ID/title/provenance
+fields are domain-owned; `read_only` disables editing with an accessible explanation.
+Refusal/conflict leaves the current model and dirty draft intact. Closing, switching cards,
+reloading, or pane teardown with a dirty draft requires an explicit non-destructive choice. Large
+parent detail files are never loaded wholesale into GDScript. Roadmap activation is GUI-276;
 Wiki/Open-As routing and automatic polling are separate integrations.
 
-Add FFI fragment/error tests plus GUT coverage for clean open/save, preview, dirty navigation/close,
-conflicting external writes, focus return, and accessible editor/preview controls. Include a
-large-file fixture proving only the selected section crosses the FFI. Acceptance: scoped GUT, `cargo
-test -p gpty-gdext`, `check-ffi-surface`, and a live conflict smoke pass with no secondary file
-write or silent data loss.
+Add FFI fragment/error/policy tests plus GUT coverage for clean open/save, authoritative returned
+section/stamp application, refusal with unchanged model/draft, preview, dirty navigation/close,
+conflicting external writes, focus return, and accessible editor/preview/read-only controls. Include
+a large-file fixture proving only the selected section crosses the FFI and prose-only attack
+fixtures proving protected lines never reach staging. Acceptance: scoped GUT, `cargo test -p
+gpty-gdext`, `check-ffi-surface`, and a live conflict smoke pass with no secondary file write or
+silent data loss.
 
 ## GUI-270
 
@@ -6761,15 +6868,19 @@ Viewer.
 
 Extend `WorkspacePaneLifecycle.request_pane_into`
 (`godot/scenes/terminal/workspace_pane_lifecycle.gd:174`), not the Workspace root, with canonical
-single-file board identity for focus-or-spawn. Add WikiPane Open as Kanban and the detail drawer's
-Open in Wiki request using validated absolute/relative paths. Do not duplicate board
-detection/parsing in GDScript and do not add directory-board targets before CORE-63/GUI-273.
+single-file board identity for focus-or-spawn. Add WikiPane Open as Kanban using validated
+absolute/relative paths. The detail drawer offers Open in Wiki only when its effective capability is
+`detail_edit: full`; hide it for `prose_only` and `read_only`, because WikiPane/vault_note_write
+cannot enforce protected roadmap ID/title/Commits fields. The guarded drawer remains the Kanban
+editing surface for restricted details. Do not duplicate board detection/parsing in GDScript and do
+not add directory-board targets before CORE-63/GUI-273.
 
 Tests cover `.board` default/source routes, `.md` compatibility, canonical-path deduplication,
-requested-fragment navigation, Wiki handoffs, missing/escaping paths, keyboard activation, and
-preservation of media/system-open routes. Acceptance: scoped routing/Wiki/pane-lifecycle GUT plus
-live smoke proves one existing board is focused rather than duplicated and all prior routes remain
-intact. Update the affected user and repo-map documentation in the same row.
+requested-fragment navigation, full-policy Wiki handoffs, hidden restricted-policy Wiki handoffs,
+missing/escaping paths, keyboard activation, and preservation of media/system-open routes.
+Acceptance: scoped routing/Wiki/pane-lifecycle GUT plus live smoke proves one existing board is
+focused rather than duplicated, restricted details cannot bypass policy through the drawer, and all
+prior routes remain intact. Update the affected user and repo-map documentation in the same row.
 
 ## GUI-273
 
@@ -6784,36 +6895,42 @@ GUI-267, GUI-270, GUI-271, and GUI-272.
 Add the directory Open as Kanban target now that the backend exists; preserve existing FileTree
 directory navigation and Wiki-vault choices. Display root-index, frontmatter-grouped, and
 folder-per-lane boards in source/deterministic order, but keep all directory cards read-only in this
-slice. Custom grouping and virtual-lane field mutations are GUI-275; no file rename or link rewrite
-is offered here.
+slice. A persistent read-only indicator and accessible tooltip explain that folder-per-lane cards
+cannot be dragged because moving files can break links, and direct users to frontmatter `group_mode:
+field` for movable directory cards. Custom grouping and virtual-lane field mutations are GUI-275; no
+file rename or link rewrite is offered here.
 
 GUT covers breadcrumbs, cycles, deterministic grouping from the backend, job cancellation,
-clean/dirty external refresh, focus restoration, and accessible loading/error states. Integration
-tests cover directory routing and canonical focus. Measure navigation and refresh against the
-CORE-63 4,000-card fixture without constructing offscreen cards. Acceptance: scoped GUT/live smoke
-and the large-tree measurement pass with bounded loading and no card/file mutation.
+clean/dirty external refresh, focus restoration, accessible loading/error states, and the
+visible/screen-reader folder-lane read-only explanation. Integration tests cover directory routing
+and canonical focus. Measure navigation and refresh against the CORE-63 4,000-card fixture without
+constructing offscreen cards. Acceptance: scoped GUT/live smoke and the large-tree measurement pass
+with bounded loading and no card/file mutation.
 
 ## GUI-274
 
 **Kanban opens the projected gPTY roadmap read-only** - BUILD-372 establishes `roadmap/` as the sole
 writable domain source; GUI-273 supplies nested navigation and GUI-275 supplies view grouping. Add
 Open Project Roadmap when the workspace contains the canonical `roadmap/roadmap.board`, using
-canonical focus-or-spawn and the existing directory/card/detail views. Depends on BUILD-372,
-GUI-273, and GUI-275.
+canonical focus-or-spawn and the existing directory/card/detail views. This slice is read-only end
+to end; GUI-276 separately enables guarded detail-prose writes. Depends on BUILD-372, GUI-273, and
+GUI-275.
 
-Consume the parsed `read_only` capability already emitted by BUILD-371 and enforced by CORE-61/62
-and IPC-55; this GUI row adds no second policy mechanism. Hide/disable mutation controls and surface
-the backend's `read_only` refusal rather than merely relying on hidden buttons. Default presentation
-retains source row order because order is priority. The adapter displays open, done, dropped, and
-wontfix as four distinct states; it never translates dropped/wontfix into generic blocked or adds an
-in-progress roadmap state. Titles, IDs, detail evidence, commit provenance, and screenshot links
-remain intact. Optional view-only regrouping must not reorder or rewrite the source.
+Consume the board `read_only` and independent `detail_edit` capabilities emitted by BUILD-371 and
+enforced by CORE-61/62 and IPC-55. Hide/disable board and detail mutation controls and surface
+backend refusals rather than merely relying on hidden buttons. Default presentation retains source
+row order because order is priority. The adapter displays open, done, dropped, and wontfix as four
+distinct states; it never translates dropped/wontfix into generic blocked or adds an in-progress
+roadmap state. Titles, IDs, detail evidence, commit provenance, and screenshot links remain intact.
+Optional view-only regrouping must not reorder or rewrite the source.
 
-Tests cover exact status mapping, queue order, read-only FFI refusal, hidden mutation actions,
-detail/capture navigation, dropped versus wontfix fixtures, missing projection, and canonical focus
-identity. A live smoke opens the real roadmap through FileTree and the empty-state action and
-verifies no tile operation writes index/status/provenance files. Acceptance: scoped GUT/FFI tests
-and live smoke pass; roadmap audit and sync-docs `--check` remain clean after the session.
+Do not offer Open in Wiki for protected roadmap details in this slice; WikiPane cannot enforce
+either read-only or prose-only policy. Tests cover exact status mapping, queue order, read-only FFI
+refusal, hidden board/detail mutation actions, detail/capture navigation, dropped versus wontfix
+fixtures, missing projection, hidden Wiki handoff, and canonical focus identity. A live smoke opens
+the real roadmap through FileTree and the empty-state action and verifies no tile operation writes
+index/status/provenance/detail files. Acceptance: scoped GUT/FFI tests and live smoke pass; roadmap
+audit and sync-docs `--check` remain clean after the session.
 
 ## GUI-275
 
@@ -6828,10 +6945,12 @@ the load/group request rather than maintaining a second grouping implementation.
 
 Virtual-lane drag and keyboard moves update only the selected field in the card's existing file with
 its expected stamp; they never rename the file, derive a folder destination, or rewrite
-inbound/outbound links. Folder-per-lane boards and documents with the parsed `read_only` capability
-remain read-only. Multi-valued fields define exact add/remove semantics, unknown groups are
-deterministic, and conflicts preserve the draft/selection while offering review/reload. Generic
-statuses remain distinct from the later read-only roadmap adapter.
+inbound/outbound links. Use the same commit-then-apply contract as GUI-268: the model changes only
+from the document/stamp returned after a successful write, never optimistically. Folder-per-lane
+boards and documents with the parsed `read_only` capability remain read-only and retain GUI-273's
+accessible explanation. Multi-valued fields define exact add/remove semantics, unknown groups are
+deterministic, and refusal/conflict leaves the model unchanged while preserving the draft/selection
+for review/reload. Generic statuses remain distinct from the later read-only roadmap adapter.
 
 Add model/GUT tests for every precedence combination, built-in/custom field, multi-valued cards,
 unknown/empty groups, keyboard and pointer moves, malformed group_field, a read-only root with a
@@ -6839,3 +6958,31 @@ nested `read_only: false` child, conflict recovery, and untouched-source golden 
 the named field's source span changes and no file rename/link rewrite occurs. Acceptance: scoped GUT
 and real-FFI mutation tests pass for nested/frontmatter boards; navigation performance remains
 covered by GUI-273 and is not repeated as this row's acceptance.
+
+## GUI-276
+
+**Roadmap detail prose edits preserve domain-owned fields** - GUI-274 opens the projected roadmap
+read-only and CORE-62/IPC-55 expose the independent `detail_edit: prose_only` capability. Enable the
+existing section-sliced detail drawer for roadmap detail prose while keeping every index/board
+mutation read-only. This is the v0.8.13 slice that makes roadmap evidence editable in gPTY without
+bypassing structural domain rules. Depends on GUI-274 and CORE-62.
+
+The backend must reject changes to the `## AREA-N` heading, the exact `**Title** - ` prefix, every
+`Commits:` line, and any injected roadmap-ID heading before staging. Only prose after the title
+separator and elsewhere in the unique section is editable. Use commit-then-apply: CORE-62 returns
+the updated section/stamp and the drawer updates only after success; refusal/conflict leaves the
+draft and current model intact for review/reload. Index add/close/status/title/order operations
+remain exclusively in `scripts/roadmap` or another domain-aware tool. Terminal/editor use remains
+possible and is not a security boundary.
+
+Do not offer the detail drawer's Open in Wiki action for roadmap or other non-full detail policies:
+WikiPane/vault_note_write cannot enforce prose-only fields. Generic full-policy details retain that
+handoff through GUI-272. The guarded drawer is the supported Kanban edit path for roadmap prose;
+this row does not add WikiPane policy enforcement or roadmap index editing.
+
+Tests cover successful prose-only saves, commit-then-apply model updates, exact protected-line
+preservation, attempted ID/title-prefix/Commits/injected-heading edits, root-policy substitution,
+stale-stamp conflicts, hidden Open in Wiki, and unchanged index files. A live smoke edits roadmap
+detail prose in the drawer and verifies `roadmap audit` plus sync-docs `--check` remain clean.
+Acceptance: scoped GUT/FFI tests and live smoke pass, with no structural roadmap mutation or
+WikiPane bypass.

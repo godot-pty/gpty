@@ -394,36 +394,6 @@ expanded effect table, the sidebar's expanded/icons/collapsed modes, and use the
 
 Commits: bf27130
 
-## DOCS-23
-
-**The v0.9.0 changelog records the instrumentation release** - release-time: write
-`docs/content/docs/changelog/v0.9.0.md`, link it from `CHANGELOG.md`, cover the diagnostics pane,
-the timer registry, the power-source rules, the idle render loop, the gated budget and the hot-path
-scans, the benchmark statistics and `draw_bench` repeats, the PTY feed's second parse, and the
-hidden-workspace agent measurement; capture the pane as `v0.9.0_<n>.png`.
-
-## DOCS-24
-
-**The v0.9.1 changelog records the rendering work** - release-time: write
-`docs/content/docs/changelog/v0.9.1.md`, link it from `CHANGELOG.md`, cover the default shell, the
-exit footer and restart, the drawn attributes, box/block/braille drawing, the font fallback chain
-and the per-pane font fix, the TERM-25 fallback that moves row-run segmentation to Rust when the
-gate misses, and capture them as `v0.9.1_<n>.png`.
-
-## DOCS-25
-
-**The v0.9.2 changelog records the protocol work** - release-time: write
-`docs/content/docs/changelog/v0.9.2.md`, link it from `CHANGELOG.md`, cover the colour and text-area
-replies, the bell, OSC 52, OSC 7, the kitty/focus/synchronized-output checks and the regression
-suite, and use the `v0.9.2_<n>.png` captures.
-
-## DOCS-26
-
-**The v0.9.3 changelog records the security and release-integrity work** - release-time: write
-`docs/content/docs/changelog/v0.9.3.md`, link it from `CHANGELOG.md`, and cover the repository
-settings, the release-integrity controls that landed, the consolidated PR tooling and the
-workflow-push path.
-
 ## DOCS-27
 
 **The dependency and support policy is stated** - added 2026-11-04: CONTRIBUTING's "Dependencies"
@@ -463,31 +433,6 @@ row), with `GPTY_GEXT_README` as the fixture seam, and `scripts/tooling-smoke` p
 `./scripts/build-wiki --check`.
 
 Commits: 3153852, 18e42af, f45a7bf
-
-## DOCS-30
-
-**The v0.9.4 changelog records the project-files and build-hygiene work** - release-time: write
-`docs/content/docs/changelog/v0.9.4.md`, link it from `CHANGELOG.md`, and cover the project files,
-the policies, the CI/test fixes, the release profile and dev linker, the CI cache and classifier
-split, the macOS runner gating, the tooling-script smoke, the dependency-duplicate audit, the
-session tooling (the stamped/narrowable local gate, the roadmap tool, the tooling help contract),
-the capture-gate self-test and parallel check, the PTY writer-dead refusal and the input-refusal doc
-seam, the review ledger and its gate, and the per-state capture annotation sidecar.
-
-## DOCS-31
-
-**The v0.8.11 changelog records the ergonomics work** - release-time: write
-`docs/content/docs/changelog/v0.8.11.md`, link it from `CHANGELOG.md`, and cover input, sensitive
-workspaces, clipboard and links, shell integration, notifications, pane rearrangement and
-keybindings, project workspaces and recent directories. Pane rearrangement includes the minimized
-pane's reclaimed grid space, sidebar marker and status count; the Float/Dock actions, title-bar drag
-and edge/corner resize, z-order/raise and saved float rect/z-order; and the covered-pane pause. Name
-the `pane-minimized` and `pane-floating` captures rather than re-deriving them. The changelog also
-covers scrollback older than the grid cap, deleting a double-clicked word, optional event sounds,
-and the Settings defaults tooltip/reset state.
-
-The pane-rearrangement changelog also covers directional splitting, focused-pane splitting, layout
-transpose, N-pane arrangement cycling, and the visual Layout Manager overlay (GUI-234, GUI-235).
 
 ## DOCS-32
 
@@ -549,13 +494,6 @@ correct; these two paragraphs were left as they were rather than silently rewrit
 shipped-preset half was corrected on 2026-11-12 by the profile-seeding work. Fix: rewrite the
 persistence paragraph against `WorkspaceStore`, and re-read the rest of the page for the same drift.
 
-## DOCS-35
-
-**The v0.9.6 changelog records the distribution and reach work** - release-time: write
-`docs/content/docs/changelog/v0.9.6.md`, link it from `CHANGELOG.md`, and cover the installer, GUI
-discovery, the MCP bundle and listings, the plugin registry metadata, the README corrections and the
-recordings and posts.
-
 ## DOCS-36
 
 **Enterprise compliance and deployment governance guide** - write
@@ -563,43 +501,11 @@ recordings and posts.
 compliance controls (audit logging, least privilege, secret isolation), and air-gapped installation
 procedures (updating with Group Policy / `policy.json` templates when SEC-59 lands in v0.11.1).
 
-## DOCS-37
-
-**The v0.9.7 changelog records the enterprise readiness release** - release-time: write
-`docs/content/docs/changelog/v0.9.7.md`, link it from `CHANGELOG.md`, and cover the immutable
-audit logging and air-gapped packaging (administrative guardrails and headless token authentication
-ride in v0.11.1).
-
-## DOCS-38
-
-**The v0.11.0 changelog records the daemon extraction** - release-time: write
-`docs/content/docs/changelog/v0.11.0.md`, link it from `CHANGELOG.md`, and cover the extraction, the
-grid wire protocol and attach/reattach.
-
-## DOCS-39
-
-**The v0.11.1 changelog records the permission and validation work** - release-time: write
-`docs/content/docs/changelog/v0.11.1.md`, link it from `CHANGELOG.md`, and cover the Rust-side
-validation, caller permission model, administrative guardrails, and headless bearer-token auth.
-
-## DOCS-40
-
-**The v0.14.0 changelog records the game host and Snake** - release-time: write
-`docs/content/docs/changelog/v0.14.0.md`, link it from `CHANGELOG.md`, and cover the pane type, the
-host contract, Snake, focus and pause, and high scores.
-
 ## DOCS-41
 
 **Docs, soak and a release gate** - A docs page for the game pane (games, keys, settings, control
 surface), the host contract recorded in AGENTS.md, and a 10-minute headless soak per game with flat
 memory and no frame stalls recorded here, with GUT coverage for all of the above in the gate.
-
-## DOCS-42
-
-**The v0.14.1 changelog records the games and release gate** - release-time: write
-`docs/content/docs/changelog/v0.14.1.md`, link it from `CHANGELOG.md`, and cover Minesweeper,
-falling blocks, the picker and settings, the attention pause, the control surface, the trust
-boundary and the soak.
 
 ## DOCS-43
 
@@ -828,74 +734,32 @@ Commits: 1174a08
 
 ## DOCS-61
 
-**The v0.8.10 changelog records the atmosphere release** - release-time: write
-`docs/content/docs/changelog/v0.8.10.md`, link it from `CHANGELOG.md`, and cover the
-accent/smoke/blueprint shaders, the reactive shape+tone split and the three new shapes, the agent
-aura, the Reasoning/Inspector turn cards and tool chips, the audio waveform, the workspace arrival,
-the rail/sidebar width tween, the divider badge, the cursor fade and edge shadow, the dissolve, and
-the three pre-v0.9 guardrails.
-Use the v0.8.10 captures and the measured effect costs rather than re-deriving them.
+**The v0.8.10 changelog records the atmosphere release** - release-time, done.
 
-Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
-index and the release page agree on the linked version.
+Shipped `docs/content/docs/changelog/v0.8.10.md` (front matter `title: "v0.8.10 - 2026-12-30"` /
+`date: 2026-12-30`, compare link `v0.8.9...v0.8.10`, no weight) in the v0.8.8/v0.8.9 page shape:
+intro, then `Added`, `Changed` and `Fixed` with `**Claim.** detail (ID).` bullets, linked from
+`CHANGELOG.md` and folded into the rebuilt docs bundle.
 
-## DOCS-62
+Coverage follows the row checklist and the release's closed rows: the accent/smoke/blueprint ambient
+entries with GUI-209's measured numbers (smoke 1080p Forward+ 197 -> 211 (+14) us, 4K Forward+ 195
+-> 374 (+179) us, 1080p Compatibility 214 -> 199 (0) us, 4K Compatibility 217 -> 425 (+208) us;
+blueprint 0/1/0/0 us; animated 0.05 ms floor, static 0, smoke 4K 0.2 ms); the weather family
+(GUI-221, GUI-223); the reactive shape+tone split and the edge_sweep, smoke_puff and corner_flare
+shapes (GUI-201); the agent aura and its colours and gate (GUI-202); the Reasoning/Inspector turn
+cards and tool chips (GUI-203); the audio waveform (GUI-204); the workspace arrival (GUI-205); the
+divider badge (GUI-206); the cursor fade and scrollback edge shadow (GUI-207); the noise-veil
+dissolve (GUI-208); the rail/sidebar width tween (GUI-194); the three pre-v0.9 guardrails and the
+23-state, 253-pair, audited catalog (GUI-209); the backdrop-under-effect and dialog-shadow fixes
+(GUI-186, GUI-187); the capture determinism and uniqueness gates (GUI-222, BUILD-179); OMP EOF retry
+(AGENT-48); and the pr/uid/factory tooling rows (BUILD-180, BUILD-181, BUILD-182, BUILD-194,
+PROJECT-21, PROJECT-22).
 
-**The v0.12.0 changelog records the knowledge-base follow-ups** - release-time: write
-`docs/content/docs/changelog/v0.12.0.md`, link it from `CHANGELOG.md`, and cover the heading-anchor
-fixes, related-note suggestions, user-customizable templates (daily notes are one use, defaults
-decided at pickup), the moved-note link-weight re-link, and shared graph nodes. Capture the shipped
-vault, template and graph states as `v0.12.0_<n>.png`. Acceptance: `python3 scripts/docs-check` and
-`./scripts/build-docs --check` pass; the changelog index and the release page agree on the version.
+Verification: `python3 scripts/docs-check` passed (272 markdown files, 1192 roadmap rows),
+`./scripts/build-docs --check` passed on the rebuilt bundle, `./scripts/roadmap audit` passed (1192
+rows on 16 pages).
 
-## DOCS-63
-
-**The v0.12.1 changelog records the Markdown authoring work** - release-time: write
-`docs/content/docs/changelog/v0.12.1.md`, link it from `CHANGELOG.md`, and cover the lint, toolbar,
-outline, find-in-note, image rendering, table editor, wikilink autocomplete, preview depth, editor
-conveniences and the near-cap paused preview. Capture the authoring surface as `v0.12.1_<n>.png`.
-Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
-index and the release page agree on the version.
-
-## DOCS-64
-
-**The v0.13.0 changelog records the platform and media depth** - release-time: write
-`docs/content/docs/changelog/v0.13.0.md`, link it from `CHANGELOG.md`, and cover the narrowed
-Windows media build, hardware decode, `libdav1d`, FFI fuzzing, the X11 focus fix, Windows
-foreground-job detection and translucent/blurred backgrounds. Capture the
-platform/media surfaces as `v0.13.0_<n>.png`. Acceptance: `python3 scripts/docs-check` and
-`./scripts/build-docs --check` pass; the changelog index and the release page agree on the version.
-
-## DOCS-65
-
-**The v0.10.0 changelog records the agent backends work** - release-time: write
-`docs/content/docs/changelog/v0.10.0.md`, link it from `CHANGELOG.md`, and cover the mid-protocol
-failure stderr, multi-provider `gpty-ai` and AGY Inspector adapter, the generalized event socket and
-Reasoning layer, the multi-configuration provider picker and hybrid Agent Workspace flow, the guided
-Agent Setup wizard, the `godot-pty/gpty-agy` plugin, the host-tools bridge, and OpenAI-compatible
-HTTP. Capture the Inspector/Reasoning backend and setup surfaces as `v0.10.0_<n>.png`. Acceptance:
-`python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog index and the
-release page agree on the version.
-
-## DOCS-66
-
-**The v0.10.1 changelog records the agent-observability work** - release-time: write
-`docs/content/docs/changelog/v0.10.1.md`, link it from `CHANGELOG.md`, and cover blocked/waiting
-state, no-integration harnesses, state streaming, the attention queue, turn cost/context,
-retry/fallback, the session title, the session list, transcript view, subscription limits, pane
-identity and the subagent count chip. Use the v0.10.1 captures. Acceptance: `python3
-scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog index and the release
-page agree on the version.
-
-## DOCS-67
-
-**The v0.10.2 changelog records the program-status work** - release-time: write
-`docs/content/docs/changelog/v0.10.2.md`, link it from `CHANGELOG.md`, and cover OSC 7501 parsing
-and bounds, the capability answer, primary device attributes, `paneStatus` program details, the
-blocked title bar and inactive attention, and the Windows ConPTY passthrough mode (TERM-51) the
-channel rides there. Use DOCS-51's agent-state page and the v0.10.2 captures.
-Acceptance: `python3 scripts/docs-check` and `./scripts/build-docs --check` pass; the changelog
-index and the release page agree on the version.
+Commits: 45c0219
 
 ## DOCS-68
 
@@ -985,23 +849,3 @@ strip, and navbar brand logo (`favicon.svg`).
 - Verified `cd docs && ./setup.sh && hugo --gc --minify` (238 pages built in 602 ms; 33/33 landing asset URLs resolved in `docs/public/index.html`, compiled CSS confirmed, zero unintended `<pre><code>` blocks), `./scripts/build-docs --check`, `python3 scripts/docs-check`, `./scripts/roadmap audit`, and `./scripts/ci-check --fast --summary` (all green).
 
 Commits: 5af9ca9
-
-## DOCS-73
-
-**The v0.8.13 changelog and captures record Kanban boards** - the release needs user-facing evidence
-after the Godot 4.8 uplift and all Kanban slices land. Write the v0.8.13 changelog from the actual
-commit range, covering source-preserving boards, accessible virtualized views, safe
-editing/recovery, file routing, nested directories, and the read-only roadmap projection. Do not
-claim roadmap index editing, folder moves, multi-file atomicity, or orchestration.
-
-Capture the real bumped application through the release screenshot workflow: single-file board/list,
-card/detail editing, dense virtualized lanes, directory breadcrumbs, and the read-only gPTY roadmap.
-Include both themes where card/label contrast matters, run a vision sanity pass, and link the final
-screenshot references from the relevant roadmap details. Re-record after the version bump; never
-substitute GUT, a mock scene, or pre-uplift captures.
-
-Run the documented docs/wiki bundle gates and release cost checkpoint on the real build/hardware
-available, recording only observed figures. Acceptance: `python3 scripts/docs-check`,
-`./scripts/build-docs`, any required wiki bundle check, UI capture verification, and release
-preflight pass; the changelog and images match shipped behavior. Follow the normal release review
-pause and do not treat this documentation row as authorization to tag or publish.

@@ -40,6 +40,7 @@ gpty/
 │   ├── codeql-gate             # Fail unless every CodeQL analysis the diff needs ran
 │   ├── ci-gate                 # Fail unless every needed ci.yml job passed or was skipped
 │   ├── bot-token               # Mint the gpty-bot app installation token (--check for setup)
+│   ├── godot-select            # Resolve GODOT/PATH/pinned install against scripts/godot-version.json (BUILD-369; standalone entry points BUILD-373)
 │   ├── pr                      # Push/open/wait/land a branch through the merge queue
 │   ├── git-askpass-token       # GIT_ASKPASS helper used by scripts/pr
 │   ├── build-wiki              # Pack docs/content/wiki into godot/knowledge.json
@@ -48,8 +49,14 @@ gpty/
 │   ├── record-demo             # Sandboxed demo recorder: drives demo_director.gd + demo-compose
 │   ├── demo-compose            # Studio compositor + MP4/WebM/GIF/poster encoder (Pillow + ffmpeg)
 │   ├── ui-capture              # Deterministic viewport capture + focus/a11y/layout audits
-│   ├── roadmap                 # Roadmap ledger: next, show, next-id, close, rearea, stats, release-check
-│   ├── ocr-review              # Advisory OpenCodeReview diff/commit/staged review via local Basalt, .gd mirror
+│   ├── roadmap                 # Roadmap ledger: next/show JSON, filters, close, rearea, stats, release-check
+│   ├── factory                 # Deterministic dev rounds: OMP workers, hosted OCR, recovery, one push
+│   ├── factory-round.md        # Implementation worker's local-close-out protocol
+│   ├── factory-readme.md       # Factory setup, options, safety, artifacts and recovery guide
+│   ├── factory-stats.py        # Per-round events/stats.json builder and query helper
+│   ├── factory-selftest        # Temp-repository/PATH-stub factory state-machine tests
+│   ├── factory.schema.json     # Strict implementation/triage/fix worker result schema
+│   ├── ocr-review              # OpenCodeReview diff/commit/staged review, hosted overrides, .gd mirror
 │   ├── ocr-triage              # Batch JSON triage through local Basalt (--input/--instructions/--output)
 │   ├── install-hooks           # Symlink githooks into .git/hooks/
 │   ├── install-cli             # Install a release bundle behind a stable PATH link
@@ -76,6 +83,9 @@ gpty/
 │   │       ├── scheme.rs       # Colour-scheme import: native JSON, Alacritty, iTerm2, Base16, legacy CSV
 │   │       ├── store.rs        # Shared SQLite store plumbing: write lock, damaged-file recovery
 │   │       ├── vault.rs        # SQLite + FTS5 vault index (wiki pane's notes and search)
+│   │       ├── file.rs         # Shared canonical containment, strict reads, exclusive create, atomic replace
+│   │       ├── kanban.rs       # Versioned lossless board lexer and public Kanban models
+│   │       ├── kanban/         # Guarded single-board mutations and streaming detail sections
 │   │       ├── agent_state.rs  # AgentState: the three-tier, display-only agent detection model
 │   │       ├── links.rs        # Wikilink parse/resolve (pure); the vault store owns when they run
 │   │       ├── lock.rs         # lock_or_warn: a poisoned lock skips the work, never aborts
@@ -158,7 +168,7 @@ gpty/
 │   └── gpty-omp-events/        # Explicit OMP plugin; dormant unless GPTY_EVENT_* is set
 ├── fuzz/                       # cargo-fuzz workspace: its own lockfile, not a repository member
 │   ├── Cargo.toml              # targets + pinned deps; `cargo +nightly fuzz run <target>`
-│   ├── fuzz_targets/           # grid_feed, line_parser, ipc_request, vault_links, markdown, ai_frame, media_probe
+│   ├── fuzz_targets/           # grid_feed, line_parser, ipc_request, vault_links, kanban, markdown, ai_frame, media_probe
 │   └── corpus/                 # committed seeds; libFuzzer's 40-hex discoveries are gitignored
 └── godot/                      # Godot 4.7 project
     ├── project.godot

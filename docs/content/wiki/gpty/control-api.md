@@ -35,18 +35,18 @@ All three reach the same handlers in the running GUI. The CLI is a stateless cli
 | `profileLoad` | `name` | `{success}` |
 | `profileList` | — | `{profiles: [string]}` |
 | `conceptList` | — | `{concepts: [{name, enabled, trigger, actions, …}]}` |
-| `conceptToggle` | `name` | `{success, name}` — an unknown name is refused `-32602` and nothing is written |
+| `conceptToggle` | `name` | `{success, name}` — an unknown name, or a rule the observer migration pins disabled, is refused `-32602` and nothing is written |
 | `vaultSearch` | `vault_path`, `pattern`, `limit?` (1–500) | `{results: [{path, title, snippet}], total, truncated}` |
 | `vaultRead` | `vault_path`, `path` | `{path, text, truncated, crlf, mtime, size}`, or an error whose `code` is `outside_vault` when the note resolves outside the vault |
 | `vaultWeight` | `vault_path`, `src`, `target`, `weight?` | The declared weight, or a clear |
 | `version` | — | `{version, protocol}` |
 | `shutdown` | — | `{success}` |
 
-A request the app cannot even read is `-32602`: a missing required field (`pane_id`, `name`), an unknown `type`, a concept name no merged rule carries, a string over its cap. A request it understood and refused is `-32000`: an unknown or ambiguous pane, a pane that cannot do what was asked, a full grid, a profile the user has not approved.
+A request the app cannot even read is `-32602`: a missing required field (`pane_id`, `name`), an unknown `type`, a concept name no merged rule carries (or a listed rule the observer migration pins disabled, refused as cannot be toggled), a string over its cap. A request it understood and refused is `-32000`: an unknown or ambiguous pane, a pane that cannot do what was asked, a full grid, a profile the user has not approved.
 
 `newPane` and `paneRun` run a **terminal's** `command` through the configured shell (`-c`, or `/c` for `cmd.exe`) — a command line, the same authority `inject` has, so `&&`, pipes and globs work. A terminal's *program* is not settable through the API at all: a profile and a saved layout tile are the two surfaces that own one (`cli_view` is the exception — there `command` is the program and `args` its argv, never a shell string). Either way a pane that cannot run is an error naming the program and the tile is closed, never a reported success: a terminal's answer is held until its child starts, while a `cli_view` pane starts its program before the handler returns.
 
-`vaultSearch`, `vaultRead` and `vaultWeight` answer only inside a vault root the user has **registered** - the user-owned `user://vaults.json`, whose only writer is the pane settings UI. A Wiki pane showing a directory is not enough (the pane reads it; the API does not answer for it), and the shipped knowledge base registers itself when a pane opens it. An unregistered root is refused with `-32000` and `data.code = "not_registered"`, so a client cannot use these methods to read Markdown under a directory the user never opened.
+`vaultSearch`, `vaultRead` and `vaultWeight` answer only inside a vault root the user has **registered** - the user-owned `user://vaults.json`, whose only writer is the pane settings UI. A Wiki pane showing a directory is not enough (the pane reads it; the API does not answer for it), and the shipped knowledge base registers itself when a pane opens it. An unregistered root is refused with `-32000` and `data.code = "not_registered"`, so a client cannot use these methods to read Markdown under a directory the user never opened. A root that cannot be resolved (`unresolvable`) or whose canonical target is not valid UTF-8 (`not_utf8`) is refused with its own `data.code` instead, because registering it cannot fix failure.
 
 The `profile*` methods act on a profile — the named tile set — while a layout is the arrangement inside one workspace: `profileSave` captures the active workspace as a reusable profile, `profileLoad` replaces the active workspace with that profile's tiles, and `profileList` names the visible profiles. `profileSave` answers the name the store kept — a name already taken is stored and answered with a ` (2)`-style suffix, and that is the name `profileLoad` resolves. See [[profile]] for the trust rules that apply to activating one, and [[layout]] for the arrangement itself.
 

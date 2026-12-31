@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gPTY factory worker result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "rows", "blockers"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["done", "blocked"]
+    },
+    "rows": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z]+-[0-9]+$"
+      }
+    },
+    "resolved": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"status": {"const": "done"}},
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {"blockers": {"maxItems": 0}}
+      },
+      "else": {
+        "properties": {"blockers": {"minItems": 1}}
+      }
+    }
+  ]
+}

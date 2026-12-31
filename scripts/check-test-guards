@@ -31,8 +31,8 @@ The marker is a claim a reviewer checks; it is deliberately not a path list,
 because a path list goes stale the moment the file moves and then the check
 quietly stops covering it.
 
-Exit codes: 0 clean, 1 violations or unreadable files, 2 layout error. Reads
-only; never writes.
+Exit codes: 0 clean, 1 violations or unreadable files, 2 layout error or
+unknown arguments. Reads only; never writes.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ def split_code_comment(line: str, triple: str | None) -> tuple[str, str, str | N
 
 
 def main() -> int:
-    if sys.argv[1:] in (["-h"], ["--help"]):
+    if "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
         print(__doc__)
         return 0
     if sys.argv[1:]:

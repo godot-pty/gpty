@@ -119,7 +119,7 @@ For a `dev→main` merge, sync `main` back into `dev` before the next session:
 ```
 git switch dev
 git fetch origin
-git merge --signoff origin/main -m "chore(dev): sync main after merge"
+git merge --signoff origin/main -m "chore(ci): sync main after merge"
 scripts/pr push
 scripts/pr prune --dry-run
 scripts/pr prune                   # deletes merged local branches, keeps dev and release/*

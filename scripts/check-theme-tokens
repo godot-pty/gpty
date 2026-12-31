@@ -25,7 +25,8 @@ The marker is a claim a reviewer checks; it is deliberately not a list of paths
 in this script, because a path list goes stale the moment the file moves and
 then the check quietly stops covering it.
 
-Exit codes: 0 clean, 1 violations found. Reads only; never writes.
+Exit codes: 0 clean, 1 violations found, 2 unknown arguments. Reads only; never
+writes.
 """
 
 from __future__ import annotations
@@ -99,7 +100,7 @@ def violations(path: Path) -> list[tuple[int, str, str]]:
 
 
 def main() -> int:
-    if sys.argv[1:] in (["-h"], ["--help"]):
+    if "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
         print(__doc__)
         return 0
     if sys.argv[1:]:

@@ -31,7 +31,7 @@ LEDGER="${GPTY_COST_LEDGER:-$ROOT/docs/data/cost-history.json}"
 FORCE=0
 DRY=0
 ROOTS=()
-for arg in "$@"; do
+for arg in ${1+"$@"}; do
     case "$arg" in
         --force) FORCE=1 ;;
         --dry-run) DRY=1 ;;

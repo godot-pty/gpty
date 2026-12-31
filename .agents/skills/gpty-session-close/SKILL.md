@@ -16,7 +16,13 @@ Run it after `skill://gpty-feature-wrap-up` (expected before closing a session).
 have a process finding, before this page deletes the plan doc (the plan and its
 contingencies are the retro's inputs).
 
-## 1. Pre-push state
+The two halves are explicit for automation. An interactive session performs local
+close-out, OCR and §2's push. A `scripts/factory` worker performs only §1's local
+checks, deletes its plan and yields; the driver runs hosted OCR and owns §2. A worker
+never pushes. `scripts/factory-round.md` is the factory-specific override, not a
+second lifecycle.
+
+## 1. Local close-out
 
 - `skill://gpty-feature-wrap-up` has run: mirrors walked, wiki/docs bundles current,
   threads queued - say so in the end-state report. Retro is optional; if one ran (or
@@ -34,24 +40,27 @@ contingencies are the retro's inputs).
   ledger flips and `Landed:` records land as their own `docs(roadmap)` commit after
   `./scripts/roadmap close <ID>` reads the trailers. `scripts/docs-check` and
   `./scripts/roadmap audit` pass.
-- The OCR review has run before the push at the session's scope (including the
-  GDScript mirror), written into `TEMP/ocr-review-<branch>-<ts>.json`; triage every
-  HIGH/CRITICAL finding (fix it on the branch or record the concrete reason) and
-  report the total/high counts. On `dev` the session scan is
-  `./scripts/ocr-review --from origin/dev` over this session's new commits (fall back
-  to `--from origin/main` when `origin/dev` does not exist yet); on a short-lived
-  branch it is `--from origin/main`. A scan over a long session range takes tens of
-  minutes on the local model (measured 2353 s for 47 commits / 64 files on
-  2026-12-24): start it in the background with a long deadline, not a 15-minute
-  foreground timeout that kills it with no report. If `ocr` or the local Basalt
-  endpoint is unavailable, say so out loud in the end-state report - never a silent
-  pass. The
-  one-shot full `--from origin/main` scan at a `dev→main` PR open belongs to
-  `skill://gpty-merge`, not this page.
+- An interactive session runs §2's OCR before pushing. A factory worker leaves OCR
+  to the driver: its hosted provider, exact range, triage records and repair cycles
+  are artifacts under `TEMP/factory/<round-id>/`, not model-reported claims.
 - The plan doc is deleted (its content now lives in the commits, the ledger and this
   reply) - after `skill://gpty-session-retro` has read it if a retro is running.
 
-## 2. Push the branch, then stop
+## 2. OCR and push, then stop
+
+For an interactive session, run the OCR review at the session's scope (including the
+GDScript mirror), written into `TEMP/ocr-review-<branch>-<ts>.json`; triage every
+HIGH/CRITICAL finding (fix it on the branch or record the concrete reason) and report
+the total/high counts. On `dev` the session scan is
+`./scripts/ocr-review --from origin/dev` over this session's new commits (fall back
+to `--from origin/main` when `origin/dev` does not exist yet); on a short-lived
+branch it is `--from origin/main`. A scan over a long session range takes tens of
+minutes on the local model (measured 2353 s for 47 commits / 64 files on
+2026-12-24): start it in the background with a long deadline, not a 15-minute
+foreground timeout that kills it with no report. If `ocr` or the local Basalt
+endpoint is unavailable, say so out loud in the end-state report - never a silent
+pass. The one-shot full `--from origin/main` scan at a `dev→main` PR open belongs to
+`skill://gpty-merge`, not this page.
 
 ```
 scripts/pr push                 # splits a workflow-touching commit to the maintainer key

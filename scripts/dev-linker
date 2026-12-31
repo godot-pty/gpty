@@ -48,7 +48,7 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-for arg in "$@"; do
+for arg in ${1+"$@"}; do
     case "$arg" in
         --check) select_mode check ;;
         --write) select_mode write ;;
@@ -57,8 +57,12 @@ for arg in "$@"; do
             usage
             exit 0
             ;;
-        *)
+        -*)
             echo "dev-linker: unknown option '$arg'" >&2
+            die_usage
+            ;;
+        *)
+            echo "dev-linker: unexpected argument '$arg'" >&2
             die_usage
             ;;
     esac

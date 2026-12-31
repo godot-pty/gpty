@@ -787,6 +787,17 @@ func _truncate_utf8(s: String, max_bytes: int) -> String:
 	var n := max_bytes
 	while n > 0 and (buf[n - 1] & 0xC0) == 0x80:
 		n -= 1
-	if n > 0 and (buf[n - 1] & 0xC0) == 0xC0:
-		n -= 1
+	if n > 0:
+		var lead_index := n - 1
+		var lead: int = buf[lead_index]
+		var need := 1
+		if lead & 0xE0 == 0xC0:
+			need = 2
+		elif lead & 0xF0 == 0xE0:
+			need = 3
+		elif lead & 0xF8 == 0xF0:
+			need = 4
+		# Keep a complete trailing sequence at the boundary; drop only a
+		# sequence the cap landed inside.
+		n = max_bytes if max_bytes - lead_index >= need else lead_index
 	return buf.slice(0, n).get_string_from_utf8()

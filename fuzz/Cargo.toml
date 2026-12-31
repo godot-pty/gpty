@@ -59,6 +59,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "kanban"
+path = "fuzz_targets/kanban.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "markdown"
 path = "fuzz_targets/markdown.rs"
 test = false

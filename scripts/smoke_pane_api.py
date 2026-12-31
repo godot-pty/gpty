@@ -15,11 +15,21 @@ and whose interpreter is `python`). The pane commands it injects are the only
 branch that has to know the shell family: the Windows default shell is
 `cmd.exe`, which has no `seq`.
 
+Usage:
+  python3 scripts/smoke_pane_api.py
+  python3 scripts/smoke_pane_api.py --renderer-smoke [driver ...]
+
+`--renderer-smoke` runs the real-display renderer launches instead of the pane
+API flow: one default launch, then one per named driver (none unless given),
+the Settings `override.cfg` launch, and the restart-wrapper boot leg. A named
+driver must be one of: vulkan, d3d12, opengl3, opengl3_angle, opengl3_es.
+
 The event listener has no auth and is read-only, so the client here is a plain
 line-delimited JSON-RPC call over the platform transport.
 
-Requires: godot on PATH (or GODOT=<path>), cargo, and the CLI built from this
-tree. Every per-user directory is sandboxed in `self.tmp`: on Unix the XDG
+Requires: the pinned Godot resolved by scripts/godot-select (`GODOT=<path>`
+overrides but must match scripts/godot-version.json), cargo, and the CLI built
+from this tree. Every per-user directory is sandboxed in `self.tmp`: on Unix the XDG
 data/state roots, and on every platform `GPTY_TEST_USER_DIR` — the seam
 `BasePersistenceManager` and the gdext history database honor — because Godot
 resolves `user://` through the Known Folder API on Windows, which no
@@ -50,6 +60,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
+GODOT_CONFIG = ROOT / "scripts" / "godot-version.json"
 # A cargo or Godot invocation that never returns must fail the run, not hold
 # the CI runner to its six-hour cap. Green builds here take 1-3 minutes.
 RUN_TIMEOUT_S = 1800.0
@@ -221,6 +232,130 @@ class SmokeFailure(Exception):
     """A step failed; the message is the report."""
 
 
+def godot_pin() -> str:
+    """The engine version pinned in scripts/godot-version.json."""
+    try:
+        data = json.loads(GODOT_CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SmokeFailure(f"{GODOT_CONFIG} is unreadable: {exc}") from exc
+    version = data.get("version") if isinstance(data, dict) else None
+    if not isinstance(version, str) or not version:
+        raise SmokeFailure(f"{GODOT_CONFIG} has no 'version' string")
+    return version
+
+
+def _godot_is_executable(path: str) -> bool:
+    """Executable check that also works where X_OK is not meaningful (Windows)."""
+    if WINDOWS:
+        return os.path.isfile(path)
+    return os.access(path, os.X_OK)
+
+
+def _godot_binary_version(binary: str) -> str:
+    """First whitespace-delimited token of `--version`, as godot-select reads it."""
+    try:
+        proc = subprocess.run(
+            [binary, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    lines = proc.stdout.splitlines()
+    line = lines[0].strip() if lines else ""
+    tokens = line.split()
+    return tokens[0] if tokens else ""
+
+
+def _godot_install_recipe(pin: str, home: Path) -> str:
+    dest = f"{home}/.local/opt/godot-{pin}"
+    return (
+        f"  install the pinned editor: scripts/install-godot editor --dest \"{dest}\"\n"
+        f"  then export GODOT=\"{dest}/godot\" (or add that directory to PATH)"
+    )
+
+
+def select_godot(pin: str, env: dict[str, str], path_value: str, home: Path) -> str:
+    """Resolve the Godot binary for the pin, mirroring scripts/godot-select.
+
+    Explicit GODOT is validated, a matching `godot` on PATH is used, and a
+    mismatched PATH binary falls back to $HOME/.local/opt/godot-<pin>/. When
+    no matching binary exists this fails fast with the install recipe
+    (BUILD-373).
+    """
+
+    def matches(version: str) -> bool:
+        return version == pin or version.startswith(pin + ".")
+
+    recipe = _godot_install_recipe(pin, home)
+    explicit = env.get("GODOT", "")
+    if explicit:
+        if not _godot_is_executable(explicit):
+            raise SmokeFailure(
+                f"GODOT={explicit} is not executable; the repository pins Godot {pin}\n"
+                + recipe
+            )
+        version = _godot_binary_version(explicit)
+        if not version or not matches(version):
+            raise SmokeFailure(
+                f"GODOT={explicit} reports '{version or 'no version'}'; "
+                f"the repository pins Godot {pin}\n" + recipe
+            )
+        return explicit
+
+    path_bin = shutil.which("godot", path=path_value)
+    path_version = ""
+    if path_bin:
+        path_version = _godot_binary_version(path_bin)
+        if path_version and matches(path_version):
+            return path_bin
+
+    if home:
+        opt_dir = home / ".local" / "opt" / f"godot-{pin}"
+        candidates: list[Path] = []
+        if opt_dir.is_dir():
+            candidates.extend(
+                opt_dir / name
+                for name in (
+                    "godot",
+                    "godot.exe",
+                    "Godot.app/Contents/MacOS/Godot",
+                    "Godot.app/Contents/MacOS/godot",
+                )
+            )
+            candidates.extend(sorted(opt_dir.glob("Godot_v*")))
+        for candidate in candidates:
+            if not candidate.is_file() or not _godot_is_executable(str(candidate)):
+                continue
+            version = _godot_binary_version(str(candidate))
+            if version and matches(version):
+                origin = (
+                    f"godot on PATH ({path_bin}) reports {path_version or 'no version'}; "
+                    if path_bin
+                    else ""
+                )
+                print(
+                    f"smoke_pane_api: {origin}using pinned Godot {pin} at {candidate}",
+                    file=sys.stderr,
+                )
+                return str(candidate)
+
+    if path_bin:
+        raise SmokeFailure(
+            f"godot on PATH ({path_bin}) reports {path_version or 'no version'}; "
+            f"the repository pins Godot {pin}\n" + recipe
+        )
+    raise SmokeFailure(
+        f"no Godot on PATH and no pinned Godot {pin} in "
+        f"{home}/.local/opt/godot-{pin}\n" + recipe
+    )
+
+
 def software_markers() -> list[str]:
     """`RendererInfo.SOFTWARE_MARKERS`, read from its owner.
 
@@ -266,9 +401,12 @@ class Smoke:
         self.engine_log = self.tmp / "godot-engine.log"
         self.gui: subprocess.Popen | None = None
         self.cli_bin = ROOT / "target" / "debug" / ("gpty.exe" if WINDOWS else "gpty")
-        self.godot = os.environ.get("GODOT") or shutil.which("godot")
-        if not self.godot:
-            raise SmokeFailure("godot not found on PATH (set GODOT=<path>)")
+        self.godot = select_godot(
+            godot_pin(),
+            dict(os.environ),
+            os.environ.get("PATH", ""),
+            Path(os.environ.get("HOME") or os.path.expanduser("~")),
+        )
         self.env = dict(os.environ)
         self.env["GPTY_SOCKET"] = self.control
         self.env["GPTY_SECRET"] = SECRET
@@ -1892,6 +2030,15 @@ class Smoke:
 
 
 def main() -> int:
+    if "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
+        print(__doc__)
+        return 0
+    if sys.argv[1:2] != ["--renderer-smoke"] and sys.argv[1:]:
+        print(
+            f"smoke_pane_api: unknown argument(s): {' '.join(sys.argv[1:])}",
+            file=sys.stderr,
+        )
+        return 2
     smoke = Smoke()
     subscription = None
     try:

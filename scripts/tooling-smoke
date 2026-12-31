@@ -4,14 +4,20 @@
 # Usage: scripts/tooling-smoke
 #
 # Run by scripts/ci-check's tooling class and full gate, and by the `docs` CI
-# job. It prints one `ok` line per check and the captured output of a failure;
-# exit 1 if any check failed.
+# job. It prints one `ok` line per check plus that check's captured output when
+# it printed any; exit 1 if any check failed.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 usage() {
-    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
 }
+
+if [ "$#" -gt 1 ]; then
+    echo "tooling-smoke: unexpected argument '$2'" >&2
+    usage >&2
+    exit 2
+fi
 
 case "${1:-}" in
     -h | --help)
@@ -20,8 +26,13 @@ case "${1:-}" in
         ;;
     "")
         ;;
-    *)
+    -*)
         echo "tooling-smoke: unknown option '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+    *)
+        echo "tooling-smoke: unexpected argument '$1'" >&2
         usage >&2
         exit 2
         ;;
@@ -235,10 +246,11 @@ dup_function_names() {
                 sub(/^[[:space:]]+/, "", t)
                 if (t ~ /^\{/) print pending
                 pending = ""
-            } else if ($0 ~ /^[[:space:]]*(function[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*$/) {
+            } else if ($0 ~ /^[[:space:]]*(function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]*\(\))?|[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\))[[:space:]]*$/) {
                 pending = $0
                 sub(/^[[:space:]]*(function[[:space:]]+)?/, "", pending)
                 sub(/[[:space:]]*\(\)[[:space:]]*$/, "", pending)
+                sub(/[[:space:]]+$/, "", pending)
                 next
             }
             if (name != "") {
@@ -282,9 +294,17 @@ nextline()
 { :; }
 nextline()
 { :; }
+function nextfn
+{ :; }
+function nextfn
+{ :; }
+# comment carrying <<'PY' must not start a heredoc body
+echo "<<'PY'"
+comment_dup() { :; }
+comment_dup() { :; }
 GEN
     dups="$(dup_function_names "$tmp/dup-copy.sh" || true)"
-    for expected in foo indented nextline; do
+    for expected in foo indented nextline nextfn comment_dup; do
         if ! grep -qx "$expected" <<<"$dups"; then
             printf 'the duplicate-function check missed %s (found: %s)\n' \
                 "$expected" "$dups"
@@ -685,6 +705,21 @@ PY
 }
 check "ocr-triage resume fixture" check_ocr_triage_resume_fixture
 
+# BUILD-366: self_test's git failures are an infrastructure error (exit 2),
+# not a traceback and not the exit 1 reserved for unpaired scripts.
+check_check_uid_pairs_missing_git_fixture() {
+    local base="$tmp/check-uid-pairs-nogit" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/empty"
+    out="$(env PATH="$base/empty" "$(type -P python3)" scripts/check-uid-pairs --self-test 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || grep -q 'Traceback' <<<"$out"; then
+        printf 'check-uid-pairs without git was not an exit-2 infra failure (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+}
+check "check-uid-pairs missing git fixture" check_check_uid_pairs_missing_git_fixture
+
 # The release gates and the cost date are contracts. The preflight's asset
 # check is fixture-driven; `--date` must ignore the caller's local clock (a
 # release page that names the local day while the ledger names the UTC one is
@@ -838,6 +873,44 @@ sbom_rc=0
 sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --note x 2>&1)" || sbom_rc=$?
 if [ "$sbom_rc" -ne 1 ] || ! grep -q 'no such stage directory' <<<"$sbom_out"; then
     printf 'FAIL bundle-sbom --note did not reach stage validation (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --note '' 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q -- '--note needs non-empty text' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom accepted an empty --note (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --note a --note b 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q -- '--note given more than once' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom accepted a duplicate --note (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" --crates a --crates b 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q -- '--crates given more than once' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom reported a duplicate --crates as an unknown option (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+for opt in --note --crates; do
+    sbom_rc=0
+    sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" "$opt" -h 2>&1)" || sbom_rc=$?
+    if [ "$sbom_rc" -ne 1 ] || ! grep -q 'no such stage directory' <<<"$sbom_out"; then
+        printf 'FAIL bundle-sbom %s -h was treated as --help (rc=%s)\n%s\n' "$opt" "$sbom_rc" "$sbom_out" >&2
+        fail=1
+    fi
+done
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom nonexistent-stage 1.0 "$tmp/sbom-note.spdx.json" -deps 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 2 ] || ! grep -q -- 'unknown argument(s): -deps' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom accepted a dash-leading positional without -- (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
+    fail=1
+fi
+sbom_rc=0
+sbom_out="$(./scripts/bundle-sbom -- -stage 1.0 "$tmp/sbom-note.spdx.json" 2>&1)" || sbom_rc=$?
+if [ "$sbom_rc" -ne 1 ] || ! grep -q 'no such stage directory' <<<"$sbom_out"; then
+    printf 'FAIL bundle-sbom -- did not accept a dash-leading stage path (rc=%s)\n%s\n' "$sbom_rc" "$sbom_out" >&2
     fail=1
 fi
 
@@ -2866,6 +2939,86 @@ check_bundle_media_windows_guard_fixture() {
 }
 check "bundle-media windows guard fixture" check_bundle_media_windows_guard_fixture
 
+# BUILD-367: bundle-media validates every argument before dispatch. --help is
+# recognised after the command, an unknown option in any position is a named
+# exit-2 refusal with no side effects, and each command rejects extra
+# positionals instead of silently ignoring them.
+check_bundle_media_args_fixture() {
+    local base="$tmp/bundle-args" repo bm dest prefix out rc
+    rm -rf "$base"
+    repo="$base/repo"
+    dest="$base/stage"
+    prefix="$base/ffmpeg"
+    mkdir -p "$repo/scripts"
+    cp scripts/bundle-media "$repo/scripts/bundle-media"
+    bm="$repo/scripts/bundle-media"
+    check_usage_error() {
+        local label="$1" pattern="$2"
+        shift 2
+        local out="" rc=0
+        out="$("$bm" "$@" 2>&1)" || rc=$?
+        if [ "$rc" -ne 2 ] || ! grep -q -- "$pattern" <<<"$out"; then
+            printf 'bundle-media %s: expected exit 2 matching %s (rc=%s):\n%s\n' \
+                "$label" "$pattern" "$rc" "$out"
+            return 1
+        fi
+    }
+    out="$("$bm" linux --help 2>&1)" || rc=$?
+    if [ "${rc:-0}" -ne 0 ] || ! grep -q 'bundle-media: place the pinned' <<<"$out"; then
+        printf 'bundle-media linux --help did not print usage (rc=%s):\n%s\n' "${rc:-0}" "$out"
+        return 1
+    fi
+    out="$("$bm" macos-zip --help 2>&1)" || rc=$?
+    if [ "${rc:-0}" -ne 0 ] || ! grep -q 'bundle-media: place the pinned' <<<"$out"; then
+        printf 'bundle-media macos-zip --help did not print usage (rc=%s):\n%s\n' "${rc:-0}" "$out"
+        return 1
+    fi
+    check_usage_error "missing command" "missing command" || return 1
+    check_usage_error "unknown command" "unknown command 'bogus'" bogus || return 1
+    check_usage_error "missing linux positional" "linux needs <target-dir>" \
+        linux || return 1
+    check_usage_error "missing windows positional" "windows needs <target-dir>" \
+        windows || return 1
+    check_usage_error "missing macos-libs positional" "macos-libs needs <output-dir>" \
+        macos-libs || return 1
+    check_usage_error "missing macos-zip positional" "macos-zip needs <export.zip>" \
+        macos-zip || return 1
+    check_usage_error "trailing linux option" "unknown option '--bogus'" \
+        linux "$dest" "$prefix" --bogus || return 1
+    check_usage_error "linux option as prefix" "unknown option '--bogus'" \
+        linux "$dest" --bogus || return 1
+    check_usage_error "trailing windows option" "unknown option '--bogus'" \
+        windows "$dest" "$prefix" --bogus || return 1
+    check_usage_error "trailing macos-libs option" "unknown option '--bogus'" \
+        macos-libs "$dest" "$prefix" "$prefix" --bogus || return 1
+    check_usage_error "trailing macos-zip option" "unknown option '--bogus'" \
+        macos-zip "$dest" "$prefix" --bogus || return 1
+    check_usage_error "extra linux positional" "too many arguments for linux" \
+        linux "$dest" "$prefix" extra || return 1
+    check_usage_error "extra windows positional" "too many arguments for windows" \
+        windows "$dest" "$prefix" extra || return 1
+    check_usage_error "extra macos-libs positional" "too many arguments for macos-libs" \
+        macos-libs "$dest" "$prefix" "$prefix" extra || return 1
+    check_usage_error "extra macos-zip positional" "too many arguments for macos-zip" \
+        macos-zip "$dest" "$prefix" extra || return 1
+    check_usage_error "dash path without --" "unknown option '-stage'" \
+        linux -stage "$prefix" || return 1
+    check_usage_error "unknown option after --" "too many arguments for linux" \
+        linux "$dest" "$prefix" -- --bogus || return 1
+    rc=0
+    out="$("$bm" linux -- -stage "$prefix" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q -- 'no FFmpeg build at' <<<"$out"; then
+        printf 'bundle-media -- did not accept a dash-leading path as positional (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    if [ -e "$dest" ] || [ -e "$prefix" ]; then
+        echo "bundle-media created artifacts while refusing invalid arguments"
+        return 1
+    fi
+}
+check "bundle-media args fixture" check_bundle_media_args_fixture
+
 # BUILD-247: check-macos-minos prefers LC_BUILD_VERSION over
 # LC_VERSION_MIN_MACOSX when a slice carries both, and a truncated fat header
 # reports a named error instead of a raw struct.error.
@@ -3413,21 +3566,26 @@ EOF
     if ! python3 - <<'PY'
 import importlib.machinery
 import importlib.util
+import os
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, "scripts")
 sys.argv = ["docs-check"]
-loader = importlib.machinery.SourceFileLoader("docs_check", "scripts/docs-check")
-spec = importlib.util.spec_from_file_location(
-    "docs_check", "scripts/docs-check", loader=loader)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod._DIR_CACHE.pop("crates", None)
-first = mod.list_dir("crates")
-first.append("MUTATED")
-assert "MUTATED" not in mod.list_dir("crates"), \
-    "list_dir cache corrupted by a caller mutation"
+with tempfile.TemporaryDirectory() as root:
+    os.makedirs(os.path.join(root, "crates"))
+    os.environ["DOCS_ROOT"] = root
+    loader = importlib.machinery.SourceFileLoader("docs_check", "scripts/docs-check")
+    spec = importlib.util.spec_from_file_location(
+        "docs_check", "scripts/docs-check", loader=loader)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._DIR_CACHE.pop("crates", None)
+    first = mod.list_dir("crates")
+    first.append("MUTATED")
+    assert "MUTATED" not in mod.list_dir("crates"), \
+        "list_dir cache corrupted by a caller mutation"
 import docs_rules
 assert docs_rules.heading_anchors(
     "## Hello World\n\n## Dup\n## Dup-1\n## Dup\n") == {
@@ -4309,6 +4467,7 @@ check "check-conflict-markers deleted-file fixture" check_conflict_markers_delet
 # The PR tool's pure decision functions: the workflow split, the W==HEAD
 # refusal and the land refusals. No gh, no network.
 check "pr selftest" ./scripts/pr selftest
+check "factory selftest" ./scripts/factory selftest
 
 # BUILD-283: ledger schema validation, single-escaped reasons, package-version
 # reading, atomic writes with clean I/O diagnostics, missing-series delta reset,
@@ -4858,9 +5017,14 @@ check_ui_capture_empty_flags_fixture() {
     local base="$tmp/ui-capture-flags" args="$tmp/ui-capture-flags/args.log" out
     rm -rf "$base"
     mkdir -p "$base/repo/scripts" "$base/bin" "$base/tmp"
-    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cp scripts/ui-capture scripts/ui-sandbox scripts/godot-select scripts/godot-version.json \
+        "$base/repo/scripts/"
     cat >"$base/bin/godot" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 printf '%s\n' "$*" >>"$AUDIT_ARGS_LOG"
 exit 0
 SH
@@ -4881,6 +5045,39 @@ SH
 }
 check "ui-capture empty flags fixture" check_ui_capture_empty_flags_fixture
 
+# --compare reserves exit 1 for "differ" and >1 for errors; a selector
+# mismatch (godot-select rc 1) must not read as a pixel verdict, while the
+# other modes keep the selector's exit codes verbatim.
+check_ui_capture_compare_mismatch_fixture() {
+    local base="$tmp/ui-capture-compare-mismatch" out rc=0
+    rm -rf "$base"
+    mkdir -p "$base/repo/scripts" "$base/bin" "$base/tmp"
+    cp scripts/ui-capture scripts/ui-sandbox scripts/godot-select scripts/godot-version.json \
+        "$base/repo/scripts/"
+    cat >"$base/bin/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.8.0.stable.official.fixture\n'
+fi
+exit 0
+SH
+    chmod +x "$base/bin/godot"
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" --compare "$base/a.png" "$base/b.png" 2>&1)" || rc=$?
+    if [ "$rc" -le 1 ]; then
+        printf 'a compare with a mismatched engine did not fail as an error (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env GODOT="$base/bin/godot" TMPDIR="$base/tmp" \
+        "$base/repo/scripts/ui-capture" --list 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        printf 'a --list with a mismatched engine lost the selector exit code (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+check "ui-capture compare mismatch fixture" check_ui_capture_compare_mismatch_fixture
+
 # BUILD-289: state names are validated before any launch (a state is an output
 # path component), and the negative compile probe derives its typed project
 # class from any godot/scenes source instead of hard-coding UiMotion (a rename
@@ -4890,11 +5087,16 @@ check_ui_capture_state_probe_fixture() {
     rm -rf "$base"
     mkdir -p "$base/repo/scripts" "$base/repo/godot/scenes/ui" \
         "$base/repo/godot/tests/bench" "$base/bin" "$base/tmp"
-    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cp scripts/ui-capture scripts/ui-sandbox scripts/godot-select scripts/godot-version.json \
+        "$base/repo/scripts/"
     printf 'class_name RenamedMotion\n' \
         >"$base/repo/godot/scenes/ui/ui_motion.gd"
     cat >"$base/bin/godot" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 for arg in "$@"; do
     if [ "$arg" = --list ]; then
         printf 'settings\n'
@@ -4957,7 +5159,8 @@ check_ui_capture_probe_coupling_fixture() {
     rm -rf "$base"
     mkdir -p "$base/repo/scripts" "$base/repo/godot/scenes/ui" \
         "$base/repo/godot/tests/bench" "$base/bin" "$base/tmp"
-    cp scripts/ui-capture scripts/ui-sandbox "$base/repo/scripts/"
+    cp scripts/ui-capture scripts/ui-sandbox scripts/godot-select scripts/godot-version.json \
+        "$base/repo/scripts/"
     cat >"$base/repo/godot/project.godot" <<'GODOT'
 [autoload]
 SettingsManager="*res://scenes/ui/settings_manager.gd"
@@ -4967,10 +5170,16 @@ anti_aliasing=2
 GODOT
     printf 'class_name AaLeaf\n# SettingsManager\nvar _fake := "SettingsManager"\n' \
         >"$base/repo/godot/scenes/ui/aa_leaf.gd"
+    printf 'class_name SettingsManager\n' \
+        >"$base/repo/godot/scenes/ui/aa_named.gd"
     printf 'class_name ZzCoupled\nvar _sm: SettingsManager\n' \
         >"$base/repo/godot/scenes/ui/zz_coupled.gd"
     cat >"$base/bin/godot" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 for arg in "$@"; do
     if [ "$arg" = --list ]; then
         printf 'settings\n'
@@ -5769,15 +5978,13 @@ check "roadmap clean/rollback fixture" check_roadmap_clean_rollback_fixture
 # option with exit 2. git-askpass-token is the exception: its argument is git's
 # prompt, so only --help is special.
 # Every shebang script answers the contract unless it is listed here as a
-# sourced library/harness or a tool that has not adopted --help yet. A new
-# script is therefore checked (or must be classified here) instead of slipping
-# past a hard-coded inventory.
-# BUILD-367 tracks burning this list down to classified exceptions; the seven
-# check scripts adopted the contract in the 2026-12-24 defect review.
+# classified sourced library/harness. A new script is therefore checked (or must
+# be classified here with a reason) instead of slipping past a hard-coded
+# inventory.
+# BUILD-367: the remaining scripts adopted the contract in 2026-12-30.
 help_exempt=(
-    scripts/accessibility-probe scripts/build scripts/bundle-media scripts/bundle-sbom
-    scripts/install-hooks scripts/lint-workflows scripts/mcp-registry scripts/media-deps
-    scripts/screenshot-gpty scripts/smoke_pane_api.py scripts/ui-sandbox
+    # Sourced library: defines sandbox helpers into the caller's shell; no command surface.
+    scripts/ui-sandbox
 )
 help_scripts=()
 help_exempt_list=" ${help_exempt[*]+"${help_exempt[*]}"} "
@@ -5818,9 +6025,45 @@ check_help() {
 for f in "${help_scripts[@]+"${help_scripts[@]}"}"; do
     check "help $f" check_help "$f"
 done
+# Help is recognised anywhere in argv, not only when it is the whole argv:
+# these Python tools compared the argument list against ["-h"] / ["--help"]
+# and exited 2 when a flag or positional accompanied it.
+check_help_anywhere() {
+    local script=$1 out rc=0
+    out="$("$script" --help ignored 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "${out//[[:space:]]/}" ]; then
+        printf '%s --help ignored: exited %s\n%s\n' "$script" "$rc" "$out"
+        return 1
+    fi
+    out="$("$script" ignored --help 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "${out//[[:space:]]/}" ]; then
+        printf '%s ignored --help: exited %s\n%s\n' "$script" "$rc" "$out"
+        return 1
+    fi
+}
+for f in scripts/bundle-sbom scripts/check-capabilities \
+    scripts/check-conflict-markers scripts/check-ffi-surface \
+    scripts/check-log-hygiene scripts/check-test-guards \
+    scripts/check-theme-tokens scripts/smoke_pane_api.py; do
+    check "help in any position $f" check_help_anywhere "$f"
+done
 for f in "${help_scripts[@]+"${help_scripts[@]}"}"; do
     [[ "$f" == scripts/git-askpass-token ]] && continue
     check_fails "unknown option $f" 2 "$f" --definitely-not-an-option
+done
+# The same -*/ * case split rejects a positional argument with its own
+# message; the unknown-option loop above never reaches that branch.
+check_positional_refusal() {
+    local f=$1 out rc=0
+    out="$("$f" unexpected-positional 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q "unexpected argument 'unexpected-positional'" <<<"$out"; then
+        printf 'exited %s\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+for f in scripts/media-deps scripts/build scripts/accessibility-probe \
+    scripts/install-hooks scripts/lint-workflows; do
+    check "unexpected argument $f" check_positional_refusal "$f"
 done
 
 # ── The local gate's step selection and stamp ──────────────────────────
@@ -6960,6 +7203,45 @@ def expect(name, server, want_ok, needle=None, manifest_text=GOOD_MANIFEST):
             raise SystemExit(f"{name}: output missing {needle!r}: {out}")
 
 
+for help_args in (["--help"], ["check", "--help"], ["check", "-h"]):
+    r = subprocess.run(
+        [sys.executable, str(script), *help_args],
+        capture_output=True,
+        text=True,
+    )
+    out = r.stdout + r.stderr
+    if r.returncode != 0 or "Usage:" not in out or "Traceback" in out:
+        raise SystemExit(f"help {help_args} failed: rc={r.returncode}: {out}")
+for bad_args, needle in (
+    (["check", "--bogus"], "unknown argument(s): --bogus"),
+    (["check", str(root), "extra"], "unknown argument(s): extra"),
+):
+    r = subprocess.run(
+        [sys.executable, str(script), *bad_args],
+        capture_output=True,
+        text=True,
+    )
+    out = r.stdout + r.stderr
+    if r.returncode != 2 or needle not in out or "Traceback" in out:
+        raise SystemExit(
+            f"argument refusal {bad_args} wrong: rc={r.returncode}: {out}"
+        )
+r = subprocess.run(
+    [sys.executable, str(script), "check", "--", "-dash-root"],
+    capture_output=True,
+    text=True,
+    cwd=base,
+)
+out = r.stdout + r.stderr
+if (
+    r.returncode != 1
+    or "is missing" not in out
+    or "unknown argument" in out
+    or "Traceback" in out
+):
+    raise SystemExit(
+        f"-- did not accept a dash-leading ROOT: rc={r.returncode}: {out}"
+    )
 expect("base valid", copy.deepcopy(BASE_SERVER), True)
 s = copy.deepcopy(BASE_SERVER)
 s["packages"] = ["gpty"]
@@ -7901,7 +8183,8 @@ check_ci_gdext_library_fixture() {
     local s_name arch src dst
     rm -rf "$root"
     mkdir -p "$root/repo/scripts" "$root/repo/godot" "$root/repo/home" "$root/pathbin" "$root/tools"
-    cp scripts/ci-check scripts/ci-classes.env "$root/repo/scripts/"
+    cp scripts/ci-check scripts/ci-classes.env scripts/godot-select \
+        scripts/godot-version.json "$root/repo/scripts/"
     # Exercise the tolerant [libraries] parser with padded `=` spacing.
     sed 's/ = /   =   /' godot/gpty.gdextension >"$root/repo/godot/gpty.gdextension"
     local stub
@@ -7922,6 +8205,10 @@ SH
     # step must use the resolved binary instead of a literal PATH lookup.
     cat >"$root/tools/godot" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 printf '%s\n' "$*" >> "$GODOT_LOG"
 exit 0
 SH
@@ -7981,6 +8268,51 @@ SH
             return 1
         }
     done
+    # BUILD-369: with GODOT unset, a PATH godot reporting 4.8 resolves to the
+    # pinned 4.7.2 install under $HOME/.local/opt/godot-<pin>/, and ci-check
+    # imports with that binary instead of the PATH one.
+    mkdir -p "$root/home/.local/opt/godot-4.7.2"
+    cat >"$root/pathbin/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.8.0.stable.official.fixture\n'
+    exit 0
+fi
+printf 'path %s\n' "$*" >> "$SYSTEM_LOG"
+exit 1
+SH
+    cat >"$root/home/.local/opt/godot-4.7.2/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+printf 'pinned %s\n' "$*" >> "$GODOT_LOG"
+exit 0
+SH
+    chmod +x "$root/pathbin/godot" "$root/home/.local/opt/godot-4.7.2/godot"
+    : >"$root/cargo.log"
+    : >"$root/godot.log"
+    : >"$root/system.log"
+    rm -rf "$root/repo/godot/bin"
+    if ! out="$(env -u GODOT REPO="$root/repo" CI_CHECK_STAMP="$root/stamp" \
+            HOME="$root/home" FAKE_UNAME_S="Linux" FAKE_UNAME_M="x86_64" \
+            CARGO_LOG="$root/cargo.log" GODOT_LOG="$root/godot.log" \
+            SYSTEM_LOG="$root/system.log" PATHBIN="$root/pathbin" \
+            CI_BASH="$BASH" "$BASH" "$root/run-ci" 2>&1)"; then
+        printf 'ci-check gdext failed with GODOT unset and system 4.8:\n%s\n' "$out"
+        return 1
+    fi
+    grep -q -- '--import' "$root/godot.log" || {
+        printf 'ci-check did not fall back to the pinned 4.7.2 for import:\n%s\n' \
+            "$(cat "$root/godot.log")"
+        return 1
+    }
+    if grep -q -- '--import' "$root/system.log" 2>/dev/null; then
+        printf 'ci-check ran the system 4.8 import instead of the pin:\n%s\n' \
+            "$(cat "$root/system.log")"
+        return 1
+    fi
 }
 check "ci-check gdext library fixture" check_ci_gdext_library_fixture
 
@@ -8765,6 +9097,80 @@ check_fix_forensics_sweep_fixture() {
 }
 check "fix-forensics sweep fixture" check_fix_forensics_sweep_fixture
 
+# BUILD-368: TEST_PATH omitted the one-file test harnesses under scripts/, so a
+# fix that landed its regression step in one of them was reported as test-less.
+check_fix_forensics_no_test_harness_fixture() {
+    local repo="$tmp/fix-forensics-harness" out base harness total
+    local -a harnesses=(
+        scripts/tooling-smoke
+        scripts/factory-selftest
+        scripts/smoke_pane_api.py
+        scripts/audit-probes.py
+        scripts/accessibility-probe
+    )
+    rm -rf "$repo"
+    mkdir -p "$repo/scripts"
+    cp scripts/fix-forensics "$repo/scripts/fix-forensics"
+    chmod +x "$repo/scripts/fix-forensics"
+    git -C "$repo" init -q
+    git -C "$repo" config user.name "Test"
+    git -C "$repo" config user.email "test@example.com"
+    git -C "$repo" config commit.gpgsign false
+    git -C "$repo" config core.hooksPath nohooks
+    git -C "$repo" add -A
+    git -C "$repo" commit -qm "chore: base"
+    base="$(git -C "$repo" rev-parse HEAD)"
+    # The fixture list must agree with the scripts/ entries TEST_PATH classifies
+    # as tests, so adding or dropping a harness there fails here instead of
+    # silently losing fixture coverage.
+    python3 - "$PWD/scripts/fix-forensics" "$PWD/scripts" "${harnesses[@]}" <<'PY' || return 1
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("fix_forensics", str(script))
+spec = importlib.util.spec_from_loader("fix_forensics", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+scripts_dir = Path(sys.argv[2])
+expected = sorted(sys.argv[3:])
+found = sorted(
+    f"scripts/{path.name}"
+    for path in scripts_dir.iterdir()
+    if path.is_file() and mod.TEST_PATH.search(f"scripts/{path.name}")
+)
+if found != expected:
+    raise SystemExit(
+        f"TEST_PATH matches {found} under scripts/, but the fixture covers {expected}"
+    )
+PY
+    for harness in "${harnesses[@]}"; do
+        printf 'fixture\n' >"$repo/$harness"
+        git -C "$repo" add "$harness"
+        GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+            git -C "$repo" commit -qm "fix(ci): lands $harness fixture" -m "Cause: gate-lies"
+    done
+    printf 'script\n' >"$repo/scripts/other-script"
+    git -C "$repo" add scripts/other-script
+    GIT_AUTHOR_DATE="2026-12-02T12:00:00Z" GIT_COMMITTER_DATE="2026-12-02T12:00:00Z" \
+        git -C "$repo" commit -qm "fix(ci): touches no test" -m "Cause: race"
+    out="$("$repo/scripts/fix-forensics" --no-test --since "$base" 2>&1)" || {
+        printf 'fix-forensics --no-test failed on the harness fixture:\n%s\n' "$out"
+        return 1
+    }
+    total=$(( ${#harnesses[@]} + 1 ))
+    if grep -q 'fix(ci): lands .* fixture' <<<"$out" ||
+        ! grep -q 'fix(ci): touches no test' <<<"$out" ||
+        ! grep -q "^1/${total} fixes touched no test path$" <<<"$out"; then
+        printf 'fix-forensics --no-test misclassified a test harness:\n%s\n' "$out"
+        return 1
+    fi
+}
+check "fix-forensics no-test harness fixture" check_fix_forensics_no_test_harness_fixture
+
 # BUILD-205: a loop header line and a one-line loop body were mis-scoped as
 # not in-loop, changing the score and dropping string-append/container hits.
 check_gdscript_audit_loop_fixture() {
@@ -9030,14 +9436,18 @@ check_gut_check_fixture() {
     local repo="$base/repo"
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/godot/tests/unit" "$repo/godot/tests/integration"
-    cp scripts/gut-check "$repo/scripts/gut-check"
-    chmod +x "$repo/scripts/gut-check"
+    cp scripts/gut-check scripts/godot-select scripts/godot-version.json "$repo/scripts/"
+    chmod +x "$repo/scripts/gut-check" "$repo/scripts/godot-select"
     : >"$repo/godot/tests/unit/test_dup.gd"
     : >"$repo/godot/tests/unit/test_solo.gd"
     : >"$repo/godot/tests/integration/test_dup.gd"
     cat >"$base/fake-godot" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 if [ -n "${ARGS_FILE:-}" ]; then
     printf '%s\n' "$@" >> "$ARGS_FILE"
 fi
@@ -9117,8 +9527,8 @@ SH
     }
     local rootrepo="$base/root-repo"
     mkdir -p "$rootrepo/scripts" "$rootrepo/godot"
-    cp scripts/gut-check "$rootrepo/scripts/gut-check"
-    chmod +x "$rootrepo/scripts/gut-check"
+    cp scripts/gut-check scripts/godot-select scripts/godot-version.json "$rootrepo/scripts/"
+    chmod +x "$rootrepo/scripts/gut-check" "$rootrepo/scripts/godot-select"
     : >"$rootrepo/godot/test_root.gd"
     out="$(env ARGS_FILE="$base/args-root" GODOT="$base/fake-godot" \
         "$rootrepo/scripts/gut-check" -d godot -s test_root.gd 2>&1)" || {
@@ -9187,8 +9597,8 @@ check_gut_check_bench_compile_fixture() {
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/godot/tests/unit" "$repo/godot/tests/integration" \
         "$repo/godot/tests/bench"
-    cp scripts/gut-check "$repo/scripts/gut-check"
-    chmod +x "$repo/scripts/gut-check"
+    cp scripts/gut-check scripts/godot-select scripts/godot-version.json "$repo/scripts/"
+    chmod +x "$repo/scripts/gut-check" "$repo/scripts/godot-select"
     : >"$repo/godot/tests/unit/test_dup.gd"
     : >"$repo/godot/tests/bench/broken_bench.gd"
     # A fake-godot that reports a compile error and still exits 0: the
@@ -9196,6 +9606,10 @@ check_gut_check_bench_compile_fixture() {
     cat >"$base/fake-godot-markers" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 case "$*" in
     *--check-only*)
         printf 'SCRIPT ERROR: Compile Error: Identifier not found: PaneCwdStore\n'
@@ -9213,6 +9627,10 @@ SH
     cat >"$base/fake-godot-exit" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 case "$*" in
     *--check-only*) exit 1 ;;
 esac
@@ -9227,6 +9645,10 @@ SH
     cat >"$base/fake-godot-clean" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 case "$*" in
     *--check-only*) exit 0 ;;
 esac
@@ -9261,6 +9683,10 @@ SH
     cat >"$base/fake-godot-hostile" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
 case "$*" in
     *--check-only*)
         printf 'SCRIPT ERROR: Compile Error: must not run here\n'
@@ -9317,6 +9743,244 @@ SH
     }
 }
 check "gut-check winpid translation" check_gut_check_winpid_fixture
+
+# BUILD-369: godot-select resolves the scripts/godot-version.json pin instead
+# of silently running a mismatched system godot; gut-check uses it with no
+# GODOT export, and explicit GODOT is validated.
+check_godot_select_fixture() {
+    local base="$tmp/godot-select"
+    local repo="$base/repo" out rc
+    local good="$base/good-godot" bad="$base/bad-godot"
+    local home="$base/home" empty_home="$base/home-empty" empty_path="$base/path-empty"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/godot/tests/unit" "$home/.local/opt/godot-4.7.2" \
+        "$empty_home" "$empty_path" "$base/bin-good" "$base/bin-bad"
+    cp scripts/godot-select scripts/godot-version.json scripts/gut-check "$repo/scripts/"
+    chmod +x "$repo/scripts/godot-select" "$repo/scripts/gut-check"
+    : >"$repo/godot/tests/unit/test_pin.gd"
+    cat >"$good" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+if [ -n "${GOOD_MARKER:-}" ]; then
+    printf 'used\n' >"$GOOD_MARKER"
+fi
+printf '* test_fake\n'
+printf -- '---- Run Summary ----\n'
+printf 'Scripts              1\n'
+printf 'Tests                1\n'
+printf -- '---- All tests passed! ----\n'
+SH
+    cat >"$bad" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.8.0.stable.official.fixture\n'
+    exit 0
+fi
+if [ -n "${BAD_MARKER:-}" ]; then
+    printf 'used\n' >"$BAD_MARKER"
+fi
+exit 1
+SH
+    chmod +x "$good" "$bad"
+    cp "$good" "$base/bin-good/godot"
+    cp "$bad" "$base/bin-bad/godot"
+    cp "$good" "$home/.local/opt/godot-4.7.2/godot"
+    chmod +x "$base/bin-good/godot" "$base/bin-bad/godot" "$home/.local/opt/godot-4.7.2/godot"
+
+    out="$(env GODOT="$good" PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>"$base/err")" || {
+        printf 'godot-select rejected a matching explicit GODOT:\n%s\n' "$(cat "$base/err")"
+        return 1
+    }
+    [ "$out" = "$good" ] || {
+        printf 'godot-select printed %s for explicit GODOT, want %s\n' "$out" "$good"
+        return 1
+    }
+    rc=0
+    out="$(env GODOT="$bad" PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q '4.8.0.stable.official.fixture' <<<"$out" \
+        || ! grep -q 'pins Godot 4.7.2' <<<"$out" \
+        || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'godot-select accepted or misreported a mismatched GODOT (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+    out="$(env -u GODOT PATH="$base/bin-good" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>"$base/err")" || {
+        printf 'godot-select rejected a matching PATH godot:\n%s\n' "$(cat "$base/err")"
+        return 1
+    }
+    [ "$out" = "$base/bin-good/godot" ] || {
+        printf 'godot-select printed %s for PATH godot, want %s\n' "$out" "$base/bin-good/godot"
+        return 1
+    }
+    out="$(env -u GODOT PATH="$base/bin-bad" HOME="$home" \
+        "$BASH" "$repo/scripts/godot-select" 2>"$base/err")" || {
+        printf 'godot-select did not fall back to the pinned install:\n%s\n' "$(cat "$base/err")"
+        return 1
+    }
+    [ "$out" = "$home/.local/opt/godot-4.7.2/godot" ] || {
+        printf 'godot-select printed %s for the pinned fallback, want %s\n' \
+            "$out" "$home/.local/opt/godot-4.7.2/godot"
+        return 1
+    }
+    grep -q 'godot on PATH' "$base/err" && grep -q 'using pinned Godot 4.7.2' "$base/err" || {
+        printf 'godot-select fallback did not name the PATH mismatch and pin:\n%s\n' \
+            "$(cat "$base/err")"
+        return 1
+    }
+    rc=0
+    out="$(env -u GODOT PATH="$base/bin-bad" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q '4.8.0.stable.official.fixture' <<<"$out" \
+        || ! grep -q 'godot-4.7.2' <<<"$out" \
+        || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'godot-select did not refuse a mismatched PATH godot (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    rc=0
+    out="$(env -u GODOT PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" 2>&1)" || rc=$?
+    if [ "$rc" -ne 3 ] || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'godot-select did not report no-Godot as exit 3 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    out="$(env -u GODOT PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/godot-select" --help 2>&1)" || {
+        printf 'godot-select --help failed without a Godot install:\n%s\n' "$out"
+        return 1
+    }
+    grep -q '^Usage: scripts/godot-select' <<<"$out" || {
+        printf 'godot-select --help did not print usage:\n%s\n' "$out"
+        return 1
+    }
+    out="$(env -u GODOT HOME="$home" PATH="$base/bin-bad:$PATH" \
+        GOOD_MARKER="$base/pinned.marker" BAD_MARKER="$base/system.marker" \
+        "$BASH" "$repo/scripts/gut-check" -s test_pin.gd 2>&1)" || {
+        printf 'gut-check failed with system 4.8 on PATH and no GODOT:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'gut-check: OK' <<<"$out" && grep -q 'using pinned Godot 4.7.2' <<<"$out" \
+        && [ -f "$base/pinned.marker" ] && [ ! -e "$base/system.marker" ] || {
+        printf 'gut-check did not run the pinned 4.7.2 stub exclusively:\n%s\n' "$out"
+        return 1
+    }
+}
+check "godot-select resolution fixture" check_godot_select_fixture
+
+# BUILD-373: standalone capture and demo entry points resolve Godot through
+# the pin too: system 4.8 on PATH with GODOT unset uses the pinned install, a
+# mismatch with no pin refuses with the install recipe, explicit GODOT is
+# validated, and no engine anywhere stays exit 3.
+check_standalone_godot_pin_fixture() {
+    local base="$tmp/standalone-pin"
+    local repo="$base/repo" home="$base/home" empty_home="$base/home-empty"
+    local bin_bad="$base/bin-bad" bin_good="$base/bin-good" empty_path="$base/path-empty"
+    local out rc=0 log="$base/used.log" syslog="$base/system.log"
+    rm -rf "$base"
+    mkdir -p "$repo/scripts" "$repo/godot" "$home/.local/opt/godot-4.7.2" \
+        "$empty_home" "$empty_path" "$bin_bad" "$bin_good"
+    ln -s "$(type -P dirname)" "$empty_path/dirname"
+    cp scripts/ui-capture scripts/record-demo scripts/ui-sandbox \
+        scripts/godot-select scripts/godot-version.json "$repo/scripts/"
+    cat >"$base/good-godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+printf 'pinned %s\n' "$*" >>"${GODOT_LOG:?}"
+for arg in "$@"; do
+    if [ "$arg" = "--list" ]; then
+        printf 'showcase\n'
+        exit 0
+    fi
+done
+exit 0
+SH
+    cat >"$base/bad-godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.8.0.stable.official.fixture\n'
+    exit 0
+fi
+printf 'system %s\n' "$*" >>"${SYSTEM_LOG:?}"
+exit 1
+SH
+    chmod +x "$base/good-godot" "$base/bad-godot"
+    cp "$base/good-godot" "$bin_good/godot"
+    cp "$base/bad-godot" "$bin_bad/godot"
+    cp "$base/good-godot" "$home/.local/opt/godot-4.7.2/godot"
+    chmod +x "$bin_good/godot" "$bin_bad/godot" \
+        "$home/.local/opt/godot-4.7.2/godot"
+
+    : >"$log"
+    : >"$syslog"
+    out="$(env -u GODOT PATH="$bin_bad:$PATH" HOME="$home" \
+        GODOT_LOG="$log" SYSTEM_LOG="$syslog" \
+        "$repo/scripts/ui-capture" --list 2>"$base/err")" || {
+        printf 'ui-capture failed with system 4.8 on PATH and no GODOT:\n%s\n' \
+            "$out$(cat "$base/err")"
+        return 1
+    }
+    grep -q '^showcase$' <<<"$out" && grep -q -- '--list' "$log" \
+        && [ ! -s "$syslog" ] && grep -q 'using pinned Godot 4.7.2' "$base/err" || {
+        printf 'ui-capture did not run the pinned 4.7.2 stub exclusively:\n%s\n%s\n' \
+            "$out" "$(cat "$base/err")"
+        return 1
+    }
+
+    : >"$log"
+    : >"$syslog"
+    out="$(env -u GODOT PATH="$bin_bad:$PATH" HOME="$home" \
+        GODOT_LOG="$log" SYSTEM_LOG="$syslog" \
+        "$repo/scripts/record-demo" --list 2>"$base/err")" || {
+        printf 'record-demo failed with system 4.8 on PATH and no GODOT:\n%s\n' \
+            "$out$(cat "$base/err")"
+        return 1
+    }
+    grep -q '^showcase$' <<<"$out" && grep -q -- '--list' "$log" \
+        && [ ! -s "$syslog" ] && grep -q 'using pinned Godot 4.7.2' "$base/err" || {
+        printf 'record-demo did not run the pinned 4.7.2 stub exclusively:\n%s\n%s\n' \
+            "$out" "$(cat "$base/err")"
+        return 1
+    }
+
+    for script in ui-capture record-demo; do
+        rc=0
+        out="$(env -u GODOT PATH="$bin_bad:$PATH" HOME="$empty_home" \
+            "$repo/scripts/$script" --list 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q '4.8.0.stable.official.fixture' <<<"$out" \
+            || ! grep -q 'pins Godot 4.7.2' <<<"$out" \
+            || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+            printf '%s did not refuse mismatched PATH godot with the recipe (rc=%s):\n%s\n' \
+                "$script" "$rc" "$out"
+            return 1
+        fi
+    done
+
+    rc=0
+    out="$(env GODOT="$bin_bad/godot" PATH="$bin_good:$PATH" HOME="$home" \
+        "$repo/scripts/ui-capture" --list 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -q 'pins Godot 4.7.2' <<<"$out" \
+        || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'ui-capture accepted a mismatched explicit GODOT (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+
+    rc=0
+    out="$(env -u GODOT PATH="$empty_path" HOME="$empty_home" \
+        "$BASH" "$repo/scripts/ui-capture" --list 2>&1)" || rc=$?
+    if [ "$rc" -ne 3 ] || ! grep -q 'scripts/install-godot editor --dest' <<<"$out"; then
+        printf 'ui-capture did not report no-Godot as exit 3 (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+}
+check "standalone Godot pin fixture" check_standalone_godot_pin_fixture
 
 # BUILD-207/208: the version becomes a path segment and comes from VERSION
 # metadata or a gpty-vX.Y.Z-* name - never by executing the bundle binary.
@@ -10853,7 +11517,10 @@ check_media_deps_windows_checks_fixture() {
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
         "$base/vcpkg/installed/x64-windows/bin" \
-        "$base/vcpkg/installed/x64-windows/share/ffmpeg"
+        "$base/vcpkg/installed/x64-windows/share/ffmpeg" \
+        "$base/vcpkg/ports/ffmpeg"
+    printf '{"name":"ffmpeg","version":"9.0.2"}\n' \
+        > "$base/vcpkg/ports/ffmpeg/vcpkg.json"
     cp scripts/media-deps "$repo/scripts/media-deps"
     printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$repo/crates/gpty-media/components.txt"
@@ -10944,7 +11611,10 @@ check_media_deps_sweep_fixture() {
     local h p1 p2 r1 r2 dead spec name want body
     rm -rf "$base"
     mkdir -p "$repo/scripts" "$repo/crates/gpty-media" "$base/bin" \
-        "$base/macbin" "$base/nohash" "$base/winbin" "$base/win/vcpkg"
+        "$base/macbin" "$base/nohash" "$base/winbin" "$base/win/vcpkg" \
+        "$base/win/vcpkg/ports/ffmpeg"
+    printf '{"name":"ffmpeg","version":"9.0.2"}\n' \
+        > "$base/win/vcpkg/ports/ffmpeg/vcpkg.json"
     cp scripts/media-deps "$repo/scripts/media-deps"
     printf 'decoders=h264\ndemuxers=matroska\nparsers=h264\n' \
         > "$repo/crates/gpty-media/components.txt"
@@ -11445,7 +12115,7 @@ check "media-deps interrupt fixture" check_media_deps_interrupt_fixture
 # overwrites it; it installs whatever version the checkout's port json
 # carries.
 check_media_deps_vcpkg_baseline_fixture() {
-    local base="$tmp/media-deps-vcpkg" out rc port_v
+    local base="$tmp/media-deps-vcpkg" out rc port_v prior_head field enclosing_head detached_head
     local seed="$base/seed" repo="$base/repo"
     rm -rf "$base"
     mkdir -p "$base"
@@ -11469,7 +12139,14 @@ check_media_deps_vcpkg_baseline_fixture() {
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 : > "$root/vcpkg-invoked"
-v="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$root/ports/ffmpeg/vcpkg.json")"
+if [ "${VCPKG_BREAK_RESTORE:-}" = 1 ]; then
+    rm -rf "$root/.git"
+fi
+if [ "${VCPKG_BREAK_BRANCH_RESTORE:-}" = 1 ]; then
+    git -C "$root" update-ref -d refs/heads/master
+    git -C "$root" update-ref -d refs/remotes/origin/master
+fi
+v="$(jq -r '.version // .["version-string"] // .["version-semver"] // .["version-date"] // empty' "$root/ports/ffmpeg/vcpkg.json")"
 mkdir -p "$root/installed/vcpkg" "$root/installed/x64-windows/bin" \
     "$root/installed/x64-windows/share/ffmpeg"
 printf 'Package: ffmpeg\nVersion: %s\nPort-Version: 3\n\n' "$v" \
@@ -11526,8 +12203,93 @@ STUB
             "$rc" "$out"
         return 1
     fi
-    # C: baseline set and fetchable -> pin, install 9.0.2, complete the prefix.
+    # A dirty checkout must be refused before any fetch/checkout moves it.
     git -C "$base/vcpkgroot" checkout -q master
+    printf '\n' >> "$base/vcpkgroot/ports/ffmpeg/vcpkg.json"
+    rm -f "$base/vcpkgroot/vcpkg-invoked"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixdirty" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] \
+        || ! grep -qF 'refusing to move a dirty vcpkg checkout' <<<"$out" \
+        || [ -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+        printf 'dirty-checkout case was not refused (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    git -C "$base/vcpkgroot" checkout -q -- ports/ffmpeg/vcpkg.json
+    [ -z "$(git -C "$base/vcpkgroot" status --porcelain --untracked-files=no)" ] || {
+        echo 'dirty-checkout fixture did not restore the manifest'
+        return 1
+    }
+
+    # A VCPKG_ROOT merely nested inside an unrelated git work tree is not a
+    # vcpkg checkout root: refuse before any git command can fetch or move the
+    # enclosing repository's HEAD.
+    git init -q "$base/enclosing"
+    git -C "$base/enclosing" config user.email fixture@example.invalid
+    git -C "$base/enclosing" config user.name fixture
+    mkdir -p "$base/enclosing/nested/ports/ffmpeg"
+    printf '{"name":"ffmpeg","version":"9.1"}\n' \
+        > "$base/enclosing/nested/ports/ffmpeg/vcpkg.json"
+    git -C "$base/enclosing" add -A && git -C "$base/enclosing" commit -qm enclosing
+    git -C "$base/enclosing" remote add origin "$base/origin.git"
+    enclosing_head="$(git -C "$base/enclosing" rev-parse HEAD)"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixnested" \
+        VCPKG_ROOT="$base/enclosing/nested" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    if [ "$rc" -ne 1 ] \
+        || ! grep -qF 'not a vcpkg git checkout root' <<<"$out" \
+        || [ "$(git -C "$base/enclosing" rev-parse HEAD)" != "$enclosing_head" ] \
+        || [ -e "$base/enclosing/.git/FETCH_HEAD" ]; then
+        printf 'nested-in-repo case was not refused before touching the enclosing repo (rc=%s):\n%s\n' \
+            "$rc" "$out"
+        return 1
+    fi
+
+    # A missing or malformed manifest dies instead of skipping the version guard.
+    rm -f "$base/vcpkgroot/vcpkg-invoked"
+    mv "$base/vcpkgroot/ports/ffmpeg/vcpkg.json" "$base/vcpkgroot/ports/ffmpeg/vcpkg.json.bak"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixmissing" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    mv "$base/vcpkgroot/ports/ffmpeg/vcpkg.json.bak" "$base/vcpkgroot/ports/ffmpeg/vcpkg.json"
+    if [ "$rc" -ne 1 ] || ! grep -qF 'cannot read' <<<"$out" \
+        || [ -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+        printf 'missing manifest case did not die (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+    printf '{"name":"ffmpeg","version":\n' > "$base/vcpkgroot/ports/ffmpeg/vcpkg.json"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixmalformed" \
+        VCPKG_ROOT="$base/vcpkgroot" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+    git -C "$base/vcpkgroot" checkout -q -- ports/ffmpeg/vcpkg.json
+    if [ "$rc" -ne 1 ] || ! grep -qF 'cannot parse' <<<"$out" \
+        || [ -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+        printf 'malformed manifest case did not die (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    fi
+
+    # C: baseline set and fetchable -> pin, install 9.0.2, complete the prefix,
+    # then restore the checkout's prior branch/HEAD.
+    git -C "$base/vcpkgroot" checkout -q master
+    prior_head="$(git -C "$base/vcpkgroot" rev-parse HEAD)"
+    rm -f "$base/vcpkgroot/vcpkg-invoked"
     rc=0
     out="$(env -u GITHUB_ENV -u GITHUB_PATH \
         PATH="$base/stubbin:$PATH" \
@@ -11540,20 +12302,94 @@ STUB
             "$rc" "$out"
         return 1
     fi
+    [ "$(git -C "$base/vcpkgroot" rev-parse HEAD)" = "$prior_head" ] \
+        && [ "$(git -C "$base/vcpkgroot" symbolic-ref -q --short HEAD)" = master ] || {
+        printf 'baseline pin did not restore the prior checkout (head=%s ref=%s)\n' \
+            "$(git -C "$base/vcpkgroot" rev-parse HEAD)" \
+            "$(git -C "$base/vcpkgroot" symbolic-ref -q --short HEAD || true)"
+        return 1
+    }
     port_v="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' \
         "$base/vcpkgroot/ports/ffmpeg/vcpkg.json")"
-    [ "$port_v" = 9.0.2 ] || {
-        printf 'baseline pin: checkout did not move (port json says %s)\n' "$port_v"
+    [ "$port_v" = 9.1 ] || {
+        printf 'baseline pin: restored checkout should carry 9.1 (says %s)\n' "$port_v"
         return 1
     }
     [ -e "$base/vcpkgroot/vcpkg-invoked" ] || {
         echo 'baseline pin: vcpkg never ran'
         return 1
     }
+    grep -q '^Version: 9.0.2$' "$base/vcpkgroot/installed/vcpkg/status" || {
+        echo 'baseline pin: vcpkg did not install the pinned 9.0.2 version'
+        return 1
+    }
     [ -f "$base/prefixC/bin/avcodec-61.dll" ] || {
         echo 'baseline pin: the prefix has no runtime DLLs'
         return 1
     }
+
+    # Every manifest version field spelling is read, not just version.
+    for field in version version-string version-semver version-date; do
+        printf '{"name":"ffmpeg","%s":"9.0.2"}\n' "$field" \
+            > "$base/vcpkgroot/ports/ffmpeg/vcpkg.json"
+        rm -f "$base/vcpkgroot/vcpkg-invoked"
+        rc=0
+        out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+            PATH="$base/stubbin:$PATH" \
+            GPTY_MEDIA_PREFIX="$base/prefix-$field" \
+            VCPKG_ROOT="$base/vcpkgroot" \
+            VCPKG_BASELINE= \
+            "$BASH" "$repo/scripts/media-deps" 2>&1)" || rc=$?
+        git -C "$base/vcpkgroot" checkout -q -- ports/ffmpeg/vcpkg.json
+        if [ "$rc" -ne 0 ] || ! grep -qF 'FFmpeg 9.0.2 ready' <<<"$out" \
+            || [ ! -e "$base/vcpkgroot/vcpkg-invoked" ]; then
+            printf 'manifest field %s was not read (rc=%s):\n%s\n' "$field" "$rc" "$out"
+            return 1
+        fi
+    done
+
+    # A failed pin restoration must fail the build, not exit 0 silently.
+    git clone -q "$base/origin.git" "$base/vcpkgbroken"
+    cp "$base/vcpkgroot/vcpkg" "$base/vcpkgbroken/vcpkg"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        VCPKG_BREAK_RESTORE=1 \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixbroken" \
+        VCPKG_ROOT="$base/vcpkgbroken" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>"$base/broken.err")" || rc=$?
+    if [ "$rc" -ne 1 ] || ! grep -qF 'could not restore vcpkg checkout' "$base/broken.err" \
+        || ! grep -qF 'FFmpeg 9.0.2 ready' <<<"$out" \
+        || [ -e "$repo/dist/ffmpeg/.lock" ]; then
+        printf 'failed vcpkg restore did not fail the run (rc=%s):\nerr:\n%s\nout:\n%s\n' \
+            "$rc" "$(cat "$base/broken.err")" "$out"
+        return 1
+    fi
+
+    # A branch restore that falls back to a detached HEAD must also fail loudly.
+    git clone -q "$base/origin.git" "$base/vcpkgdetached"
+    cp "$base/vcpkgroot/vcpkg" "$base/vcpkgdetached/vcpkg"
+    detached_head="$(git -C "$base/vcpkgdetached" rev-parse HEAD)"
+    rc=0
+    out="$(env -u GITHUB_ENV -u GITHUB_PATH \
+        VCPKG_BREAK_BRANCH_RESTORE=1 \
+        PATH="$base/stubbin:$PATH" \
+        GPTY_MEDIA_PREFIX="$base/prefixdetached" \
+        VCPKG_ROOT="$base/vcpkgdetached" \
+        VCPKG_BASELINE=2026.10.16 \
+        "$BASH" "$repo/scripts/media-deps" 2>"$base/detached.err")" || rc=$?
+    if [ "$rc" -ne 1 ] \
+        || ! grep -qF 'could not restore vcpkg checkout' "$base/detached.err" \
+        || ! grep -qF 'left detached at' "$base/detached.err" \
+        || ! grep -qF 'FFmpeg 9.0.2 ready' <<<"$out" \
+        || [ -e "$repo/dist/ffmpeg/.lock" ] \
+        || [ "$(git -C "$base/vcpkgdetached" rev-parse HEAD)" != "$detached_head" ] \
+        || [ -n "$(git -C "$base/vcpkgdetached" symbolic-ref -q --short HEAD || true)" ]; then
+        printf 'detached vcpkg restore did not fail loudly (rc=%s):\nerr:\n%s\nout:\n%s\n' \
+            "$rc" "$(cat "$base/detached.err")" "$out"
+        return 1
+    fi
 }
 check "media-deps vcpkg baseline fixture" check_media_deps_vcpkg_baseline_fixture
 
@@ -11758,6 +12594,81 @@ SH
     fi
 }
 check "ocr-review sweep fixture" check_ocr_review_sweep_fixture
+
+check_ocr_review_budget_fixture() {
+    local base="$tmp/ocr-review-budget"
+    local repo="$base/repo" bin="$base/bin"
+    local home="$base/home" here="$PWD" out rc=0
+    rm -rf "$base"
+    mkdir -p "$repo" "$bin" "$home"
+    (
+        cd "$repo" || exit 1
+        git init -qb dev
+        git config user.email fixture@example.invalid
+        git config user.name fixture
+        printf 'base\n' > file.txt
+        git add -A && git commit -qm base
+        printf 'change\n' >> file.txt
+        git add -A && git commit -qm change
+    ) > "$base/git.log" 2>&1 || return 1
+    cat > "$bin/ocr" <<'SH'
+#!/bin/sh
+printf '%s ' "$@" >> "$OCR_ARGS_LOG"
+printf '\n' >> "$OCR_ARGS_LOG"
+out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --output) out=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+printf '{"comments":[]}\n' > "$out"
+SH
+    chmod +x "$bin/ocr"
+    : > "$base/args.log"
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" PATH="$bin:$PATH" OCR_ARGS_LOG="$base/args.log" \
+            "$here/scripts/ocr-review" --from HEAD~1 --to HEAD \
+            --provider hosted --model default --output "$base/report.json" \
+            --timeout 7 --max-tokens-budget 1234 2>&1
+    )" || rc=$?
+    [ "$rc" -eq 0 ] && jq -e '.comments == []' "$base/report.json" >/dev/null || {
+        printf 'OCR budget fixture failed (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    grep -q -- '--timeout 7' "$base/args.log" && \
+        grep -q -- '--max-tokens-budget 1234' "$base/args.log" || {
+        printf 'OCR budget flags were not forwarded:\n%s\n' "$(cat "$base/args.log")"
+        return 1
+    }
+    rc=0
+    out="$(cd "$repo" && HOME="$home" "$here/scripts/ocr-review" \
+        --from HEAD~1 --timeout nope 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q -- '--timeout must be a non-negative integer' <<<"$out" || {
+        printf 'OCR accepted an invalid timeout (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+    cat > "$bin/curl" <<'SH'
+#!/bin/sh
+printf 'stub curl: timed out\n' >&2
+exit 28
+SH
+    chmod +x "$bin/curl"
+    rc=0
+    out="$(
+        cd "$repo" || exit 1
+        env HOME="$home" PATH="$bin:$PATH" GPTY_OCR_URL=https://stub.invalid/v1 \
+            "$here/scripts/ocr-review" --from HEAD~1 --to HEAD \
+            --provider hosted --model default 2>&1
+    )" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'stub curl: timed out' <<<"$out" \
+        && grep -q 'no model endpoint response at https://stub.invalid/v1 (provider hosted)' <<<"$out" || {
+        printf 'OCR probe failure was not reported (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
+}
+check "ocr-review budget fixture" check_ocr_review_budget_fixture
 
 # A minimal release tree for release-prepare fixtures: seven workspace crates,
 # server.json, project.godot and both lockfiles, with stub cargo and git so the
@@ -12439,9 +13350,12 @@ check "render-cost-chart panel fixture" check_render_cost_chart_panel_fixture
 # and validated split-direction rects.
 check_smoke_pane_api_sweep_fixture() {
     python3 - "$PWD/scripts/smoke_pane_api.py" <<'PY' || return 1
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -12611,6 +13525,88 @@ def valid_respond(args):
 smoke, calls = make_smoke(valid_respond)
 smoke.split_direction()
 assert any(call[0] == "kill-pane" for call in calls), calls
+
+# BUILD-373: the smoke resolves Godot through the scripts/godot-version.json
+# pin mirroring scripts/godot-select: explicit GODOT validated, matching PATH
+# binary used, mismatched PATH falls back to the pinned install, refusal names
+# the install recipe.
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    good = base / "good-godot"
+    good.write_text(
+        "#!/bin/sh\n"
+        'if [ "${1:-}" = "--version" ]; then\n'
+        "    printf '4.7.2.stable.official.fixture\\n'\n"
+        "    exit 0\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    bad = base / "bad-godot"
+    bad.write_text(
+        "#!/bin/sh\n"
+        'if [ "${1:-}" = "--version" ]; then\n'
+        "    printf '4.8.0.stable.official.fixture\\n'\n"
+        "    exit 0\n"
+        "fi\n"
+        "exit 1\n"
+    )
+    good.chmod(0o755)
+    bad.chmod(0o755)
+    broken = base / "broken-godot"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+
+    bin_good = base / "bin-good"
+    bin_bad = base / "bin-bad"
+    bin_broken = base / "bin-broken"
+    empty_path = base / "path-empty"
+    home = base / "home"
+    empty_home = base / "home-empty"
+    for directory in (bin_good, bin_bad, bin_broken, empty_path, empty_home):
+        directory.mkdir()
+    pinned = home / ".local" / "opt" / "godot-4.7.2" / "godot"
+    pinned.parent.mkdir(parents=True)
+    shutil.copy(good, bin_good / "godot")
+    shutil.copy(bad, bin_bad / "godot")
+    shutil.copy(broken, bin_broken / "godot")
+    shutil.copy(good, pinned)
+    for binary in (bin_good / "godot", bin_bad / "godot", bin_broken / "godot", pinned):
+        binary.chmod(0o755)
+
+    pin = module.godot_pin()
+    assert pin == "4.7.2", pin
+    assert module.select_godot(pin, {"GODOT": str(good)}, str(empty_path), empty_home) == str(good)
+    try:
+        module.select_godot(pin, {"GODOT": str(bad)}, str(bin_good), home)
+    except module.SmokeFailure as exc:
+        text = str(exc)
+        assert "pins Godot 4.7.2" in text, text
+        assert "scripts/install-godot editor --dest" in text, text
+    else:
+        raise AssertionError("explicit 4.8 GODOT was accepted")
+    assert module.select_godot(pin, {}, str(bin_good), empty_home) == str(bin_good / "godot")
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        chosen = module.select_godot(pin, {}, str(bin_bad), home)
+    assert chosen == str(pinned), chosen
+    assert "using pinned Godot 4.7.2" in stderr.getvalue(), stderr.getvalue()
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        chosen = module.select_godot(pin, {}, str(bin_broken), home)
+    assert chosen == str(pinned), chosen
+    assert "reports no version; using pinned Godot 4.7.2" in stderr.getvalue(), stderr.getvalue()
+    for path_value, home_dir, needle in (
+        (str(bin_bad), empty_home, "pins Godot 4.7.2"),
+        (str(empty_path), empty_home, "no Godot on PATH"),
+    ):
+        try:
+            module.select_godot(pin, {}, path_value, home_dir)
+        except module.SmokeFailure as exc:
+            text = str(exc)
+            assert needle in text, text
+            assert "scripts/install-godot editor --dest" in text, text
+        else:
+            raise AssertionError(f"select_godot accepted {path_value}")
 PY
 }
 check "smoke_pane_api sweep fixture" check_smoke_pane_api_sweep_fixture
@@ -12652,6 +13648,32 @@ SH
     }
     grep -q 'missing tool: python3-xlib' <<<"$out" || {
         printf 'missing python3-xlib did not name the tool:\n%s\n' "$out"
+        return 1
+    }
+    # The output path is the only positional: a dash-leading path needs `--`,
+    # and `--` without an output path is the missing-path refusal.
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import STUB_PY_MODE=missing \
+        "$root/scripts/screenshot-gpty" -out.png /bin/true 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q "unknown option '-out.png'" <<<"$out" || {
+        printf 'dash-leading output without -- exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import STUB_PY_MODE=missing \
+        "$root/scripts/screenshot-gpty" -- -out.png /bin/true 2>&1)" || rc=$?
+    [ "$rc" -eq 3 ] && grep -q 'missing tool: python3-xlib' <<<"$out" || {
+        printf 'dash-leading output after -- exited %s:\n%s\n' "$rc" "$out"
+        return 1
+    }
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import STUB_PY_MODE=missing \
+        "$root/scripts/screenshot-gpty" -- 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'missing output path' <<<"$out" || {
+        printf 'screenshot-gpty -- without an output path exited %s:\n%s\n' "$rc" "$out"
         return 1
     }
     rc=0
@@ -12819,6 +13841,14 @@ SH
             return 1
         }
     done
+    rc=0
+    out="$(env PATH="$bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        SCREENSHOT_CAPTURE=import SCREENSHOT_WAIT=0 \
+        "$root/scripts/screenshot-gpty" "$root/out.png" --state 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] && grep -q '^screenshot-gpty: --state needs a value' <<<"$out" || {
+        printf -- '--state without a value was not refused cleanly (rc=%s):\n%s\n' "$rc" "$out"
+        return 1
+    }
 
     # The tree version comes from the script directory, not CWD: with no
     # release-prepare beside the copy, it fails before the IPC probe even
@@ -12866,11 +13896,21 @@ check_record_demo_failure_fixture() {
     mkdir -p "$root/scripts" "$root/target/debug" "$sandboxes" "$root/bin"
     cp "$PWD/scripts/record-demo" "$root/scripts/record-demo"
     cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
+    cp "$PWD/scripts/godot-select" "$PWD/scripts/godot-version.json" "$root/scripts/"
     printf '#!/bin/sh\nexit 0\n' >"$root/target/debug/gpty"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/ffmpeg"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/git"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/python3"
-    chmod +x "$root/target/debug/gpty" "$root/bin/ffmpeg" "$root/bin/git" "$root/bin/python3"
+    cat >"$root/bin/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+exit 0
+SH
+    chmod +x "$root/target/debug/gpty" "$root/bin/ffmpeg" "$root/bin/git" \
+        "$root/bin/python3" "$root/bin/godot"
     expected="$(sed -n 's/^ALL_SCENARIOS=(\(.*\))$/\1/p' "$PWD/scripts/record-demo" | wc -w)"
     [ "$expected" -gt 0 ] || {
         printf 'could not read ALL_SCENARIOS from scripts/record-demo\n'
@@ -12881,7 +13921,7 @@ check_record_demo_failure_fixture() {
     printf 'keep me\n' >"$sandboxes/preexisting/keep.txt"
     rc=0
     out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
-        GODOT=/bin/true GPTY_SANDBOX="$sandboxes/preexisting" \
+        GODOT="$root/bin/godot" GPTY_SANDBOX="$sandboxes/preexisting" \
         "$root/scripts/record-demo" showcase "$root/out" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] && grep -q 'ui-sandbox is already active' <<<"$out" || {
         printf 'record-demo did not fail on an inherited sandbox:\n%s\n' "$out"
@@ -12893,7 +13933,8 @@ check_record_demo_failure_fixture() {
     }
     # No scripts/demo/project: the cp fails right after gpty_sandbox_init.
     rc=0
-    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
+    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        GODOT="$root/bin/godot" \
         "$root/scripts/record-demo" showcase "$root/out" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || {
         printf 'record-demo succeeded without its demo project:\n%s\n' "$out"
@@ -12905,7 +13946,8 @@ check_record_demo_failure_fixture() {
         return 1
     fi
     rc=0
-    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 GODOT=/bin/true \
+    out="$(env PATH="$root/bin:$PATH" TMPDIR="$sandboxes" DISPLAY=:0 \
+        GODOT="$root/bin/godot" \
         "$root/scripts/record-demo" all "$root/out" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || {
         printf 'record-demo all succeeded with failing scenarios:\n%s\n' "$out"
@@ -12933,6 +13975,7 @@ check_record_demo_gif_fixture() {
         "$root/target/debug" "$root/bin" "$sandboxes"
     cp "$PWD/scripts/record-demo" "$root/scripts/record-demo"
     cp "$PWD/scripts/ui-sandbox" "$root/scripts/ui-sandbox"
+    cp "$PWD/scripts/godot-select" "$PWD/scripts/godot-version.json" "$root/scripts/"
     printf 'base\n' >"$root/scripts/demo/project/src/main.rs"
     : >"$root/scripts/demo/project/counts.py"
     : >"$root/scripts/demo/project/test_counts.py"
@@ -12942,7 +13985,14 @@ check_record_demo_gif_fixture() {
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/ffmpeg"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/git"
     printf '#!/bin/sh\nexit 0\n' >"$root/bin/python3"
-    printf '#!/bin/sh\nexit 0\n' >"$root/bin/godot"
+    cat >"$root/bin/godot" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    printf '4.7.2.stable.official.fixture\n'
+    exit 0
+fi
+exit 0
+SH
     cat >"$root/scripts/demo-compose" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$STUB_COMPOSE_LOG"
@@ -13357,20 +14407,22 @@ STUB
         printf 'a failing ss left sockets deletable:\n%s\n' "$out"
         return 1
     }
-    # BUILD-319: a listener path containing whitespace is reconstructed from
-    # the measured ss layout (path = fields 5..NF-3), not truncated at $5.
-    cat >"$bin/ss" <<STUB
-#!/bin/sh
-printf 'u_str LISTEN 0      1                            $base/tmp/gpty-ipc-42 sock.sock 3375482 * 0\n'
-STUB
+    # BUILD-319/366: a listener path containing tabs or repeated spaces is
+    # cut from the raw ss line (path = fields 5..NF-3), preserving every
+    # separator instead of collapsing them to single spaces; trailing blanks
+    # on the row are stripped before the field cuts so they cannot turn the
+    # cuts into no-ops.
+    local ws_sock="$base/tmp/gpty-ipc-42  two space"$'\t'"sock.sock"
+    printf '#!/bin/sh\nprintf "u_str LISTEN 0 1 %%s 3375482 * 0  \\t\\n" %s\n' \
+        "'$ws_sock'" > "$bin/ss"
     chmod +x "$bin/ss"
-    : >"$base/tmp/gpty-ipc-42 sock.sock"
+    : >"$ws_sock"
     out="$(env -u XDG_RUNTIME_DIR PATH="$bin" TMPDIR="$base/tmp" \
         "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)" || {
         printf 'clean --dry-run failed with a whitespace-path stub ss:\n%s\n' "$out"
         return 1
     }
-    grep 'skip (live)' <<<"$out" | grep -qF "$base/tmp/gpty-ipc-42 sock.sock" || {
+    grep 'skip (live)' <<<"$out" | grep -qF "$ws_sock" || {
         printf 'a whitespace-named live socket was not skipped whole:\n%s\n' "$out"
         return 1
     }
@@ -13404,6 +14456,51 @@ STUB
         printf 'the rc=1 lsof was treated as a detection failure:\n%s\n' "$out"
         return 1
     fi
+    # lsof -w suppresses benign warnings, so a warning-only rc 1 scan is an
+    # empty listener list: the stub warns only when run without -w.
+    mkdir -p "$base/tmp-lsof-warn"
+    : >"$base/tmp-lsof-warn/gpty.sock"
+    cat >"$lsof_bin/lsof" <<'STUB'
+#!/bin/sh
+case " $* " in
+    *" -w "*) exit 1 ;;
+esac
+echo 'lsof: WARNING: can not stat() /proc/1/fd: Permission denied' >&2
+exit 1
+STUB
+    chmod +x "$lsof_bin/lsof"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$lsof_bin" TMPDIR="$base/tmp-lsof-warn" \
+        "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)" || {
+        printf 'clean --dry-run failed with a benign lsof warning:\n%s\n' "$out"
+        return 1
+    }
+    grep 'would remove' <<<"$out" | grep -qF "$base/tmp-lsof-warn/gpty.sock" || {
+        printf 'a suppressed lsof warning blocked socket cleanup:\n%s\n' "$out"
+        return 1
+    }
+    if grep -q 'lsof failed' <<<"$out"; then
+        printf 'a suppressed lsof warning was treated as a detection failure:\n%s\n' "$out"
+        return 1
+    fi
+    # BUILD-366: an lsof error that also exits 1 must fail closed instead of
+    # reading as an empty listener list.
+    mkdir -p "$base/tmp-lsof-err"
+    : >"$base/tmp-lsof-err/gpty.sock"
+    cat >"$lsof_bin/lsof" <<'STUB'
+#!/bin/sh
+echo 'lsof: can not open /proc/1/fd: Permission denied' >&2
+exit 1
+STUB
+    chmod +x "$lsof_bin/lsof"
+    out="$(env -u XDG_RUNTIME_DIR PATH="$lsof_bin" TMPDIR="$base/tmp-lsof-err" \
+        "$bash_bin" "$repo/scripts/clean" --dry-run 2>&1)" || {
+        printf 'clean --dry-run failed with a failing lsof:\n%s\n' "$out"
+        return 1
+    }
+    grep -q 'lsof failed' <<<"$out" && [ -e "$base/tmp-lsof-err/gpty.sock" ] || {
+        printf 'a failing lsof was treated as no listeners:\n%s\n' "$out"
+        return 1
+    }
     # BUILD-319: macOS reports listener paths under the /private alias; the
     # normalization maps them onto the candidate spelling.
     local alias_dir

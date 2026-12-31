@@ -16,7 +16,7 @@
 //! Nothing here writes to a child's stdin except real user input
 //! ([`PtyTerminalHandle::send_line`] / `send_text`) and the resize control.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -52,6 +52,34 @@ enum StdinInput {
     AcknowledgeCapture(u64),
 }
 
+/// A PTY write waiting for the writer thread's bounded queue to drain.
+///
+/// A child that stops reading leaves the queue full; the write stays here and
+/// is retried from the terminal task's select loop instead of parking one
+/// `select!` arm. Only one write is attempted at a time so bytes stay ordered.
+enum PendingWrite {
+    Line(String),
+    Raw(Vec<u8>),
+    Reply(Vec<u8>),
+}
+
+impl PendingWrite {
+    fn what(&self) -> &'static str {
+        match self {
+            PendingWrite::Line(_) => "stdin",
+            PendingWrite::Raw(_) => "raw",
+            PendingWrite::Reply(_) => "reply",
+        }
+    }
+
+    fn write(&self, pty_handle: &mut crate::pty::PtyHandle) -> Result<(), std::io::Error> {
+        match self {
+            PendingWrite::Line(line) => pty_handle.write_line(line),
+            PendingWrite::Raw(data) | PendingWrite::Reply(data) => pty_handle.write_bytes(data),
+        }
+    }
+}
+
 // ── Public types ──────────────────────────────────────────────────────
 
 pub struct WorkspaceEngine {
@@ -66,6 +94,10 @@ pub struct WorkspaceEngine {
 pub struct PtyTerminalHandle {
     pub id: u32,
     stdin_tx: mpsc::Sender<StdinInput>,
+    /// Control commands (resize, capture flush/acknowledge) travel on their
+    /// own channel so a backed-up write cannot hold them behind the stdin
+    /// backpressure gate.
+    control_tx: mpsc::Sender<StdinInput>,
 }
 
 impl PtyTerminalHandle {
@@ -92,7 +124,7 @@ impl PtyTerminalHandle {
     /// user input, so it has no caller to refuse.
     pub fn resize_pty(&self, rows: u16, cols: u16) {
         if self
-            .stdin_tx
+            .control_tx
             .try_send(StdinInput::Resize { rows, cols })
             .is_err()
         {
@@ -103,7 +135,7 @@ impl PtyTerminalHandle {
     /// Tell the terminal task to flush a captured buffer to the grid.
     pub fn flush_capture(&self, id: u64) {
         if self
-            .stdin_tx
+            .control_tx
             .try_send(StdinInput::FlushCapture(id))
             .is_err()
         {
@@ -117,7 +149,7 @@ impl PtyTerminalHandle {
     /// Tell the terminal task to discard a captured buffer.
     pub fn acknowledge_capture(&self, id: u64) {
         if self
-            .stdin_tx
+            .control_tx
             .try_send(StdinInput::AcknowledgeCapture(id))
             .is_err()
         {
@@ -380,6 +412,7 @@ impl WorkspaceEngine {
             pty_tx,
         )?;
         let (stdin_tx, stdin_rx) = mpsc::channel::<StdinInput>(STDIN_QUEUE_CAP);
+        let (control_tx, control_rx) = mpsc::channel::<StdinInput>(STDIN_QUEUE_CAP);
 
         let mut grid = TermGrid::new(rows, cols);
         // The child exists from the spawn above, whether or not the task has
@@ -408,6 +441,7 @@ impl WorkspaceEngine {
             pty_handle,
             pty_rx,
             stdin_rx,
+            control_rx,
             Some(grid_clone),
         ));
 
@@ -415,6 +449,7 @@ impl WorkspaceEngine {
             handle: PtyTerminalHandle {
                 id: config.id,
                 stdin_tx,
+                control_tx,
             },
             grid,
             capture_queue,
@@ -812,41 +847,92 @@ fn handle_command(
     }
 }
 
-/// Retry a PTY write that answered `WouldBlock` instead of blocking the task.
+/// Service a control command that never touches the PTY writer queue:
+/// resize (SIGWINCH ioctl) and capture flush/acknowledge (grid-only work).
+fn handle_control_input(
+    input: StdinInput,
+    pty_handle: &mut crate::pty::PtyHandle,
+    grid: &Option<Arc<Mutex<TermGrid>>>,
+    ctx: &mut TaskContext,
+) {
+    match input {
+        StdinInput::Resize { rows, cols } => {
+            if let Err(e) = pty_handle.resize(rows, cols) {
+                log::error!("[Pane {}] PTY resize error: {e}", ctx.id);
+            }
+            if let Some(g) = grid
+                && let Some(mut locked) = lock_or_warn(g, "pane grid")
+            {
+                locked.resize(rows as usize, cols as usize);
+            }
+            ctx.suppress_pty_concept_match_until = Some(
+                tokio::time::Instant::now()
+                    + Duration::from_millis(POST_RESIZE_CONCEPT_SUPPRESS_MS),
+            );
+        }
+        StdinInput::FlushCapture(id) => {
+            handle_command(&StdinInput::FlushCapture(id), grid, &ctx.session);
+        }
+        StdinInput::AcknowledgeCapture(id) => {
+            handle_command(&StdinInput::AcknowledgeCapture(id), grid, &ctx.session);
+        }
+        StdinInput::Line(_) | StdinInput::Raw(_) => {}
+    }
+}
+
+/// How often the terminal task retries a queued PTY write that is backed up.
+const WRITE_RETRY_MS: u64 = 1;
+
+/// Cap on writes queued behind a full PTY writer queue.
 ///
-/// A child that stops reading leaves the writer queue full. Sleeping here (and
-/// not inside `PtyHandle::send`) keeps the task abortable: the engine's input
-/// channel backs up and finally refuses the caller at `try_send`, while a pane
-/// close can still land on the sleep and drop the handle that kills the child.
+/// While the child stops reading, the loop keeps draining PTY output so exit
+/// detection and capture deadlines stay live; replies generated from that
+/// output queue here. Past this cap the loop stops draining PTY output until
+/// the writer catches up, restoring the output queue's own backpressure so a
+/// query-flooding child cannot grow the process. Once the child has exited,
+/// buffered output still drains, but generated replies are dropped: no child
+/// remains to read them, so they cannot grow the queue past the cap.
+const MAX_PENDING_WRITES: usize = 64;
+
+/// Try to hand queued writes to the PTY's writer thread without blocking.
+///
+/// A child that stops reading leaves the writer queue full, so `PtyHandle::send`
+/// answers `WouldBlock`. That is not an error: the write stays at the head of
+/// `pending`, returns `true` (the writer is still alive), and the terminal task
+/// goes back to its select loop, which keeps draining PTY output, polling child
+/// exit and re-evaluating capture deadlines while the write waits. A later pass
+/// (the retry timer or any loop event) tries again.
 ///
 /// The writer thread exits on the same fatal error this sees. Closing the
 /// ingress here is what stops `send_text`/`send_line` from answering `true`
 /// for bytes no thread will write: their `try_send` then answers `Closed`
-/// until the task ends. Buffered commands are still drained (tokio's `close`
-/// refuses new sends but yields what was already queued), so a resize or a
-/// capture flush can land while the read side finishes.
+/// until the task ends. Buffered stdin input is still drained (tokio's
+/// `close` refuses new sends but yields what was already queued) while the
+/// read side finishes; control commands use their own channel.
 ///
-/// Returns `true` when the bytes were handed to the writer, `false` once it is
-/// gone.
-async fn write_with_backpressure(
-    mut write: impl FnMut() -> Result<(), std::io::Error>,
+/// Returns whether the writer is still alive; on `false` the pending queue is
+/// dropped and `stdin_rx` is closed.
+fn flush_pending_writes(
+    pending: &mut VecDeque<PendingWrite>,
+    mut write: impl FnMut(&PendingWrite) -> Result<(), std::io::Error>,
     stdin_rx: &mut mpsc::Receiver<StdinInput>,
     id: u32,
-    what: &str,
 ) -> bool {
-    loop {
-        match write() {
-            Ok(()) => return true,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+    while let Some(op) = pending.front() {
+        match write(op) {
+            Ok(()) => {
+                pending.pop_front();
             }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
             Err(e) => {
-                log::error!("[Pane {id}] PTY write error ({what}): {e}");
+                log::error!("[Pane {id}] PTY write error ({}): {e}", op.what());
                 stdin_rx.close();
+                pending.clear();
                 return false;
             }
         }
     }
+    true
 }
 
 async fn run_terminal_task(
@@ -854,6 +940,7 @@ async fn run_terminal_task(
     mut pty_handle: crate::pty::PtyHandle,
     mut pty_rx: mpsc::Receiver<Vec<u8>>,
     mut stdin_rx: mpsc::Receiver<StdinInput>,
+    mut control_rx: mpsc::Receiver<StdinInput>,
     grid: Option<Arc<Mutex<TermGrid>>>,
 ) {
     // Initialize status primitives: pid and start time are known at spawn.
@@ -881,15 +968,30 @@ async fn run_terminal_task(
     child_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     // The input gate. A terminal write error means the writer thread exited;
-    // `write_with_backpressure` closes the receiver, so every later
+    // `flush_pending_writes` closes the receiver, so every later
     // `send_text`/`send_line` answers `false` instead of claiming delivery.
     // `ingress_open` only disables this select branch once the close has been
     // drained to `None`; the read side keeps running to the exit code.
     let mut ingress_open = true;
+    let mut control_open = true;
     let mut writer_alive = true;
+    // PTY writes that answered `WouldBlock` wait here instead of stalling a
+    // select arm: the loop keeps running while the writer queue is full.
+    let mut pending_writes: VecDeque<PendingWrite> = VecDeque::new();
+    let retry_sleep = tokio::time::sleep(Duration::from_millis(WRITE_RETRY_MS));
+    tokio::pin!(retry_sleep);
 
     loop {
+        let can_read_stdin = ingress_open && pending_writes.is_empty();
+        let retry_writes = !pending_writes.is_empty();
+        // Keep draining output while the writer is backed up, so exit status
+        // and capture deadlines still advance - but bounded, so replies the
+        // output generates cannot grow without limit. Once the child has
+        // exited, finish draining its buffered output regardless; the reply
+        // loop below drops what that output generates.
+        let can_read_pty = pending_writes.len() < MAX_PENDING_WRITES || child_exit.is_some();
         tokio::select! {
+            _ = &mut retry_sleep, if retry_writes => {}
             _ = child_poll.tick() => {
                 let now = tokio::time::Instant::now();
                 if child_exit.is_none() {
@@ -925,7 +1027,7 @@ async fn run_terminal_task(
                 }
                 timeout_sleep.as_mut().reset(tokio::time::Instant::now() + INACTIVE_DURATION);
             }
-            msg = pty_rx.recv() => {
+            msg = pty_rx.recv(), if can_read_pty => {
                 let Some(bytes) = msg else { break; };
                 // The child is gone but the pty may still hand over what it
                 // buffered; only silence ends the task.
@@ -1053,7 +1155,14 @@ async fn run_terminal_task(
                     }
                 }
             }
-            msg = stdin_rx.recv(), if ingress_open => {
+            msg = control_rx.recv(), if control_open => {
+                let Some(input) = msg else {
+                    control_open = false;
+                    continue;
+                };
+                handle_control_input(input, &mut pty_handle, &grid, &mut ctx);
+            }
+            msg = stdin_rx.recv(), if can_read_stdin => {
                 let Some(input) = msg else {
                     // Every sender is gone, or a terminal write error closed
                     // the ingress. Stop polling the branch; the read side and
@@ -1061,16 +1170,9 @@ async fn run_terminal_task(
                     ingress_open = false;
                     continue;
                 };
-                // Only real user input (typed lines or raw keys) may stop an
-                // active capture. Resize (SIGWINCH) and flush/acknowledge
-                // commands share this channel but are internal plumbing —
-                // letting them finalize a capture replays old output into
-                // the grid and fires spurious "no receiver" toasts.
-                let is_user_input = matches!(
-                    &input,
-                    StdinInput::Line(_) | StdinInput::Raw(_)
-                );
-                if is_user_input && writer_alive && ctx.session.is_active() {
+                // Only real user input (typed lines or raw keys) reaches this
+                // channel and may stop an active capture.
+                if writer_alive && ctx.session.is_active() {
                     let matcher = read_or_warn(&ctx.concepts, "concepts");
                     let stops = matcher
                         .as_deref()
@@ -1082,7 +1184,7 @@ async fn run_terminal_task(
                             .reset(tokio::time::Instant::now() + INACTIVE_DURATION);
                     }
                 }
-                match &input {
+                match input {
                     StdinInput::Line(line) => {
                         // A queued line whose writer is already gone never
                         // reaches the child: skip the concept match that would
@@ -1093,78 +1195,98 @@ async fn run_terminal_task(
                         {
                             let matched = read_or_warn(&ctx.concepts, "concepts")
                                 .as_deref()
-                                .and_then(|m| m.match_line(line));
+                                .and_then(|m| m.match_line(&line));
                             if let Some(deadline) = ctx.apply_match(matched) {
                                 timeout_sleep.as_mut().reset(deadline);
                             }
                         }
                         if writer_alive {
-                            writer_alive = write_with_backpressure(
-                                || pty_handle.write_line(line),
-                                &mut stdin_rx,
-                                ctx.id,
-                                "stdin",
-                            )
-                            .await;
+                            pending_writes.push_back(PendingWrite::Line(line));
                         }
                     }
                     StdinInput::Raw(data) => {
                         if writer_alive {
-                            writer_alive = write_with_backpressure(
-                                || pty_handle.write_bytes(data),
-                                &mut stdin_rx,
-                                ctx.id,
-                                "raw",
-                            )
-                            .await;
+                            pending_writes.push_back(PendingWrite::Raw(data));
                         }
                     }
-                    StdinInput::Resize { rows, cols } => {
-                        if let Err(e) = pty_handle.resize(*rows, *cols) {
-                            log::error!("[Pane {}] PTY resize error: {e}", ctx.id);
-                        }
-                        if let Some(g) = &grid
-                            && let Some(mut locked) = lock_or_warn(g, "pane grid") {
-                                locked.resize(*rows as usize, *cols as usize);
-                            }
-                        ctx.suppress_pty_concept_match_until = Some(
-                            tokio::time::Instant::now()
-                                + Duration::from_millis(POST_RESIZE_CONCEPT_SUPPRESS_MS),
-                        );
-                    }
-                    StdinInput::FlushCapture(_) | StdinInput::AcknowledgeCapture(_) => {
-                        handle_command(&input, &grid, &ctx.session);
-                    }
+                    // Control commands arrive on `control_rx`.
+                    StdinInput::Resize { .. }
+                    | StdinInput::FlushCapture(_)
+                    | StdinInput::AcknowledgeCapture(_) => {}
                 }
             }
         }
         // Deliver emulator-generated replies (DSR cursor-position reports,
         // mode reports) to the child process. TUIs query the cursor after
         // SIGWINCH and fall back to broken re-anchoring without the answer.
-        // Collect the replies under the lock, then write them with the guard
-        // dropped: write_bytes blocks, and holding the grid mutex across a
-        // blocking write stalls every consumer of that grid — including the
-        // GDScript render poll — whenever the child stops draining its stdin.
-        let replies = match &grid {
-            Some(g) => lock_or_warn(g, "pane grid")
-                .map(|mut locked| locked.drain_replies())
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
-        for reply in replies {
-            if !writer_alive {
+        // Collect the replies under the lock, then queue them with the guard
+        // dropped: writing them while holding the grid mutex would stall every
+        // consumer of that grid — including the GDScript render poll —
+        // whenever the child stops draining its stdin.
+        //
+        // Drain in batches that fit the remaining pending-write budget so a
+        // single output chunk full of queries (up to READ_BUF_SIZE bytes can
+        // produce hundreds of replies) cannot push `pending_writes` past
+        // MAX_PENDING_WRITES; replies that do not fit stay queued in the grid.
+        loop {
+            let budget = if !writer_alive || child_exit.is_some() {
+                usize::MAX
+            } else {
+                MAX_PENDING_WRITES.saturating_sub(pending_writes.len())
+            };
+            if budget == 0 {
                 break;
             }
-            // A query's answer is not optional: dropping it leaves the TUI
-            // re-anchoring against a cursor position it never learned. Retry
-            // under the same backpressure as user input.
-            writer_alive = write_with_backpressure(
-                || pty_handle.write_bytes(&reply),
+            let replies = match &grid {
+                Some(g) => lock_or_warn(g, "pane grid")
+                    .map(|mut locked| locked.drain_replies_up_to(budget))
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let drained = replies.len();
+            for reply in replies {
+                if !writer_alive {
+                    break;
+                }
+                // No reader remains once the child has exited: dropping the reply
+                // keeps the pending queue bounded even though buffered output keeps
+                // draining past MAX_PENDING_WRITES.
+                if child_exit.is_some() {
+                    continue;
+                }
+                // A query's answer is not optional: dropping it leaves the TUI
+                // re-anchoring against a cursor position it never learned. Queue it
+                // behind any pending write so it keeps the same backpressure.
+                pending_writes.push_back(PendingWrite::Reply(reply));
+            }
+            if !writer_alive || child_exit.is_some() || drained < budget {
+                break;
+            }
+            // The batch filled the budget. Flush before draining the next one
+            // so the cap holds throughout the drain; stop if the writer is
+            // backed up.
+            writer_alive = flush_pending_writes(
+                &mut pending_writes,
+                |op| op.write(&mut pty_handle),
                 &mut stdin_rx,
                 ctx.id,
-                "reply",
-            )
-            .await;
+            );
+            if !writer_alive || pending_writes.len() >= MAX_PENDING_WRITES {
+                break;
+            }
+        }
+        if writer_alive {
+            writer_alive = flush_pending_writes(
+                &mut pending_writes,
+                |op| op.write(&mut pty_handle),
+                &mut stdin_rx,
+                ctx.id,
+            );
+        }
+        if !pending_writes.is_empty() {
+            retry_sleep
+                .as_mut()
+                .reset(tokio::time::Instant::now() + Duration::from_millis(WRITE_RETRY_MS));
         }
     }
 
@@ -1876,14 +1998,18 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_write_error_closes_the_input_gate() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
+        let (control_tx, _control_rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
         let handle = PtyTerminalHandle {
             id: 7,
             stdin_tx: tx,
+            control_tx,
         };
         assert!(handle.send_text("queued before the error"));
 
-        let delivered = write_with_backpressure(
-            || {
+        let mut pending = VecDeque::from([PendingWrite::Raw(b"queued before the error".to_vec())]);
+        let writer_alive = flush_pending_writes(
+            &mut pending,
+            |_| {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::BrokenPipe,
                     "writer gone",
@@ -1891,54 +2017,65 @@ mod tests {
             },
             &mut rx,
             7,
-            "test",
-        )
-        .await;
-        assert!(!delivered, "a fatal write must report the writer gone");
+        );
+        assert!(!writer_alive, "a fatal write must report the writer gone");
+        assert!(pending.is_empty(), "a fatal write drops the pending queue");
         assert!(
             !handle.send_text("after the writer died"),
             "input queued after the writer thread exited must be refused"
         );
         // Close drains, it does not discard: the task can still process what
-        // was already queued (a resize or a capture flush) while the read side
-        // finishes.
+        // was already queued while the read side finishes.
         assert!(matches!(rx.recv().await, Some(StdinInput::Raw(_))));
         assert!(rx.recv().await.is_none());
     }
 
-    /// A transient backpressure answer must keep the gate open: only a fatal
-    /// write means the writer thread is gone.
+    /// A transient backpressure answer must keep the gate open and leave the
+    /// write queued for the next loop pass: only a fatal write ends the writer.
     #[tokio::test]
     async fn a_wouldblock_write_is_retried_and_keeps_the_input_gate_open() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
+        let (control_tx, _control_rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
         let handle = PtyTerminalHandle {
             id: 8,
             stdin_tx: tx,
+            control_tx,
         };
+        let mut pending = VecDeque::from([PendingWrite::Raw(b"retry me".to_vec())]);
         let mut attempts = 0;
-        let delivered = write_with_backpressure(
-            || {
+        let writer_alive = flush_pending_writes(
+            &mut pending,
+            |_| {
                 attempts += 1;
-                if attempts == 1 {
-                    Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
-                } else {
-                    Ok(())
-                }
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
             },
             &mut rx,
             8,
-            "test",
-        )
-        .await;
-        assert!(
-            delivered,
-            "a retried write must report it reached the writer"
         );
-        assert_eq!(attempts, 2, "WouldBlock must be retried, not fatal");
+        assert!(writer_alive, "WouldBlock must leave the writer alive");
+        assert_eq!(attempts, 1, "one pass makes one attempt per queued write");
+        assert_eq!(
+            pending.len(),
+            1,
+            "an aborted pass leaves the write queued in order"
+        );
         assert!(
             handle.send_text("next"),
             "a WouldBlock must leave the ingress open"
         );
+
+        let writer_alive = flush_pending_writes(
+            &mut pending,
+            |_| {
+                attempts += 1;
+                Ok(())
+            },
+            &mut rx,
+            8,
+        );
+        assert!(writer_alive, "a drained retry keeps the writer alive");
+        assert_eq!(attempts, 2, "the next pass retries the queued write");
+        assert!(pending.is_empty(), "the delivered write leaves the queue");
     }
 
     /// A child that never reads its stdin must not grow the process: the
@@ -2012,6 +2149,154 @@ mod tests {
             accepted >= super::STDIN_QUEUE_CAP - 2,
             "the ingress must accept up to its cap (a closed channel would \
              pass vacuously): accepted {accepted}"
+        );
+    }
+
+    /// A stalled stdin write must not freeze the task's select loop. While
+    /// the child stops reading, pty output and child-exit polling must keep
+    /// making progress: the write stays queued and is retried from the loop.
+    ///
+    /// The background grandchild holds the pty open after the shell exits, so
+    /// only `child_poll` can observe the exit — the same shape as the ConPTY
+    /// case. `stty raw` puts the pty in raw mode so the master is actually
+    /// backpressured instead of discarding overflow.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stalled_stdin_write_keeps_pty_output_and_child_exit_flowing() {
+        let engine = WorkspaceEngine::new(vec![]);
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                TerminalConfig { id: 56 },
+                "sh",
+                &[
+                    "-c",
+                    "stty raw -echo; echo READY; (trap '' HUP; sleep 30) & sleep 3; echo AFTER; exit 0",
+                ],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("Failed to spawn terminal");
+
+        let ready = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| grid.plain_text(200).join("\n").contains("READY"))
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(ready, "the child must enter raw mode before the burst");
+
+        // Path the terminal task into `WouldBlock` and fill both bounded
+        // queues: yielding lets the task drain into the writer queue until the
+        // writer thread blocks, and the next send fills the engine queue and
+        // is refused only once a write is parked as pending.
+        // A raw-mode Linux master absorbs a variable number of 64 KiB chunks
+        // into the tty flip buffers before the writer thread blocks (measured
+        // 288 on 2026-11-21; CORE-17 records that the count depends on prior
+        // output), so the loop is bounded by time rather than a multiple of
+        // the queue caps that could fall short of kernel absorption.
+        let payload = "x".repeat(64 * 1024);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut refused = false;
+        let mut sends = 0usize;
+        while std::time::Instant::now() < deadline {
+            sends += 1;
+            if !spawned.handle.send_text(&payload) {
+                refused = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            refused,
+            "a child that never reads must eventually refuse input \
+             (after {sends} sends)"
+        );
+
+        let after = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| grid.plain_text(500).join("\n").contains("AFTER"))
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(
+            after,
+            "PTY output must keep draining while a stdin write is stalled"
+        );
+
+        let ended = wait_until(Duration::from_secs(10), || spawned.task_finished()).await;
+        assert!(
+            ended,
+            "child exit must still be detected while a stdin write is stalled"
+        );
+        let status = pane_status(&spawned);
+        assert_eq!(status["exit_code"], serde_json::json!(0), "{status}");
+    }
+
+    /// Control commands must not wait behind a stalled PTY write. While the
+    /// child stops reading, the stdin gate closes to bound queued data; a
+    /// resize (and capture flush/acknowledge) still reaches the task and
+    /// updates the grid instead of sitting unread in the bounded channel.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn control_commands_are_serviced_while_a_stdin_write_is_stalled() {
+        let engine = WorkspaceEngine::new(vec![]);
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                TerminalConfig { id: 57 },
+                "sh",
+                &["-c", "stty raw -echo; echo READY; sleep 60"],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("Failed to spawn terminal");
+
+        let ready = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| grid.plain_text(200).join("\n").contains("READY"))
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(ready, "the child must enter raw mode before the burst");
+
+        let payload = "x".repeat(64 * 1024);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut refused = false;
+        while std::time::Instant::now() < deadline {
+            if !spawned.handle.send_text(&payload) {
+                refused = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            refused,
+            "a child that never reads must eventually refuse input"
+        );
+
+        spawned.handle.resize_pty(12, 40);
+        let resized = wait_until(Duration::from_secs(5), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| grid.num_rows() == 12 && grid.num_cols() == 40)
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(
+            resized,
+            "a control command must be serviced while a write is stalled"
         );
     }
 
@@ -2091,7 +2376,7 @@ mod tests {
     }
 
     /// A resize (SIGWINCH) must NOT finalize an active UntilStop capture.
-    /// Regression: resize shares the stdin channel with user input; the
+    /// Regression: resize used to share the stdin channel with user input; the
     /// old code treated it as stop-on-input, which flushed the capture,
     /// replayed its bytes into the grid, and surfaced a spurious
     /// "no receiver" toast on every resize while a capture was live.

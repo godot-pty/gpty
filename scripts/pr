@@ -274,9 +274,11 @@ queue_state() {
     # is not "no queue entry" - each stage's stderr is captured and reported
     # bounded, and the function returns 3 so the wait loop can say the queue
     # state is unknown instead of advising on a stale read.
+    # gh 2.108 rejects a GraphQL variable that the query declares but never
+    # references; the PR filter is applied by jq below, not by GraphQL.
     raw=$(gh api graphql \
-        -f query='query($owner: String!, $name: String!, $base: String!, $pr: Int!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $base) { entries(first: 50) { nodes { position state pullRequest { number } } } } } }' \
-        -f owner="$owner" -f name="$name" -f base="$base" -F pr="$pr" \
+        -f query='query($owner: String!, $name: String!, $base: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $base) { entries(first: 50) { nodes { position state pullRequest { number } } } } } }' \
+        -f owner="$owner" -f name="$name" -f base="$base" \
         2>"$tmp/queue-gh.err") || rc=$?
     if [ "$rc" -ne 0 ]; then
         printf 'pr: queue lookup failed (gh exit %s): %s\n' "$rc" \
@@ -292,6 +294,20 @@ queue_state() {
         return 3
     fi
     printf '%s\n' "$parsed"
+}
+
+# Map queue_state's exit status to the line's queue field: any non-zero
+# status is "unknown", never "none" (BUILD-366). Callers return rc 2 (bad PR
+# number) before calling, so this helper never sees it.
+queue_text() {
+    local rc=$1 queue=$2
+    if [ "$rc" -ne 0 ]; then
+        printf 'unknown\n'
+    elif [ -n "$queue" ]; then
+        printf '%s\n' "$queue"
+    else
+        printf 'none\n'
+    fi
 }
 
 merge_runs() {
@@ -336,12 +352,7 @@ wait_pr() {
             if [ "$qrc" -eq 2 ]; then
                 return 2
             fi
-            qtext=none
-            if [ "$qrc" -eq 3 ]; then
-                qtext=unknown
-            elif [ -n "$queue" ]; then
-                qtext=$queue
-            fi
+            qtext="$(queue_text "$qrc" "$queue")"
             printf 'pr: cannot read PR #%s after retries (queue=%s)\n' "$pr" "$qtext" >&2
             return 2
         fi
@@ -382,14 +393,9 @@ wait_pr() {
         if [ "$qrc" -eq 2 ]; then
             return 2
         fi
-        # BUILD-342: rc 3 means the queue state is unknown, not empty - the
-        # line says so and the loop keeps waiting on the PR itself.
-        qtext=none
-        if [ "$qrc" -eq 3 ]; then
-            qtext=unknown
-        elif [ -n "$queue" ]; then
-            qtext=$queue
-        fi
+        # BUILD-342/366: any failure status means the queue state is unknown,
+        # not empty - the line says so and the loop keeps waiting on the PR.
+        qtext="$(queue_text "$qrc" "$queue")"
         line="state=$state queue=$qtext"
         if [ "$line" != "$last" ]; then
             printf 'pr: %s\n' "$line"
@@ -899,7 +905,8 @@ cmd_open() {
             --body-file) [ $# -ge 2 ] || die "open: --body-file needs a value"; body=$2; shift 2 ;;
             --verbose) verbose=1; shift ;;
             -h|--help) usage; exit 0 ;;
-            *) die "open: unknown option $1" ;;
+            -*) die "open: unknown option $1" ;;
+            *) die "open: unexpected argument $1" ;;
         esac
     done
     [ -n "$key" ] && export GPTY_BOT_PRIVATE_KEY="$key"
@@ -1131,7 +1138,8 @@ cmd_prune() {
         case "$1" in
             --dry-run) dry=true; shift ;;
             -h|--help) usage; exit 0 ;;
-            *) die "prune: unknown option $1" ;;
+            -*) die "prune: unknown option $1" ;;
+            *) die "prune: unexpected argument $1" ;;
         esac
     done
     need_gh
@@ -1304,9 +1312,9 @@ STUB
         [ "$(jq -r '.ok' <<<"$stub_doc")" = true ] \
             || die 'selftest: build_checks_doc did not read the required set as pass'
 
-        # BUILD-277: the queue query passes owner/name/base/pr as GraphQL
+        # BUILD-277: the queue query passes owner/name/base as GraphQL
         # variables and the jq filter receives the PR number as an argument;
-        # a non-numeric PR is refused before gh runs.
+        # declaring an unused $pr variable is rejected by gh 2.108.
         local queue_stub="$tmp/queue-stub" queue_log="$tmp/queue.log"
         mkdir -p "$queue_stub"
         cat >"$queue_stub/gh" <<'STUB'
@@ -1315,12 +1323,16 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_QUEUE_LOG"
 [ "$1" = api ] && [ "$2" = graphql ] || exit 1
 shift 2
-owner="" base="" pr=""
+owner="" base=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -f)
             case "$2" in
-                query=*'$owner'*'$name'*'$base'*'$pr'*) ;;
+                query=*'$owner'*'$name'*'$base'*)
+                    case "$2" in
+                        *'$pr'*) printf 'query declares unused $pr: %s\n' "$2" >&2; exit 1 ;;
+                    esac
+                    ;;
                 query=*) printf 'query not parameterized: %s\n' "$2" >&2; exit 1 ;;
                 owner=*) owner=${2#*=} ;;
                 name=*) ;;
@@ -1334,15 +1346,16 @@ while [ $# -gt 0 ]; do
                 owner) owner=${2#*=} ;;
                 name) ;;
                 base) base=${2#*=} ;;
-                pr) pr=${2#*=} ;;
+                pr) printf 'unexpected pr variable: %s\n' "$2" >&2; exit 1 ;;
+                *) printf 'unexpected -F arg: %s\n' "$2" >&2; exit 1 ;;
             esac
             shift 2
             ;;
         *) printf 'unexpected arg: %s\n' "$1" >&2; exit 1 ;;
     esac
 done
-[ "$owner" = '1234' ] && [ "$base" = 'main"x' ] && [ "$pr" = 91 ] || {
-    printf 'variables lost: owner=%s base=%s pr=%s\n' "$owner" "$base" "$pr" >&2
+[ "$owner" = '1234' ] && [ "$base" = 'main"x' ] || {
+    printf 'variables lost: owner=%s base=%s\n' "$owner" "$base" >&2
     exit 1
 }
 printf '%s\n' '{"data":{"repository":{"mergeQueue":{"entries":{"nodes":[{"state":"QUEUED","pullRequest":{"number":91}},{"state":"DONE","pullRequest":{"number":92}}]}}}}}'
@@ -1376,6 +1389,31 @@ STUB
         [ "$qrc" -eq 3 ] || die "selftest: queue_state exited $qrc on a gh failure, want 3"
         grep -q 'simulated auth failure' <<<"$qrc_out" \
             || die 'selftest: the gh failure diagnostic was lost'
+        # BUILD-366: a jq parse failure is also queue-state-unknown (rc 3),
+        # and every non-zero status maps to unknown text (callers handle rc 2
+        # before calling queue_text).
+        local jq_fail_stub="$tmp/gh-jq-fail-stub"
+        mkdir -p "$jq_fail_stub"
+        cat >"$jq_fail_stub/gh" <<'STUB'
+#!/usr/bin/env bash
+printf 'not json\n'
+STUB
+        chmod +x "$jq_fail_stub/gh"
+        qrc=0
+        qrc_out=$( ( export PATH="$jq_fail_stub:$PATH"; queue_state 91 main owner name ) 2>&1 ) || qrc=$?
+        [ "$qrc" -eq 3 ] || die "selftest: queue_state exited $qrc on a jq failure, want 3"
+        grep -q 'jq exit' <<<"$qrc_out" \
+            || die 'selftest: the jq failure diagnostic was lost'
+        [ "$(queue_text 3 '')" = unknown ] \
+            || die 'selftest: queue_state rc 3 did not map to unknown'
+        [ "$(queue_text 1 '')" = unknown ] \
+            || die 'selftest: an unexpected queue_state status did not map to unknown'
+        [ "$(queue_text 2 '')" = unknown ] \
+            || die 'selftest: queue_text rc 2 did not map to unknown'
+        [ "$(queue_text 0 '')" = none ] \
+            || die 'selftest: an empty queue read did not map to none'
+        [ "$(queue_text 0 QUEUED)" = QUEUED ] \
+            || die 'selftest: a queue read lost its state text'
         # BUILD-342: merge_runs interpolates the PR number into the jq
         # program; a non-numeric argument is refused before gh runs.
         if ( merge_runs 'pr-1-x' ) >"$tmp/merge-bad.log" 2>&1; then

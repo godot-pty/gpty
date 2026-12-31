@@ -12,7 +12,7 @@ The roadmap is an index plus per-area evidence pages:
 
 ## 1. Pick, then re-verify the row
 
-- `./scripts/roadmap next` prints the first ⬜ on the earliest unfinished chain page: ID, release, title, detail path. Row order is the priority; the ID is identity, never order.
+- `./scripts/roadmap next` prints the first ⬜ on the earliest unfinished chain page: ID, release, title, detail path. Row order is the priority; the ID is identity, never order. `REL` release-time rows are skipped mid-cycle; select one explicitly with `next --area REL` or `show <ID>`.
 - Read the record with `./scripts/roadmap show <ID>` - the detail section and its commits - not the whole chain page.
 - **Rows go stale.** They are written on one build and implemented days later: reproduce the claim on the current build before writing code, and re-locate any `file:line` (numbers drift). The fidelity probe pass found rows already fixed, half-fixed, and describing code that had moved.
 - Already fixed? Close it with the evidence. Narrowed? Rewrite the detail section to what remains. Obsolete or superseded? Mark it `🚫` and say why in the detail; declined by decision? Mark it `❌` and say why. Never leave a dead row open and never delete it. Never add a "corrections" row.
@@ -59,12 +59,12 @@ A missing toolchain SKIPs locally but FAILS under `CI`/`GITHUB_ACTIONS`, so a lo
 ## 6. Close the row
 
 - Rewrite the **detail section** as the record: what shipped, measured numbers (not adjectives), the tests by name, the failure mode now closed. A reader must be able to tell whether it is done without opening the commit. `./scripts/roadmap record <ID> --body-file FILE` writes it (wrapped, and the index row's title must match), `--append` adds a paragraph (it still needs `--body-file`); `./scripts/roadmap close <ID> --record FILE` writes the body and closes in one call (the title must match too). An `add <AREA> --body-file FILE` body is the whole section: it must open with `**Title** - text` on one line - the index row's title is that line - and prose without it is refused with `section new must start with **Title** - text`.
-- `./scripts/roadmap close <ID>` flips `⬜`→`✅` in the index and writes the oldest-first `Commits:` list from `Roadmap: <ID>` trailers only. If it reports no commit, put the trailer in the fix commit's body and retry. `--force` is the opt-in for pre-ledger work: it records the title-line history the refusal prints, or `unrecorded` when even that is empty; a close with neither refuses.
+- `./scripts/roadmap close <ID>` flips `⬜`→`✅` in the index and writes the oldest-first `Commits:` list from `Roadmap: <ID>` trailers only. If it reports no commit, put the trailer in the fix commit's body and retry. `--force` is the opt-in for pre-ledger work: it records the title-line history the refusal prints, or `unrecorded` when even that is empty; a close with neither refuses. A `REL` row also refuses to close while another row under its release heading is open unless `--force`; `audit` fails an early close until the siblings close. Close a `REL` row at its release close-out.
 - Closing a bug row means the fix commit declares its `Cause:` class (`docs/content/docs/agents/defect-classes.md`). If that class now has a third member and no mechanical control, add the control's roadmap row now - the class page's review loop owns the threshold.
 - Corrections fold into that row's detail.
 - Screenshots: the detail ends `Screenshot: *Caption* ([captures](../screenshots/v<page>.md#screenshots)).`; the file and its key live in the release's `screenshots/<page>.md` - numbered boxes where the image needs pointing at (the numbers live in the image and nothing else explains them), or the controls named in words where one capture shows a single surface whole. Never an image inside a row or a chain page.
 - A defect found on the way gets **its own row** in priority position, with the evidence that makes it actionable and the fix direction — not a silent fix, not a comment, not folded into this row unless it is genuinely part of this row's contract.
-- The changelog is written at release time (`docs/content/docs/changelog/vX.Y.Z.md`); a release's DOCS row carries that work. Do not write it mid-cycle — do record the user-facing summary the row will need.
+- The changelog is written at release time (`docs/content/docs/changelog/vX.Y.Z.md`); a release's `REL` row carries that work and sits last in the release section, skipped by `next` mid-cycle. Do not write it mid-cycle — do record the user-facing summary the row will need.
 
 ## 7. Commit, then stop
 

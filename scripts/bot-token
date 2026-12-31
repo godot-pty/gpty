@@ -22,6 +22,12 @@ repo=${GPTY_BOT_REPO:-godot-pty/gpty}
 key=${GPTY_BOT_PRIVATE_KEY:-}
 check=0
 
+if [ "$#" -gt 1 ]; then
+    echo "bot-token: unexpected argument '$2'" >&2
+    echo "usage: scripts/bot-token [--check]" >&2
+    exit 2
+fi
+
 case "${1:-}" in
     --check) check=1 ;;
     -h | --help)

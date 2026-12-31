@@ -9,7 +9,8 @@ This file holds the rules every change needs. The detailed rules live in one pag
 | Guide | Read it when |
 |---|---|
 | [Quick reference](docs/content/docs/agents/quick-reference.md) | Invariable rules cheat sheet for Rust, GDScript, PTY, security and CI |
-| [Testing](docs/content/docs/agents/testing.md) | Writing or running tests, the gate commands, the UI/UX assessment method |
+ | [Testing](docs/content/docs/agents/testing.md) | Writing or running tests, the gate commands, the UI/UX assessment method |
+ | [Script & tooling review](docs/content/docs/agents/tooling-review.md) | Changing scripts, hooks, or tooling tests; sweeping sibling paths before committing |
 | [Defect classes](docs/content/docs/agents/defect-classes.md) | Writing a bug fix, triaging a defect, or running the per-release defect review |
 | [Rust conventions](docs/content/docs/agents/rust.md) | Touching anything under `crates/` |
 | [GDScript conventions](docs/content/docs/agents/gdscript.md) | Touching anything under `godot/` |
@@ -17,6 +18,7 @@ This file holds the rules every change needs. The detailed rules live in one pag
 | [Concept capture](docs/content/docs/agents/concept-capture.md) | Concepts, triggers, stop conditions, routing |
 | [Inspector, Reasoning, and OMP](docs/content/docs/agents/inspector-reasoning-omp.md) | The agent-observability panes |
 | [Plugin manifest](docs/content/docs/agents/plugins.md) | Plugin manifests, catalog, install and trust |
+| [Kanban board format](docs/content/docs/agents/kanban-board-format.md) | Reading or changing `.board` grammar, source spans, metadata, fixtures, or mutations |
 | [Security rules](docs/content/docs/agents/security.md) | Any change near IPC, PTY, the filesystem, plugins, networking, or secrets (read before editing) |
 | [Pitfalls and tool notes](docs/content/docs/agents/pitfalls.md) | Before debugging, and before touching an FFI or CLI boundary: the known traps |
 | [Pitfalls: GDScript](docs/content/docs/agents/pitfalls-gdscript.md) | Godot UI, nodes, theme tokens, styling, signals, and viewport traps |

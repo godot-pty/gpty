@@ -833,54 +833,60 @@ standardized deferred cancellation to Rust (IPC-41) and enforce capability tiers
 
 ## IPC-46
 
-**Insert the response sender before publishing the IPC request** - make_gdscript_handler
-(crates/gpty-gdext/src/ipc.rs:176-179) pushes the IpcRequest into PENDING_REQUESTS in one lock scope
-and only then inserts the sender into PENDING_RESPONSES in a second scope, while drain_requests and
-complete_response run on the Godot main thread (bridge_api.rs:25/:197). A drain landing in that gap
-finds no responder, logs `respond_ipc: no pending request for id`, and the answer is lost, so the
-client waits out the full fallback (up to 300 s for pluginInstall) before reporting a timeout.
-Insert the sender first, then publish the request, so any drained request always has a live
-responder. Add a race harness that parks the handler between the two inserts and asserts the
-response still arrives, and keep it in the IPC concurrency test set.
+**Insert the response sender before publishing the IPC request** - `make_gdscript_handler`
+(`crates/gpty-gdext/src/ipc.rs`) now inserts the oneshot sender into `PENDING_RESPONSES` before
+pushing the `IpcRequest` into `PENDING_REQUESTS`, so a main-thread `drain_requests()` landing
+between the two lock scopes always finds a live responder. The previous order dropped the answer
+with `respond_ipc: no pending request for id` and left the client waiting out the method's fallback
+(up to 300 s for `pluginInstall`). A `#[cfg(test)]` one-shot park hook between the two steps
+(`run_before_publish_hook`) lets `ipc::tests::responder_is_inserted_before_the_request_is_published`
+hold the handler in the window, assert the drain sees nothing and the responder already exists while
+parked, release, and assert `complete_response` delivers the result instead of a timeout; reverting
+the order fails the test at the parked responder assertion.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-gdext --lib ocr_repro_21 --
---test-threads=1` hit the push-before-insert window (133446 drains lost out of 11.3M iterations;
-contention round breaches it).
+Commits: 1ce1056
 
 ## IPC-47
 
-**Return the canonical vault root spelling from the registration gate** - vault_root
-(crates/gpty-gdext/src/vault_ipc.rs:119-123) returns the raw path string while the gate
-vault_root_registered canonicalizes (vault_api.rs:52) and the test
-a_registered_root_is_matched_by_canonical_spelling proves a `/./..` detour spelling passes.
-Downstream, index_vault_limited keys every row by `vault_id: root.to_string()` and search_user_text
-queries by the same raw string, so a detour spelling passes the gate and re-indexes the whole vault
-under a duplicate vault_id, duplicating rows and FTS content in the shared vaults.db. Return the
-canonical spelling already computed inside the gate so the gate and the vault_id agree on one entry
-per vault, which also narrows the check-then-use window. Add a test that registers `/vault` and
-asserts vault_root(`/vault/./notes/..`) yields `/vault` and that a second index pass is a no-op.
+**Return the canonical vault root spelling from the registration gate** - `vault_root()` in
+`crates/gpty-gdext/src/vault_ipc.rs` now returns the canonical spelling `registered_vault_root()`
+(formerly the bool `vault_root_registered()`) matched against `REGISTERED_VAULT_ROOTS`, instead of
+the caller's raw string. The same canonicalization is applied by the shared FFI vault entry points
+in `crates/gpty-gdext/src/vault_api.rs` (`vault_index`, `vault_search`, `vault_links`,
+`vault_graph`, `vault_link_resolve`, `vault_note_read`/`write`/`create`/`delete`/`rename`,
+`vault_link_rewrite_preview`/`rewrite`, `vault_scratch_read`/`write`/`clear`) through
+`canonical_vault_root()`, so the gate, the pane and the derived `vault_id` agree on one entry per
+vault. Failure mode closed: a `/./..` detour or symlink alias passed the registration gate and keyed
+a second `vault_id` in `vaults.db`, duplicating notes and FTS rows on every search. GDScript
+`VaultRegistry` and `vaultWeight` were swept and already normalize through
+`LinkWeights.normalize_vault`; `vaultWeight` writes only `link_weights.json`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: vault_root("/tmp/.tmpZ6L9PZ/vault/./notes/..") ->
-"/tmp/.tmpZ6L9PZ/vault/./notes/.." rows under "/tmp/.tmpZ6L9PZ/vault": 1; under the detour vault_id:
-1. Command: `cargo test -p gpty-gdext --lib ocr_repro_23 -- --nocapture`.
+Test: `the_registration_gate_answers_the_canonical_spelling_and_indexes_once` in
+`crates/gpty-gdext/src/vault_ipc.rs` registers the fixture root, asserts `vault_root()` on a
+`<root>/./notes/..` detour yields the canonical root, asserts the detour search produces
+`note_count(canonical) == 1` and `note_count(detour) == 0`, and asserts a second `index_vault` pass
+adds, updates and removes nothing. Verified with `cargo fmt --all -- --check`, `cargo clippy -p
+gpty-gdext --all-targets -- -D warnings` and `cargo test -p gpty-gdext` (88 passed).
+
+Commits: ed87818
 
 ## IPC-48
 
-**cli_view_pane: missing GptyCliView extension reports success with empty _start_error** - Follow-up
-to IPC-28 (closed). IPC-28 closed on the claim that cli_view start failures are surfaced through
-_start_error so the IPC spawn handler can detect failure; that claim is incomplete because the
-missing-extension branch still bypasses it. _ready (cli_view_pane.gd:47-55) calls _start() whenever
-command != "" even when ClassDB.instantiate("GptyCliView") returned null, and _start (:107-109)
-returns on `_cli == null` without setting _start_error, leaving it "". The newPane handler
-(ipc_handlers.gd:452-457) then reads that "" as success and returns the pane document, so the API
-believes the pane started while only a status label says "GptyCliView unavailable" — violating
-_start_error's own contract that a pane the API was told it created must not be a silent failure.
-Fix: split the guard so the `_cli == null` path records a distinct start error before returning,
-instead of sharing the early return with the empty-command path.
+**cli_view_pane: missing GptyCliView extension reports success with empty _start_error** - fixed
+2026-12-31. `CliViewPane._start` shared one early return between `command == ""` and `_cli == null`,
+so with `GptyCliView` absent and a configured program `_ready` left `_start_error` empty and
+`newPane` answered a pane document while the pane had no child (only its status label said so). The
+guard is split: `command == ""` still returns without an error, while `_cli == null` records
+`GptyCliView unavailable (rebuild gdext)` (the same constant the status label uses) in
+`_start_error`, so `start_error()` is non-empty and the `newPane` handler toasts that sentence,
+calls `_kill_now` and answers `-32000` instead of returning a pane. Test:
+`test_a_missing_extension_is_a_start_error` in `test_cli_view.gd` simulates the absent class on a
+live pane (frees and nulls `_cli`), calls `_start()` with a configured program and asserts a
+non-empty error naming GptyCliView; `test_a_pane_with_no_command_stays_idle` asserts an unconfigured
+pane still reports no error. Existing `test_new_pane_cli_view_refuses_a_program_that_cannot_start`
+still covers the IPC refusal path.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro (simulated absent extension: ClassDB cannot
-unregister at runtime): `_start()` with `_cli == null` and a configured program leaves
-`start_error() == ""`, the value ipc_handlers.gd reads as success.
+Commits: 284b27c
 
 ## IPC-49
 
@@ -979,22 +985,24 @@ Consequence inferred, not reproduced.
 
 **GptyKanban exposes bounded single-file board operations** - CORE-61 provides safe single-file
 operations, but GDScript cannot call them through the existing facets. Add
-`crates/gpty-gdext/src/kanban_api.rs` with a registered `GptyKanban` class and the
-stale-extension/error paths required for a new class. Follow `skill://gpty-public-surface`; this row
-adds no socket verb, CLI subcommand, or MCP tool.
+`crates/gpty-gdext/src/kanban_api.rs` with a registered `GptyKanban` class/facet,
+`ClassDB.instantiate` stale-extension handling, and the closed request parser.
 
 Export only the initial single-file surface: load, create, mutate, and check-stamps. Complex inputs
 use one JSON `GString`; outputs are bounded JSON with closed operation/error vocabularies, canonical
-root/active identity, source stamps, warnings, and the parsed `read_only` capability. Mutate accepts
-the canonical root/active identity returned by load and revalidates the owning root/index policy, so
-a caller cannot substitute another root or bypass an inherited refusal. `read_only` is a backend
-refusal vocabulary, not merely a UI hint. Payloads cannot select arbitrary paths outside the loaded
-board root. Preserve board content out of logs and bound all diagnostic strings. Synchronous work is
+root/active identity, source stamps, warnings, the parsed board `read_only` capability, and
+independent `detail_edit: full | prose_only | read_only` capability. Successful mutations return the
+authoritative updated document/stamp for commit-then-apply consumers. Mutate accepts the canonical
+root/active identity returned by load and revalidates the owning root/index policy, so a caller
+cannot substitute another root or bypass an inherited board refusal. These are backend refusal
+vocabularies, not merely UI hints. Payloads cannot select arbitrary paths outside the loaded board
+root. Preserve board content out of logs and bound all diagnostic strings. Synchronous work is
 limited to the single-file caps established by CORE-60/61; asynchronous directory jobs are not
 hidden in this API.
 
-Add Rust contract tests for malformed/unknown/oversized requests, every operation/error shape, path
-refusal, stale stamps, and `scripts/check-ffi-surface` coverage for every GDScript caller.
-Acceptance: `cargo test -p gpty-gdext`, `./scripts/check-ffi-surface`, and a stale-library smoke
-prove bounded answers and no dead call. Pane registration, detail exports, and directory loading
-remain dependent slices.
+Add Rust contract tests for malformed/unknown/oversized requests, every operation/error shape,
+path/root-policy refusal, stale stamps, independent board/detail capabilities, authoritative success
+payloads, and `scripts/check-ffi-surface` coverage for every GDScript caller. Acceptance: `cargo
+test -p gpty-gdext`, `./scripts/check-ffi-surface`, and a minimal GDScript instantiate/call smoke
+pass. Pane registration, directory jobs, and control-surface CLI/MCP methods are separate work; this
+is a private GUI facet, not a public orchestration API.

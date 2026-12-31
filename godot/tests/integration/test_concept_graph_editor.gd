@@ -129,6 +129,23 @@ func test_the_error_line_is_a_hover_target():
 	assert_eq(lbl.mouse_filter, Control.MOUSE_FILTER_STOP,
 		"a MOUSE_FILTER_IGNORE label is never a hover target, so the list could never be read")
 
+## A clean node renders its own colours: self_modulate multiplies them, so the
+## reset after an error clears must be the identity white, not the palette's
+## label ink (which dimmed every node in dark mode and near-blacked it in light).
+func test_clean_nodes_reset_to_neutral_white_under_both_palettes():
+	_store_rules(["alpha", "beta"])
+	_editor.open()
+	var prior := UiPalette.mode()
+	for which in [UiPalette.MODE_DARK, UiPalette.MODE_LIGHT]:
+		UiPalette.use(which)
+		_editor._rebuild_canvas_ui()
+		assert_true(_editor._errors.is_empty(), "the clean fixture has no errors")
+		for id in _editor._node_names:
+			var gn: GraphNode = _node(id)
+			assert_eq(gn.self_modulate, Color(1, 1, 1, 1),
+				"node %s sits at neutral white under palette %d" % [id, which])
+	UiPalette.use(prior)
+
 func test_a_draft_node_lands_under_the_pointer():
 	_store_rules(["alpha"])
 	_editor.open()

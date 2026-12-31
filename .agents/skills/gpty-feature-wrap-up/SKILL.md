@@ -32,8 +32,9 @@ always prompt:
 | A count, a list, or a measured figure repeated in prose (autoloads, pane types, crates, the required-check list, the README's RSS table) | every place it appears - `grep` the number, not just the sentence you remember; for the required contexts that is `grep -rn 'Analyze (\|ci-gate' .agents/skills docs/content/docs/agents RELEASING.md CONTRIBUTING.md`, because a change to them strands whichever copy was not read. A measured figure is `scripts/measure-cost`'s to re-take, and the prose around it moves with it (its `--check` is the gate; `--stamp` holds the build it names) |
 
 Changelog pages are release-time work: do not write one mid-cycle. Leave the release's
-DOCS row queued and keep the user-facing summary in the closed row - unless the session
-*is* the release close-out, in which case the release's DOCS row is the work item.
+`REL` row queued (it sits last in the release section and `next` skips it) and keep the
+user-facing summary in the closed row - unless the session *is* the release close-out,
+in which case the release's `REL` row is the work item.
 
 ## 2. Wiki and bundle
 

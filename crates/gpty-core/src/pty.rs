@@ -30,11 +30,12 @@ pub const OUTPUT_QUEUE_CHUNKS: usize = 256;
 /// Chunks the PTY's writer thread may hold. This is the second and smaller
 /// stage after the engine's own stdin queue: a child that stops reading blocks
 /// the writer thread in `write_all` and fills this channel; [`PtyHandle::send`]
-/// then answers `WouldBlock`, the engine task retries with a short async sleep
-/// (never a synchronous write on a tokio worker), its own queue fills, and the
-/// handle's `try_send` finally refuses the input instead of growing the
-/// process. 16 chunks is 1 MiB at the inject API's 64 KiB per-call cap - enough
-/// to absorb a paste while the child catches up.
+/// then answers `WouldBlock`, the engine task keeps the write queued and retries
+/// it from its select loop on a short timer (never a synchronous write on a
+/// tokio worker), its own queue fills, and the handle's `try_send` finally
+/// refuses the input instead of growing the process. 16 chunks is 1 MiB at the
+/// inject API's 64 KiB per-call cap - enough to absorb a paste while the child
+/// catches up.
 pub const WRITER_QUEUE_CHUNKS: usize = 16;
 
 /// Environment variables that may not be set via pane/profile config.
@@ -410,6 +411,43 @@ pub fn validate_program(program: &str, path_value: Option<&str>) -> Result<(), S
     }
 }
 
+/// Kill the process group led by `pid` once the child has exited but before
+/// it is reaped. Returns whether the exit was observed.
+///
+/// An exited-but-unreaped child is a zombie: the kernel still pins its pid, so
+/// the process group it leads cannot have been recycled and a surviving
+/// descendant in that group is still attributable to this child. `waitid`
+/// with `WNOWAIT` observes the exit without collecting it, leaving the status
+/// for the caller's own reap; after that reap the pid is released and must
+/// not be signalled (CORE-37). A caller that reaps without this probe having
+/// observed the exit loses the group for good, so it must only reap when this
+/// returns `true`.
+#[cfg(unix)]
+pub(crate) fn kill_process_group_if_exited(pid: u32) -> bool {
+    // SAFETY: a zeroed `siginfo_t` is a valid value for `waitid` to fill.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `pid` is the caller's own child; WNOWAIT leaves it waitable.
+    let observed = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // SAFETY: `si_pid()` is the accessor for the filled sigchld fields.
+    if observed != 0 || unsafe { info.si_pid() } != pid as libc::pid_t {
+        return false;
+    }
+    // SAFETY: `kill(2)` with a negative pid signals the group led by that pid.
+    // The zombie still holds the pid, and `setsid()` put the child in a group
+    // this process is not part of, so the signal cannot reach us.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    true
+}
+
 /// A handle to a spawned PTY: shell process + I/O thread.
 pub struct PtyHandle {
     pub id: u32,
@@ -418,6 +456,9 @@ pub struct PtyHandle {
     writer_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
     _child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// Set once `try_wait` has reaped the child. The kernel is then free to
+    /// reuse the pid, so Drop must not signal it again.
+    reaped: bool,
     _read_thread: thread::JoinHandle<()>,
     _write_thread: thread::JoinHandle<()>,
 }
@@ -430,11 +471,24 @@ impl PtyHandle {
 
     /// Non-blocking exit reaping. `None` while the child is still running.
     pub fn try_wait(&mut self) -> Option<i32> {
-        self._child
-            .try_wait()
-            .ok()
-            .flatten()
-            .map(|s| s.exit_code() as i32)
+        // The shell can exit while a background job still lives in its
+        // process group. Take the group now, while the unreaped zombie pins
+        // the pid: after the reap below, Drop must leave the released pid
+        // alone (CORE-37), so this is the last attributable moment. Only reap
+        // once the probe observed the zombie — reaping first would release the
+        // pid and lose the group if the child exited between the two syscalls.
+        #[cfg(unix)]
+        if !self.reaped
+            && let Some(pid) = self._child.process_id()
+            && !kill_process_group_if_exited(pid)
+        {
+            return None;
+        }
+        let status = self._child.try_wait().ok().flatten();
+        if status.is_some() {
+            self.reaped = true;
+        }
+        status.map(|s| s.exit_code() as i32)
     }
 
     /// Whether a process other than the spawned child owns the PTY's
@@ -466,6 +520,14 @@ impl PtyHandle {
 }
 impl Drop for PtyHandle {
     fn drop(&mut self) {
+        // Once the child has been reaped the pid belongs to the kernel again
+        // and may already name an unrelated process or group. There is no
+        // child left to kill or reap, and any descendants that outlived it
+        // were already signalled by `try_wait` before it reaped the child, so
+        // leave the released pid alone.
+        if self.reaped {
+            return;
+        }
         // Take the whole process group, not just the shell. The child is a
         // session leader (portable-pty calls `setsid` before the exec), so its
         // pgid is its pid and a negative pid signals exactly its descendants —
@@ -679,6 +741,7 @@ impl PtyHandle {
             writer_tx,
             master,
             _child: child,
+            reaped: false,
             _read_thread: read_thread,
             _write_thread: write_thread,
         })
@@ -701,11 +764,12 @@ impl PtyHandle {
 
     /// Hand bytes to the PTY's writer thread.
     ///
-    /// Never blocks: a full writer queue answers [`std::io::ErrorKind::WouldBlock`]
-    /// and the engine task retries after a yield. Blocking here would park a
-    /// tokio worker inside a synchronous write, where `abort` cannot reach it
-    /// and a pane close could never drop this handle to kill the child. The
-    /// bytes reach the child in order, once the child reads.
+    /// Never blocks: a full writer queue answers [`std::io::ErrorKind::WouldBlock`],
+    /// and the engine task keeps the write queued and retries it from its
+    /// select loop on a short timer. Blocking here would park a tokio worker
+    /// inside a synchronous write, where `abort` cannot reach it and a pane
+    /// close could never drop this handle to kill the child. The bytes reach
+    /// the child in order, once the child reads.
     fn send(&self, data: &[u8]) -> Result<(), std::io::Error> {
         match self.writer_tx.try_send(data.to_vec()) {
             Ok(()) => Ok(()),
@@ -1229,6 +1293,207 @@ mod tests {
         // But the trusted vec is well-formed for direct injection.
         assert_eq!(trusted[0], ("GPTY_ENV".to_string(), "1".to_string()));
         assert_eq!(trusted[1], ("GPTY_PANE_ID".to_string(), attachment_id));
+    }
+
+    /// Once `try_wait` has reaped the child, the pid is released by the
+    /// kernel and Drop must not signal it (nor call the child's kill): the
+    /// pid may already belong to an unrelated process or group. A fake child
+    /// reports the pid of a live victim in its own process group, so an
+    /// unconditional Drop signals the victim and is caught deterministically.
+    /// The handle is constructed in the post-reap state: `try_wait` only reaps
+    /// once the exit probe has observed the zombie, so a fake child reporting
+    /// a still-running pid cannot take that path.
+    #[test]
+    #[cfg(unix)]
+    fn dropped_reaped_handle_does_not_signal_the_pid() {
+        use std::os::unix::process::CommandExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct MockChild {
+            pid: Option<u32>,
+            kills: Arc<AtomicUsize>,
+        }
+        impl portable_pty::ChildKiller for MockChild {
+            fn kill(&mut self) -> std::io::Result<()> {
+                self.kills.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+                Box::new(MockChild {
+                    pid: self.pid,
+                    kills: Arc::clone(&self.kills),
+                })
+            }
+        }
+        impl portable_pty::Child for MockChild {
+            fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+                Ok(Some(portable_pty::ExitStatus::with_exit_code(0)))
+            }
+            fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+                Ok(portable_pty::ExitStatus::with_exit_code(0))
+            }
+            fn process_id(&self) -> Option<u32> {
+                self.pid
+            }
+            #[cfg(windows)]
+            fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+                None
+            }
+        }
+
+        struct Victim(Option<std::process::Child>);
+        impl Victim {
+            fn is_running(&mut self) -> bool {
+                let Some(child) = self.0.as_mut() else {
+                    return false;
+                };
+                match child.try_wait() {
+                    Ok(None) => true,
+                    Ok(Some(_)) => {
+                        self.0.take();
+                        false
+                    }
+                    Err(_) => true,
+                }
+            }
+        }
+        impl Drop for Victim {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    // SAFETY: positive pid of a child this test spawned.
+                    unsafe {
+                        libc::kill(child.id() as libc::pid_t, libc::SIGKILL);
+                    }
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        // Own process group so Drop's `kill(-pid, SIGKILL)` can reach it.
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("spawn victim");
+        let pid = child.id();
+        let mut victim = Victim(Some(child));
+        let kills = Arc::new(AtomicUsize::new(0));
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("open pty");
+        let (writer_tx, _writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let handle = PtyHandle {
+            id: 9700,
+            writer_tx,
+            master: pair.master,
+            _child: Box::new(MockChild {
+                pid: Some(pid),
+                kills: Arc::clone(&kills),
+            }),
+            reaped: true,
+            _read_thread: thread::spawn(|| {}),
+            _write_thread: thread::spawn(|| {}),
+        };
+
+        drop(handle);
+
+        assert_eq!(
+            kills.load(Ordering::SeqCst),
+            0,
+            "Drop must not call kill() once the child has been reaped"
+        );
+        // SIGKILL delivery is asynchronous: give a group signal from Drop a
+        // moment to show up before asserting the victim survived.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            victim.is_running(),
+            "Drop must not signal the process group of a reaped pid"
+        );
+    }
+
+    /// A shell that exits while a background job still lives in its process
+    /// group must not leak that job when the handle is dropped.
+    ///
+    /// The engine reaps the shell (`try_wait` returns `Some`) while a job
+    /// holding the pty is still alive, so the group kill cannot wait for
+    /// `Drop`: once reaped, the pid may be recycled and Drop must not signal
+    /// it (CORE-37). `try_wait` therefore signals the group while the
+    /// unreaped zombie still pins the pid. This is the CORE-64 probe.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn reaping_a_shell_kills_its_surviving_process_group() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let mut handle = PtyHandle::spawn(
+            9500,
+            "sh",
+            &["-c", "trap \"\" HUP; sleep 30 & echo CHILD=$!; exit 0"],
+            &[],
+            &[],
+            24,
+            80,
+            tx,
+        )
+        .expect("spawn");
+
+        let mut seen = String::new();
+        let pid = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(chunk) = rx.recv().await {
+                seen.push_str(&String::from_utf8_lossy(&chunk));
+                if let Some(rest) = seen.split("CHILD=").nth(1)
+                    && let Some(digits) = rest.split_whitespace().next()
+                    && let Ok(pid) = digits.parse::<i32>()
+                {
+                    return pid;
+                }
+            }
+            0
+        })
+        .await
+        .expect("the shell must report its background child's pid");
+        assert!(pid > 0, "no child pid in: {seen}");
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut exit = None;
+        while tokio::time::Instant::now() < deadline {
+            if let Some(code) = handle.try_wait() {
+                exit = Some(code);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(exit, Some(0), "the shell must exit on its own");
+        assert!(handle.reaped, "try_wait must record the reap");
+        drop(handle);
+
+        // `kill(pid, 0)` is a liveness probe; ESRCH means the process is gone
+        // (and reaped — a zombie still answers until its parent collects it).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut gone = false;
+        while std::time::Instant::now() < deadline {
+            // SAFETY: signal 0 performs the permission/existence checks only.
+            let alive = unsafe { libc::kill(pid, 0) } == 0;
+            let err = std::io::Error::last_os_error().raw_os_error();
+            if !alive && err == Some(libc::ESRCH) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        if !gone {
+            // Leave no stray process behind for the rest of the suite.
+            // SAFETY: `kill` is called with a positive pid this test spawned
+            // and has been polling; it targets that one process, not a group,
+            // and no other thread can have that pid.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(gone, "reaping the shell must kill its background child too");
     }
 
     /// A pane that goes away takes its grandchildren with it.

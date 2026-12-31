@@ -5,6 +5,8 @@
 # reusable workflow, where GitHub does not accept the keyword) and a
 # concurrency group on every workflow.
 #
+# Usage: scripts/lint-workflows [--help]
+#
 # Why the permission rule: a workflow without one hands every job whatever the
 # repository default grants, which is read-write on repositories created before
 # February 2023 and follows a transferred or forked repository. GitHub's code
@@ -23,7 +25,33 @@
 # enforces it cannot drift apart - the same reason scripts/gut-check owns the
 # GUT command. GPTY_WORKFLOW_DIR points the linter at a fixture for testing.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+
+usage() {
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
+}
+
+for arg in ${1+"$@"}; do
+    case "$arg" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "lint-workflows: unknown option '$arg' (see --help)" >&2
+            usage >&2
+            exit 2
+            ;;
+        *)
+            echo "lint-workflows: unexpected argument '$arg' (see --help)" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+cd "$(dirname "$self")/.."
 
 python3 - <<'PY'
 import os

@@ -198,6 +198,26 @@ func test_a_pane_with_no_command_stays_idle():
 	await get_tree().process_frame
 	assert_false(pane.is_running(), "an unconfigured pane must not run anything")
 	assert_eq(pane.get_text(), "", "an unconfigured pane has no output")
+	assert_eq(pane.start_error(), "", "an unconfigured pane is not a failed start")
+
+## `ClassDB` cannot unregister a class at runtime, so the missing extension is
+## simulated on a live pane: drop its backend and call `_start` with a program
+## configured. `newPane` reads `start_error()` right after `_ready`, so leaving
+## it empty here answered a pane document for a pane that could never run.
+func test_a_missing_extension_is_a_start_error():
+	if not _ffi_ready():
+		return
+	var pane := _make_pane("", [])
+	pane.remove_child(pane._cli)
+	pane._cli.free()
+	pane._cli = null
+	pane.command = SettingsManager.default_shell_command()
+	pane._start()
+	assert_ne(pane.start_error(), "",
+		"a configured pane with no GptyCliView must not report an empty start error")
+	assert_string_contains(pane.start_error(), "GptyCliView unavailable",
+		"the error must name the missing extension so the API refusal is actionable")
+	assert_false(pane.is_running(), "a pane with no backend cannot be running")
 
 ## The pane is a header row plus a filling view, all stock Godot Containers —
 ## the class of layout that has silently collapsed before in this repo (a

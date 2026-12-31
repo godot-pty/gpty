@@ -341,3 +341,308 @@ then one rule in `docs/content/docs/agents/testing.md` with a named seam test pe
 Acceptance: the convention lands as a testing.md rule with the seam tests it names, registered so
 editing them runs them, or this section records why no shared invariant exists and what targeted
 tests cover the members instead.
+
+## PROJECT-20
+
+**The session lifecycle runs as a deterministic factory loop on dev** - implemented as repository
+development tooling with no gPTY runtime, pane, IPC, MCP, CLI or GDExtension surface.
+`scripts/factory` uses OMP's configured default model and always works on the long-lived `dev`
+branch. Mutually exclusive `--row`, `--release` and `--area` selectors, global priority, `--rounds`,
+per-process and total cost/time limits, OCR cycle/token limits, dry-run and explicit resume are
+implemented. PR creation, approval, merges and main synchronization are not factory operations.
+
+The driver owns an atomic lock and private versioned state under `TEMP/factory/<round-id>/`. Fresh
+OMP workers perform planning, implementation, wrap-up and conditional retro through
+`scripts/factory-round.md`, yielding the strict `scripts/factory.schema.json` result after local
+close-out. The driver verifies Git and ledger state rather than trusting model claims. Hosted OCR is
+mandatory (never Basalt fallback) over the exact round range; triage completes before fixes,
+unconfirmed evidence stays in per-scan TEMP dispositions, and each confirmed finding receives one
+fresh fix worker and one commit. Only confirmed fixes trigger a rescan. Interrupted fix commits and
+landed pushes are adopted without duplication. A completed round pushes once through `scripts/pr
+push`, fetches and requires `origin/dev == HEAD`; control-plane changes push then stop for a driver
+restart.
+
+`roadmap next --json` now accepts exact `--release` filtering alongside the existing area/chain
+filters and returns `[]` with exit 0 for an empty selection. `ocr-review` gained `--output`,
+`--timeout` and `--max-tokens-budget`, forwarded to both its main and GDScript mirror passes. OMP
+dollar cost is measured from local OMP usage statistics; OCR has enforced timeout/token budgets
+because its reports expose no dollar-cost telemetry. The lifecycle local/remote close-out split,
+factory operation, recovery, testing and contributor command references are documented.
+
+Verification: `./scripts/factory selftest` passed 20 isolated integration groups covering selection,
+empty queues, preflight refusals, schema/exit-code failures, triage-before-fix, unconfirmed-only
+dispositions, one-commit confirmed fixes, mandatory GDScript mirror reports, budgets, one verified
+push per round, blocked/dirty/interrupted resume and control-plane stop. Fixtures use temporary
+repositories and PATH stubs, never live OMP/OCR/GitHub/network calls or sleeps. `./scripts/roadmap
+selftest` passed, including release/area filters and empty JSON. `./scripts/tooling-smoke` passed in
+full, including factory, roadmap, help/unknown-option and OCR budget/forwarding fixtures. `python3
+scripts/docs-check` passed (268 Markdown files, 1188 rows), `./scripts/roadmap audit` passed (1188
+rows on 16 pages), `./scripts/build-docs --check` passed (96 documents), `git diff --check` passed,
+and `reuse lint` passed (1630/1630 files with copyright and licence). Real dry-runs selected
+PROJECT-20 and BUILD-369 without model, OCR, fetch, lock or repository mutation. No live
+hosted-provider factory round was run as part of these deterministic tests.
+
+Commits: 45c4f55, ddda4ba
+
+## PROJECT-21
+
+**Repair failed pre-push gates through a bounded factory phase** - The driver now preserves every
+push attempt's stdout/stderr and `CI_CHECK_LOG_DIR` inside its private round directory. A recognized
+local-gate failure enters the persisted `gate_repair` phase and starts at most one fresh repair
+worker by default (`--max-gate-repairs` controls the bound). A retry requires new signed descendant
+commits, a clean tree, and another hosted OCR scan over the complete round; no-commit/blocked
+repairs, external push failures, and exhausted budgets never retry an unchanged tree. Resume adopts
+completed repair commits without repeating their worker and verifies any reported roadmap-row
+closures. The operator guide documents the new phase, option, artifacts, and recovery.
+
+Verification: `scripts/factory selftest` passed all 27 groups, including fail-once recovery,
+repeated failure, zero budget, external refusal, no-commit/blocked repairs, interrupted-repair
+adoption, OCR rescan, and log preservation; `scripts/tooling-smoke` passed every factory and roadmap
+fixture, with its later docs step rerun green after rebuilding the ledger bundle; `cargo test
+--workspace` passed 738 tests with default parallelism; `python3 scripts/docs-check`,
+`./scripts/roadmap audit`, `./scripts/build-docs --check`, `git diff --check`, and `reuse lint`
+passed.
+
+Commits: e555581
+
+## PROJECT-22
+
+**Make factory OCR budgets deterministic and recoverable** - The driver now distinguishes total OCR
+scans from fix batches: `--max-ocr-scans` / state `max_ocr_scans` replace the ambiguous
+`max-ocr-rounds` and `OCR repair-cycle` wording, error messages report scans used and why another is
+required, and v1 rounds migrate in place. Explicit budget-limit flags supplied with `--resume`
+override and persist into the active round; provider/model changes remain refused. OCR scan number
+and token reservation are committed only after a valid report, so failed or malformed calls retry
+the same scan without consuming budget. Output labels reservations explicitly and states that actual
+OCR token/dollar telemetry is unavailable; OMP cost is reported as provider-reported spend (possibly
+0 on an unpriced subscription).
+
+`ocr-triage.json` is bound to its current scan. Prior dispositions are indexed across completed
+scans by exact finding fingerprint: unconfirmed decisions carry forward without another triage
+worker, carried entries are protected from worker edits, and an identical confirmed finding gets at
+most two fix attempts before an explicit `OCR non-convergence` stop that does not count the
+attempted scan. Resume now continues implementation, triage, fix, and gate-repair OMP sessions when
+their session directory exists; a dirty worktree is accepted only for a resumable session/phase.
+Recovery retains the no-reset/no-clean/no-discard guarantees.
+
+Verification: `scripts/factory selftest` passed all 31 groups, including new isolated fixtures for
+failed-OCR retry without budget use, persisted resume overrides plus v1 migration, carried
+unconfirmed dispositions with skipped triage, bounded repeated-confirmed non-convergence, and
+partial triage/fix continuation with `--continue`; `scripts/tooling-smoke` passed all
+factory/roadmap/doc/tooling fixtures (177s); `python3 scripts/docs-check` passed 270 files and 1,192
+rows; `./scripts/roadmap audit` and `./scripts/build-docs --check` passed; `git diff --check` and
+`reuse lint` passed 1,660/1,660 files. The preserved BUILD-366 round was migrated without a
+model/OCR call: state version 2, `max_ocr_scans` 4, scan 4, reservation 1,000,000. Cross-scan
+analysis found all 25 OCR findings distinct (7/5/9/4 findings; 6/4/5/3 confirmed), proving no
+repeated fingerprint caused its stop; explicit `--resume` budget overrides are required to continue
+it.
+
+Commits: 230f27b
+
+## PROJECT-23
+
+**Release-time rows carry the REL area and stay out of the implementation queue** - shipped the
+`REL` release-time rules across the ledger tooling, the factory, the affected rows and the workflow
+docs.
+
+`scripts/roadmap` now treats `area == REL` as release-time work for one release: `next` skips `REL`
+rows for global, `--release` and `--json` selection while `--area REL` still returns them and
+`factory --row ID` selects one explicitly; anchorless `add` and `move` keep `REL` rows the last row
+of a release section (non-`REL` rows land before trailing `REL` rows and `REL` rows land at the
+section end); `close` refuses a `REL` row while another row under its release heading is open unless
+`--force`; and `audit` fails a `REL` row that is not last in its section or a closed `REL` row that
+still has open release siblings.
+
+`scripts/factory` now passes `--open` to `release-check` on an empty release selection, so a drain
+that leaves only `REL` release-time rows stops cleanly with `selected roadmap scope has no open
+rows`; global and release drains both exit 0 without invoking OMP or a push.
+`scripts/factory-selftest` covers both the only-`REL` release and global drain exits.
+
+Ledger repair: converted the 19 open release-time rows in unreleased chains from `DOCS` to `REL`
+with `rearea` (`REL-2` through `REL-20`), moved `REL-8` to the end of v0.9.4, added `REL-21` for the
+v0.8.12 Godot 4.8 uplift changelog and captures, and rewrote PROJECT-23's citations so no removed
+`DOCS` ID remains in the ledger. Updated `ROADMAP.md`,
+`docs/content/docs/agents/roadmap-workflow.md`, `skill://gpty-roadmap-add`,
+`skill://gpty-roadmap-task`, `skill://gpty-feature-wrap-up`, `skill://gpty-session-plan`,
+`skill://release`, `RELEASING.md` §2/§4 and `scripts/factory-readme.md`; rebuilt `godot/docs.json`.
+
+Tooling-review sweep: walked the sibling `scripts/roadmap` commands (`next`, `add`, `move`, `close`,
+`audit`), the factory selection/release-drain path and its selftest stub, and the direct callers
+(`scripts/tooling-smoke`, `scripts/ci-check`, `.github/workflows/docs.yml`,
+`scripts/release-preflight`, `scripts/docs-check`/`check-capabilities` through `roadmap_lib.py`).
+`release-preflight`'s `release-check` intentionally still requires every row closed at release time;
+the docs consumers read only the shared row/area vocabulary. Python/shell path and line-index
+handling is platform-independent.
+
+Tests: `./scripts/roadmap selftest` (existing cases plus new REL selection, only-REL `next`,
+anchorless add/move placement, non-last REL audit and REL close-sibling/force/audit cases),
+`./scripts/factory-selftest` (new only-REL release and global drain cases), `./scripts/roadmap
+audit` ok (1195 rows on 16 pages), `python3 scripts/docs-check` OK (273 markdown files, 1195 roadmap
+rows) and `./scripts/build-docs --check` OK (101 documents); `./scripts/roadmap next --json
+--release v0.8.11` omits `REL-2` and returns the first non-`REL` row, and the only-REL fixture
+returns `[]` with exit 0.
+
+Commits: 31c9c03
+
+## PROJECT-24
+
+**The factory driver rereads its rewritten script after a control-plane round** - fixed by exiting
+from `main` before Bash can resume reading a script a control-plane round rewrote.
+
+The 2026-12-30 PROJECT-23 factory run pushed and completed at 8674138, then printed `factory:
+control plane changed; restart factory` and died with exit 2 and `scripts/factory: line 1152: syntax
+error near unexpected token ')'`: the worker had added lines before the script's old EOF, and after
+the non-resume loop `break`ed, the returning Bash parser read from its stale byte offset inside the
+rewritten file and parsed `)` as a command. `scripts/factory` now runs `exit $?` inside the
+`BASH_SOURCE[0] == "$0"` guard immediately after `main "$@"`, so the executed script never reads
+further bytes after a round; the sourced path used by `factory-selftest` stays non-exiting. The
+`control` selftest fixture now appends an invalid `)` beyond the old EOF: before the fix
+`scripts/factory-selftest` failed `control plane pushes then stops` with `scripts/factory: line
+1165: syntax error near unexpected token ')'`; after the fix the full `scripts/factory-selftest`
+passes (all checks, including `control plane pushes then stops`), `bash -n scripts/factory
+scripts/factory-selftest` passes, and `roadmap audit`, `docs-check`, and `build-docs --check` pass.
+
+Commits: 5f73b8a
+
+## PROJECT-25
+
+**The factory hides subprocess failure output and aborts on one OCR probe timeout** - fixed
+2026-12-30.
+
+The failed `--release v0.8.10 --rounds 0` run surfaced only `factory: hosted OCR failed; state
+preserved for --resume`; the cause was in `ocr-1.stderr.log` (`curl: (28) Connection timed out after
+5001 milliseconds`, followed by the basalt-only endpoint message). The endpoint answered HTTP 200
+later and `--resume` completed the scan and pushed `af984a6`.
+
+`scripts/factory` now prints the captured stderr/stdout tail (last 20 lines, width-bounded, with log
+paths) for a failed OMP phase, hosted OCR scan, push, or pre-push gate instead of only the generic
+phase line; the OCR failure message also carries its exit code. `scripts/ocr-review` probes with
+`--connect-timeout 5 --max-time 15 --retry 1 --retry-delay 1` and reports the URL, provider, curl
+diagnostic and provider-agnostic repair hint. The duplicate unreachable push-failure condition
+beside `push_round` was removed while walking the failure branches.
+
+Tests: `scripts/factory-selftest` passes with new assertions that the fixture OMP exit-3 stderr and
+fixture OCR failure stderr appear in driver output alongside their log names;
+`scripts/tooling-smoke`'s `ocr-review budget fixture` passes with a stub failing curl asserting the
+probe diagnostic and exit 2. Gates: `bash -n` on all four scripts, `python3 scripts/docs-check`,
+`./scripts/build-docs --check`, `./scripts/roadmap audit`, `./scripts/ci-check --only docs
+--summary`.
+
+Commits: 6bb8363
+
+## PROJECT-26
+
+**The factory blocks when one fix commit resolves two confirmed OCR findings** - fixed 2026-12-31.
+
+The MEDIA-18 round `20261231T000119Z-569728` stopped at fix index 1 because `7ef5ed6` fixed both the
+source finding (disposition 0) and its directly affected test finding (disposition 1). The driver
+recovered that round by recording `7ef5ed6` on disposition 1, advancing past fix index 1, and
+resuming: scan 2 returned 0 findings and pushed `7ef5ed6`.
+
+`scripts/factory.schema.json` now allows an optional `resolved` array of disposition indices.
+`validate_result` validates its shape; `run_omp` exposes it as `OMP_RESOLVED`; `run_one_fix` rejects
+out-of-range, non-confirmed, current or already-committed indices and records the fix commit on
+every listed disposition; `run_fixes` skips resolved entries. `fix_prompt` instructs a worker whose
+fix also resolves a separately confirmed finding (for example a test mirroring the same formula) to
+list its disposition index in `resolved` instead of leaving a doomed second step;
+`scripts/factory-readme.md` documents the contract.
+
+Tests: `scripts/factory-selftest` adds a two-finding fixture asserting one fix worker, both
+dispositions sharing the commit, one rescan and one push, plus a fixture refusing an out-of-range
+resolved index (all checks pass). Gates: `jq` schema parse, `bash -n`, `python3 scripts/docs-check`
+(273 files, 1198 rows), `./scripts/build-docs --check` (101 documents), and `./scripts/roadmap
+audit`.
+
+Commits: 675ef6a
+
+## PROJECT-27
+
+**The factory rejects a fix result that lists the current OCR disposition in resolved** - fixed
+2026-12-30.
+
+The v0.8.10 round `20261231T004348Z-985619` stopped after `fix-2-0` committed `7f24959` with
+`{"status":"done","rows":[],"resolved":[0],"blockers":[]}` while `FIX_INDEX` was 0. `fix_prompt`
+asked a worker whose fix resolved a separately confirmed finding to "list its disposition index in
+the result's `resolved` array"; the worker included the finding it had just fixed. `run_one_fix`
+required `$idx != $current` and died before recording the commit; `--resume` adopted the commit
+because the worker phase was skipped, and the round then completed further OCR scans and pushed
+IPC-46 at `05ecc4a`.
+
+`scripts/factory` now treats the current index in `resolved` as an implied duplicate and skips it,
+and warns and ignores any out-of-range, unconfirmed or already-committed index instead of aborting
+the round after the fix commit exists. Valid other confirmed unresolved dispositions still receive
+the same fix commit and skip their own fix steps; the next OCR scan continues to re-check every
+finding. `fix_prompt` now says to list only those other disposition indices and explicitly not the
+current `$FIX_INDEX`; `scripts/factory-readme.md` documents the tolerant contract.
+
+Tests: `scripts/factory-selftest` adds `test_fix_resolved_current` (worker returns `resolved:[0]` at
+index 0; round completes with one fix worker, commit recorded, one rescan and one push) and extends
+`test_fix_resolves_sibling` with a mixed `resolved:[1,5]` fixture (valid sibling records the commit;
+index 5 warns and is ignored; one rescan and one push). Gates: `bash -n`, `scripts/factory-selftest`
+(all checks passed), `python3 scripts/docs-check` (273 files, 1199 rows), `./scripts/build-docs
+--check` (101 documents), `./scripts/roadmap audit`.
+
+Commits: 67efcf6
+
+## PROJECT-28
+
+**The factory stops on benign fix-worker commits and malformed prompt examples** - fixed 2026-12-30.
+
+The review of `scripts/factory` found four round-stopping paths around worker metadata:
+- `run_one_fix` required exactly one commit, so a two-commit fix or an adopted interrupted range failed forever on resume; it now accepts one or more descendant commits, checks that `before` is an ancestor of `after`, and records the resulting HEAD.
+- A done fix worker with no new commit (the finding was already fixed at HEAD after an interrupted fix adopted a commit covering a sibling) now logs the no-commit record, records HEAD, and proceeds to the rescan that verifies it instead of dying; `fix_prompt` states the already-fixed case and tells workers not to yield blocked for it.
+- `triage_prompt` and `gate_repair_prompt` now print valid `{"status":"done","rows":[],"blockers":[]}` examples instead of a malformed quote.
+- `validate_triage` requires typed `index`, `fingerprint`, `status`, `evidence`, and `commit` fields and no longer rejects extra keys; `run_triage` canonicalizes the file to those fields. Fingerprints are computed from sorted JSON (`jq -cS`) through `finding_fingerprint`, so key reordering no longer breaks carry-forward or the non-convergence count.
+
+Tests: `scripts/factory-selftest` passes all checks, including `test_fix_worker_commit_tolerance`
+(multi-commit and zero-commit done fixes), `test_triage_tolerates_extra_keys`, and prompt assertions
+in `test_confirmed_fix` and `test_gate_repair_recovers` that require valid JSON examples. Gates:
+`bash -n`, `scripts/factory-selftest`, `python3 scripts/docs-check` (273 files, 1201 rows),
+`./scripts/build-docs --check` (101 documents), `./scripts/roadmap audit`.
+
+Commits: ffef588
+
+## PROJECT-29
+
+**The factory makes one hosted OCR attempt and stops on a transient failure** - fixed 2026-12-30.
+
+`run_ocr_scan` now attempts each scan up to three times with a bounded delay
+(`FACTORY_OCR_RETRY_DELAY`, default 5 seconds; selftest uses 0), removing stale report and mirror
+files before each attempt and recomputing the outer timeout from the remaining total time. An
+attempt is valid only with exit 0, a `comments` array in the main report, and (when `.gd` files
+changed) a valid GDScript mirror report. Scan numbers and token reservations are still committed
+only after a valid report; the final failure preserves the last attempt's logs and exit code.
+
+Tests: `scripts/factory-selftest` passes all checks. `test_failed_ocr_retries_same_scan` now covers
+a transient `unavailable-once` OCR completing in one invocation with two attempts and one scan
+reservation, plus a persistent `unavailable` OCR making three attempts with scan 0 and zero
+reservation before a successful `--resume`; `test_gdscript_mirror_required` asserts three attempts
+for a missing mirror; `test_ocr_failure_stops` still covers propagated failure. Gates: `bash -n`,
+`scripts/factory-selftest`, `python3 scripts/docs-check` (273 files, 1201 rows),
+`./scripts/build-docs --check` (101 documents), `./scripts/roadmap audit`.
+
+Commits: ffef588
+
+## PROJECT-30
+
+**The factory discards per-phase token, cost, duration, and finding statistics** - Shipped
+append-only `TEMP/factory/<round>/events.jsonl` and rebuilt mode-`0600` `stats.json` (version 1)
+with `scripts/factory-stats.py`. The driver emits round-start/end, limits/override, phase-start/end,
+OCR attempt, triage, fix, push, and stop events; the helper aggregates OMP session JSONL token
+usage/cost/request counts and per-phase models, OCR findings by source/severity/path/group,
+dispositions, commits/signatures/files, push attempts, and UTC timestamps/durations. Stats are
+metadata-only (no prompt/source/finding-content/environment values). Query with `scripts/factory
+stats [ROUND|all] [--json]`; older rounds can be bootstrapped from their state.
+`TEMP/factory/20261231T163000Z-3928586` was used to validate helper output during development.
+
+Verification: `./scripts/factory selftest` passes 37 stdout-visible check lines including new `round
+statistics are recorded and queryable` and `failed OCR and resume statistics are recorded` fixtures
+(token/cost recording, privacy assertions, failed attempts excluding reservation, resumed round
+completion); `./scripts/tooling-smoke` passed including compile of `scripts/factory-stats.py` and
+the full factory suite; `python3 scripts/docs-check` OK (273 files, 1203 rows); `./scripts/roadmap
+audit` OK; `./scripts/build-docs --check` OK (101 documents); `reuse lint` 1667/1667 compliant.
+Files: `scripts/factory`, `scripts/factory-stats.py`, `scripts/factory-selftest`,
+`scripts/factory-readme.md`, `scripts/ci-classes.env`, `docs/content/docs/agents/repo-map.md`,
+generated `godot/docs.json`. Commit: `d605642ef6`.
+
+Commits: d605642

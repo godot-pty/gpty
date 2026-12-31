@@ -20,6 +20,12 @@ usage() {
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
+if [ "$#" -gt 1 ]; then
+    echo "codeql-gate: unexpected argument '$2'" >&2
+    usage >&2
+    exit 2
+fi
+
 case "${1:-}" in
     -h | --help)
         usage
@@ -27,8 +33,13 @@ case "${1:-}" in
         ;;
     "")
         ;;
-    *)
+    -*)
         echo "codeql-gate: unknown option '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+    *)
+        echo "codeql-gate: unexpected argument '$1'" >&2
         usage >&2
         exit 2
         ;;

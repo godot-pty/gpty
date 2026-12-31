@@ -508,6 +508,32 @@ func test_pin_view_survives_a_focus_steal_and_hands_the_pause_back():
 		"unpinning hands the focus-out pause back to production behavior")
 
 
+func test_a_pinned_embedded_view_survives_a_focus_steal():
+	# GUI-236: the Settings preview reuses the shipped view in embedded mode;
+	# the same capture pin must keep its SubViewport renderable through a
+	# desktop focus steal, while tree visibility still owns the hidden pause.
+	var view := VaultGraph3D.new()
+	view.embedded = true
+	add_child_autofree(view)
+	view.size = Vector2(800.0, 600.0)
+	view.show_graph(_two_node_graph())
+	await _prepare(view)
+	await _await_settled(view)
+	view.pin_view()
+	view.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	assert_ne(view._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"an embedded pinned view keeps its render alive through a focus steal")
+	view.visible = false
+	await get_tree().process_frame
+	assert_eq(view._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"a pinned view still pauses when tree visibility turns it off")
+	view.visible = true
+	await get_tree().process_frame
+	view.unpin_view()
+	assert_eq(view._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"unpinning returns the backgrounded view to the pause")
+
+
 func test_embedded_view_is_a_picture_not_a_surface():
 	# GUI-193: the Settings preview reuses the shipped view in embedded mode -
 	# no chrome, no pointer, no focus stop - the map itself stays the one

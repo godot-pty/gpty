@@ -51,9 +51,11 @@ static func read_prefix(path: String, cap: int = DEFAULT_MAX_BYTES) -> Dictionar
 static func _decode_utf8_prefix(bytes: PackedByteArray) -> String:
 	var size := bytes.size()
 	var cut := size
-	# Walk back over up to 3 continuation bytes to the lead of the last
-	# sequence; if that sequence is incomplete, drop it as well.
-	while cut > 0 and size - cut < 4 and (bytes[cut - 1] & 0xC0) == 0x80:
+	# Walk back over every trailing continuation byte to the lead of the last
+	# sequence; if that sequence is incomplete, drop it as well. A valid
+	# sequence has at most 3 continuation bytes, so walking past that only
+	# crosses stray continuation bytes that must be dropped anyway.
+	while cut > 0 and (bytes[cut - 1] & 0xC0) == 0x80:
 		cut -= 1
 	if cut > 0:
 		var lead_index := cut - 1
@@ -65,7 +67,11 @@ static func _decode_utf8_prefix(bytes: PackedByteArray) -> String:
 			need = 3
 		elif lead & 0xF8 == 0xF0:
 			need = 4
-		cut = size if size - lead_index >= need else lead_index
+		# Keep a 2/3/4-byte sequence only when it is the whole tail; otherwise
+		# drop the lead rather than keep stray continuation bytes. A
+		# single-byte char (`need == 1`) already stops before the strays.
+		if need > 1:
+			cut = size if size - lead_index == need else lead_index
 	return bytes.slice(0, cut).get_string_from_utf8()
 
 ## The one truncation notice: what a reader is told when a cap — this read's,

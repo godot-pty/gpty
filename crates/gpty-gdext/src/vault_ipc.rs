@@ -111,7 +111,15 @@ fn int_param(params: &Value, key: &str, default: i64) -> i64 {
 /// path that is a directory, and one the user registered. The first is a
 /// malformed request (`-32602`); the second is a valid request the server
 /// refuses (`-32000` with `data.code = "not_registered"`), because the caller
-/// can fix it by opening the vault in a pane's settings.
+/// can fix it by opening the vault in a pane's settings. A path that cannot
+/// be resolved or whose canonical target is not valid UTF-8 is refused with
+/// its own `data.code` (`unresolvable` / `not_utf8`): registering it cannot
+/// fix that.
+///
+/// The answer is the canonical spelling the gate matched, not the caller's
+/// string: downstream `vault_id` keys (the index rows and FTS queries) must
+/// agree with the registration entry, so a `/./..` detour or a symlink alias
+/// cannot create a second copy of one vault.
 ///
 /// Without the second check these handlers are a file-read primitive over any
 /// directory a client names: a same-user process could read those files
@@ -120,12 +128,14 @@ fn vault_root(params: &Value) -> Result<String, JsonRpcError> {
     let path = string_param(params, "vault_path")?;
     match vault_path_problem(&path) {
         Some(problem) => Err(JsonRpcError::new(JsonRpcError::INVALID_PARAMS, problem)),
-        None if crate::vault_api::vault_root_registered(&path) => Ok(path),
-        None => Err(JsonRpcError::with_data(
-            JsonRpcError::SERVER_ERROR,
-            format!("vault is not registered: {path} - open it in a Wiki pane's settings first"),
-            serde_json::json!({ "code": "not_registered" }),
-        )),
+        None => match crate::vault_api::registered_vault_root(&path) {
+            Ok(canonical) => Ok(canonical),
+            Err(refusal) => Err(JsonRpcError::with_data(
+                JsonRpcError::SERVER_ERROR,
+                refusal.message().to_string(),
+                serde_json::json!({ "code": refusal.code() }),
+            )),
+        },
     }
 }
 
@@ -410,6 +420,52 @@ mod tests {
         assert_eq!(no_path.code, JsonRpcError::INVALID_PARAMS);
     }
 
+    /// A vault that vanished or moved is not a malformed request: it is a
+    /// well-formed path the server cannot resolve, and the stable
+    /// `data.code` says so instead of a bare "not a directory" `-32602`.
+    #[test]
+    fn a_vanished_vault_root_is_refused_as_unresolvable() {
+        let fixture = Fixture::unregistered();
+        let missing = fixture.dir.path().join("moved-away");
+        let missing = missing.to_str().expect("the missing name is valid UTF-8");
+
+        let refused = search_work(
+            &fixture.db(),
+            &serde_json::json!({"vault_path": missing, "pattern": "x"}),
+        )
+        .expect_err("a vanished vault root is refused");
+        assert_eq!(refused.code, JsonRpcError::SERVER_ERROR);
+        assert_eq!(
+            refused.data.as_ref().expect("a stable code")["code"],
+            "unresolvable",
+            "a vanished vault root must not read as malformed input"
+        );
+        assert!(
+            refused.message.contains("cannot resolve vault path"),
+            "the message names the resolve failure: {}",
+            refused.message
+        );
+    }
+
+    /// An absolute path that exists but is not a directory is still a
+    /// malformed request, not an unresolvable one.
+    #[test]
+    fn a_non_directory_vault_root_is_refused_as_invalid_params() {
+        let fixture = Fixture::unregistered();
+        let file = fixture.dir.path().join("note.md");
+        std::fs::write(&file, "not a vault").expect("write a regular file");
+        let file = file.to_str().expect("the file name is valid UTF-8");
+
+        let refused = read_work(&serde_json::json!({"vault_path": file, "path": "note.md"}))
+            .expect_err("a regular file is not a vault root");
+        assert_eq!(refused.code, JsonRpcError::INVALID_PARAMS);
+        assert!(
+            refused.message.contains("not a directory"),
+            "the message names the malformed path: {}",
+            refused.message
+        );
+    }
+
     /// The gate this test pins: a control-socket client may not point the
     /// vault verbs at a directory the user never registered. It is a valid
     /// request the server refuses (its own code), and registering the very
@@ -450,19 +506,88 @@ mod tests {
         );
     }
 
-    /// One spelling per vault: a trailing separator or a `..` detour must not
-    /// slip past a registered root.
+    /// A symlink whose target name is not valid UTF-8 can never be registered
+    /// (`register_vault_root` refuses it too), so the gate must report the
+    /// encoding failure, not the unregistered root's settings remedy.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_registered_root_is_matched_by_canonical_spelling() {
+    fn a_non_utf8_canonical_vault_root_is_refused_as_not_utf8() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let fixture = Fixture::unregistered();
+        let target = fixture
+            .dir
+            .path()
+            .join(OsString::from_vec(vec![b'v', 0xff]));
+        std::fs::create_dir(&target).expect("create the non-UTF-8 target");
+        let link = fixture.dir.path().join("alias");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink to the target");
+        let path = link.to_str().expect("the alias is valid UTF-8");
+
+        let refused = search_work(
+            &fixture.db(),
+            &serde_json::json!({"vault_path": path, "pattern": "x"}),
+        )
+        .expect_err("a non-UTF-8 canonical root is refused");
+        assert_eq!(refused.code, JsonRpcError::SERVER_ERROR);
+        assert_eq!(
+            refused.data.as_ref().expect("a stable code")["code"],
+            "not_utf8"
+        );
+        assert!(
+            refused.message.contains("not valid UTF-8"),
+            "the reason is the encoding, not registration: {}",
+            refused.message
+        );
+    }
+
+    /// The gate answers the canonical spelling it matched, not the caller's
+    /// string, so the downstream `vault_id` is the one entry the index knows:
+    /// a detour spelling cannot index the vault a second time, and a second
+    /// pass over the canonical root changes nothing.
+    #[test]
+    fn the_registration_gate_answers_the_canonical_spelling_and_indexes_once() {
         let fixture = Fixture::unregistered();
         fixture.write("Alpha.md", "canonical\n");
         assert!(crate::vault_api::register_vault_root(&fixture.root()));
 
+        let canonical = std::fs::canonicalize(fixture.vault())
+            .expect("the fixture vault canonicalizes")
+            .to_string_lossy()
+            .into_owned();
         let detour = format!("{}/./notes/..", fixture.root());
+        assert_eq!(
+            vault_root(&serde_json::json!({"vault_path": detour})).expect("registered"),
+            canonical,
+            "the gate must return the canonical root"
+        );
+
         let answer = search(
             &fixture,
             serde_json::json!({"vault_path": detour, "pattern": "canonical"}),
         );
         assert_eq!(answer["total"], 1);
+        let mut store = gpty_core::vault::VaultStore::open(&fixture.db()).expect("open the index");
+        assert_eq!(
+            store
+                .note_count(&canonical)
+                .expect("count the canonical vault"),
+            1
+        );
+        assert_eq!(
+            store
+                .note_count(&detour)
+                .expect("count the detour spelling"),
+            0,
+            "the detour spelling must not create a duplicate vault_id"
+        );
+        let second = gpty_core::vault::index_vault(&mut store, &canonical).expect("second pass");
+        assert_eq!(
+            (second.added, second.updated, second.removed),
+            (0, 0, 0),
+            "a second index pass is a no-op"
+        );
+        assert_eq!(store.note_count(&canonical).expect("count again"), 1);
     }
 }

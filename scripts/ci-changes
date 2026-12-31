@@ -42,6 +42,12 @@ usage() {
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$self"
 }
 
+if [ "$#" -gt 1 ]; then
+    echo "ci-changes: unexpected argument '$2'" >&2
+    usage >&2
+    exit 2
+fi
+
 codeql=false
 case "${1:-}" in
     -h | --help)
@@ -53,8 +59,13 @@ case "${1:-}" in
         ;;
     "")
         ;;
-    *)
+    -*)
         echo "ci-changes: unknown option '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+    *)
+        echo "ci-changes: unexpected argument '$1'" >&2
         usage >&2
         exit 2
         ;;

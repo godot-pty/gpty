@@ -52,7 +52,7 @@ usage_error() { printf "  ${RED}ERROR${NC} %s\n" "$1" >&2; exit 2; }
 # ── Arguments ───────────────────────────────────────────────────────────
 DRY_RUN=false
 DEEP=false
-for arg in "$@"; do
+for arg in ${1+"$@"}; do
     case "$arg" in
         --dry-run|-n) DRY_RUN=true ;;
         --all|--deep) DEEP=true ;;
@@ -98,19 +98,31 @@ detect_ss() {
         return 1
     fi
     # -H drops the header; unnamed sockets carry `*` in the path column.
+    # The path is cut verbatim out of the raw line (first 4 fields and last 3
+    # fields removed) so tabs and repeated spaces inside a socket path survive
+    # instead of collapsing to single spaces (BUILD-366).
     printf '%s\n' "$out" | awk '{
-        path = $5
-        for (i = 6; i <= NF - 3; i++) path = path " " $i
+        path = $0
+        sub(/^[ \t]+/, "", path)
+        for (i = 0; i < 4; i++) sub(/^[^ \t]+[ \t]+/, "", path)
+        sub(/[ \t]+$/, "", path)
+        for (i = 0; i < 3; i++) sub(/[ \t]+[^ \t]+$/, "", path)
         if (path ~ /^\//) print path
     }'
 }
 
 detect_lsof() {
     local out rc=0
-    out="$(lsof -U -Fn 2>/dev/null)" || rc=$?
-    # lsof exits 1 when no files matched: that is a valid empty listener
-    # list, not a detection failure (BUILD-319). Anything else is fatal.
+    # `-w` suppresses benign warnings (e.g. `can not stat()` mount-point
+    # messages) that would otherwise turn an empty rc=1 scan into a failure.
+    # lsof exits 1 both for "no files matched" and for some errors, so only
+    # an rc 1 with no output at all (stdout or stderr) is treated as a valid
+    # empty listener list; any output on rc 1 fails closed (BUILD-366).
+    out="$(lsof -w -U -Fn 2>&1)" || rc=$?
     if [ "$rc" -gt 1 ]; then
+        return 1
+    fi
+    if [ "$rc" -eq 1 ] && [ -n "$out" ]; then
         return 1
     fi
     # -Fn emits one `n<name>` line per name; keep only path names.

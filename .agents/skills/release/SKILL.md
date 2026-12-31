@@ -39,6 +39,11 @@ records the checkpoints an agent must not skip, not a second runbook.
 
 ## Agent checkpoints
 
+- **Release-time row:** the release's changelog and captures live in its `REL`
+  row, last in the release section and skipped by `next` mid-cycle; `close`
+  refuses it while a row under that release heading is open unless `--force`.
+  Close it at the release close-out after the pages, captures and preflight
+  land.
 - **Commit analysis:** run the range and `fix-forensics` once; classify each
   commit into the changelog/roadmap/blog table. Do not run a second analysis.
   Control-planning is a different pass, not a second classification: a defect

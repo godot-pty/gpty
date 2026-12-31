@@ -8,6 +8,9 @@ set -euo pipefail
 #   scripts/bundle-media macos-libs <output-dir> <arm-prefix> <x86-prefix>
 #   scripts/bundle-media macos-zip  <export.zip> <universal-ffmpeg-prefix>
 #
+# A path or prefix that begins with `-` must follow a `--` end-of-options
+# marker, e.g. `scripts/bundle-media -- linux -stage ./ffmpeg`.
+#
 # The GDExtension records `$ORIGIN` (Linux) / `@loader_path` (macOS) and the
 # Windows loader searches the application directory, so the runtime only has
 # to sit beside the extension. `macos-libs` combines the two per-arch builds
@@ -15,7 +18,18 @@ set -euo pipefail
 # injects those pre-signed libraries into the exported `.app`, which is why it
 # can run on the Linux export job.
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+
+usage() {
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
+}
+
+die_usage() {
+    echo "bundle-media: $* (see --help)" >&2
+    exit 2
+}
+
+REPO_ROOT="$(cd "$(dirname "$self")/.." && pwd)"
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
 step() { printf "\n${GREEN}── %s ──${NC}\n" "$1"; }
 die()  { printf "${RED}ERROR${NC} %s\n" "$1" >&2; exit 1; }
@@ -303,11 +317,52 @@ macos_zip() {
     step "FFmpeg runtime injected into $(basename "$zip")"
 }
 
+# Validate every argument before dispatching: --help and unknown options are
+# recognised in any position, `--` ends option parsing so a path or prefix
+# that begins with `-` can be passed, and each command checks its exact arity
+# instead of silently ignoring trailing tokens.
+positionals=()
+end_of_options=0
+for arg in ${1+"$@"}; do
+    if [ "$end_of_options" -eq 1 ]; then
+        positionals+=("$arg")
+        continue
+    fi
+    case "$arg" in
+        --) end_of_options=1 ;;
+        -h | --help) usage; exit 0 ;;
+        -*) die_usage "unknown option '$arg'" ;;
+        *) positionals+=("$arg") ;;
+    esac
+done
+set -- ${positionals[@]+"${positionals[@]}"}
+
 command="${1:-}"
 case "$command" in
-    linux)       [ $# -ge 2 ] || die "usage: $0 linux <target-dir> [ffmpeg-prefix]"; bundle_linux "$2" "${3:-$(default_prefix linux)}" ;;
-    windows)     [ $# -ge 2 ] || die "usage: $0 windows <target-dir> [ffmpeg-prefix]"; bundle_windows "$2" "${3:-$(default_prefix windows)}" ;;
-    macos-libs)  [ $# -ge 4 ] || die "usage: $0 macos-libs <output-dir> <arm-prefix> <x86-prefix>"; macos_libs "$2" "$3" "$4" ;;
-    macos-zip)   [ $# -ge 3 ] || die "usage: $0 macos-zip <export.zip> <universal-prefix>"; macos_zip "$2" "$3" ;;
-    *) die "usage: $0 <linux|windows|macos-libs|macos-zip> ..." ;;
+    linux)
+        [ $# -ge 2 ] || die_usage "linux needs <target-dir> [ffmpeg-prefix]"
+        [ $# -le 3 ] || die_usage "too many arguments for linux: expected <target-dir> [ffmpeg-prefix]"
+        bundle_linux "$2" "${3:-$(default_prefix linux)}"
+        ;;
+    windows)
+        [ $# -ge 2 ] || die_usage "windows needs <target-dir> [ffmpeg-prefix]"
+        [ $# -le 3 ] || die_usage "too many arguments for windows: expected <target-dir> [ffmpeg-prefix]"
+        bundle_windows "$2" "${3:-$(default_prefix windows)}"
+        ;;
+    macos-libs)
+        [ $# -ge 4 ] || die_usage "macos-libs needs <output-dir> <arm-prefix> <x86-prefix>"
+        [ $# -le 4 ] || die_usage "too many arguments for macos-libs: expected <output-dir> <arm-prefix> <x86-prefix>"
+        macos_libs "$2" "$3" "$4"
+        ;;
+    macos-zip)
+        [ $# -ge 3 ] || die_usage "macos-zip needs <export.zip> <universal-prefix>"
+        [ $# -le 3 ] || die_usage "too many arguments for macos-zip: expected <export.zip> <universal-prefix>"
+        macos_zip "$2" "$3"
+        ;;
+    "")
+        die_usage "missing command <linux|windows|macos-libs|macos-zip>"
+        ;;
+    *)
+        die_usage "unknown command '$command'"
+        ;;
 esac

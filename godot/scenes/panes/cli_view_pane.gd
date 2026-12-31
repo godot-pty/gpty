@@ -20,6 +20,10 @@ class_name CliViewPane
 ## Lines kept in memory and drawn. The Rust side bounds its own queue; this
 ## bounds what the GUI holds and re-renders.
 const MAX_LINES := 4000
+## Recorded in `_start_error` and the status label when the extension class is
+## missing: a configured pane with no `GptyCliView` must fail visibly, not
+## report an empty error the API reads as success.
+const MISSING_EXTENSION_ERROR := "GptyCliView unavailable (rebuild gdext)"
 
 var _cli: Node = null
 var _status: Label
@@ -44,7 +48,7 @@ func _ready():
 
 	_cli = ClassDB.instantiate("GptyCliView")
 	if _cli == null:
-		_status.text = "GptyCliView unavailable (rebuild gdext)"
+		_status.text = MISSING_EXTENSION_ERROR
 		push_error("GptyCliView is not registered; rebuild gpty-gdext and restart Godot")
 	else:
 		_cli.name = "GptyCliView"
@@ -105,7 +109,12 @@ func _process(_delta):
 	_sync_buttons()
 
 func _start():
-	if _cli == null or command == "":
+	if command == "":
+		return
+	if _cli == null:
+		_running = false
+		_start_error = MISSING_EXTENSION_ERROR
+		_status.text = MISSING_EXTENSION_ERROR
 		return
 	# `start` replaces a live child by itself (the extension stops the old
 	# process first), so Restart needs no separate stop. Output is kept: this

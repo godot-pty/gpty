@@ -1,0 +1,169 @@
+{
+  "cases": [
+    {
+      "path": "basic.board",
+      "read_only": false,
+      "detail_edit": "full",
+      "writable": true,
+      "columns": ["Backlog", "Done"],
+      "cards": [
+        {
+          "title": "Lossless board",
+          "status": "open",
+          "assignees": ["alice"],
+          "tags": ["core", "parser"],
+          "priority": "high",
+          "due": "2026-12-29",
+          "detail": "details/core.md#core-60",
+          "unknown": [{"key": "x-custom", "raw": "[x-custom:\"a b\"]", "value": "a b"}]
+        },
+        {
+          "title": "Ship",
+          "status": "done",
+          "unknown": []
+        }
+      ],
+      "diagnostics": [],
+      "links": 1
+    },
+    {
+      "path": "escaping.board",
+      "read_only": false,
+      "detail_edit": "full",
+      "writable": true,
+      "columns": ["Backlog"],
+      "cards": [{
+        "title": "Literal @alice #tag !high [due:2025-01-01] and C# and a@b",
+        "status": "open",
+        "assignees": ["real"],
+        "tags": ["ok"],
+        "priority": "low",
+        "unknown": []
+      }],
+      "diagnostics": [],
+      "links": 0
+    },
+    {
+      "path": "fences.board",
+      "read_only": false,
+      "detail_edit": "full",
+      "writable": true,
+      "columns": ["Code"],
+      "cards": [{
+        "title": "Real `- [ ] no` `@code` [literal](dest)",
+        "status": "open",
+        "unknown": []
+      }],
+      "diagnostics": [],
+      "links": 2
+    },
+    {
+      "path": "links.board",
+      "read_only": false,
+      "detail_edit": "full",
+      "writable": true,
+      "columns": ["Links"],
+      "cards": [{
+        "title": "[status:open](not-metadata) [@alice](also-not) [real](docs/a.md#frag)",
+        "status": "done",
+        "assignees": ["actual"],
+        "detail": "note.md#part",
+        "unknown": []
+      }],
+      "diagnostics": [],
+      "links": 3
+    },
+    {
+      "path": "malformed-yaml.board",
+      "read_only": true,
+      "detail_edit": "read_only",
+      "writable": false,
+      "columns": ["A"],
+      "cards": [{
+        "title": "Bad",
+        "status": "open",
+        "priority": "high",
+        "unknown": []
+      }],
+      "diagnostics": [
+        "unsupported_version",
+        "invalid_boolean",
+        "duplicate_scalar",
+        "invalid_detail_edit",
+        "malformed_frontmatter",
+        "invalid_date",
+        "invalid_status",
+        "duplicate_scalar",
+        "duplicate_scalar"
+      ],
+      "links": 0
+    },
+    {
+      "path": "unknown-fields.board",
+      "read_only": false,
+      "detail_edit": "prose_only",
+      "writable": true,
+      "columns": ["Unknown"],
+      "cards": [{
+        "title": "Keep order",
+        "status": "in_progress",
+        "unknown": [
+          {"key": "z-last", "raw": "[z-last:one]", "value": "one"},
+          {"key": "a-first", "raw": "[a-first:\"two words\"]", "value": "two words"}
+        ]
+      }],
+      "diagnostics": [],
+      "links": 0
+    },
+    {
+      "path": "read-only-full-detail.board",
+      "read_only": true,
+      "detail_edit": "full",
+      "writable": false,
+      "columns": ["Read only"],
+      "cards": [{"title": "Independent", "status": "open", "unknown": []}],
+      "diagnostics": [],
+      "links": 0
+    },
+    {
+      "path": "read-only-default-detail.board",
+      "read_only": true,
+      "detail_edit": "read_only",
+      "writable": false,
+      "columns": ["Read only"],
+      "cards": [{"title": "Default", "status": "open", "unknown": []}],
+      "diagnostics": [],
+      "links": 0
+    },
+    {
+      "path": "crlf.board",
+      "read_only": false,
+      "detail_edit": "read_only",
+      "writable": true,
+      "columns": ["CRLF"],
+      "cards": [{"title": "Crème brûlée 🚀", "status": "blocked", "unknown": []}],
+      "diagnostics": [],
+      "links": 0
+    },
+    {
+      "path": "plain-markdown.board",
+      "read_only": false,
+      "detail_edit": "full",
+      "writable": true,
+      "columns": ["Plain"],
+      "cards": [{"title": "No frontmatter", "status": "open", "unknown": []}],
+      "diagnostics": [],
+      "links": 0
+    },
+    {
+      "path": "bounded-diagnostics.board",
+      "read_only": false,
+      "detail_edit": "full",
+      "writable": true,
+      "columns": ["Bounded"],
+      "cards": [],
+      "diagnostics": [],
+      "links": 0
+    }
+  ]
+}

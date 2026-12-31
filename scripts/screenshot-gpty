@@ -10,6 +10,9 @@
 #        scripts/screenshot-gpty <output.png> --state <name> <app-command...>
 #   e.g. scripts/screenshot-gpty docs/static/images/v0.5.1_1.png godot --path godot
 #
+# An output path that begins with `-` must follow a `--` end-of-options marker,
+# e.g. `scripts/screenshot-gpty -- -out.png godot --path godot`.
+#
 # `--state <name>` stages a committed UI state through
 # godot/tests/bench/ui_capture.gd before the grab (scripts/ui-capture --list
 # prints the names): the harness keeps the window open and reports the state
@@ -35,12 +38,46 @@
 # session with XWayland (DISPLAY set). Used by the release skill.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+self="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
 
-OUT="${1:?output path}"
+usage() {
+    awk 'NR == 1 { next } /^#/ { started = 1; sub(/^# ?/, ""); print; next } started { exit }' "$self"
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    "")
+        echo "screenshot-gpty: missing output path (see --help)" >&2
+        usage >&2
+        exit 2
+        ;;
+    --)
+        shift
+        ;;
+    -*)
+        echo "screenshot-gpty: unknown option '$1' (see --help)" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+OUT="${1:-}"
+if [[ -z "$OUT" ]]; then
+    echo "screenshot-gpty: missing output path (see --help)" >&2
+    usage >&2
+    exit 2
+fi
 shift
 STATE=""
 if [[ "${1:-}" == "--state" ]]; then
-    STATE="${2:?--state needs a value}"
+    if [[ -z "${2:-}" ]]; then
+        echo "screenshot-gpty: --state needs a value (see --help)" >&2
+        usage >&2
+        exit 2
+    fi
+    STATE="$2"
     shift 2
 fi
 [[ $# -ge 1 ]] || {

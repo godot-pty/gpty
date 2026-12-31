@@ -573,67 +573,113 @@ on SEC-64's atomic/bounded IO primitive.
 
 ## CORE-35
 
-**Guard palette_from_csv slicing on char boundaries** - palette_from_csv gates on byte length
-(color.rs:90-96: h.len() == 7) and then slices &h[1..3], &h[3..5], &h[5..7]; starts_with('#') only
-guarantees a boundary at offset 1, so "#€€" (7 bytes, boundaries at 0,1,4,7) panics with 'byte index
-3 is not a char boundary' instead of being ignored like the other malformed input the function and
-its tests promise. Theme CSVs come from user or downloaded files, so gate the slicing on the offsets
-actually being char boundaries or parse from h.as_bytes(). Add a unit test asserting
-palette_from_csv("#€€").is_none() next to the existing malformed-input tests in color.rs; recipe
-only, not yet run.
+**Guard palette_from_csv slicing on char boundaries** - `palette_from_csv` now strips `#` and
+requires the body to be 6 ASCII hex digits before slicing `0..2`, `2..4`, `4..6`, the same invariant
+`scheme.rs::parse_hex` already enforces before its own slices (checked as the sibling sweep; it was
+already safe and is unchanged). Previously the byte-length and `starts_with('#')` gate let a 7-byte
+UTF-8 entry through to `&h[1..3]`, so user- or download-supplied theme CSVs such as `"#€€"` panicked
+with `byte index 3 is not a char boundary` instead of leaving the slot at `SYSTEM_COLORS[i]` like
+every other malformed entry. Valid `#rrggbb` entries parse identically; non-hex strings that
+`u8::from_str_radix` would have accepted (e.g. a leading `+`) are now rejected as the format
+document promises.
 
-Reproduced 2026-12-15 (spot proof recorded 2026-12-14): a temporary color.rs test asserting
-palette_from_csv("#€€").is_none() panicked with 'byte index 3 is not a char boundary' (UTF-8
-slicing); the existing recipe is now proven.
+Reproduced before the fix on `dev` at `b7d899a4`: the new test panicked with `end byte index 3 is
+not a char boundary; it is inside '€' (bytes 1..4 of string)` at `color.rs:93`. Regression test
+`a_non_ascii_entry_is_ignored_instead_of_panicking` covers `"#€€"` (equal to `SYSTEM_COLORS`),
+`"#é1123"` beside a valid `"#aabbcc"` entry, and the untouched tail keeping defaults. The row's
+`.is_none()` wording predates the current `[[u8; 3]; 16]` return; the assertion being ignored is
+equality with `SYSTEM_COLORS`.
+
+Verification: `cargo test -p gpty-core` (all passed, including the 3 doctests); `cargo fmt --all --
+--check`; `cargo clippy --workspace -- -D warnings`; `python3 scripts/docs-check`;
+`./scripts/roadmap audit`; `./scripts/build-docs` rebuilt `godot/docs.json`.
+
+Commits: f6c9a73
 
 ## CORE-36
 
-**Bound write_with_backpressure retries so the select loop stays responsive** - write_with_backpressure
-(engine.rs:831-850) loops on WouldBlock with 1ms sleeps and is awaited inside the select! input arm
-(engine.rs:1102/1113), so while the child stops reading stdin the loop cannot poll pty_rx,
-child_poll.tick(), or timeout_sleep: output stops draining, exit detection freezes, and capture
-deadlines are never re-evaluated, leaving a suspended child's pane unresponsive until teardown.
-Bound the retry count or add a deadline after which the write is abandoned and reported, so control
-returns to the select loop. A regression test should drive a child that stops reading and assert
-pty_rx and child-exit still make progress; the current note is a code-reading recipe, not an
-executed repro.
+**Bound write_with_backpressure retries so the select loop stays responsive** - `write_with_backpressure`
+looped on `WouldBlock` with 1 ms sleeps inside the `stdin_rx` select arm, so a child that stopped
+reading stdin froze `pty_rx`, `child_poll.tick()` and `timeout_sleep`. The awaited loop is gone:
+`run_terminal_task` now keeps writes in a bounded `VecDeque<PendingWrite>` (`MAX_PENDING_WRITES =
+64`), retried from the select loop on `WRITE_RETRY_MS = 1` ms, with `stdin_rx` gated while the queue
+is non-empty so the existing bounded stdin queue still refuses input and ordering is preserved. A
+`WouldBlock` leaves the write queued and the writer alive; a fatal error still logs, closes the
+ingress and clears the queue. PTY output keeps draining while one write is stalled; past the pending
+cap output polling pauses to keep reply generation bounded, and resumes once the child exits.
 
-Code-trace confirmed 2026-12-14 by hosted deepseek-flash review: write_with_backpressure loops on
-WouldBlock inside the select! input arm, so pty_rx, child_poll.tick() and timeout_sleep freeze while
-the child stops reading stdin; code-reading proof only, not runtime-reproduced.
+Reproduced before the fix at `93f6d718b0`:
+`a_stalled_stdin_write_keeps_pty_output_and_child_exit_flowing` (Unix, `sh` with `stty raw -echo`
+and a grandchild holding the pty open) failed at the `AFTER` assertion after 10.04 s while the stdin
+and writer queues were full. After the fix it passes: `AFTER` reaches the grid and the task finishes
+with exit code 0 through `child_poll` while the pty stays open. The unit tests
+`a_terminal_write_error_closes_the_input_gate` and
+`a_wouldblock_write_is_retried_and_keeps_the_input_gate_open` now exercise `flush_pending_writes`
+(fatal clears the queue and closes the ingress; `WouldBlock` leaves the write queued and the gate
+open, and the next pass delivers it).
+
+Verification: `cargo test -p gpty-core` (all passed, including the new regression test and
+doctests); `cargo fmt --all`; `cargo clippy --workspace -- -D warnings`; `python3
+scripts/docs-check`; `./scripts/build-docs`; `./scripts/roadmap audit`.
+
+Commits: 75eed12
 
 ## CORE-37
 
-**Skip kill once the child has been reaped** - Drop signals kill(-pid, SIGKILL) and
-self._child.kill() unconditionally (pty.rs:476-477), but portable-pty 0.9.0's
-UnixChild::process_id() keeps returning the pid stored at spawn while engine.rs's poll loop reaps
-via pty_handle.try_wait() during the ~500ms exit-drain window with the handle still alive, so Drop
-can signal a PID the kernel already released and may have recycled for an unrelated process or
-group. Track a reaped flag set when try_wait returns Some and gate both the group and child kills on
-it. A race harness that spawns an immediately-exiting child, lets try_wait return Some, keeps the
-handle through the drain window, then drops it should show no kill syscall; recipe only, not
-executed.
+**Skip kill once the child has been reaped** - `PtyHandle::try_wait` now records a `reaped` flag
+when `portable_pty::Child::try_wait` reports an exit, and `Drop for PtyHandle` returns before
+`kill(-pid, SIGKILL)`, `_child.kill()` and the final non-blocking reap once that flag is set. Before
+the fix all three ran unconditionally, so a handle whose child was reaped during the engine's
+exit-drain window could signal a pid the kernel had already released and reused for an unrelated
+process or group.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-core --test ocr_repro_16`
-re-execs in an unprivileged pid namespace with pid_max lowered, recycles the reaped child's pid into
-a victim sleep, and observes Drop SIGKILL hitting the victim (signal 9).
+The reaped gate lives in `crates/gpty-core/src/pty.rs` and is paired with
+`dropped_reaped_handle_does_not_signal_the_pid`: a fake `portable_pty::Child` reports a live `sleep`
+victim's pid as its own, `try_wait()` reaps it, then dropping the handle asserts both that
+`child.kill()` was never called and that the victim (spawned in its own process group so the group
+kill can reach it) is still running. Without the early return the test fails through the victim
+group kill and the kill counter.
+
+Sibling check: `CliProcess::stop` (`crates/gpty-core/src/cli.rs`) already calls `refresh()` and
+returns when `exit_reason` is set, so a reaped CLI child is not killed again; the two
+`spawn_with_cwd` thread-spawn error paths act before a handle exists and before any reap, so they
+are unchanged.
+
+Verification: `cargo test -p gpty-core` (all passed, including the new regression test and
+doctests); `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings`; `python3
+scripts/docs-check`; `./scripts/roadmap audit`; `./scripts/build-docs`.
+
+Commits: 645176f
 
 ## CORE-38
 
-**Keep complete trailing UTF-8 sequences intact in capped vault reads** - In
-crates/gpty-core/src/vault.rs:997-1018 the backward walk that trims a capped read to a character
-boundary leaves `cut` at lead_index+1 when the file ends with a complete multibyte sequence: the
-completeness test `size-(cut-1) < need` is false, so `cut` is never reset to `size`, and
-`bytes.truncate(cut)` drops the continuation bytes that `from_utf8_lossy` then renders as U+FFFD.
-Reproduced on b"hi" + E4 B8 AD with no trailing newline: the reader returns `hi\u{FFFD}` instead of
-`hi` plus the character. Compare `size - start < need` and only drop the sequence when it is
-genuinely incomplete; otherwise leave `cut` at `size`. Add a unit test over a table of complete
-2/3/4-byte trailing sequences plus truncated ones, and gate it in the vault read tests.
+**Keep complete trailing UTF-8 sequences intact in capped vault reads** - `vault::trim_torn_tail`
+walked back over continuation bytes to a sequence lead, then only dropped the lead when `size - (cut
+- 1) < need`; for a complete 2/3/4-byte trailing sequence that test was false, so `cut` stayed at
+`lead_index + 1` and `bytes.truncate(cut)` discarded the continuation bytes, rendering U+FFFD. The
+walk now compares the available bytes against the sequence's length, drops only a genuinely
+incomplete tail, and otherwise leaves `cut` at `size`. Short files ending in a complete multibyte
+sequence with no trailing newline (`hi` + `E4 B8 AD`, `C3 A9`, `F0 9F 98 80`) now read back intact;
+a sequence the cap split is still dropped with no replacement glyph.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: E4 B8 AD -> "hi\u{FFFD}" (correct: "hi\u{4E2D}") C3
-A9 -> "hi\u{FFFD}" (correct: "hi\u{E9}") F0 9F 98 80 -> "hi\u{FFFD}" (correct: "hi\u{1F600}") with
-trailing newline -> "hi\u{4E2D}\n" (intact). Command: `cargo test -p gpty-core --test ocr_repro_18
--- --nocapture`.
+Sibling sweep: `godot/scenes/panes/text_read.gd` `_decode_utf8_prefix` already had the completeness
+comparison (`cut = size if size - lead_index >= need else lead_index`);
+`godot/scenes/panes/reasoning_pane.gd` `_truncate_utf8` always dropped the lead after the backward
+walk, losing a complete trailing character when the byte cap landed on a sequence boundary (`éx` cap
+2, `a中b` cap 4, `a😀b` cap 5), and now uses the same comparison.
+
+Tests: `vault::tests::complete_trailing_utf8_sequences_survive_the_cap` (table of complete
+2/3/4-byte tails, newline, torn 2/3/4-byte tails, ASCII, plus `read_note` over short files ending in
+complete sequences) and the existing
+`vault::tests::a_torn_utf8_tail_at_the_cap_is_dropped_not_replaced`;
+`godot/tests/unit/test_reasoning_pane.gd`'s `test_the_turn_cap_keeps_complete_trailing_utf8`.
+
+Verification: `cargo test -p gpty-core --lib vault::tests` (66 passed); `cargo fmt --all --
+--check`; `cargo clippy -p gpty-core --all-targets -- -D warnings`; `./scripts/gut-check
+test_reasoning_pane.gd` (32 passed); `python3 scripts/docs-check`; `./scripts/roadmap audit`;
+`./scripts/build-docs`.
+
+Commits: bfa94df
 
 ## CORE-39
 
@@ -727,8 +773,8 @@ acknowledge it, and assert the grid is untouched. Hosted deepseek-flash rescan 2
 
 **Do not silently drop capture flush and acknowledge commands** - `flush_capture` and
 `acknowledge_capture` (`crates/gpty-core/src/engine.rs:104-126`) send on the bounded stdin queue
-with `try_send` and only log at debug when it fails; while `write_with_backpressure` retries a
-stalled write it does not poll `stdin_rx` (CORE-36), so the 256-entry queue can fill and these
+with `try_send` and only log at debug when it fails; while a stalled write stays pending
+(CORE-36) it does not poll `stdin_rx`, so the 256-entry queue can fill and these
 control commands are discarded with no retry from GDScript — chunks are never flushed and the pane's
 trailing prompt is never restored. Fix: a separate control channel (unbounded or reserved capacity),
 or have the caller observe the failure and retry. Test: fill the stdin queue, issue a
@@ -923,80 +969,117 @@ closed CORE-16.
 
 ## CORE-60
 
-**Kanban parses single-file boards without losing source spans** - v0.8.13 introduces local Markdown
-boards, but no parser or `.board` model exists under `crates/gpty-core/src`. The first safe slice is
-read-only: `kanban.rs` defines `BoardDoc`, `Column`, `Card`, field values, and byte/line spans for
-YAML frontmatter, `##` columns, task cards, indented bodies, inline fields, and links.
+**Kanban parses single-file boards without losing source spans** - shipped `gpty_core::kanban` with
+the versioned `board_version: 1` lexer and owning `BoardDoc`/`Column`/`Card` models. Frontmatter,
+headings, cards, indented bodies, fields, and inline links carry half-open UTF-8 byte spans plus
+inclusive one-based line spans; `to_source()` retains every original byte, including CRLF, comments,
+quoting, unknown fields, and arbitrary plain Markdown. Task markers provide
+open/in_progress/blocked/done defaults, explicit status overrides them, scalar duplicates keep the
+first value with bounded warnings, and strict Gregorian dates reject invalid input. `@assignee`,
+`#tag`, `!priority`, and `[key:value]` recognition excludes code spans, fenced code, complete inline
+links/images, and escaped sigils. Board `read_only` and independent `detail_edit: full | prose_only
+| read_only` policies are parsed into capabilities; unsupported versions and arbitrary non-board
+Markdown are not writable. No filesystem mutation, directory traversal, FFI, UI, or roadmap mapping
+is included.
 
-Specify and test one versioned lexer contract (`board_version: 1`): `@assignee`, `#tag`,
-`!priority`, and `[key:value]` metadata tokens are recognized only in card metadata positions
-outside code spans, fenced code, and link destinations; backslash escaping, token boundaries,
-inline-versus-link precedence, and literal sigils are normative in
-`docs/content/docs/agents/kanban-board-format.md`. Duplicate scalar fields and invalid ISO dates
-produce bounded warnings instead of silent last-write-wins or date guessing. Generic statuses are
-open, in_progress, blocked, and done. Unknown fields remain attached to raw spans, not merely a
-typed map that loses quoting/comments/order. Plain Markdown loads without frontmatter. Parse the
-frontmatter `read_only: true` policy into the document capabilities. Arbitrary table-backed Markdown
-is not writable or implicitly converted.
+The shared corpus covers escaping, fences, link precedence, malformed YAML, unknown fields,
+independent policies, CRLF, UTF-8, plain Markdown, and the 64-diagnostic cap with overflow counting.
+`kanban_fixture_corpus_matches_contract_and_round_trips` round-trips every fixture;
+`kanban_spans_reproduce_their_exact_source_bytes_and_lines` validates span boundaries and exact
+field/link content. Fifteen unit tests cover calendar, policy, source-span, and malformed-input
+edges. Fuzz-found whitespace-only frontmatter slicing and reviewer-found link-offset, nested-policy,
+backtick, apostrophe, image, priority, blank-line, and scalar regressions all have named tests.
 
-Add `fuzz/fuzz_targets/kanban.rs` plus the shared `crates/gpty-core/tests/fixtures/kanban/` corpus
-for escaping, fences, links, malformed YAML, unknown fields, read-only capabilities, CRLF, UTF-8
-boundaries, and bounded diagnostics. This corpus is the cross-language conformance contract later
-exercised by the Python roadmap generator. Give `docs/content/docs/agents/kanban-board-format.md`
-the required title/weight front matter and add its AGENTS.md Guides-table row in the same change.
-Acceptance: `cargo test -p gpty-core kanban` proves parsed spans reproduce every untouched input
-byte exactly, the fuzz target has no panic/unbounded allocation, and `python3 scripts/docs-check`
-plus `./scripts/build-docs` accept the new normative page. No mutation, directory traversal, FFI,
-UI, or roadmap status mapping is in this row.
+Verification: `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --all-targets -- -D
+warnings`; `cargo test -p gpty-core kanban` (18 passed); `cargo test -p gpty-core vault` (64
+passed); `ASAN_OPTIONS=detect_odr_violation=0 cargo +nightly fuzz run kanban -- -max_total_time=5
+-max_len=65536 -timeout=10 -rss_limit_mb=2048` (179,663 runs, no crash); `python3
+scripts/docs-check` (270 Markdown files, 1,189 rows); `./scripts/build-docs` and `--check` (98
+documents, version 206c077cad5f753c). The normative page is
+`docs/content/docs/agents/kanban-board-format.md`, linked from AGENTS.md, and
+`fuzz/fuzz_targets/kanban.rs` is registered in the independent fuzz workspace.
+
+Commits: 2452757
 
 ## CORE-61
 
-**Kanban single-file mutations are contained and crash-safe** - CORE-60 supplies the source-span
-model; this row adds only move/reorder/update/create/delete/column operations on one `.board` or
-board-structured Markdown file. Extract the proven vault canonical-containment and atomic
-replacement behavior (`crates/gpty-core/src/vault.rs:530`, `crates/gpty-core/src/vault.rs:580`) plus
-create-new parent containment and exclusive creation (`crates/gpty-core/src/vault.rs:633`,
-`crates/gpty-core/src/vault.rs:963`) into shared `pub(crate)` helpers instead of adding a second
-path-security implementation.
+**Kanban single-file mutations are contained and crash-safe** - shipped bounded
+`load_board`/`load_board_with_index` and exclusive starter creation plus `move_card`,
+`reorder_card`, `update_card`, `create_card`, `delete_card`, `create_column`, `rename_column`, and
+`delete_column`. A `LoadedBoard` owns its root/relative-path identity, parsed source, full-precision
+`(mtime_ns, size)` stamp, and effective policy. Root/index read-only is inherited with OR;
+independent detail policy takes the more restrictive value, so a nested `read_only: false` cannot
+re-enable writes and a read-only index may still permit `prose_only` details. Arbitrary Markdown
+remains non-writable.
 
-Every operation revalidates the canonical root, relative path, regular-file type, and loaded
-`(mtime_ns, size)` stamp. Every mutation returns the closed `read_only` refusal before staging when
-either the target document or its owning root/index board declares `read_only`; the root/active
-identity comes from the bounded load result, and a nested child cannot re-enable writes with
-`read_only: false`. Rewrite only touched spans, preserve all unrelated bytes and the existing file
-mode, stage a hidden sibling temporary file, and rename exactly one file. A stamp mismatch returns
-conflict; staging/rename failure leaves the original intact. Do not force persistence-style
-owner-only modes onto shared project boards. There is deliberately no multi-file transaction or
-rollback.
+The vault and Kanban now share `crates/gpty-core/src/file.rs` for ordinary relative-path validation,
+canonical root/containment, regular-file checks, nanosecond stamping, capped strict-UTF-8 reads,
+parent-contained exclusive `create_new`, and atomic replacement. Vault note error codes and behavior
+remain covered by its 64 scoped tests. The writer checks the stamp before staging and again before
+rename, creates one hidden sibling temporary, closes it before permission copy/rename, preserves the
+target mode, and removes temporary files on failure. No owner-only mode is imposed and no second
+file is renamed or rolled back.
 
-Add mutation golden tests proving unrelated bytes remain unchanged,
-conflict/symlink/non-regular-file refusal, create-new semantics, parser/mutation round trips, a
-read-only root with a nested `read_only: false` child, and fault injection at temporary write,
-permission copy, and rename. Cover Windows replacement behavior without weakening containment.
-Acceptance: `cargo test -p gpty-core kanban` and the scoped mutation fuzz run pass with no
-cross-file writes. Detail-section slicing and UI/FFI integration remain separate rows.
+Golden tests prove title/status/metadata/body edits and card moves preserve unrelated bytes, unknown
+fields, interstitial Markdown, and CRLF. Additional cases cover create/update/delete/column round
+trips, stale conflicts, outside symlinks, non-regular files, exclusive creation and parent escapes,
+inherited read-only with independent detail policy, no-op read-only refusal, exact empty task lines,
+grouped same-offset edits, idempotent bodies, balanced/unbalanced fences, escaped details, invalid
+dates, and Unix mode preservation. Injected temporary-write, permission-copy, and rename faults all
+leave the original byte-exact with no temporary file. The same replacement goldens run on Windows
+without a containment exception.
+
+Verification: `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --all-targets -- -D
+warnings`; `cargo test -p gpty-core kanban` (37 passed); `cargo test -p gpty-core vault` (64
+passed); `ASAN_OPTIONS=detect_odr_violation=0 cargo +nightly fuzz run kanban -- -max_total_time=8
+-max_len=65536 -timeout=10 -rss_limit_mb=2048` (27,775 runs, no crash; outside-root sentinel
+unchanged); `python3 scripts/docs-check` (270 Markdown files, 1,189 rows); `./scripts/build-docs`
+and `--check` (98 documents, version e786ec9a329d0d06). The normative storage contract is
+synchronized in `docs/content/docs/agents/kanban-board-format.md`.
+
+Commits: f5fc53f
 
 ## CORE-62
 
-**Kanban detail sections use single-file guarded writes** - large roadmap detail pages should not be
-loaded or rewritten wholesale for one card. Building on CORE-61's shared path and one-file writer,
-add `detail_read` and `detail_write` to `crates/gpty-core/src/kanban.rs` for a board root, validated
-relative Markdown path, and optional fragment.
+**Kanban detail sections use single-file guarded writes** - shipped `detail_read(path, root,
+fragment)` and `detail_write(path, root, fragment, expected_stamp, replacement_section)` in
+`gpty_core::kanban`. The `root` is a bounded `LoadedBoard`, supplying private canonical root
+identity and inherited policy rather than a caller-selected policy string. Target frontmatter can
+only restrict effective `detail_edit`; explicit detail policy remains independent of board/index
+read-only, while absent metadata defaults read-only targets to read-only and writable targets to
+full.
 
-Resolve exactly one unique heading section, including its body but excluding the next
-same-or-higher-level heading. Return bounded section text, CRLF/source identity, its stamp, and the
-owning board's read-only capability. Writes splice only that section and recheck containment,
-regular-file type, fragment uniqueness, expected stamp, and the owning root/index board's
-`read_only` policy; a child cannot re-enable writes with `read_only: false`, and refusal occurs
-before staging. Missing, duplicate, ambiguous, escaping, or over-cap fragments return bounded
-errors. Renaming a card or detail title never implicitly updates another file; generated mirrors and
-roadmap title/status changes are outside this primitive.
+The `BufReader` heading scanner skips closed frontmatter and fenced code, resolves
+documentation-style slugs, and returns exactly one section including nested content but excluding
+the next same-or-higher heading. Same-level duplicates return `duplicate_fragment`, cross-level
+collisions `ambiguous_fragment`, and missing/invalid fragments bounded errors. It scans the whole
+parent for uniqueness and strict UTF-8 validity but accumulates only the selected section. Parent
+files cap at 64 MiB, sections/replacements at 2 MiB, and fragments at 1024 bytes. `DetailSection`
+returns text, byte/line span, CRLF identity, target stamp, fragment, and effective policy.
 
-Tests cover small and multi-megabyte documents, identical heading text at different levels,
-duplicate anchors, nested headings, CRLF, malformed UTF-8, external-edit conflicts, and proof that
-bytes before/after the section are unchanged. Acceptance: scoped `gpty-core` tests demonstrate
-bounded reads and one-file guarded replacement with no rollback or secondary write. GDExtension
-methods and the drawer UI are delivered separately.
+Writes recheck containment, regular-file type, fragment uniqueness, expected stamp, and policy
+before staging. The shared `file::atomic_replace_with` streaming helper copies prefix/suffix lines
+through `BufWriter`, splices only the selected span, preserves mode, rechecks stamp, and renames
+once; no second path-security or atomic-writer implementation exists. A required trailing LF/CRLF is
+restored before an adjacent heading and the section cap is rechecked. Full replacements may change
+the heading fragment without touching another file. `prose_only` preserves the exact `## AREA-N`
+heading, bold title prefix, and every `Commits:` line in order; added/removed/reordered provenance
+and slug-equivalent injected ID headings are refused before staging.
+
+Tests cover small sections, a target beyond 2 MiB with a streamed replacement and byte-identical
+prefix, parent/section/replacement caps, UTF-8 across scanner boundaries, malformed/truncated UTF-8,
+same/different-level duplicate anchors, nested headings, successful CRLF writes, conflicts, every
+policy combination, protected-field attacks, missing terminators, slug variants, symlink escapes,
+and replacement refusal without temporary files. Verification: `cargo fmt --all -- --check`; `cargo
+clippy -p gpty-core --all-targets -- -D warnings`; `cargo test -p gpty-core kanban` (51 passed,
+including 14 detail tests); `cargo test -p gpty-core vault` (64 passed);
+`ASAN_OPTIONS=detect_odr_violation=0 cargo +nightly fuzz run kanban -- -max_total_time=5
+-max_len=65536 -timeout=10 -rss_limit_mb=2048` (16,120 runs, no crash); `python3 scripts/docs-check`
+(270 Markdown files, 1,189 rows); `./scripts/build-docs` and `--check` (98 documents, version
+69c3d844db081efa). The normative guide is synchronized. GUI-276 and WikiPane integration remain
+outside this primitive.
+
+Commits: 9e36753
 
 ## CORE-63
 
@@ -1010,16 +1093,47 @@ Support an explicit root index board (`_board.board`, `_board.md`, or `roadmap.b
 deterministic discovery order), read-only folder-per-lane discovery, and frontmatter-grouped
 directories; the roadmap producer's canonical root is `roadmap/roadmap.board`. Return canonical
 board identity, relative links, source stamps, bounded warnings, graph edges for cycle-safe
-navigation, and the inherited `read_only` capability. A root policy cannot be re-enabled by a child
-`read_only: false`. Enforce aggregate files, total bytes, cards, depth, frontmatter/text sizes,
-queued results, and cancellation latency in addition to per-file limits. Validate optional
-board-metadata defaults `group_mode: column | field` and `group_field`; these are document defaults
-only, while GUI-275's pane settings supply an explicit override passed with the load/group request.
-Folder location is presentation only; this backend supplies no rename/move operation.
+navigation, the inherited board `read_only` capability, and the independent inherited `detail_edit`
+policy. A root board policy cannot be re-enabled by a child `read_only: false`, and a child cannot
+replace the root detail policy. Read-only board indexes can therefore still expose prose-only linked
+details. Enforce aggregate files, total bytes, cards, depth, frontmatter/text sizes, queued results,
+and cancellation latency in addition to per-file limits. Validate optional board-metadata defaults
+`group_mode: column | field` and `group_field`; these are document defaults only, while GUI-275's
+pane settings supply an explicit override passed with the load/group request. Folder location is
+presentation only; this backend supplies no rename/move operation.
 
 Tests cover symlink escape/cycles, duplicate canonical boards, deep/wide trees, aggregate-cap
-refusal, torn UTF-8, cancellation, stale job generations, external replacement, and deterministic
-ordering. Benchmark a representative 4,000-card tree for wall time, memory, result size, and
-cancellation. Acceptance: scoped Rust/FFI tests and the benchmark pass with responsive polling and
-no unbounded scan or worker-side Godot call. Nested navigation is GUI-273 and stable-path
-virtual-lane mutations are GUI-275.
+refusal, torn UTF-8, cancellation, stale job generations, external replacement, deterministic
+ordering, and independent board/detail policy inheritance. Benchmark a representative 4,000-card
+directory with bounded files/bytes and report scan time, poll latency, peak queued results, and
+cancellation latency. Acceptance: scoped Rust/FFI tests and the benchmark pass with responsive
+polling and no unbounded scan or worker-side Godot call. Nested navigation is GUI-273 and
+stable-path virtual-lane mutations are GUI-275.
+
+## CORE-64
+
+**Kill a reaped shell's background process group before dropping the handle** - `PtyHandle::try_wait`
+now probes its Unix child with `waitid(P_PID, ..., WEXITED | WNOHANG | WNOWAIT)`, and when the shell
+has exited but is still an unreaped zombie it calls `kill(-pid, SIGKILL)` before collecting the
+status. The zombie still pins the pid, so the process group is attributable and a surviving
+descendant (`trap '' HUP; sleep 30 & exit 0`) is killed; the reap afterwards sets `reaped`, so
+`Drop` still leaves the released pid alone (CORE-37).
+
+The shared helper `pty::kill_process_group_if_exited` is also called by `CliProcess::refresh`, whose
+`stop()` early return on `exit_reason` had the same reaped-child group leak.
+
+Tests: `pty::tests::reaping_a_shell_kills_its_surviving_process_group` (the CORE-64 probe: the shell
+exits with a SIGHUP-ignoring background child, `try_wait` reaps it, and the descendant is gone after
+the handle's drop, with the pid cleaned up if the assertion fails) and
+`cli::process_tests::a_cli_that_exits_on_its_own_still_kills_its_process_group`.
+`dropped_reaped_handle_does_not_signal_the_pid` still passes: `waitid` on the fake non-child victim
+returns `ECHILD`, so `Drop` makes no signal.
+
+Verification: `cargo test -p gpty-core --lib pty::tests::`, `cargo test -p gpty-core --lib
+cli::process_tests::`, `cargo test -p gpty-core --lib
+engine::tests::a_shell_that_exits_while_the_pty_is_held_open_is_still_reported`, `cargo test -p
+gpty-core --lib engine::tests::a_stalled_stdin_write_keeps_pty_output_and_child_exit_flowing` (all
+passed); `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --lib --tests -- -D warnings`;
+`python3 scripts/docs-check`; `./scripts/roadmap audit`; `./scripts/build-docs`.
+
+Commits: 25eb6d6

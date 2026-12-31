@@ -164,6 +164,10 @@ pub struct TermGrid {
     /// queries (DSR cursor position, mode reports). The engine drains
     /// these and writes them to the PTY.
     replies: Arc<Mutex<std::collections::VecDeque<Vec<u8>>>>,
+    /// Scrollback cap passed to alacritty (`Config::scrolling_history`), kept
+    /// beside the grid so post-feed offset repair can tell a capped history
+    /// from an unchanged one.
+    max_history: usize,
     rows: usize,
     cols: usize,
     pub generation: u64,
@@ -238,6 +242,7 @@ impl TermGrid {
             replies,
             rows,
             cols,
+            max_history,
             generation: 0,
             palette_changed: false,
             last_full_offset: 0,
@@ -251,12 +256,25 @@ impl TermGrid {
         }
     }
 
-    /// Take pending emulator-generated PTY replies (cursor reports, mode
+    /// Take up to `limit` pending emulator-generated PTY replies (cursor
+    /// reports, mode reports), leaving any remainder queued. The engine
+    /// writes them to the child PTY.
+    pub fn drain_replies_up_to(&mut self, limit: usize) -> Vec<Vec<u8>> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        lock_or_warn(&self.replies, "terminal replies")
+            .map(|mut q| {
+                let end = limit.min(q.len());
+                q.drain(..end).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Take all pending emulator-generated PTY replies (cursor reports, mode
     /// reports). The engine writes them to the child PTY.
     pub fn drain_replies(&mut self) -> Vec<Vec<u8>> {
-        lock_or_warn(&self.replies, "terminal replies")
-            .map(|mut q| q.drain(..).collect())
-            .unwrap_or_default()
+        self.drain_replies_up_to(usize::MAX)
     }
 
     /// Feed raw PTY output bytes into the terminal state machine.
@@ -288,6 +306,9 @@ impl TermGrid {
     /// this a panic poisons the grid `Mutex` the PTY feed holds (see
     /// `engine::feed_grid`) and the pane dies permanently.
     fn feed_parser(&mut self, bytes: &[u8]) {
+        let offset_before = self.term.grid().display_offset();
+        let history_before = self.term.grid().history_size();
+        let alt_before = self.is_alt_screen();
         let Self {
             strings,
             processor,
@@ -309,6 +330,43 @@ impl TermGrid {
                 log::warn!("vte parser panicked while advancing; chunk dropped");
             }
         });
+
+        // alacritty's `Grid::scroll_up` advances `display_offset` for every
+        // scroll-up while the viewport is scrolled back, but only a
+        // full-screen scroll (region.start == 0) grows the history the offset
+        // points into. A DECSTBM sub-region scroll - how a TUI repaints a
+        // transcript block while its composer stays put - therefore walks the
+        // offset past `history_size`, and the next render's `display_iter`
+        // indexes past the grid (`positive < self.len` in storage.rs:225),
+        // panics under the grid mutex, and leaves the pane permanently black.
+        //
+        // Restore the anchor the offset should hold: follow the history the
+        // feed actually added, leave a sub-region scroll's bogus bump out,
+        // reset on clear-history, and leave an alternate-screen swap's
+        // preserved primary offset alone. At the scrollback cap a full-screen
+        // scroll grows no history either; there the offset bump is the
+        // intended eviction anchor, so keep it (clamped, which is always safe).
+        let history_after = self.term.grid().history_size();
+        let alt_after = self.is_alt_screen();
+        let offset_after = self.term.grid().display_offset();
+        let desired = if alt_before != alt_after {
+            offset_after.min(history_after)
+        } else if offset_before == 0 || offset_after == 0 {
+            0
+        } else if history_after > history_before {
+            offset_before
+                .saturating_add(history_after - history_before)
+                .min(history_after)
+        } else if history_after == history_before && history_after == self.max_history {
+            offset_after.min(history_after)
+        } else {
+            offset_before.min(history_after)
+        };
+        if desired != offset_after {
+            let delta = (desired as i64 - offset_after as i64)
+                .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
     }
 
     /// Seed the internal line counter to continue numbering after restored
@@ -470,7 +528,9 @@ impl TermGrid {
         }
         let old_rows = self.rows;
         let was_following = self.term.grid().display_offset() == 0;
-        let cursor = self.cursor_position();
+        // Read the cursor without the SHOW_CURSOR gate: the surgery below
+        // moves the cursor, so a hidden-cursor app must still be restored.
+        let cursor = self.viewport_cursor();
         let alt_screen = self.is_alt_screen();
         self.rows = rows;
         self.cols = cols;
@@ -502,14 +562,23 @@ impl TermGrid {
         // here and these raw CUP/DL escapes land in its screen. Only the
         // alternate-screen check catches real full-screen apps.
         if was_following && rows > old_rows && !alt_screen && self.term.grid().history_size() > 0 {
-            let growth = rows - old_rows;
-            let mut seq = String::from("\x1b[H"); // cursor home
-            seq.push_str(&format!("\x1b[{growth}M")); // delete revealed history
+            // Without a cursor position the delete would strand the app's
+            // cursor at the origin; skip the surgery instead.
             if let Some((cursor_row, cursor_col)) = cursor {
+                let growth = rows - old_rows;
+                let mut seq = String::from("\x1b[H"); // cursor home
+                seq.push_str(&format!("\x1b[{growth}M")); // delete revealed history
                 seq.push_str(&format!("\x1b[{cursor_row}B")); // back to old row
                 seq.push_str(&format!("\x1b[{}G", cursor_col + 1)); // restore column
+                self.feed_parser(seq.as_bytes());
             }
-            self.feed_parser(seq.as_bytes());
+        }
+        // alacritty clamps the offset during its own row/column reflow; keep
+        // the invariant explicit for the paths that resize without feeding
+        // (a pane whose viewport was scrolled back across a reflow).
+        let history = self.term.grid().history_size();
+        if self.term.grid().display_offset() > history {
+            self.term.grid_mut().scroll_display(Scroll::Delta(0));
         }
         self.generation += 1;
     }
@@ -605,6 +674,15 @@ impl TermGrid {
         {
             return None;
         }
+        self.viewport_cursor()
+    }
+
+    /// Cursor position in viewport coordinates, ignoring SHOW_CURSOR.
+    ///
+    /// Returns `None` when the cursor is outside the visible viewport
+    /// (scrolled back past it). The resize surgery needs the position even
+    /// while the cursor is hidden, because it moves the cursor itself.
+    fn viewport_cursor(&self) -> Option<(usize, usize)> {
         let content = self.term.renderable_content();
         // Report viewport coordinates. While scrolled back the cursor sits
         // below the viewport, and painting it at its grid row draws it over
@@ -1087,6 +1165,44 @@ mod tests {
     }
 
     #[test]
+    fn resize_growth_restores_hidden_cursor() {
+        let mut grid = TermGrid::new(8, 20);
+        for i in 0..20 {
+            grid.feed(format!("line-{:02}\r\n", i).as_bytes());
+        }
+        assert!(grid.history_size() > 0, "need scrollback for the surgery");
+        grid.feed(b"\x1b[?25l\x1b[5;10H");
+        assert!(grid.cursor_position().is_none(), "cursor must be hidden");
+
+        grid.resize(12, 20);
+
+        grid.feed(b"\x1b[?25h");
+        assert_eq!(
+            grid.cursor_position(),
+            Some((4, 9)),
+            "growth surgery must restore a hidden cursor's position"
+        );
+    }
+
+    #[test]
+    fn resize_growth_restores_cursor_under_scroll_region() {
+        let mut grid = TermGrid::new(8, 20);
+        for i in 0..20 {
+            grid.feed(format!("line-{:02}\r\n", i).as_bytes());
+        }
+        grid.feed(b"\x1b[2;7r\x1b[5;10H");
+        assert_eq!(grid.cursor_position(), Some((4, 9)));
+
+        grid.resize(12, 20);
+
+        assert_eq!(
+            grid.cursor_position(),
+            Some((4, 9)),
+            "stale DECSTBM margins must not scatter the post-growth cursor"
+        );
+    }
+
+    #[test]
     fn resize_growth_without_scrollback_keeps_content() {
         let mut grid = TermGrid::new(5, 20);
         grid.feed(b"line one\r\nline two\r\nline three\r\n");
@@ -1137,6 +1253,29 @@ mod tests {
             top_before, top_after,
             "resize must not delete rows on the alternate screen"
         );
+    }
+
+    #[test]
+    fn drain_replies_up_to_bounds_the_batch_and_keeps_the_remainder() {
+        let mut g = TermGrid::new(5, 20);
+        g.feed(b"\x1b[6n\x1b[6n\x1b[6n");
+        assert_eq!(
+            g.drain_replies_up_to(2).len(),
+            2,
+            "a bounded drain takes at most the limit"
+        );
+        // Run the zero-limit check while one reply is still queued so the
+        // following full drain proves it left the remainder intact.
+        assert!(
+            g.drain_replies_up_to(0).is_empty(),
+            "a zero limit drains nothing"
+        );
+        assert_eq!(
+            g.drain_replies().len(),
+            1,
+            "the replies past the limit stay queued"
+        );
+        assert!(g.drain_replies().is_empty(), "queue must drain");
     }
 
     #[test]
@@ -1508,6 +1647,116 @@ mod tests {
             "the drag anchor must stay on its text: {:?}",
             g.selection_text()
         );
+    }
+
+    #[test]
+    fn scroll_region_scroll_while_scrolled_back_keeps_the_viewport() {
+        // A DECSTBM sub-region scroll (how a TUI repaints a transcript block
+        // with its composer pinned) grows no history, so it must not move the
+        // user's scrollback offset. alacritty's Grid::scroll_up bumps the
+        // offset toward max_scroll_limit regardless of the region; before the
+        // repair, one wheel notch plus ten such frames walked offset past the
+        // 21-line history and renderable_rows panicked in storage.rs.
+        let mut g = TermGrid::new(10, 20);
+        for i in 0..30 {
+            g.feed(format!("line-{i}\r\n").as_bytes());
+        }
+        let history = g.history_size();
+        assert!(history > 0);
+        g.scroll_up(1);
+        assert_eq!(g.display_offset(), 1);
+        let top_before = screen_rows(&g)[0].clone();
+        for _ in 0..10 {
+            g.feed(b"\x1b[2;8r\x1b[2;1H\x1b[5M\x1b[r");
+        }
+        assert_eq!(
+            g.history_size(),
+            history,
+            "a sub-region scroll grows no history"
+        );
+        assert_eq!(
+            g.display_offset(),
+            1,
+            "the scrollback anchor must not walk up on sub-region scrolls"
+        );
+        assert_eq!(
+            screen_rows(&g)[0],
+            top_before,
+            "the history row at the top of the view stays put"
+        );
+        assert_eq!(g.renderable_rows().len(), 10);
+    }
+
+    #[test]
+    fn full_screen_scroll_keeps_scrolled_back_view_anchored() {
+        let mut g = TermGrid::new(10, 20);
+        for i in 0..30 {
+            g.feed(format!("line-{i}\r\n").as_bytes());
+        }
+        let history = g.history_size();
+        g.scroll_up(2);
+        let top_before = screen_rows(&g)[0].clone();
+        g.feed(b"tail\r\n");
+        assert_eq!(g.history_size(), history + 1);
+        assert_eq!(
+            g.display_offset(),
+            3,
+            "one new history row pushes the viewport with it"
+        );
+        assert_eq!(
+            screen_rows(&g)[0],
+            top_before,
+            "the same history line stays at the top of the view"
+        );
+        assert_eq!(g.renderable_rows().len(), 10);
+    }
+
+    #[test]
+    fn clear_scrollback_while_scrolled_back_resets_the_view() {
+        let mut g = TermGrid::new(10, 20);
+        for i in 0..30 {
+            g.feed(format!("line-{i}\r\n").as_bytes());
+        }
+        g.scroll_up(3);
+        assert_eq!(g.display_offset(), 3);
+        g.feed(b"\x1b[3J");
+        assert_eq!(g.history_size(), 0);
+        assert_eq!(g.display_offset(), 0);
+        assert_eq!(g.renderable_rows().len(), 10);
+    }
+
+    #[test]
+    fn alternate_screen_round_trip_preserves_scrolled_back_offset() {
+        let mut g = TermGrid::new(10, 20);
+        for i in 0..30 {
+            g.feed(format!("line-{i}\r\n").as_bytes());
+        }
+        g.scroll_up(2);
+        assert_eq!(g.display_offset(), 2);
+        g.feed(b"\x1b[?1049h");
+        assert!(g.is_alt_screen());
+        assert_eq!(g.display_offset(), 0);
+        g.feed(b"alt content");
+        g.feed(b"\x1b[?1049l");
+        assert!(!g.is_alt_screen());
+        assert_eq!(g.display_offset(), 2);
+        assert_eq!(g.renderable_rows().len(), 10);
+    }
+
+    #[test]
+    fn scroll_region_scroll_at_the_scrollback_cap_still_renders() {
+        let mut g = TermGrid::new_with_history(10, 20, 20);
+        for i in 0..40 {
+            g.feed(format!("line-{i}\r\n").as_bytes());
+        }
+        assert_eq!(g.history_size(), 20, "history is capped at max_history");
+        g.scroll_up(2);
+        g.feed(b"\x1b[2;8r\x1b[2;1H\x1b[5M\x1b[r");
+        // At the cap the history size cannot distinguish a full-screen
+        // scroll from a sub-region one, so the offset is allowed to move; it
+        // must still stay inside the grid and render cleanly.
+        assert!(g.display_offset() <= g.history_size());
+        assert_eq!(g.renderable_rows().len(), 10);
     }
 
     #[test]

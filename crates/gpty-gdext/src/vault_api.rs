@@ -10,20 +10,21 @@
 use crate::GptyTerminal;
 use godot::prelude::*;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-/// The vault roots the user has registered, canonicalized.
+/// The vault roots the user has registered, canonicalized and valid UTF-8.
 ///
 /// `VaultRegistry` (GDScript, `user://vaults.json`) owns this list; this is
 /// its in-process mirror, because the control socket's two vault handlers run
 /// on the blocking pool outside GDScript and must answer from the same
 /// decision the pane settings UI wrote. Canonical spellings mean `/v`, `/v/`,
 /// `/v/../v` and a symlink to `v` are one entry - a caller cannot register one
-/// name and ask under another.
-static REGISTERED_VAULT_ROOTS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// name and ask under another. A canonical target that is not valid UTF-8 is
+/// refused rather than lossily converted, because this string is the
+/// `vault_id` and the path core file I/O opens.
+static REGISTERED_VAULT_ROOTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-fn registered_roots() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+fn registered_roots() -> MutexGuard<'static, BTreeSet<String>> {
     // The set carries no invariant that a panic could break, so a poisoned
     // lock is still usable - a refused registration must not cascade.
     REGISTERED_VAULT_ROOTS
@@ -32,7 +33,8 @@ fn registered_roots() -> MutexGuard<'static, BTreeSet<PathBuf>> {
 }
 
 /// Add one root to the mirror. False when the value is not an existing
-/// directory (checked through `canonicalize`, so a broken link is refused too).
+/// directory or its canonical path is not valid UTF-8 (checked through
+/// `canonicalize`, so a broken link is refused too).
 pub(crate) fn register_vault_root(root: &str) -> bool {
     let Ok(canonical) = std::fs::canonicalize(root) else {
         return false;
@@ -40,6 +42,9 @@ pub(crate) fn register_vault_root(root: &str) -> bool {
     if !canonical.is_dir() {
         return false;
     }
+    let Ok(canonical) = canonical.into_os_string().into_string() else {
+        return false;
+    };
     registered_roots().insert(canonical)
 }
 
@@ -48,11 +53,59 @@ pub(crate) fn clear_vault_roots() {
     registered_roots().clear();
 }
 
-/// Whether the user registered `root`.
-pub(crate) fn vault_root_registered(root: &str) -> bool {
-    match std::fs::canonicalize(root) {
-        Ok(canonical) => registered_roots().contains(&canonical),
-        Err(_) => false,
+/// Why a vault root did not pass the registration gate.
+///
+/// Only [`Self::NotRegistered`] is cured by opening the vault in a pane's
+/// settings; the other two name a path registration itself refuses, so an
+/// unactionable remedy would hide the real failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VaultRootRefusal {
+    /// `canonicalize` failed: permission, a vanished path, or a broken link.
+    Unresolvable(String),
+    /// The canonical target is not valid UTF-8; registration refuses it too.
+    NotUtf8(String),
+    /// The path resolved cleanly, but the user never registered it.
+    NotRegistered(String),
+}
+
+impl VaultRootRefusal {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Unresolvable(_) => "unresolvable",
+            Self::NotUtf8(_) => "not_utf8",
+            Self::NotRegistered(_) => "not_registered",
+        }
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Unresolvable(message) | Self::NotUtf8(message) | Self::NotRegistered(message) => {
+                message
+            }
+        }
+    }
+}
+
+/// The canonical spelling of a registered vault root, or why the gate cannot
+/// match it. The canonical path is what the gate returns so the caller's
+/// `vault_id` and the registration match stay on one spelling: a `/./..`
+/// detour or a symlink alias cannot pass the gate and then index the same
+/// vault under a second id. A canonical target that is not valid UTF-8 is
+/// refused instead of becoming a U+FFFD spelling.
+pub(crate) fn registered_vault_root(root: &str) -> Result<String, VaultRootRefusal> {
+    let canonical = std::fs::canonicalize(root).map_err(|e| {
+        VaultRootRefusal::Unresolvable(format!("cannot resolve vault path: {root}: {e}"))
+    })?;
+    let canonical = canonical
+        .into_os_string()
+        .into_string()
+        .map_err(|_| VaultRootRefusal::NotUtf8(format!("vault path is not valid UTF-8: {root}")))?;
+    if registered_roots().contains(&canonical) {
+        Ok(canonical)
+    } else {
+        Err(VaultRootRefusal::NotRegistered(format!(
+            "vault is not registered: {root} - open it in a Wiki pane's settings first"
+        )))
     }
 }
 
@@ -138,6 +191,11 @@ fn reindex_vault(root: &str) -> bool {
 }
 
 /// Why `path` cannot be a vault root, or `None` when it can.
+///
+/// A path that stats as a non-directory is refused here; one that cannot be
+/// statted (missing, a broken link, an unsearchable ancestor) is left to
+/// `canonicalize` so callers report the resolve failure as unresolvable
+/// instead of as a malformed "not a directory" request.
 pub(crate) fn vault_path_problem(path: &str) -> Option<String> {
     let candidate = std::path::Path::new(path);
     if path.is_empty() {
@@ -146,10 +204,32 @@ pub(crate) fn vault_path_problem(path: &str) -> Option<String> {
     if !candidate.is_absolute() {
         return Some(format!("not an absolute path: {path}"));
     }
-    if !candidate.is_dir() {
-        return Some(format!("not a directory: {path}"));
+    match candidate.metadata() {
+        Ok(metadata) if metadata.is_dir() => None,
+        Ok(_) => Some(format!("not a directory: {path}")),
+        Err(_) => None,
     }
-    None
+}
+
+/// The canonical spelling of `path` when it can be a vault root, or why not.
+/// Every FFI vault entry point keys the derived index by this spelling (the
+/// `vault_id`), so a layout-supplied `/./..` detour or symlink alias cannot
+/// index one vault under a second id while the pane path stays readable. A
+/// canonical path that is not valid UTF-8 is refused: the string is both the
+/// `vault_id` and the path core opens, and a lossy U+FFFD spelling would name
+/// a directory that does not exist.
+fn canonical_vault_root(path: &str) -> Result<String, String> {
+    if let Some(problem) = vault_path_problem(path) {
+        return Err(problem);
+    }
+    match std::fs::canonicalize(path) {
+        Ok(canonical) if canonical.is_dir() => canonical
+            .into_os_string()
+            .into_string()
+            .map_err(|_| format!("vault path is not valid UTF-8: {path}")),
+        Ok(_) => Err(format!("not a directory: {path}")),
+        Err(e) => Err(format!("cannot resolve vault path: {path}: {e}")),
+    }
 }
 
 #[godot_api(secondary)]
@@ -170,10 +250,10 @@ impl GptyTerminal {
     /// cannot be opened, so "empty vault" and "failed" stay distinguishable.
     #[func]
     fn vault_index(vault_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(db) = vault_db_path() else {
             return vault_error("no writable state directory for the vault index");
         };
@@ -222,10 +302,10 @@ impl GptyTerminal {
     /// clamped to 1..=500.
     #[func]
     fn vault_search(vault_path: GString, pattern: GString, limit: i64) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let text = pattern.to_string();
         let Some(db) = vault_db_path() else {
             return vault_error("no writable state directory for the vault index");
@@ -276,10 +356,10 @@ impl GptyTerminal {
     /// when the vault or the store cannot be used.
     #[func]
     fn vault_links(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(db) = vault_db_path() else {
             return vault_error("no writable state directory for the vault index");
         };
@@ -355,10 +435,10 @@ impl GptyTerminal {
     /// the vault or the store cannot be used.
     #[func]
     fn vault_graph(vault_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(db) = vault_db_path() else {
             return vault_error("no writable state directory for the vault index");
         };
@@ -422,10 +502,10 @@ impl GptyTerminal {
     /// store cannot be used — "not found" is an answer, not a failure.
     #[func]
     fn vault_link_resolve(vault_path: GString, target: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let target = target.to_string();
         // An empty or oversized target cannot have been stored as a link
         // (`links::parse_links` refuses both), so it is a missing answer
@@ -479,10 +559,10 @@ impl GptyTerminal {
     /// `code` is the stable discriminator the pane switches on.
     #[func]
     fn vault_note_read(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         match gpty_core::vault::read_vault_note(&path, &rel_path.to_string()) {
             Ok(note) => {
                 let document = serde_json::json!({
@@ -527,10 +607,10 @@ impl GptyTerminal {
         expected_size: i64,
         force: bool,
     ) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let expected = if force || expected_mtime < 0 {
             None
         } else {
@@ -580,10 +660,10 @@ impl GptyTerminal {
     /// caught up), or `{"error", "code"}`.
     #[func]
     fn vault_note_create(vault_path: GString, rel_path: GString, content: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         match gpty_core::vault::create_vault_note(
             &path,
             &rel_path.to_string(),
@@ -616,10 +696,10 @@ impl GptyTerminal {
     /// could not be brought up to date), or `{"error", "code"}`.
     #[func]
     fn vault_note_delete(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         match gpty_core::vault::delete_vault_note(&path, &rel_path.to_string()) {
             Ok(()) => {
                 let indexed = reindex_vault(&path);
@@ -646,10 +726,10 @@ impl GptyTerminal {
     /// mtime and size — or `{"error", "code"}`.
     #[func]
     fn vault_note_rename(vault_path: GString, rel_path: GString, new_rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let new_rel = new_rel_path.to_string();
         match gpty_core::vault::rename_vault_note(&path, &rel_path.to_string(), &new_rel) {
             Ok(()) => {
@@ -690,10 +770,10 @@ impl GptyTerminal {
         new_rel_path: GString,
         include_renamed: bool,
     ) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         match gpty_core::vault::preview_link_rewrite(
             &path,
             &rel_path.to_string(),
@@ -742,10 +822,10 @@ impl GptyTerminal {
         new_rel_path: GString,
         include_renamed: bool,
     ) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let new_rel = new_rel_path.to_string();
         match gpty_core::vault::rewrite_links_after_rename(
             &path,
@@ -796,10 +876,10 @@ impl GptyTerminal {
     /// at all.
     #[func]
     fn vault_scratch_read(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(dir) = scratch_dir_path() else {
             return vault_error("no writable state directory for recovery copies");
         };
@@ -841,10 +921,10 @@ impl GptyTerminal {
         expected_mtime: i64,
         expected_size: i64,
     ) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(dir) = scratch_dir_path() else {
             return vault_error("no writable state directory for recovery copies");
         };
@@ -873,10 +953,10 @@ impl GptyTerminal {
     /// is not an error. Answers `{"ok": true}` or `{"error", "code"}`.
     #[func]
     fn vault_scratch_clear(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(dir) = scratch_dir_path() else {
             return vault_error("no writable state directory for recovery copies");
         };
@@ -893,7 +973,8 @@ impl GptyTerminal {
     /// verbs may answer for it. `VaultRegistry` (GDScript) is the writer and
     /// the persisted list; this mirror exists because `vaultSearch`/`vaultRead`
     /// run on the blocking pool and cannot read a `user://` store. False when
-    /// the value is not an existing directory.
+    /// the value is not an existing directory or its canonical path is not
+    /// valid UTF-8.
     #[func]
     fn vault_register_root(root: GString) -> bool {
         let path = root.to_string();
@@ -911,11 +992,57 @@ impl GptyTerminal {
     /// test reads to check GDScript's list and the handlers' list agree.
     #[func]
     fn vault_registered_roots() -> GString {
-        let roots: Vec<String> = registered_roots()
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
+        let roots: Vec<String> = registered_roots().iter().cloned().collect();
         let document = serde_json::json!(roots).to_string();
         GString::from(document.as_str())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{
+        VaultRootRefusal, canonical_vault_root, register_vault_root, registered_vault_root,
+    };
+
+    /// A symlink whose valid-UTF-8 name resolves to a target directory whose
+    /// name is not valid UTF-8 (possible on Linux): the root must be refused,
+    /// never lossily converted into a U+FFFD path that does not exist.
+    #[test]
+    fn a_non_utf8_canonical_vault_root_is_refused_not_lossily_converted() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = tempfile::TempDir::new().expect("a private temp directory");
+        let target = dir.path().join(OsString::from_vec(vec![b'v', 0xff]));
+        std::fs::create_dir(&target).expect("create the non-UTF-8 target");
+        let link = dir.path().join("vault");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink to the target");
+        let path = link.to_str().expect("the link name is valid UTF-8");
+
+        let problem = canonical_vault_root(path).expect_err("the root must be refused");
+        assert!(problem.contains("not valid UTF-8"), "{problem}");
+        assert!(
+            !register_vault_root(path),
+            "registration refuses the same canonical root"
+        );
+        assert_eq!(
+            registered_vault_root(path),
+            Err(VaultRootRefusal::NotUtf8(format!(
+                "vault path is not valid UTF-8: {path}"
+            )))
+        );
+
+        let missing = dir.path().join("missing");
+        let missing = missing.to_str().expect("the missing name is valid UTF-8");
+        assert!(matches!(
+            registered_vault_root(missing),
+            Err(VaultRootRefusal::Unresolvable(message))
+                if message.starts_with(&format!("cannot resolve vault path: {missing}: "))
+        ));
+        assert!(
+            canonical_vault_root(missing)
+                .expect_err("a missing root is not a vault")
+                .starts_with(&format!("cannot resolve vault path: {missing}: "))
+        );
     }
 }

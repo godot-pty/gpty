@@ -82,6 +82,27 @@ func test_every_entry_preloads_a_shader_under_the_effects_directory():
 		assert_true(shader.resource_path.begins_with("res://shaders/effects/"),
 			"%s preloads an effect file, not a runtime string: %s" % [id, shader.resource_path])
 
+func test_the_bench_preloads_the_same_effect_shaders():
+	# `effect_bench.gd` is a `-s` entry point and preloads its own table by
+	# path; its look and timing modes must know every id UiEffects ships.
+	var script: Script = load("res://tests/bench/effect_bench.gd")
+	assert_not_null(script, "effect_bench.gd must load")
+	if script == null:
+		return
+	var constants: Dictionary = script.get_script_constant_map()
+	var shaders: Dictionary = constants.get("SHADERS", {})
+	assert_eq(shaders.size(), UiEffects.AMBIENT_IDS.size(),
+		"effect_bench's SHADERS lists every ambient id and no other")
+	for id in UiEffects.AMBIENT_IDS:
+		assert_true(shaders.has(id), "%s is in effect_bench's SHADERS" % id)
+		if not shaders.has(id):
+			continue
+		assert_true(shaders[id] is Shader, "%s preloads a Shader in effect_bench" % id)
+		if shaders[id] is Shader:
+			var expected: Shader = UiEffects.AMBIENT[id]["shader"]
+			assert_eq((shaders[id] as Shader).resource_path, expected.resource_path,
+				"%s preloads the same shader as UiEffects.AMBIENT" % id)
+
 func test_the_pane_effect_is_gated_by_the_scope():
 	SettingsManager.cfg_effect = "aurora"
 	SettingsManager.cfg_effect_scope = UiEffects.SCOPE_PANES

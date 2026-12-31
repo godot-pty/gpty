@@ -35,13 +35,30 @@
 # a project class named in the harness fails the load before any state is
 # printed. `scripts/ci-check` and CI run it for that reason.
 #
-# Requires: godot on PATH (GODOT=<path> overrides), a graphical session.
+# Requires: the pinned Godot from scripts/godot-select (`GODOT=<path>` overrides
+# but must match scripts/godot-version.json), a graphical session.
 # CAPTURE_TIMEOUT bounds one launch (default 120 s); a launch that produces no
 # result is killed, so a stalled engine start cannot hold the caller.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GODOT_BIN="${GODOT:-$(command -v godot || true)}"
+GODOT_BIN=""
+
+# Resolve through the shared pin check so a system engine that drifts ahead of
+# scripts/godot-version.json is never used for a capture (BUILD-373). Outside
+# --compare the exit codes are the selector's: 1 mismatch, 3 no Godot anywhere.
+# --compare reserves rc 1 for "differ", so a selector mismatch (rc 1) is
+# reported as an error (2) rather than as a verdict on the images.
+resolve_godot() {
+    local rc=0
+    GODOT_BIN="$("${BASH:-bash}" "$ROOT/scripts/godot-select")" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        if [[ "$MODE" == compare && $rc -eq 1 ]]; then
+            exit 2
+        fi
+        exit "$rc"
+    fi
+}
 
 USAGE="usage: ui-capture [--renderer <method>] <state> [<out-dir>] [--perturb <state>] [--unpinned-arrival] [--save <file>] | --audit-focus <state> | --audit-accessibility <state> | --audit-layout <state> | --audit-labels <state> | --list | --check [--probe <res-path>] | --compare <a.png> <b.png>"
 usage() {
@@ -188,10 +205,7 @@ case "$MODE" in
         ;;
 esac
 
-if [[ -z "$GODOT_BIN" ]]; then
-    echo "ui-capture: godot not found on PATH (set GODOT=<path>)" >&2
-    exit 3
-fi
+resolve_godot
 
 if [[ "$MODE" == capture && -z "$OUT" ]]; then
     [[ -n "$SAVE" ]] || usage
@@ -355,7 +369,7 @@ case "$MODE" in
                         }
                         return out
                     }
-                    { print strip($0) }
+                    { if ($0 ~ /^[[:space:]]*class_name[[:space:]]/) next; print strip($0) }
                 ' "$src")" || code=""
                 if [[ -n "$code" ]] \
                     && grep -qE "(^|[^A-Za-z0-9_])($autoload_names)([^A-Za-z0-9_]|$)" <<<"$code"; then

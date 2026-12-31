@@ -201,10 +201,13 @@ func apply_settings() -> void:
 		_sidebar.set_mode(SettingsManager.cfg_sidebar_mode)
 	sync_effect()
 
-## Sidebar part of the root's `_apply_ui_colors`: ground color then effect sync.
+## Sidebar part of the root's `_apply_ui_colors`: ground color, the ink
+## derived from it (GUI-233), then effect sync.
 func apply_colors() -> void:
 	if _sidebar_bg != null:
 		_sidebar_bg.color = SettingsManager.cfg_sidebar_bg
+	if _sidebar != null:
+		_sidebar.apply_colors()
 	sync_effect()
 
 func update_workspace_list() -> void:

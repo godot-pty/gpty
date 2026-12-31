@@ -27,6 +27,7 @@
 //! | [`scheme`] | Colour-scheme import: one validated `Scheme` from native JSON, Alacritty TOML/YAML, iTerm2, Base16 or legacy CSV |
 //! | [`owner_only`] | Repairs a store's or a store directory's mode to owner-only, never through a symlink |
 //! | [`store`] | Shared SQLite store plumbing for the scrollback and vault indexes: one process-wide write lock, an unreadable file quarantined to `<path>.corrupt` and replaced, and owner-only repair of a store and its WAL siblings |
+//! | [`kanban`] | Versioned, source-span-preserving local Markdown board parser |
 //!
 //! ## Data Flow
 //!
@@ -58,8 +59,10 @@ pub mod concept;
 pub mod engine;
 pub mod escstring;
 pub mod events;
+mod file;
 pub mod hardening;
 pub mod history;
+pub mod kanban;
 pub mod keymap;
 pub mod links;
 pub mod lock;

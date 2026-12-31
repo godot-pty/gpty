@@ -31,8 +31,11 @@ cannot waive later calls across code or blank lines.
 The Rust lexer understands line and nested block comments, ordinary/raw/byte
 strings and char literals versus lifetimes.
 
-Exit codes: 0 clean, 1 violations or unreadable files, 2 layout error. Reads
-only; never writes.
+Exit codes: 0 clean, 1 violations or unreadable files, 2 layout error or
+unknown arguments. Reads only; never writes.
+
+`--selftest` runs the lexer's own cases and exits 0/1; it reads nothing
+outside this file.
 """
 
 from __future__ import annotations
@@ -442,7 +445,7 @@ def selftest() -> int:
 
 
 def main() -> int:
-    if sys.argv[1:] in (["-h"], ["--help"]):
+    if "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
         print(__doc__)
         return 0
     if sys.argv[1:] == ["--selftest"]:

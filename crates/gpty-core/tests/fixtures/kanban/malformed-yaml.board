@@ -1,0 +1,9 @@
+---
+board_version: nope
+read_only: maybe
+read_only: true
+detail_edit: nope
+broken
+---
+## A
+- [ ] Bad [due:2026-02-29] [status:unknown] [status:done] [priority:high] !low

@@ -356,7 +356,15 @@ func _make_titlebar_button(icon: String, callback: Callable, accessible_name: St
 
 func _on_titlebar_gui_input(event: InputEvent):
 	if event is InputEventMouseButton:
-		if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-			DisplayServer.window_start_drag()
-		elif event.double_click and event.button_index == MOUSE_BUTTON_LEFT:
+		# Godot sets `double_click` only on the second press, which also has
+		# `pressed = true`, so this branch must win over the drag branch.
+		if event.double_click and event.button_index == MOUSE_BUTTON_LEFT:
 			toggle_fullscreen()
+		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			_start_window_drag()
+
+
+## The OS drag call is a no-op headless; tests override this seam to prove a
+## double-click press never reaches it.
+func _start_window_drag():
+	DisplayServer.window_start_drag()

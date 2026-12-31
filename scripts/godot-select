@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# godot-select: print the Godot editor binary that matches the repository pin.
+#
+# scripts/godot-version.json pins the engine every checked-in Godot gate
+# targets. A system `godot` drifting ahead of that pin (4.8 while the repo is on
+# 4.7.2) silently produces failures that read as code defects (BUILD-369), so
+# this resolves in order:
+#   1. an explicit GODOT=<path> (must report the pinned version);
+#   2. `godot` on PATH when it reports the pinned version;
+#   3. $HOME/.local/opt/godot-<version>/ (scripts/install-godot --dest
+#      convention), taking the first executable that reports the pin.
+# Stdout is the chosen binary path; diagnostics go to stderr. Exit codes:
+#   0 resolved, 1 binary present but not the pinned version (or GODOT invalid),
+#   2 usage/config error, 3 no Godot on PATH and no pinned install.
+set -euo pipefail
+
+self="${BASH_SOURCE[0]}"
+script_dir="${self%/*}"
+[[ "$script_dir" != "$self" ]] || script_dir="."
+ROOT="$(cd "$script_dir/.." && pwd)"
+CONFIG="$ROOT/scripts/godot-version.json"
+
+usage() {
+    printf '%s\n' \
+        'Usage: scripts/godot-select [--help]' \
+        '' \
+        'Print the Godot binary matching the version pinned in' \
+        'scripts/godot-version.json: explicit GODOT=<path>, then `godot` on PATH,' \
+        "then \$HOME/.local/opt/godot-<version>/ (scripts/install-godot's --dest" \
+        'convention). Never returns a binary whose --version disagrees with the pin.' \
+        '' \
+        'Exit codes: 0 resolved, 1 present but mismatched, 2 usage/config error,' \
+        '3 no Godot found anywhere (ci-check skips its Godot steps on 3).'
+}
+
+if [ "$#" -gt 1 ]; then
+    printf 'godot-select: unexpected argument %s\n' "$2" >&2
+    exit 2
+fi
+
+case "${1:-}" in
+    "") ;;
+    -h|--help) usage; exit 0 ;;
+    -*) printf 'godot-select: unknown option %s\n' "$1" >&2; exit 2 ;;
+    *) printf 'godot-select: unexpected argument %s\n' "$1" >&2; exit 2 ;;
+esac
+
+if [ ! -r "$CONFIG" ]; then
+    printf 'godot-select: missing %s\n' "$CONFIG" >&2
+    exit 2
+fi
+config_text="$(<"$CONFIG")"
+version_re='"version"[[:space:]]*:[[:space:]]*"([^"]+)"'
+if [[ $config_text =~ $version_re ]]; then
+    PIN="${BASH_REMATCH[1]}"
+else
+    printf 'godot-select: %s has no "version" string\n' "$CONFIG" >&2
+    exit 2
+fi
+
+# First line of `--version`, CR stripped, first whitespace-delimited token
+# (e.g. 4.7.2.stable.official.ed1daf0bf). Empty or non-zero exit on failure.
+binary_version() {
+    local out line
+    out="$("$1" --version 2>/dev/null)" || return 1
+    line="${out%%$'\n'*}"
+    line="${line%$'\r'}"
+    line="${line%%[[:space:]]*}"
+    [ -n "$line" ] || return 1
+    printf '%s' "$line"
+}
+
+matches_pin() {
+    [[ $1 == "$PIN" || $1 == "$PIN".* ]]
+}
+
+install_recipe() {
+    local home="${HOME:-~}"
+    printf '  install the pinned editor: scripts/install-godot editor --dest "%s/.local/opt/godot-%s"\n' \
+        "$home" "$PIN" >&2
+    printf '  then export GODOT="%s/.local/opt/godot-%s/godot" (or add that directory to PATH)\n' \
+        "$home" "$PIN" >&2
+}
+
+if [ -n "${GODOT:-}" ]; then
+    if [ ! -x "$GODOT" ]; then
+        printf 'godot-select: GODOT=%s is not executable; the repository pins Godot %s\n' \
+            "$GODOT" "$PIN" >&2
+        install_recipe
+        exit 1
+    fi
+    explicit_ver=""
+    explicit_ver="$(binary_version "$GODOT")" || explicit_ver=""
+    if [ -z "$explicit_ver" ] || ! matches_pin "$explicit_ver"; then
+        printf "godot-select: GODOT=%s reports '%s'; the repository pins Godot %s\n" \
+            "$GODOT" "${explicit_ver:-no version}" "$PIN" >&2
+        install_recipe
+        exit 1
+    fi
+    printf '%s\n' "$GODOT"
+    exit 0
+fi
+
+path_bin="$(type -P godot 2>/dev/null || true)"
+path_ver=""
+if [ -n "$path_bin" ]; then
+    path_ver="$(binary_version "$path_bin")" || path_ver=""
+    if [ -n "$path_ver" ] && matches_pin "$path_ver"; then
+        printf '%s\n' "$path_bin"
+        exit 0
+    fi
+    path_ver="${path_ver:-no version}"
+fi
+
+if [ -n "${HOME:-}" ]; then
+    opt_dir="$HOME/.local/opt/godot-$PIN"
+    if [ -d "$opt_dir" ]; then
+        candidates=(
+            "$opt_dir/godot"
+            "$opt_dir/godot.exe"
+            "$opt_dir/Godot.app/Contents/MacOS/Godot"
+            "$opt_dir/Godot.app/Contents/MacOS/godot"
+        )
+        shopt -s nullglob
+        candidates+=("$opt_dir"/Godot_v*)
+        shopt -u nullglob
+        for cand in "${candidates[@]}"; do
+            [ -f "$cand" ] && [ -x "$cand" ] || continue
+            cand_ver=""
+            cand_ver="$(binary_version "$cand")" || cand_ver=""
+            [ -n "$cand_ver" ] && matches_pin "$cand_ver" || continue
+            if [ -n "$path_bin" ]; then
+                printf 'godot-select: godot on PATH (%s) reports %s; using pinned Godot %s at %s\n' \
+                    "$path_bin" "$path_ver" "$PIN" "$cand" >&2
+            else
+                printf 'godot-select: using pinned Godot %s at %s\n' "$PIN" "$cand" >&2
+            fi
+            printf '%s\n' "$cand"
+            exit 0
+        done
+    fi
+fi
+
+if [ -n "$path_bin" ]; then
+    printf 'godot-select: godot on PATH (%s) reports %s; the repository pins Godot %s\n' \
+        "$path_bin" "$path_ver" "$PIN" >&2
+    install_recipe
+    exit 1
+fi
+printf 'godot-select: no Godot on PATH and no pinned Godot %s in %s/.local/opt/godot-%s\n' \
+    "$PIN" "${HOME:-~}" "$PIN" >&2
+install_recipe
+exit 3

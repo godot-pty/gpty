@@ -23,6 +23,11 @@ This is the procedure for **adding** a row (the working/closing half is
 - **Priority:** the default appends to the working section. Use `--before ROW` or `--after ROW` to
   put it in priority position (data-loss/correctness, security, release features, robustness/tests,
   hardening, polish, release-time). For a follow-up of a closed row, cite that row's ID in the body.
+- **Release-time rows:** work that happens at one release's close-out (its changelog and captures)
+  uses the `REL` area. A `REL` row stays last in its release section and is the section's only
+  `REL` row; anchored or not, `add` puts a non-`REL` row before trailing `REL` rows, a new `REL`
+  row at the section end, and a second `REL` row is refused. Close a `REL` row only at release
+  close-out, after its open release siblings close (unless `--force`).
 
 ## 2. Write the body file
 
@@ -71,7 +76,9 @@ refusals (`the **Title** span must stay on one line`, a 768-byte index row, titl
    ./scripts/roadmap close <ID> --record TEMP/<ID>.md
    ```
    `close` flips the index status and writes the `Commits:` line from commit trailers; `--force`
-   is only for pre-ledger work. A refusal leaves the ledger untouched.
+   is only for pre-ledger work. A `REL` row also refuses to close while another row under its
+   release heading is open unless `--force`, and `audit` still rejects that early close. A refusal
+   leaves the ledger untouched.
 
 ## 5. Gates and commit
 

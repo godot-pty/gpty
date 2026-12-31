@@ -1,0 +1,1168 @@
+#!/usr/bin/env bash
+# Isolated integration tests for scripts/factory; no model, network, or sleeps.
+# Usage: scripts/factory-selftest
+set -euo pipefail
+
+usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
+if [ "$#" -gt 1 ]; then
+    printf 'factory-selftest: unexpected argument %s\n' "$2" >&2
+    usage >&2
+    exit 2
+fi
+case ${1:-} in
+    -h | --help) usage; exit 0 ;;
+    '') ;;
+    -*) printf 'factory-selftest: unknown option %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    *) printf 'factory-selftest: unexpected argument %s\n' "$1" >&2; usage >&2; exit 2 ;;
+esac
+
+SOURCE_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+REAL_GIT=$(command -v git)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/gpty-factory-selftest.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+FAILURES=0
+OUT=
+RC=0
+
+fail() { printf 'factory-selftest: %s\n' "$*" >&2; exit 1; }
+check() {
+    local name=$1
+    shift
+    local out rc=0
+    out=$("$@" 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf 'ok %s\n' "$name"
+    else
+        printf 'FAIL %s\n%s\n' "$name" "$out" >&2
+        FAILURES=$((FAILURES + 1))
+    fi
+}
+
+make_fixture() {
+    local dir=$1 rows=${2:-'TEST-1|v0.0.0|TEST'}
+    rm -rf "$dir"
+    mkdir -p "$dir/repo/scripts" "$dir/bin" "$dir/home" "$dir/closed"
+    cp "$SOURCE_ROOT/scripts/factory" "$SOURCE_ROOT/scripts/factory-stats.py" \
+        "$SOURCE_ROOT/scripts/factory-round.md" "$SOURCE_ROOT/scripts/factory.schema.json" "$dir/repo/scripts/"
+    printf '%s\n' "$rows" > "$dir/queue"
+    printf 'TEMP/\n' > "$dir/repo/.gitignore"
+    (
+        cd "$dir/repo"
+        "$REAL_GIT" init -qb dev
+        "$REAL_GIT" config user.email fixture@example.invalid
+        "$REAL_GIT" config user.name 'factory fixture'
+        "$REAL_GIT" config commit.gpgsign false
+        "$REAL_GIT" config core.hooksPath "$dir/no-hooks"
+        printf 'base\n' > file.txt
+        "$REAL_GIT" add -A
+        "$REAL_GIT" commit -qm base
+        "$REAL_GIT" init -qbare "$dir/origin.git"
+        "$REAL_GIT" remote add origin "$dir/origin.git"
+        "$REAL_GIT" push -qu origin dev
+    ) > "$dir/git-setup.log" 2>&1
+    printf '0\n' > "$dir/omp-cost"
+    : > "$dir/omp.log"
+    : > "$dir/pr.log"
+    : > "$dir/ocr.log"
+
+    cat > "$dir/bin/git" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+    *' log --format=%G? '*) printf 'G\n'; exit 0 ;;
+esac
+exec "$REAL_GIT" "$@"
+SH
+    cat > "$dir/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FIXTURE/gh.log"
+if [ "${OPEN_PR:-0}" = 1 ]; then printf '1\n'; else printf '0\n'; fi
+SH
+    cat > "$dir/repo/scripts/roadmap" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+cmd=$1
+shift || true
+check_row_id() {
+    local id=$1 area=$2
+    [ "${id%%-*}" = "$area" ] || {
+        printf 'roadmap: %s: row area %s does not match its ID prefix\n' "$id" "$area" >&2
+        exit 1
+    }
+}
+release_matches() {
+    local release=$1 prefix=$2
+    [ "$release" = "$prefix" ] || [[ "$release" == "$prefix - "* ]]
+}
+case $cmd in
+    next)
+        area=
+        release=
+        release_seen=0
+        while [ "$#" -gt 0 ]; do
+            case $1 in
+                --area) area=$2; shift 2 ;;
+                --release) release=$2; shift 2 ;;
+                --json) shift ;;
+                *) shift ;;
+            esac
+        done
+        while IFS='|' read -r id row_release row_area _; do
+            check_row_id "$id" "$row_area"
+            if [ -n "$release" ] && release_matches "$row_release" "$release"; then
+                release_seen=1
+            fi
+            status=⬜
+            [ ! -f "$FIXTURE/closed/$id" ] || status=✅
+            [ "$status" = ⬜ ] || continue
+            [ -z "$area" ] || [ "$area" = "$row_area" ] || continue
+            if [ -n "$release" ] && ! release_matches "$row_release" "$release"; then
+                continue
+            fi
+            [ "$row_area" != REL ] || [ "$area" = REL ] || continue
+            jq -n --arg id "$id" --arg release "$row_release" --arg area "$row_area" \
+                '[{id: $id, release: $release, area: $area, status: "⬜", title: "fixture", detail: "fixture"}]'
+            exit 0
+        done < "$FIXTURE/queue"
+        if [ -n "$release" ] && [ "$release_seen" -eq 0 ]; then
+            printf 'roadmap: no rows under a `## %s - ...` heading\n' "$release" >&2
+            exit 1
+        fi
+        printf '[]\n'
+        ;;
+    show)
+        id=$1
+        line=$(grep "^$id|" "$FIXTURE/queue" || true)
+        [ -n "$line" ] || exit 1
+        IFS='|' read -r _ release area _ <<< "$line"
+        check_row_id "$id" "$area"
+        status=⬜
+        [ ! -f "$FIXTURE/closed/$id" ] || status=✅
+        jq -n --arg id "$id" --arg release "$release" --arg area "$area" --arg status "$status" \
+            '{id: $id, release: $release, area: $area, status: $status, title: "fixture", body: "fixture", commits: []}'
+        ;;
+    release-check)
+        prefix=$1
+        shift || true
+        open=0
+        for arg in "$@"; do
+            [ "$arg" = --open ] && open=1
+        done
+        total=0
+        open_count=0
+        open_lines=
+        while IFS='|' read -r id release _ title; do
+            release_matches "$release" "$prefix" || continue
+            total=$((total + 1))
+            [ -f "$FIXTURE/closed/$id" ] && continue
+            if [ "$open" -eq 0 ]; then exit 1; fi
+            open_count=$((open_count + 1))
+            printf -v open_lines '%s  %s  %s\n' "$open_lines" "$id" "${title:-fixture}"
+        done < "$FIXTURE/queue"
+        if [ "$total" -eq 0 ]; then
+            printf 'roadmap: no rows under a `## %s - ...` heading\n' "$prefix" >&2
+            exit 1
+        fi
+        if [ "$open" -eq 1 ]; then
+            printf 'release-check %s: %s open of %s row(s)\n' "$prefix" "$open_count" "$total"
+            printf '%s' "$open_lines"
+        else
+            printf 'release-check %s: %s rows, all closed\n' "$prefix" "$total"
+        fi
+        ;;
+    *) exit 2 ;;
+esac
+SH
+    cat > "$dir/bin/ocr" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+    cat > "$dir/bin/omp" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = stats ]; then
+    printf '{"overall":{"totalCost":%s}}\n' "$(cat "$FIXTURE/omp-cost")"
+    exit 0
+fi
+printf '%s\n' "$*" >> "$FIXTURE/omp.log"
+cost=$(cat "$FIXTURE/omp-cost")
+printf '%s\n' "$((cost + 1))" > "$FIXTURE/omp-cost"
+prompt=
+session_dir=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -p ]; then prompt=$2; shift 2
+    elif [ "$1" = --session-dir ]; then session_dir=$2; shift 2
+    else shift; fi
+done
+ scenario=${OMP_SCENARIO:-success}
+case $scenario in
+    success | gate-repair | control)
+        if [ -n "$session_dir" ]; then
+            mkdir -p "$session_dir"
+            seq=$(cat "$FIXTURE/omp-session-seq" 2>/dev/null || printf 0)
+            seq=$((seq + 1))
+            printf '%s\n' "$seq" > "$FIXTURE/omp-session-seq"
+            cat > "$session_dir/fixture-$seq.jsonl" <<'JSON'
+{"type":"session","id":"fixture-session"}
+{"type":"message","message":{"role":"assistant","usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":0,"totalTokens":18,"reasoningTokens":1,"cost":{"input":0.1,"output":0.05,"cacheRead":0.01,"cacheWrite":0,"total":0.16}}}}
+JSON
+        fi
+        ;;
+esac
+if [ "$scenario" = exit3 ]; then printf 'fixture OMP failure: exit 3\n' >&2; exit 3; fi
+if [ "$scenario" = exit4 ]; then exit 4; fi
+if [ "$scenario" = malformed ]; then printf '{}\n'; exit 0; fi
+case "$prompt" in
+    *'Work the selected gPTY roadmap round'*)
+        if [ "$scenario" = blocked ]; then
+            printf '{"status":"blocked","rows":[],"blockers":["fixture decision"]}\n'
+            exit 0
+        fi
+        selected=$(printf '%s\n' "$prompt" | sed -n 's/^- Selected rows: \([^, ]*\).*/\1/p' | head -1)
+        if [ "$scenario" != no-commit ]; then
+            if [ "$scenario" = control ]; then
+                # A `)` beyond the old EOF catches a driver that returns from
+                # main after a control-plane round and rereads its rewritten script.
+                printf '# control-plane fixture\n)\n' >> scripts/factory
+            elif [ "$scenario" = gdscript ]; then
+                printf 'extends Node\n' > foo.gd
+            else
+                printf '%s\n' "$selected" >> file.txt
+            fi
+            "$REAL_GIT" add -A
+            "$REAL_GIT" commit -qm "feat(project): complete $selected"
+            touch "$FIXTURE/closed/$selected"
+        fi
+        if [ "$scenario" = dirty ]; then printf 'dirty\n' >> file.txt; fi
+        if [ "$scenario" = cross-scope ]; then
+            printf '{"status":"done","rows":["%s","OTHER-9"],"blockers":[]}\n' "$selected"
+        else
+            printf '{"status":"done","rows":["%s"],"blockers":[]}\n' "$selected"
+        fi
+        ;;
+    *'Triage every new OCR finding'*|*'Triage every OCR finding'*)
+        triage=$(printf '%s\n' "$prompt" | grep -o '/[^ ]*ocr-triage.json' | head -1)
+        if [ "$scenario" = triage-partial ]; then
+            mkdir -p "${session_dir:?missing session dir}"
+            printf 'partial triage session\n' > "$session_dir/session.json"
+            exit 3
+        fi
+        status=unconfirmed
+        case ${OCR_SCENARIO:-empty} in confirmed*) status=confirmed ;; esac
+        if [ "$scenario" != triage-pending ]; then
+            if [ "${OCR_SCENARIO:-empty}" = carried-unconfirmed ]; then
+                jq '.dispositions |= (to_entries | map(.key as $k | .value +
+                    {status: (if $k == 0 then "unconfirmed" else "confirmed" end),
+                     evidence: "fixture evidence"}))' \
+                    "$triage" > "$triage.tmp"
+            elif [ "$scenario" = triage-extra-key ]; then
+                jq --arg status "$status" '.dispositions |= map(.status = $status | .evidence = "fixture evidence" | . + {notes: "worker note"})' \
+                    "$triage" > "$triage.tmp"
+            else
+                jq --arg status "$status" '.dispositions |= map(.status = $status | .evidence = "fixture evidence")' \
+                    "$triage" > "$triage.tmp"
+            fi
+            mv "$triage.tmp" "$triage"
+        fi
+        printf '{"status":"done","rows":[],"blockers":[]}\n'
+        ;;
+    *'Fix exactly one confirmed OCR finding'*)
+        if [ "$scenario" = fix-partial ] && [ ! -f "$FIXTURE/partial-fix" ]; then
+            mkdir -p "${session_dir:?missing session dir}"
+            printf 'partial fix session\n' > "$session_dir/session.json"
+            printf 'partial\n' >> file.txt
+            touch "$FIXTURE/partial-fix"
+            exit 3
+        fi
+        if [ "$scenario" = fix-no-commit ]; then
+            touch "$FIXTURE/fix-done"
+            printf '{"status":"done","rows":[],"blockers":[]}\n'
+            exit 0
+        fi
+        printf 'fix\n' >> file.txt
+        "$REAL_GIT" add -A
+        "$REAL_GIT" commit -qm 'fix(core): resolve fixture finding'
+        if [ "$scenario" = fix-multi-commit ]; then
+            printf 'fix follow-up\n' >> file.txt
+            "$REAL_GIT" add -A
+            "$REAL_GIT" commit -qm 'test(core): cover fixture fix'
+        fi
+        touch "$FIXTURE/fix-done"
+        if [ "$scenario" = fix-exit3 ]; then exit 3; fi
+        if [ "$scenario" = fix-resolves-current ]; then
+            printf '{"status":"done","rows":[],"resolved":[0],"blockers":[]}\n'
+        elif [ "$scenario" = fix-resolves-mixed ]; then
+            printf '{"status":"done","rows":[],"resolved":[1,5],"blockers":[]}\n'
+        elif [ "$scenario" = fix-resolves-sibling ]; then
+            printf '{"status":"done","rows":[],"resolved":[1],"blockers":[]}\n'
+        else
+            printf '{"status":"done","rows":[],"blockers":[]}\n'
+        fi
+        ;;
+    *'Diagnose and repair the failed pre-push gate'*)
+        if [ "$scenario" = gate-blocked ]; then
+            printf '{"status":"blocked","rows":[],"blockers":["external gate blocker"]}\n'
+            exit 0
+        fi
+        if [ "$scenario" != gate-no-commit ]; then
+            printf 'gate repair\n' >> file.txt
+            "$REAL_GIT" add -A
+            "$REAL_GIT" commit -qm 'fix(ci): repair fixture gate'
+        fi
+        if [ "$scenario" = gate-exit3 ]; then exit 3; fi
+        printf '{"status":"done","rows":["TEST-1"],"blockers":[]}\n'
+        ;;
+    *) printf 'unknown worker prompt\n' >&2; exit 9 ;;
+esac
+SH
+    cat > "$dir/repo/scripts/ocr-review" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$FIXTURE/ocr.log"
+out=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --output) out=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+case ${OCR_SCENARIO:-empty} in
+    unavailable)
+        printf 'fixture OCR failed: endpoint unavailable\n' >&2
+        exit 2 ;;
+    unavailable-once)
+        if [ ! -f "$FIXTURE/ocr-failed" ]; then
+            : > "$FIXTURE/ocr-failed"
+            exit 2
+        fi
+        printf '{"comments":[]}\n' > "$out" ;;
+    malformed) printf 'not-json\n' > "$out"; exit 0 ;;
+    unconfirmed|confirmed-always)
+        printf '{"comments":[{"severity":"low","path":"file.txt","content":"fixture finding"}]}\n' > "$out" ;;
+    carried-unconfirmed)
+        calls=$(cat "$FIXTURE/ocr-calls" 2>/dev/null || printf 0)
+        calls=$((calls + 1))
+        printf '%s\n' "$calls" > "$FIXTURE/ocr-calls"
+        if [ "$calls" -eq 1 ]; then
+            printf '{"comments":[{"severity":"low","path":"file.txt","content":"persistent finding"},{"severity":"high","path":"file.txt","content":"fixable finding"}]}\n' > "$out"
+        else
+            printf '{"comments":[{"severity":"low","path":"file.txt","content":"persistent finding"}]}\n' > "$out"
+        fi ;;
+    confirmed-once)
+        if [ -f "$FIXTURE/fix-done" ]; then printf '{"comments":[]}\n' > "$out"
+        else printf '{"comments":[{"severity":"high","path":"file.txt","content":"fixture finding"}]}\n' > "$out"; fi ;;
+    confirmed-pair)
+        calls=$(cat "$FIXTURE/ocr-calls" 2>/dev/null || printf 0)
+        calls=$((calls + 1))
+        printf '%s\n' "$calls" > "$FIXTURE/ocr-calls"
+        if [ "$calls" -eq 1 ]; then
+            printf '{"comments":[{"severity":"high","path":"file.txt","content":"fixture source finding"},{"severity":"medium","path":"file.txt","content":"fixture test finding"}]}\n' > "$out"
+        else
+            printf '{"comments":[]}\n' > "$out"
+        fi ;;
+    confirmed-many)
+        calls=$(cat "$FIXTURE/ocr-calls" 2>/dev/null || printf 0)
+        calls=$((calls + 1))
+        printf '%s\n' "$calls" > "$FIXTURE/ocr-calls"
+        if [ "$calls" -le 5 ]; then
+            printf '{"comments":[{"severity":"high","path":"file.txt","content":"fixture finding scan %s"}]}\n' \
+                "$calls" > "$out"
+        else
+            printf '{"comments":[]}\n' > "$out"
+        fi ;;
+    *) printf '{"comments":[]}\n' > "$out" ;;
+esac
+SH
+    cat > "$dir/repo/scripts/pr" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$FIXTURE/pr.log"
+[ "${1:-}" = push ] || exit 98
+case ${PR_SCENARIO:-success} in
+    gate-fail-once | gate-fail-always)
+        if [ "${PR_SCENARIO}" = gate-fail-always ] || [ ! -f "$FIXTURE/gate-failed" ]; then
+            : > "$FIXTURE/gate-failed"
+            mkdir -p "${CI_CHECK_LOG_DIR:?missing CI log directory}"
+            printf 'test result: FAILED; fixture gate failure\n' > "$CI_CHECK_LOG_DIR/tests.log"
+            printf 'Some checks failed. Fix before pushing.\n' >&2
+            exit 1
+        fi
+        ;;
+    external-fail)
+        printf 'authentication failed\n' >&2
+        exit 2
+        ;;
+esac
+"$REAL_GIT" push origin dev
+SH
+    chmod +x "$dir/bin/"* "$dir/repo/scripts/pr" "$dir/repo/scripts/factory" \
+        "$dir/repo/scripts/roadmap" "$dir/repo/scripts/ocr-review"
+    printf 'scripts/pr\nscripts/roadmap\nscripts/ocr-review\n' >> "$dir/repo/.git/info/exclude"
+}
+
+invoke() {
+    local dir=$1
+    shift
+    RC=0
+    OUT=$(
+        cd "$dir/repo" || exit 1
+        env -u GPTY_OCR_PROVIDER -u GPTY_OCR_MODEL \
+            PATH="$dir/bin:$PATH" REAL_GIT="$REAL_GIT" FIXTURE="$dir" HOME="$dir/home" \
+            OMP_SCENARIO="${OMP_SCENARIO:-success}" OCR_SCENARIO="${OCR_SCENARIO:-empty}" \
+            PR_SCENARIO="${PR_SCENARIO:-success}" \
+            OPEN_PR="${OPEN_PR:-0}" FACTORY_OCR_RETRY_DELAY="${FACTORY_OCR_RETRY_DELAY:-0}" \
+            scripts/factory "$@" 2>&1
+    ) || RC=$?
+}
+
+hosted() { printf '%s\n' --ocr-provider hosted --ocr-model default; }
+
+test_unknown_option() {
+    local dir="$TMP/unknown"
+    make_fixture "$dir"
+    invoke "$dir" --definitely-unknown
+    [ "$RC" -eq 2 ] || fail "unknown option exited $RC: $OUT"
+    [ ! -s "$dir/omp.log" ] || fail 'unknown option invoked OMP'
+}
+
+test_dotenv_only_round() {
+    local dir="$TMP/dotenv-only-round"
+    make_fixture "$dir"
+    cat > "$dir/repo/.env" <<'EOF'
+GPTY_OCR_PROVIDER=dotenv-hosted
+GPTY_OCR_MODEL=dotenv-model
+EOF
+    printf '.env\n' >> "$dir/repo/.git/info/exclude"
+    invoke "$dir" --row TEST-1
+    [ "$RC" -eq 0 ] || fail "dotenv-only round failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail "dotenv-only round did not push once: $OUT"
+    grep -q -- '--provider dotenv-hosted --model dotenv-model' "$dir/ocr.log" \
+        || fail 'dotenv provider/model did not reach OCR'
+}
+
+test_dry_run_inert() {
+    local dir="$TMP/dry-run"
+    make_fixture "$dir"
+    invoke "$dir" --dry-run --row TEST-1
+    [ "$RC" -eq 0 ] || fail "dry-run failed: $OUT"
+    grep -q 'dry-run' <<<"$OUT" || fail 'dry-run did not print its command'
+    [ ! -e "$dir/repo/TEMP/factory" ] || fail 'dry-run created factory state'
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] || fail 'dry-run invoked a worker or push'
+}
+
+test_empty_success() {
+    local dir="$TMP/empty-success"
+    make_fixture "$dir"
+    invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "empty-OCR round failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'completed round did not push exactly once'
+    [ "$("$REAL_GIT" -C "$dir/repo" rev-parse HEAD)" = \
+      "$("$REAL_GIT" -C "$dir/repo" rev-parse origin/dev)" ] || fail 'origin/dev differs from HEAD'
+    [ ! -e "$dir/repo/TEMP/factory/active.json" ] || fail 'completed round left active state'
+    grep -q 'selected TEST-1' <<<"$OUT" || fail 'selection was not reported'
+    grep -q 'docs/content/docs/agents/tooling-review.md' "$dir/omp.log" \
+        || fail 'implementation prompt omitted the tooling review checklist'
+}
+
+test_stats_recording() {
+    local dir="$TMP/stats-recording" round stats
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "stats round failed: $OUT"
+    round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
+    stats="$round/stats.json"
+    [ -f "$stats" ] || fail 'round did not write stats.json'
+    [ -f "$round/events.jsonl" ] || fail 'round did not write events.jsonl'
+    jq -e '
+      .version == 1 and .status == "completed" and .resolved_rows == ["TEST-1"] and
+       (.phases | map(.phase) | index("implementation") != null) and
+       (.ocr.attempts | length >= 2) and .ocr.attempts[0].changed_path_count >= 1 and
+       .totals.fixes >= 1 and .totals.commits >= 1 and
+       .totals.omp_tokens.totalTokens > 0 and .totals.omp_cost.total > 0 and
+       .totals.ocr_actual_tokens == null and
+       .privacy.contains_prompt_text == false and .privacy.contains_finding_content == false
+    ' "$stats" >/dev/null || fail 'stats.json is missing required fields'
+    if grep -q 'fixture evidence' "$stats"; then fail 'stats.json leaked finding content'; fi
+    if grep -q '"content"' "$stats"; then fail 'stats.json leaked finding fields'; fi
+    (cd "$dir/repo" && PATH="$dir/bin:$PATH" REAL_GIT="$REAL_GIT" scripts/factory stats all --json) | \
+        jq -e '.version == 1 and (.rounds | length) == 1 and .aggregate.commits >= 1' >/dev/null \
+        || fail 'factory stats all --json did not return the round'
+}
+
+test_stats_failure_and_resume() {
+    local dir="$TMP/stats-failure" round stats
+    make_fixture "$dir"
+    OCR_SCENARIO=unavailable invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] || fail 'unavailable OCR unexpectedly succeeded'
+    round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
+    stats="$round/stats.json"
+    jq -e '.status == "failed" and (.stop_reason | test("OCR|hosted")) and
+        (.ocr.attempts | length) == 3 and .totals.ocr_reserved_tokens == 0' "$stats" >/dev/null \
+        || fail 'failed OCR attempts were not recorded without reservation'
+    OCR_SCENARIO=empty invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "stats resume failed: $OUT"
+    python3 - "$stats" <<'PY' || fail 'resumed round did not record completed phases'
+import json, sys
+data = json.load(open(sys.argv[1]))
+phases = data.get("phases", [])
+print(data.get("status"), [(p.get("phase"), p.get("attempt"), p.get("status")) for p in phases])
+raise SystemExit(0 if data.get("status") == "completed" else 1)
+PY
+}
+
+test_unconfirmed_disposition() {
+    local dir="$TMP/unconfirmed" state
+    make_fixture "$dir"
+    OCR_SCENARIO=unconfirmed invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "unconfirmed round failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'unconfirmed round did not push'
+    [ "$("$REAL_GIT" -C "$dir/repo" rev-list --count HEAD~1..HEAD)" -eq 1 ] || fail 'unconfirmed finding created a fix commit'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.dispositions[0].status == "unconfirmed" and .dispositions[0].evidence != ""' \
+        "$(dirname "$state")/ocr-triage-1.json" >/dev/null || fail 'unconfirmed evidence was not preserved'
+    grep -q 'OCR triage scan 1: 0 confirmed, 1 unconfirmed' <<<"$OUT" \
+        || fail 'triage summary did not show the confirmed/unconfirmed split'
+    grep -q 'no confirmed OCR findings to fix; proceeding to push' <<<"$OUT" \
+        || fail 'no-confirmed transition was not logged'
+}
+
+test_confirmed_fix() {
+    local dir="$TMP/confirmed" state
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "confirmed-fix round failed: $OUT"
+    [ "$("$REAL_GIT" -C "$dir/repo" rev-list --count HEAD~2..HEAD)" -eq 2 ] || fail 'confirmed finding did not get one fix commit'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'confirmed fix did not trigger exactly one rescan'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'fix round pushed more than once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.dispositions[0].status == "confirmed" and (.dispositions[0].commit | length == 40)' \
+        "$(dirname "$state")/ocr-triage-1.json" >/dev/null || fail 'fix commit was not recorded'
+    grep -q 'include any affected sibling locations' "$dir/omp.log" \
+        || fail 'triage prompt omitted sibling-location evidence'
+    grep -q 'directly equivalent siblings' "$dir/omp.log" \
+        || fail 'fix prompt omitted the sibling-path sweep'
+    grep -Fq '"rows":[],"blockers":[]' "$dir/omp.log" \
+        || fail 'triage prompt omitted a valid result example'
+    if grep -Fq '" "blockers"' "$dir/omp.log"; then fail 'triage prompt kept a malformed result example'; fi
+}
+
+test_fix_resolves_sibling() {
+    local dir="$TMP/fix-sibling" state round
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-pair OMP_SCENARIO=fix-resolves-sibling invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "sibling fix round failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'sibling fix did not trigger exactly one rescan'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'sibling fix round pushed more than once'
+    [ "$(grep -c 'Fix exactly one confirmed OCR finding' "$dir/omp.log")" -eq 1 ] \
+        || fail 'resolved sibling still invoked a second fix worker'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    round=$(dirname "$state")
+    jq -e '(.dispositions | length) == 2 and
+        (.dispositions[0].commit | length == 40) and
+        (.dispositions[0].commit == .dispositions[1].commit) and
+        .dispositions[1].status == "confirmed"' "$round/ocr-triage-1.json" >/dev/null \
+        || fail 'resolved sibling did not receive the fix commit'
+    grep -q 'list only those other disposition indices' "$dir/omp.log" \
+        && grep -q 'do not list the current index 0' "$dir/omp.log" \
+        || fail 'fix prompt omitted resolved disposition contract'
+
+    dir="$TMP/fix-resolves-mixed"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-pair OMP_SCENARIO=fix-resolves-mixed invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "mixed resolved round failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'mixed resolved fix did not trigger exactly one rescan'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'mixed resolved fix round pushed more than once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    round=$(dirname "$state")
+    jq -e '(.dispositions | length) == 2 and
+        (.dispositions[0].commit | length == 40) and
+        (.dispositions[0].commit == .dispositions[1].commit)' \
+        "$round/ocr-triage-1.json" >/dev/null || fail 'valid sibling was not recorded with the fix commit'
+    grep -q 'ignoring OCR disposition index 5 from fix result' <<<"$OUT" \
+        || fail 'invalid resolved index was not warned and ignored'
+}
+
+test_triage_tolerates_extra_keys() {
+    local dir="$TMP/triage-extra" state round
+    make_fixture "$dir"
+    OCR_SCENARIO=unconfirmed OMP_SCENARIO=triage-extra-key invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "triage extra key round failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'triage extra key round did not push once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    round=$(dirname "$state")
+    jq -e '.dispositions[0] | (.status == "unconfirmed" and (has("notes") | not))' \
+        "$round/ocr-triage-1.json" >/dev/null || fail 'triage extra key was not stripped'
+}
+
+test_fix_worker_commit_tolerance() {
+    local dir="$TMP/fix-multi" state
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-multi-commit invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "multi-commit fix failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'multi-commit fix did not rescan once'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'multi-commit fix did not push once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e --arg head "$("$REAL_GIT" -C "$dir/repo" rev-parse HEAD)" \
+        '.dispositions[0] | (.status == "confirmed" and .commit == $head)' \
+        "$(dirname "$state")/ocr-triage-1.json" >/dev/null \
+        || fail 'multi-commit fix did not record HEAD'
+
+    dir="$TMP/fix-no-commit"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-no-commit invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "zero-commit done fix failed: $OUT"
+    grep -q 'fix worker created no commit' <<<"$OUT" || fail 'zero-commit done fix was not reported'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'zero-commit fix did not rescan once'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'zero-commit fix did not push once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e --arg head "$("$REAL_GIT" -C "$dir/repo" rev-parse HEAD)" \
+        '.dispositions[0] | (.status == "confirmed" and .commit == $head)' \
+        "$(dirname "$state")/ocr-triage-1.json" >/dev/null \
+        || fail 'zero-commit fix did not record HEAD'
+}
+
+test_fix_resolved_current() {
+    local dir="$TMP/fix-current" state
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-resolves-current invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "current-index resolved round failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'current-index resolved fix did not trigger exactly one rescan'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'current-index resolved fix round pushed more than once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.dispositions[0].status == "confirmed" and (.dispositions[0].commit | length == 40)' \
+        "$(dirname "$state")/ocr-triage-1.json" >/dev/null \
+        || fail 'current-index resolved fix did not record its commit'
+}
+
+test_blocked_resume() {
+    local dir="$TMP/blocked-resume"
+    make_fixture "$dir"
+    OMP_SCENARIO=blocked invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'blocked round did not preserve state'
+    [ ! -s "$dir/pr.log" ] || fail 'blocked round pushed'
+    OMP_SCENARIO=success invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "resume failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'resumed round did not push exactly once'
+}
+
+test_worker_exit_codes() {
+    local code dir
+    for code in 3 4; do
+        dir="$TMP/exit-$code"
+        make_fixture "$dir"
+        OMP_SCENARIO="exit$code" invoke "$dir" --row TEST-1 $(hosted)
+        [ "$RC" -eq "$code" ] || fail "OMP exit $code became $RC"
+        [ -f "$dir/repo/TEMP/factory/active.json" ] && [ ! -s "$dir/pr.log" ] || fail "exit $code lost recovery state"
+        if [ "$code" = 3 ]; then
+            grep -q 'fixture OMP failure: exit 3' <<<"$OUT" || fail 'OMP failure did not surface stderr'
+            grep -q 'implementation.stderr.log' <<<"$OUT" || fail 'OMP failure did not name its stderr log'
+        fi
+    done
+    dir="$TMP/malformed"
+    make_fixture "$dir"
+    OMP_SCENARIO=malformed invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 4 ] || fail "malformed result became $RC"
+}
+
+test_ocr_failure_stops() {
+    local dir="$TMP/ocr-unavailable"
+    make_fixture "$dir"
+    OCR_SCENARIO=unavailable invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 2 ] || fail "OCR failure became $RC"
+    [ ! -s "$dir/pr.log" ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'OCR failure did not preserve an unpushed round'
+    grep -q 'fixture OCR failed: endpoint unavailable' <<<"$OUT" || fail 'OCR failure did not surface stderr'
+    grep -q 'ocr-1.stderr.log' <<<"$OUT" || fail 'OCR failure did not name its stderr log'
+    dir="$TMP/ocr-malformed"
+    make_fixture "$dir"
+    OCR_SCENARIO=malformed invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'malformed OCR report was accepted'
+}
+
+test_area_rounds() {
+    local dir="$TMP/area-rounds"
+    make_fixture "$dir" $'TEST-1|v0.0.0|TEST\nTEST-2|v0.0.0|TEST'
+    invoke "$dir" --area TEST --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] || fail "area drain failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 2 ] || fail 'two rounds did not push once each'
+    [ -f "$dir/closed/TEST-1" ] && [ -f "$dir/closed/TEST-2" ] || fail 'area drain did not close both rows'
+}
+
+test_control_plane_stop() {
+    local dir="$TMP/control"
+    make_fixture "$dir"
+    OMP_SCENARIO=control invoke "$dir" --row TEST-1 --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'control plane changed; restart factory' <<<"$OUT" \
+        || fail "control-plane round did not stop: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'control-plane round was not pushed once'
+}
+
+test_ready_push_resume_no_duplicate() {
+    local dir="$TMP/push-resume" state round
+    make_fixture "$dir"
+    invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "setup round failed: $OUT"
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    round=$(dirname "$state")
+    jq '.phase = "ready_push"' "$state" > "$round/state.tmp"
+    mv "$round/state.tmp" "$state"
+    cp "$state" "$dir/repo/TEMP/factory/active.json"
+    invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "landed-push resume failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'landed push was repeated'
+}
+
+test_preflight_refusals() {
+    local dir="$TMP/preflight"
+    make_fixture "$dir"
+    invoke "$dir" --row TEST-1
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] || fail 'missing hosted OCR config did not refuse before OMP'
+    invoke "$dir" --row TEST-1 --ocr-provider basalt --ocr-model local
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] || fail 'Basalt fallback did not refuse'
+    printf 'dirty\n' >> "$dir/repo/file.txt"
+    invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] || fail 'dirty tree did not refuse before OMP'
+    "$REAL_GIT" -C "$dir/repo" checkout -q -- file.txt
+    OPEN_PR=1 invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] || fail 'open dev PR did not refuse before OMP'
+    mkdir -p "$dir/repo/TEMP/factory/lock"
+    invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] || fail 'live lock did not refuse before OMP'
+}
+
+test_empty_queue() {
+    local dir="$TMP/empty-queue"
+    make_fixture "$dir"
+    touch "$dir/closed/TEST-1"
+    invoke "$dir" --area TEST --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'no open rows' <<<"$OUT" || fail "empty queue failed: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] || fail 'empty queue invoked work or push'
+    invoke "$dir" --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'selected roadmap scope has no open rows$' <<<"$OUT" \
+        && ! grep -q 'outside REL' <<<"$OUT" \
+        || fail "all-closed global drain printed REL hint: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] || fail 'all-closed global drain invoked work or push'
+    invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'release-check v0.0.0: 0 open of 1 row(s)' <<<"$OUT" \
+        && grep -q 'selected roadmap scope has no open rows$' <<<"$OUT" \
+        && ! grep -q 'outside REL' <<<"$OUT" \
+        || fail "all-closed release drain printed REL hint: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] || fail 'all-closed release drain invoked work or push'
+}
+
+test_only_rel_drain() {
+    local dir="$TMP/only-rel-release"
+    make_fixture "$dir" 'REL-1|v0.0.0|REL'
+    invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'release-check v0.0.0: 1 open of 1 row(s)' <<<"$OUT" \
+        && grep -q 'REL-1  fixture' <<<"$OUT" \
+        && grep -q 'no open rows outside REL' <<<"$OUT" \
+        || fail "only-REL release drain failed: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
+        || fail 'only-REL release drain invoked work or push'
+    dir="$TMP/only-rel-global"
+    make_fixture "$dir" 'REL-1|v0.0.0|REL'
+    invoke "$dir" --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'no open rows outside REL' <<<"$OUT" \
+        && ! grep -q 'release-check' <<<"$OUT" \
+        || fail "only-REL global drain failed: $OUT"
+    [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
+        || fail 'only-REL global drain invoked work or push'
+    dir="$TMP/only-rel-area"
+    make_fixture "$dir" 'REL-1|v0.0.0|REL'
+    invoke "$dir" --area REL --dry-run
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected REL-1' <<<"$OUT" \
+        || fail "only-REL area selection failed: $OUT"
+    [ ! -e "$dir/repo/TEMP/factory" ] || fail 'only-REL area dry-run created factory state'
+    invoke "$dir" --row REL-1 --dry-run
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected REL-1' <<<"$OUT" \
+        || fail "REL row selection failed: $OUT"
+    [ ! -e "$dir/repo/TEMP/factory" ] || fail 'REL row dry-run created factory state'
+    dir="$TMP/mixed-release"
+    make_fixture "$dir" $'TEST-1|v0.0.0|TEST\nREL-1|v0.0.0|REL'
+    invoke "$dir" --release v0.0.0 --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected TEST-1' <<<"$OUT" \
+        && ! grep -q 'factory: selected REL-1' <<<"$OUT" \
+        && grep -q 'release-check v0.0.0: 1 open of 2 row(s)' <<<"$OUT" \
+        && grep -q 'REL-1  fixture' <<<"$OUT" \
+        && grep -q 'no open rows outside REL' <<<"$OUT" \
+        || fail "mixed release drain failed: $OUT"
+    [ -f "$dir/closed/TEST-1" ] && [ ! -f "$dir/closed/REL-1" ] \
+        || fail 'mixed release drain did not close only TEST-1'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] \
+        || fail 'mixed release drain did not push exactly one non-REL round'
+    dir="$TMP/mixed-global"
+    make_fixture "$dir" $'TEST-1|v0.0.0|TEST\nREL-1|v0.0.0|REL'
+    invoke "$dir" --rounds 0 $(hosted)
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected TEST-1' <<<"$OUT" \
+        && ! grep -q 'factory: selected REL-1' <<<"$OUT" \
+        && grep -q 'no open rows outside REL' <<<"$OUT" \
+        && ! grep -q 'release-check' <<<"$OUT" \
+        || fail "mixed global drain failed: $OUT"
+    [ -f "$dir/closed/TEST-1" ] && [ ! -f "$dir/closed/REL-1" ] \
+        || fail 'mixed global drain did not close only TEST-1'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] \
+        || fail 'mixed global drain did not push exactly one non-REL round'
+}
+
+test_worker_output_refusals() {
+    local dir="$TMP/no-commit"
+    make_fixture "$dir"
+    OMP_SCENARIO=no-commit invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'no-commit worker was accepted'
+    [ ! -s "$dir/pr.log" ] || fail 'no-commit worker pushed'
+    dir="$TMP/dirty-worker"
+    make_fixture "$dir"
+    OMP_SCENARIO=dirty invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'dirty worker was accepted'
+    [ ! -s "$dir/pr.log" ] || fail 'dirty worker pushed'
+}
+
+test_scope_enforcement() {
+    local dir="$TMP/release-scope"
+    make_fixture "$dir" 'TEST-1|v1.2.3|TEST'
+    invoke "$dir" --release v1.2.3 $(hosted)
+    [ "$RC" -eq 0 ] || fail "release selection failed: $OUT"
+    dir="$TMP/row-scope"
+    make_fixture "$dir"
+    OMP_SCENARIO=cross-scope invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'explicit row scope allowed adjacent work'
+}
+
+test_release_heading_refusal() {
+    local dir="$TMP/release-heading"
+    make_fixture "$dir" 'TEST-1|v1.2.3 - fixture heading|TEST'
+    invoke "$dir" --release v1.2.3 --dry-run
+    [ "$RC" -eq 0 ] && grep -q 'factory: selected TEST-1' <<<"$OUT" \
+        || fail "release heading with suffix was not matched: $OUT"
+    invoke "$dir" --release v9.9.9 --dry-run
+    [ "$RC" -ne 0 ] && grep -q 'no rows under a `## v9.9.9 - ...` heading' <<<"$OUT" \
+        || fail "unknown release dry-run looked successful: $OUT"
+    invoke "$dir" --release v9.9.9 --rounds 0 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] && [ ! -s "$dir/pr.log" ] \
+        || fail "unknown release drain looked successful: $OUT"
+    if FIXTURE="$dir" "$dir/repo/scripts/roadmap" release-check v9.9.9 --open \
+        >"$dir/release-check.out" 2>"$dir/release-check.err"; then
+        fail 'release-check stub accepted an unknown release'
+    fi
+    grep -q 'no rows under a `## v9.9.9 - ...` heading' "$dir/release-check.err" \
+        || fail 'release-check stub did not report the unknown release heading'
+}
+
+test_budget_enforcement() {
+    local dir="$TMP/cost-budget"
+    make_fixture "$dir"
+    invoke "$dir" --row TEST-1 --max-cost 1 --max-total-cost 0.5 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/omp.log" ] || fail 'OMP reservation exceeded the total budget'
+    dir="$TMP/ocr-scan-budget"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-always invoke "$dir" --row TEST-1 --max-ocr-scans 1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'OCR scan limit pushed'
+    grep -q 'OCR scan budget exhausted' <<<"$OUT" || fail 'OCR scan limit message was unclear'
+    [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'OCR budget failure lost resume state'
+    dir="$TMP/ocr-token-budget"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 --ocr-max-tokens 10 \
+        --max-total-ocr-tokens 10 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'total OCR token budget allowed a rescan'
+}
+
+test_unlimited_ocr_budgets() {
+    local dir="$TMP/ocr-unlimited" state
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-many invoke "$dir" --row TEST-1 --max-ocr-scans 0 \
+        --ocr-max-tokens 10 --max-total-ocr-tokens 0 $(hosted)
+    [ "$RC" -eq 0 ] || fail "unlimited OCR budgets failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 6 ] || fail 'zero scan budget did not run every required scan'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'unlimited OCR round did not push once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.limits.max_ocr_scans == 0 and .ocr.max_total_tokens == 0
+        and .scan == 6 and .ocr_tokens_reserved == 60' "$state" >/dev/null \
+        || fail 'zero OCR budgets were not persisted as unlimited'
+    grep -q 'total reservation 60/unlimited' <<<"$OUT" \
+        || fail 'unlimited total-token reservation was not labelled'
+    dir="$TMP/ocr-unlimited-resume"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 --max-ocr-scans 1 \
+        --ocr-max-tokens 10 --max-total-ocr-tokens 10 $(hosted)
+    [ "$RC" -ne 0 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'budget setup did not interrupt'
+    OCR_SCENARIO=confirmed-once invoke "$dir" --resume --max-ocr-scans 0 --max-total-ocr-tokens 0
+    [ "$RC" -eq 0 ] || fail "resume with unlimited OCR budgets failed: $OUT"
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.limits.max_ocr_scans == 0 and .ocr.max_total_tokens == 0' "$state" >/dev/null \
+        || fail 'zero resume overrides were not persisted'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'unlimited resume round did not push once'
+}
+
+test_pending_triage_refusal() {
+    local dir="$TMP/pending-triage"
+    make_fixture "$dir"
+    OCR_SCENARIO=unconfirmed OMP_SCENARIO=triage-pending invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'pending triage was accepted'
+}
+
+test_failed_ocr_retries_same_scan() {
+    local dir="$TMP/ocr-retry" state
+    make_fixture "$dir"
+    OCR_SCENARIO=unavailable-once invoke "$dir" --row TEST-1 --max-ocr-scans 1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "transient OCR retry failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'transient OCR was not retried once'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'transient OCR retry did not push once'
+    grep -Fq 'attempt 1/3 failed' <<<"$OUT" || fail 'OCR retry attempt was not reported'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.scan == 1 and .ocr_tokens_reserved == 250000' "$state" >/dev/null \
+        || fail 'transient OCR retry consumed the wrong scan or reservation'
+
+    dir="$TMP/ocr-retry-exhausted"
+    make_fixture "$dir"
+    OCR_SCENARIO=unavailable invoke "$dir" --row TEST-1 --max-ocr-scans 1 $(hosted)
+    [ "$RC" -eq 2 ] || fail "persistent OCR failure became $RC"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 3 ] || fail 'persistent OCR failure did not use three attempts'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.scan == 0 and .ocr_tokens_reserved == 0 and .phase == "ocr"' "$state" >/dev/null \
+        || fail 'failed OCR attempts consumed a scan or token reservation'
+    OCR_SCENARIO=empty invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "OCR retry resume failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 4 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] \
+        || fail 'failed OCR retry did not reuse scan 1 and push once'
+}
+
+test_resume_budget_overrides() {
+    local dir="$TMP/resume-budget" state round
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 --max-ocr-scans 1 \
+        --ocr-max-tokens 10 --max-total-ocr-tokens 10 $(hosted)
+    [ "$RC" -ne 0 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'budget setup did not interrupt'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    round=$(dirname "$state")
+    jq '.version = 1 | .limits.max_ocr_rounds = .limits.max_ocr_scans | del(.limits.max_ocr_scans)' \
+        "$state" > "$round/state.tmp"
+    mv "$round/state.tmp" "$state"
+    cp "$state" "$dir/repo/TEMP/factory/active.json"
+    invoke "$dir" --resume --ocr-model other-model
+    [ "$RC" -ne 0 ] && grep -q 'persisted OCR provider/model' <<<"$OUT" || fail 'resume accepted a changed OCR model'
+    OCR_SCENARIO=confirmed-once invoke "$dir" --resume --max-ocr-scans 2 --max-total-ocr-tokens 20
+    [ "$RC" -eq 0 ] || fail "resume budget override failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'resume override round did not push once'
+    jq -e '.version == 2 and .limits.max_ocr_scans == 2 and .ocr.max_total_tokens == 20
+        and (.limits | has("max_ocr_rounds") | not)' "$state" >/dev/null \
+        || fail 'resume override was not migrated and persisted'
+}
+
+test_carried_triage_and_nonconvergence() {
+    local dir="$TMP/carried" round
+    make_fixture "$dir"
+    OCR_SCENARIO=carried-unconfirmed invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "carried unconfirmed round failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'mixed finding fixture did not rescan'
+    [ "$(grep -c 'Triage every new OCR finding' "$dir/omp.log")" -eq 1 ] \
+        || fail 'carried unconfirmed finding invoked triage again'
+    [ "$(grep -c 'Fix exactly one confirmed OCR finding' "$dir/omp.log")" -eq 1 ] \
+        || fail 'carried unconfirmed finding created a fix'
+    round=$(dirname "$(find "$dir/repo/TEMP/factory" -name state.json | head -1)")
+    jq -e '.dispositions | length == 1 and .[0].status == "unconfirmed"
+        and (.[0].evidence | contains("carried from scan 1"))' "$round/ocr-triage-2.json" >/dev/null \
+        || fail 'unconfirmed disposition was not carried by fingerprint'
+    dir="$TMP/nonconvergent"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-always invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'repeated confirmed finding was pushed'
+    grep -q 'OCR non-convergence' <<<"$OUT" || fail 'repeated confirmed finding lacked an explicit stop reason'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 3 ] || fail 'non-convergence did not scan through the repeat evidence'
+    [ "$(grep -c 'Fix exactly one confirmed OCR finding' "$dir/omp.log")" -eq 2 ] \
+        || fail 'non-convergence did not bound the repeated fix attempts'
+}
+
+test_partial_worker_sessions_resume() {
+    local dir="$TMP/resume-fix"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-partial invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 3 ] && [ -n "$("$REAL_GIT" -C "$dir/repo" status --porcelain)" ] \
+        || fail 'partial fix worker did not leave a dirty resumable session'
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=success invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "partial fix resume failed: $OUT"
+    grep -q -- '--continue' "$dir/omp.log" || fail 'fix resume did not continue its OMP session'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'partial fix resume did not push exactly once'
+    dir="$TMP/resume-triage"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=triage-partial invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 3 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] \
+        || fail 'partial triage worker did not preserve state'
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=success invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "partial triage resume failed: $OUT"
+    grep -q -- '--continue' "$dir/omp.log" || fail 'triage resume did not continue its OMP session'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'partial triage resume did not push exactly once'
+}
+
+test_interrupted_fix_adoption() {
+    local dir="$TMP/fix-adoption"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-exit3 invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 3 ] && [ -f "$dir/repo/TEMP/factory/active.json" ] || fail 'interrupted fix did not preserve state'
+    [ ! -s "$dir/pr.log" ] || fail 'interrupted fix pushed'
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=success invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "fix adoption resume failed: $OUT"
+    [ "$("$REAL_GIT" -C "$dir/repo" rev-list --count HEAD~2..HEAD)" -eq 2 ] || fail 'resume duplicated the fix commit'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'adopted fix did not push exactly once'
+}
+
+test_gdscript_mirror_required() {
+    local dir="$TMP/gdscript-mirror"
+    make_fixture "$dir"
+    OMP_SCENARIO=gdscript invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'missing GDScript OCR mirror was accepted'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 3 ] || fail 'GDScript mirror failure was not retried twice'
+}
+
+test_dotenv_loading() {
+    (
+        source "$SOURCE_ROOT/scripts/factory"
+        local dir="$TMP/dotenv"
+        mkdir -p "$dir"
+        cat > "$dir/.env" <<'EOF'
+# Data only: quotes are stripped and existing environment values win.
+GPTY_OCR_PROVIDER=file-provider
+export OPENCODE_API_KEY='file-secret'
+GPTY_OCR_MODEL="file model"
+EOF
+        GPTY_OCR_MODEL=explicit-model
+        export GPTY_OCR_MODEL
+        unset GPTY_OCR_PROVIDER OPENCODE_API_KEY
+        load_env_file "$dir/.env"
+        [ "$GPTY_OCR_PROVIDER" = file-provider ] || fail 'dotenv provider was not loaded'
+        [ "$GPTY_OCR_MODEL" = explicit-model ] || fail 'dotenv overrode the environment'
+        [ "$OPENCODE_API_KEY" = file-secret ] || fail 'dotenv credential was not exported'
+        printf 'OPENCODE_API_KEY=$(touch %s)\n' "$dir/pwned" > "$dir/.env"
+        unset OPENCODE_API_KEY
+        load_env_file "$dir/.env"
+        [ "$OPENCODE_API_KEY" = "\$(touch $dir/pwned)" ] || fail 'dotenv value was expanded'
+        [ ! -e "$dir/pwned" ] || fail 'dotenv executed command substitution'
+    )
+}
+
+test_duration_and_time_budget() {
+    (
+        source "$SOURCE_ROOT/scripts/factory"
+        [ "$(duration_seconds 1h30m)" = 5400 ] || fail 'compound duration parsing failed'
+        if duration_seconds nope >/dev/null 2>&1; then fail 'invalid duration was accepted'; fi
+        if (require_positive_number nan test >/dev/null 2>&1); then fail 'non-finite cost was accepted'; fi
+        MAX_TOTAL_TIME=1s
+        SECONDS=2
+        if (check_total_time >/dev/null 2>&1); then fail 'exhausted total time was accepted'; fi
+    )
+}
+
+test_gate_repair_recovers() {
+    local dir="$TMP/gate-repair-success" round
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-repair invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "gate-repair round failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 2 ] || fail 'gate repair did not produce exactly two push attempts'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'gate-repair commits did not trigger a fresh OCR scan'
+    round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
+    [ -f "$round/ci-check-1/tests.log" ] || fail 'failed gate log was not preserved in the round'
+    [ "$("$REAL_GIT" -C "$dir/repo" rev-list --count HEAD~2..HEAD)" -eq 2 ] || fail 'gate repair did not add its own commit'
+    grep -q 'sweep sibling paths, platform variants' "$dir/omp.log" \
+        || fail 'gate-repair prompt omitted the sibling-path sweep'
+    grep -Fq '"rows":[],"blockers":[]' "$dir/omp.log" \
+        || fail 'gate-repair prompt omitted a valid result example'
+    if grep -Fq '" "blockers"' "$dir/omp.log"; then fail 'gate-repair prompt kept a malformed result example'; fi
+}
+
+test_gate_failure_bounds() {
+    local dir="$TMP/gate-no-budget" round
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-always invoke "$dir" --row TEST-1 --max-gate-repairs 0 $(hosted)
+    [ "$RC" -ne 0 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'zero repair budget retried the gate'
+    if grep -q 'Diagnose and repair' "$dir/omp.log"; then fail 'zero repair budget invoked a worker'; fi
+    round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
+    [ -f "$round/ci-check-1/tests.log" ] || fail 'zero-budget failure lost gate logs'
+    dir="$TMP/gate-repeat-failure"
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-always OMP_SCENARIO=gate-repair invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ "$(wc -l < "$dir/pr.log")" -eq 2 ] || fail 'repeated gate failure exceeded its repair budget'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'repeated gate failure skipped repaired-diff OCR'
+    dir="$TMP/gate-external"
+    make_fixture "$dir"
+    PR_SCENARIO=external-fail invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 2 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'external push failure was retried'
+    if grep -q 'Diagnose and repair' "$dir/omp.log"; then fail 'external push failure invoked a repair worker'; fi
+}
+
+test_gate_repair_refusals() {
+    local dir="$TMP/gate-no-commit"
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-no-commit invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'no-commit repair retried the gate'
+    grep -q 'produced no commits' <<<"$OUT" || fail 'no-commit repair was not named'
+    dir="$TMP/gate-blocked"
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-blocked invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'blocked repair retried the gate'
+    grep -q 'external gate blocker' <<<"$OUT" || fail 'blocked repair reason was lost'
+}
+
+test_gate_repair_resume_adoption() {
+    local dir="$TMP/gate-resume"
+    make_fixture "$dir"
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-exit3 invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 3 ] || fail "interrupted gate repair became $RC"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'interrupted gate repair pushed'
+    PR_SCENARIO=gate-fail-once OMP_SCENARIO=gate-repair invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "gate-repair resume failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 2 ] || fail 'resumed gate repair did not push exactly once more'
+    [ "$(grep -c 'Diagnose and repair' "$dir/omp.log")" -eq 1 ] || fail 'resume repeated the completed gate-repair worker'
+    grep -q 'adopting the interrupted gate-repair commits' <<<"$OUT" || fail 'resume did not adopt the repair commit'
+}
+
+test_dirty_resume_refusal() {
+    local dir="$TMP/dirty-resume"
+    make_fixture "$dir"
+    OMP_SCENARIO=blocked invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] || fail 'blocked setup unexpectedly succeeded'
+    printf 'dirty\n' >> "$dir/repo/file.txt"
+    invoke "$dir" --resume
+    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'dirty resume was accepted'
+}
+
+check 'unknown option' test_unknown_option
+check 'dry-run is inert' test_dry_run_inert
+check 'dotenv-only round reaches preflight and push' test_dotenv_only_round
+check 'empty OCR success and push' test_empty_success
+check 'round statistics are recorded and queryable' test_stats_recording
+check 'failed OCR and resume statistics are recorded' test_stats_failure_and_resume
+check 'unconfirmed disposition without fix' test_unconfirmed_disposition
+check 'confirmed finding one fix and rescan' test_confirmed_fix
+check 'fix resolving a sibling confirmed finding records both' test_fix_resolves_sibling
+check 'fix result listing the current disposition index completes' test_fix_resolved_current
+check 'triage extra keys are ignored and stripped' test_triage_tolerates_extra_keys
+check 'fix worker multi-commit and zero-commit done results are tolerated' test_fix_worker_commit_tolerance
+check 'blocked round resumes' test_blocked_resume
+check 'worker exit codes and malformed result' test_worker_exit_codes
+check 'OCR failures stop before push' test_ocr_failure_stops
+check 'area selector drains bounded rounds' test_area_rounds
+check 'control plane pushes then stops' test_control_plane_stop
+check 'landed push resume does not repeat push' test_ready_push_resume_no_duplicate
+check 'preflight refusals happen before OMP' test_preflight_refusals
+check 'empty queue exits without OMP' test_empty_queue
+check 'only-REL and mixed rows drain without pushing REL' test_only_rel_drain
+check 'no-commit and dirty workers refuse push' test_worker_output_refusals
+check 'release and exact-row scope enforcement' test_scope_enforcement
+check 'unknown release headings refuse selection and release-check' test_release_heading_refusal
+check 'cost, OCR-scan and OCR-token budgets' test_budget_enforcement
+check 'zero OCR budgets mean unlimited scans and tokens' test_unlimited_ocr_budgets
+check 'pending triage refuses push' test_pending_triage_refusal
+check 'failed OCR retries the same scan without budget use' test_failed_ocr_retries_same_scan
+check 'resume budget overrides persist and migrate v1 state' test_resume_budget_overrides
+check 'triage carries forward and repeated findings stop' test_carried_triage_and_nonconvergence
+check 'partial triage and fix sessions resume with continue' test_partial_worker_sessions_resume
+check 'interrupted fix commit is adopted once' test_interrupted_fix_adoption
+check 'failed gate is repaired and rescanned' test_gate_repair_recovers
+check 'gate repair and external failure bounds' test_gate_failure_bounds
+check 'no-commit and blocked gate repairs refuse retry' test_gate_repair_refusals
+check 'interrupted gate repair is adopted once' test_gate_repair_resume_adoption
+check 'dirty resume refuses work' test_dirty_resume_refusal
+check 'GDScript mirror is mandatory' test_gdscript_mirror_required
+check 'duration parsing and total-time budget' test_duration_and_time_budget
+check 'dotenv loading and precedence' test_dotenv_loading
+
+[ "$FAILURES" -eq 0 ] || exit 1
+printf 'factory-selftest: all checks passed\n'

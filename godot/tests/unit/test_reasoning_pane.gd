@@ -239,6 +239,25 @@ func test_the_turn_cap_is_visible():
 		"the view must say why the turn stops")
 
 
+## A byte cap that lands exactly after a complete UTF-8 sequence keeps it;
+## only a sequence the cap split is dropped (no replacement glyph).
+func test_the_turn_cap_keeps_complete_trailing_utf8():
+	var cases := [
+		["éx", 2, "é"],
+		["a中b", 4, "a中"],
+		["a😀b", 5, "a😀"],
+		["aéx", 2, "a"],
+		["a中b", 3, "a"],
+		["a😀b", 4, "a"],
+		["é", 1, ""],
+		["plain", 5, "plain"],
+	]
+	for c in cases:
+		var got: String = _pane._truncate_utf8(c[0], int(c[1]))
+		assert_eq(got, c[2], "cap %d of %s" % [c[1], c[0]])
+		assert_false(got.contains("\uFFFD"), "no replacement glyph for %s" % [c[0]])
+
+
 ## The idle instructions contain the protocol probe command; a Label could not
 ## be selected, so a user had to retype it.
 func test_the_status_instructions_can_be_selected_and_copied():

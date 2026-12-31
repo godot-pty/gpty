@@ -307,17 +307,22 @@ func _parse_plugin_concepts():
 ## name: an unknown name is the caller's error, and appending `{name, enabled}`
 ## for it would invent a rule with no trigger and no actions, which never fires
 ## but is listed by `conceptList` and grows `concepts.json` one call at a time.
+## Also false for a concept the observer migration pins disabled: an overlay
+## claiming `enabled: true` would still merge and persist as `false`, so the
+## toggle must refuse instead of reporting a state change it cannot make.
 func toggle_concept(name: String) -> bool:
 	# Find the current enabled state from merged concepts
 	var merged = _merge_concepts()
 	var current_enabled = true
 	var known := false
+	var migrated_off := false
 	for c in merged:
 		if c is Dictionary and c.get("name", "") == name:
 			current_enabled = c.get("enabled", true)
 			known = true
+			migrated_off = _has_observer_target(c)
 			break
-	if not known:
+	if not known or migrated_off:
 		return false
 	var new_enabled = not current_enabled
 	var user = _load_from_file()
@@ -581,9 +586,17 @@ func _migrate_trigger(entry: Dictionary, default: Dictionary):
 # accepts captures. Disable legacy observer-target concepts so terminal
 # redraws cannot silently start Inspector jobs.
 func _migrate_actions_target(entry: Dictionary):
+	if _has_observer_target(entry):
+		entry["enabled"] = false
+
+## Whether any action targets the removed `observer` pane — the condition
+## `_migrate_actions_target` disables a concept for, shared with
+## `toggle_concept` so the toggle refuses the same entries the merge pins off.
+func _has_observer_target(entry: Dictionary) -> bool:
 	var actions = entry.get("actions", [])
 	if not (actions is Array):
-		return
+		return false
 	for action in actions:
 		if action is Dictionary and action.get("target", "") == "observer":
-			entry["enabled"] = false
+			return true
+	return false

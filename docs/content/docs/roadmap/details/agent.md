@@ -737,3 +737,22 @@ handle_extension_ui (468-484) can fail its stdin write with BrokenPipe mid-turn,
 is re-prompted on a fresh child and the answer streams twice. Recipe: Stub child streams a Delta
 then sends an extension_ui_request and closes stdin: prompt retries and emits the answer twice for
 the same turn. Consequence inferred, not reproduced.
+
+## AGENT-48
+
+**Retry OMP only when an exiting child closes stdout before answering** - `BackendError::ChildGone`
+now covers EOF before any response frame as well as `BrokenPipe`. This closes the observed window
+where an exiting child accepts the prompt write, closes stdout before responding, and previously
+ended the turn with `omp stdout closed early` instead of receiving one fresh-child retry.
+`OmpProcess::prompt` tracks whether any response frame arrived; EOF after that point remains `omp
+stdout closed early`, so a partially served prompt is never replayed into another child. The backend
+README records the retry boundary.
+
+Verification: the new `omp_session_retries_eof_before_a_response` and
+`omp_session_does_not_replay_a_partial_response` regressions pass alongside the original respawn and
+closed-pipe tests under four test threads; `cargo test -p gpty-ai` passed 43 tests, `cargo clippy -p
+gpty-ai -- -D warnings` and `cargo fmt --all -- --check` passed, and `cargo test --workspace` passed
+738 tests (23 suites, two ignored) with default parallelism—the mode that failed the factory's
+pre-push gate.
+
+Commits: 9441964

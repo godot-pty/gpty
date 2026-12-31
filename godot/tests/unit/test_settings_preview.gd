@@ -133,6 +133,24 @@ func test_the_scope_strip_appears_only_when_the_sidebar_carries_it():
 	assert_false(_sample().effect_surface().wants_backdrop(),
 		"sidebar-only leaves the pane's ground plain")
 
+## GUI-233: the strip stands in for the sidebar's text on the user's sidebar
+## colour, so its bars follow the same derived ink instead of the theme's muted
+## ink that washes out on a light sidebar under dark chrome.
+func test_the_strip_bars_take_the_sidebar_derived_ink():
+	SettingsManager.cfg_effect = "crt"
+	SettingsManager.cfg_effect_intensity = UiEffects.FULL
+	SettingsManager.cfg_effect_scope = UiEffects.SCOPE_BOTH
+	SettingsManager.cfg_sidebar_bg = Color("d6d7dd")
+	_preview.refresh()
+	assert_eq(_preview._strip_bars.size(), 3, "the preview draws three sample bars")
+	if _preview._strip_bars.is_empty():
+		return
+	var ink := UiPalette.readable_ink(Color("d6d7dd"))
+	assert_eq((_preview._strip_bars[0] as ColorRect).color, ink,
+		"the sidebar strip bars use the sidebar's derived ink")
+	assert_gte(UiTokens.contrast_ratio(ink, Color("d6d7dd")), 4.5,
+		"the derived strip ink clears the pair minimum on the sidebar ground")
+
 func test_a_cue_test_is_rate_limited_like_a_concept_fire():
 	assert_true(_preview.play_cue("tint", "DANGER"), "the first cue starts")
 	var cue := _sample().cue_layer()
@@ -238,6 +256,24 @@ func test_graph_sample_shows_a_static_fixture_graph():
 	assert_true(_preview.caption_text().contains("scale 100 %"), _preview.caption_text())
 	assert_eq(str(graph.accessibility_name), _preview.caption_text(),
 		"the sample's accessible name is the caption the reader announces")
+
+func test_the_graph_sample_pins_through_a_focus_steal():
+	# GUI-236: the preview's embedded VaultGraph3D is the sibling view a
+	# capture photographs; pin_view keeps its SubViewport renderable through a
+	# desktop focus steal and unpinning hands the pause back.
+	_preview.show_graph_sample()
+	await wait_frames(3)
+	var graph := _preview._graph
+	assert_not_null(graph, "the Performance preview builds the real graph view")
+	if graph == null:
+		return
+	graph.pin_view()
+	graph.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	assert_ne(graph._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"the pinned preview sample keeps its render alive through a focus steal")
+	graph.unpin_view()
+	assert_eq(graph._viewport.render_target_update_mode, SubViewport.UPDATE_DISABLED,
+		"unpinning hands the focus-out pause back to production behavior")
 
 func test_graph_caption_follows_the_store():
 	_preview.show_graph_sample()

@@ -64,7 +64,8 @@ and §6's quality lens apply unchanged.
 
 ## 2. Roadmap sessions: pick the head row and the adjacent ones
 
-- `./scripts/roadmap next` is the head: the first ⬜ of the earliest unfinished release.
+- `./scripts/roadmap next` is the head: the first ⬜ non-`REL` row of the earliest unfinished
+  release (`REL` release-time rows sit last and are skipped mid-cycle).
   `./scripts/roadmap show <ID>` reads its record; `grep '⬜' docs/content/docs/roadmap/<chain>.md`
   lists the release's open rows.
 - Pull an adjacent row into the session only when the shared context saves real work:
@@ -106,7 +107,7 @@ Shape (the v0.8.8 close-out plan is the reference):
   test for the combination rather than trusting the read (measured 2026-12-01: the
   centered action's keep-the-clip-as-is line left a zero-width label, and the
   verification capture - not the suite - caught it).
-- **Release close-out rows** - if the set contains a release's recapture or DOCS
+- **Release close-out rows** - if the set contains a release's recapture or `REL`
   changelog row, read `skill://release`'s Screenshots and Cost checkpoints while
   planning the phases, not after: the `vX.Y.Z_1.png` launch grab, the per-preset
   cost-ledger move and the review-pause payload belong to that runbook, and a plan
@@ -137,7 +138,9 @@ session's new commits (fall back to `--from origin/main` when `origin/dev` does 
 exist yet; a short-lived branch off `main` keeps `--from origin/main`) and triage
 every HIGH/CRITICAL finding (fix it or record the concrete reason); if `ocr` or the
 local Basalt endpoint is unavailable, say so out loud rather than skipping silently -
-the pre-commit hook is staged-only and advisory. **Explicit stop:** a session ends at
+the pre-commit hook is staged-only and advisory. This pre-close scan belongs to an
+interactive session; a `scripts/factory` worker yields after local close-out and its
+driver runs hosted OCR over the exact round range instead. **Explicit stop:** a session ends at
 the pushed branch - run `skill://gpty-feature-wrap-up` (expected before closing), then
 `skill://gpty-session-close` pushes with `scripts/pr push` and stops there. Never
 open the `dev→main` PR in the plan's last phase: that is `skill://gpty-merge`, called

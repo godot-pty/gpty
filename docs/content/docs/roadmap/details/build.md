@@ -5815,91 +5815,6 @@ status digit.
 
 Commits: 98bd5b4, 3ad3eaa
 
-## BUILD-307
-
-**The four-skill session lifecycle runs as a factory loop, with an opt-in maintainer-approve mode** - filed
-2026-12-15 and updated 2026-12-17 for the split lifecycle: a roadmap session is still a chain of
-hand-driven steps across a human-started OMP session: `skill://gpty-session-plan` (branch off
-current main, pick the head row and adjacent rows, write `TEMP/<slug>_PLAN.md`),
-`skill://gpty-roadmap-task` (implement, scoped gates, branch OCR review, push as bot),
-`skill://gpty-feature-wrap-up` (walk the docs mirrors; expected before closing),
-`skill://gpty-session-close` (push `dev` as the bot and stop), the optional
-`skill://gpty-session-retro` (file findings as rows), and `skill://gpty-merge` (open the `dev→main`
-PR, watch the required checks, stop for maintainer approval, reset after the merge). Nothing chains
-one round into the next: the queue drains only when a human opens a fresh OMP session and types the
-canonical opening prompt again.
-
-What exists today (measured against OMP 19.7.0 and the scripts at HEAD): OMP print mode (`omp -p`,
-non-interactive) runs one session and exits, so a new process is a fresh context window;
-`--output-schema FILE` makes the run end in a structured yield (strict mode exits 4 on a schema
-violation), `--max-cost USD` stops at a spend cap (print mode exits 3), `--max-time` bounds wall
-clock, `--auto-approve` skips tool approval prompts, `--wait-async` drains background jobs before
-exit, and prompt files load with `@FILE`. `omp --mode rpc` exposes `new_session` and `clear_context`
-if a warm process is ever preferred (`gpty-ai` already speaks that protocol). The queue and round
-inputs are already durable outside context: `./scripts/roadmap next --json` is the queue pointer
-(`--limit`, `--chain`, `--area`), closed rows carry `Commits:`/`Landed:`, `TEMP/` plans are
-disposable working memory, and wrap-up or retro findings become rows at discovery, so a fresh
-process loses nothing a round needs and no transcript history is required between rounds.
-
-The gates are also already deterministic commands: the pre-push full `ci-check --stamped`,
-`./scripts/ocr-review --from origin/main`, `./scripts/pr push` (bot push, splitting
-workflow-touching commits to the maintainer key), `./scripts/pr open` (bot-authored PR),
-`./scripts/pr checks <PR> --wait` (required set, names a wedged run), and `./scripts/pr land <PR>
---approve` (bot-author guard, maintainer approval through the local `gh auth token`, auto-merge
-enqueue, merge wait, prune, post-merge runs). The ruleset requires the bot as last pusher and the
-maintainer as approver, so the landing credential already exists locally.
-
-Fix direction. Add `scripts/factory` (bash, `set -euo pipefail`, `--help`, sourceable pure helpers,
-and `scripts/factory selftest` with PATH stubs for `omp`, `gh` and `git` in the style of `scripts/pr
-selftest`). Register it in `scripts/ci-classes.env` `TOOLING_PATTERNS` and exercise it from
-`scripts/tooling-smoke` (`bash -n` plus selftest), so an edit to it stays a tooling-class range;
-`scripts/**` in `REUSE.toml` already covers the new files. One round is one fresh `omp -p
-@scripts/factory-round.md` run. The round prompt is the canonical session-plan opening prompt (the
-skill stays canonical; the prompt points at it) plus the strict order: plan the next row set, run
-roadmap-task per row, run the session-diff OCR review, run feature-wrap-up (expected), run
-session-retro when warranted (optional), run session-close to push `dev` and stop, then yield
-`{status, rows, branch, commits, pr, blockers}` against a committed schema file (`status` in
-`done|blocked|queue_empty|failed`; `pr` null unless a PR opened - a round ends at pushed `dev` and
-never opens the `dev→main` PR). `skill://gpty-merge` is the separate maintainer-called step that
-opens and watches the `dev→main` PR. The worker session must not call `scripts/pr land` or approve
-its own PR: landing belongs to the driver so the gate sits outside the model.
-
-Driver loop per iteration: refuse a dirty worktree or a checkout with a live round (one writer per
-checkout; a lock under gitignored `TEMP/factory/`); read `./scripts/roadmap next --json` and exit 0
-when no row is open; run the fresh OMP round with `--auto-approve --wait-async --output-schema`,
-capturing the transcript tail and yielded JSON under `TEMP/factory/<timestamp>/` (never the repo
-root, where untracked markdown fails `reuse lint`); on a yielded PR, re-check the local gates and
-run `./scripts/pr checks <PR> --wait`, where a red required check stops the loop with the failing
-job named and never reruns to fish for green; in default (handoff) mode print the round result
-(commits on `dev`, and the paired `skill://gpty-merge` step for the merge to `main`) and stop for
-the maintainer, as today.
-
-`--autonomous`: after the round's required checks pass, the driver runs the merge step -
-`skill://gpty-merge` opens the `dev→main` PR for the accumulated `dev` commits (row table from the
-range's `Roadmap:` trailers), then the driver runs `./scripts/pr land <PR> --approve` (approves as
-the maintainer from the local `gh auth token`, enqueues auto-merge, waits for the merge queue),
-syncs `origin/main` back into `dev` per `skill://gpty-merge` §5, verifies the remote branch is gone
-and `origin/dev` still exists, and starts the next fresh round. Advancement is gated on the merge
-commit, not the model's report: a red gate, a schema violation (exit 4), the cost cap (exit 3), a
-non-bot PR, a missing maintainer token or an unmergeable PR stops the loop with the reason and a
-non-zero exit. `--rounds N` defaults to 1 and `--rounds 0` loops until the queue is empty or a stop
-condition fires; `--model`, `--max-cost` and `--max-time` pass through per round; `--dry-run` prints
-the exact `omp -p` command for the head row without running it.
-
-Docs: add the factory section to `docs/content/docs/agents/roadmap-workflow.md` (flags, the
-`--autonomous` contract, the single-writer rule, and that local plus remote gates are the
-advancement criterion) and mirror the command in `CONTRIBUTING.md`'s command list.
-
-Acceptance: `scripts/factory --help` documents every flag, and `scripts/factory selftest` proves an
-empty queue exits 0 without invoking `omp`; one round invokes a stub `omp` with the schema,
-cost-cap, time-limit and prompt-file arguments and parses the yielded result; a failing or
-schema-invalid round propagates exit 4 and stops; `--autonomous` refuses to approve while checks are
-red and calls `scripts/pr land <PR> --approve` only on green; a dirty worktree is refused before any
-round starts; and `--rounds 0` stops when a stub round yields `queue_empty`. `scripts/factory
---dry-run` on a clean checkout prints the head row and the exact round command without invoking a
-model. `python3 scripts/docs-check` and `./scripts/roadmap audit` pass after the doc edits;
-`./scripts/build-docs` keeps `godot/docs.json` current.
-
 ## BUILD-308
 
 **The Windows vcpkg FFmpeg port moved to 9.1 while media-deps pins 9.0.2, so a cold CI build fails** - found
@@ -6813,125 +6728,114 @@ Commits: 76bea6f
 
 ## BUILD-366
 
-**The 2026-12-24 sweep OCR review's medium findings** - confirmed medium findings from the session
-review of the BUILD sweep (`TEMP/ocr-review-dev-20261224-110107.json`, open-code-review v1.14.15 on
-basalt Qwen4-35B-A3B, 43 files, 53 comments: 3 high - fixed in the same session - 17 medium, 33
-low). Each claim was read against the cited code; consequences inferred unless reproduced. Listed
-for batch fixing, medium first:
+**The 2026-12-24 sweep OCR review's medium findings** - re-verified all 17 medium comments from
+`TEMP/ocr-review-dev-20261224-110107.json` against current `dev` and closed the remaining ones;
+medium-first list:
 
-- `scripts/media-deps:385` [medium/bug] the version probe is best-effort (`2>/dev/null || true`)
-and reads only `version`/`version-string`: a missing jq, an unparsable `ports/ffmpeg/vcpkg.json` or
-a `version-semver`/`version-date` manifest silently skips the baseline pin and lets the install
-build the wrong FFmpeg. Die when jq is absent or the manifest cannot be read, and read all four
-version fields (a manifest carries exactly one of `version`, `version-string`, `version-semver` or
-`version-date`).
-- `scripts/media-deps:392` [medium/bug] the baseline pin moves `$VCPKG_ROOT` irreversibly (a
-shared checkout has `--depth 1` fetch + detached checkout with no record of the prior ref);
-record/save the previous HEAD and restore or refuse when the checkout is not detached/clean.
+- `scripts/media-deps` version probe: `vcpkg_port_version()` now requires jq and a
+readable manifest (missing or malformed `ports/ffmpeg/vcpkg.json` dies instead of skipping the pin)
+and reads all four manifest version fields (`version`, `version-string`, `version-semver`,
+`version-date`); the configure step builds its `--enable-decoder/demuxer/parser` flags from
+`COMPONENT_KEYS` instead of hardcoded variables.
+- `scripts/media-deps` baseline pin: refuses a dirty vcpkg checkout, records the
+prior HEAD/ref, restores it on exit via the cleanup trap, and re-reads the pinned port version
+before `vcpkg install` so a baseline that still carries the wrong FFmpeg dies fast.
+- `scripts/check-uid-pairs` self-test: git `OSError`/`CalledProcessError` is an
+infrastructure failure returning exit 2 (no traceback, no collision with exit 1); also enforces
+`--root` is the repository toplevel and prints non-UTF-8 paths safely.
+- `scripts/release-preflight` signal flush was already fixed by `47dd215`; the stale
+rationale comment now describes the post-kill drain as the primary partial-output source.
+- `scripts/accessibility-probe` role-probe cap was already fixed by `f10214f`.
+- `scripts/ui-capture` coupling probe: inline comments and string literals were
+already stripped; the `class_name` declaration line is now excluded too, and the coupling fixture
+carries a class named after the autoload.
+- `scripts/ocr-triage`: checkpoint writes outside the model-call retry scope and the
+task-fingerprint `.meta.json` resume contract were already fixed (`6b60fed`, `4ca29fe`).
+- `scripts/pr`: `wait_pr` maps every non-zero `queue_state` status other than rc 2
+to `queue=unknown` in both the read-retry and poll blocks through a shared `queue_text` helper; the
+self-test covers a jq parse failure and rc 1 mapping. `cmd_status` already propagated rc 3
+(`4ca29fe`).
+- `scripts/bundle-sbom`: the degraded-build note now lands in SPDX 2.3
+`creationInfo.comment` (docstring and self-test updated); `--note` rejects an empty value and
+a duplicate flag; the self-test asserts the workspace crate glob found `gpty-core`.
+- `scripts/clean`: ss listener paths are cut verbatim from the raw row so tabs and
+repeated spaces survive comparison; lsof rc 1 is accepted as empty only with no stdout/stderr,
+otherwise fails closed. Fixtures pin a tab/two-space path and an lsof error with rc 1.
+- `scripts/tooling-smoke` heredoc scan was already fixed by `4ca29fe` (`heredoc_tag`
+ignores comments and quoted strings); the fixture now pins a comment carrying `<<'PY'` plus a quoted
+string before a real duplicate pair.
+- `scripts/gut-check` error markers were already aligned with the engine wording
+(`4ca29fe`); the bench fixture emits `Failed loading resource`.
+- `scripts/docs-check` wraps its scan in `main()` behind `if __name__ ==
+"__main__"`; the tooling-smoke module contract loads it with a temporary `DOCS_ROOT` and proves
+importing runs no scan.
+- Folded cheap lows: `render-cost-chart` catches `UnicodeDecodeError`, the
+tooling-smoke `--help` header describes the ok-line output and emits both lines, and the
+duplicate-function scan recognises `function name` headers whose brace is on the next line.
 
-- `scripts/check-uid-pairs:179` [medium/bug] the docstring promises exit 2 for a git/layout
-failure, but `self_test()`'s end-to-end part calls git with `check=True` unwrapped: a missing `git`
-raises a traceback instead of the documented exit 2.
-- `scripts/release-preflight:251` [medium/bug] the SIGTERM/SIGINT handler calls `os._exit()`,
-which skips flushing: under a block-buffered CI log pipe every PASS line printed so far is dropped.
-Flush `sys.stdout`/`sys.stderr` before `os._exit`.
-- `scripts/accessibility-probe:352` [medium/bug] keeping `role_probe` on for a non-UnknownMethod
-failure removes the one-refusal cap and the warning is unbounded across the interface walk;
-bound/summarize the warning (e.g. count once, cap lines).
-- `scripts/ui-capture:338` [medium/bug] the coupling test strips only whole-line comments, so a
-token match inside an inline comment or string satisfies "this class's code uses an autoload". Scan
-comment-stripped code or anchor on a member reference.
-- `scripts/ocr-triage:229` [medium/bug] `write_results()` runs inside the model-call `try` whose
-`except (OSError, ValueError)` treats a checkpoint-write failure (disk full, read-only dir) as a
-model failure and may blindly retry; write the checkpoint outside the call's exception scope or
-distinguish write errors.
-- `scripts/ocr-triage:115` [medium/bug] `--resume` accepts any prior JSON array whose entries
-carry `id_key`; nothing ties it to the same `--input` (an entry already carries a different
-schema/prompt version). At minimum require every resumed entry's id to exist (already checked) and
-document/validate the expected shape or record a fingerprint of the input/instructions.
-- `scripts/pr:387` [medium/bug] `wait_pr` maps only `qrc -eq 2`/`-eq 3`; any other non-zero rc
-from `queue_state` falls through to the empty-queue branch. Treat every non-zero rc as unknown.
-- `scripts/pr:273` [medium/bug] `cmd_status` still calls `queue_state ... || true`, so the new
-rc 3 "queue state unknown" is reported as `none`; propagate it like `wait_pr`.
-- `scripts/bundle-sbom:484` [medium/bug] `comment` is not a field of SPDX 2.3's `CreationInfo`;
-the spec-defined place for free text is `creationInfo.creatorComment` (tag-value `CreatorComment`).
-The existing `--note` self-test pins the wrong key.
-- `scripts/clean:105` [medium/bug] the path reconstruction joins `$5..NF-3` with single spaces,
-while awk splits on spaces and tabs and never rebuilds the original separators. Use a
-separator-preserving reconstruction (e.g. `match`/`substr`) or document the limitation and reject
-tabs.
-- `scripts/clean:114` [medium/bug] lsof's exit status 1 means "an error occurred" as well as
-"nothing matched"; accepting rc 1 as an empty listener list can treat a real detection failure as
-"no live listeners" and remove live sockets. Distinguish by output/err or drop the lsof fallback
-when ss is missing.
-- `scripts/tooling-smoke:223` [medium/bug] the heredoc scan matches `<<TAG` anywhere on a line,
-including comments and quoted strings (the file's own comment at :2352 carries `<<'PY'`). Skip
-matches in comments/strings or anchor to unquoted shell heredoc positions.
-- `scripts/gut-check:165` [medium/bug] the third compile-failure marker is `Failed to load
-script` while Godot reports `ERROR: Failed loading resource: res://...` for a failed script load
-(the fixture's fake-godot emits the former). Match both wordings and pin the engine wording in the
-fixture.
-- `scripts/tooling-smoke:3386` [medium/bug] the contract block `exec_module`s `scripts/docs-check`,
-which has no `__main__` guard: importing runs the whole scan (subprocess `git` calls and
-`sys.exit`). Guard docs-check's main body or run it as a subprocess in the fixture.
+Tests: `scripts/bundle-sbom --self-test`, `scripts/check-uid-pairs --self-test` (plus the
+tooling-smoke missing-git fixture), `scripts/release-preflight --selftest`, `scripts/pr selftest`,
+`python3 scripts/docs-check`, and the tooling-smoke `media-deps vcpkg baseline` / `media-deps
+Windows checks` / `media-deps sweep` / `ui-capture probe coupling` / `clean` / `shell duplicate
+functions` / `docs-check rules` fixtures all pass. The remaining 33 low findings stay in the same
+report.
 
-The 33 low findings remain in the same report; fold whichever are cheap into this row.
+Commits: 6135102
 
 ## BUILD-367
 
-**Eleven tooling scripts still sit outside the help/exit-2 contract** - measured in the 2026-12-24
-defect review (v0.8.9..HEAD, 269 fixes, 60.3% of 446 commits): `scripts/tooling-smoke`'s derived
-help contract exempts 18 scripts (`help_exempt`, scripts/tooling-smoke:5701). Probing the exempt
-check scripts with `--definitely-not-an-option` on 2026-12-24: `scripts/check-capabilities`,
-`scripts/check-conflict-markers`, `scripts/check-ffi-surface`, `scripts/check-test-guards` and
-`scripts/check-theme-tokens` ignore it, run the default check and exit 0 - a typo'd CI invocation
-passes silently; `scripts/check-log-hygiene` and `scripts/check-macos-minos` exit 2 on an unknown
-option but answer `--help` with exit 2. The mechanism is the BUILD-349 one (91689e7): an invocation
-error that reaches neither the user nor the gate.
+**Eleven tooling scripts still sit outside the help/exit-2 contract** - closed 2026-12-30: the ten
+remaining command scripts adopt the derived tooling help/exit-2 contract, and `scripts/ui-sandbox`
+is the single classified sourced-library exception in `scripts/tooling-smoke`'s `help_exempt` list.
 
-Fix direction: the seven check scripts adopt the house Python pattern
-(`scripts/audit-probes.py:884`: `print(__doc__)` for `-h`/`--help`, exit 2 with a named message for
-unknown arguments, existing flags like `--selftest` preserved) and leave `help_exempt`; the derived
-contract then asserts them. Eleven remain: `scripts/accessibility-probe`, `scripts/build`,
-`scripts/bundle-media`, `scripts/bundle-sbom`, `scripts/install-hooks`, `scripts/lint-workflows`,
-`scripts/mcp-registry`, `scripts/media-deps`, `scripts/screenshot-gpty`,
-`scripts/smoke_pane_api.py`, `scripts/ui-sandbox`. Each either adopts the contract and leaves the
-list, or is classified in it as a sourced library/harness with a one-line reason. Read the argument
-parsing of the side-effectful scripts (build, bundle-media, bundle-sbom, media-deps,
-screenshot-gpty, ui-sandbox, accessibility-probe) before probing them - never a junk-argument
-invocation that does work.
+Each script now answers `-h`/`--help` with its leading usage header (exit 0, non-empty, non-blank
+first line) and rejects an unknown option with a named stderr message and exit 2 before any
+side-effecting work: bash `accessibility-probe`, `build`, `bundle-media`, `install-hooks`,
+`lint-workflows`, `media-deps`, `screenshot-gpty` (only the leading output argument is
+contract-parsed; options after `<output.png>` stay passthrough to the app command); Python
+`bundle-sbom` (existing `--self-test`, `--crates`, `--note` and BUILD-360 missing-value rc 1 pins
+preserved), `mcp-registry` (`check [ROOT]` preserved), and `smoke_pane_api.py` (`--renderer-smoke`
+and its driver validation preserved). `ui-sandbox` is sourced, not run, and stays in `help_exempt`
+with its one-line reason; the list is now one entry.
 
-Acceptance: `help_exempt` holds only classified exceptions, and the derived contract asserts every
-adopted script's `--help` (exit 0, non-empty usage, non-blank first line) and unknown-option exit 2.
-The derivation already forces every new shebang script to be checked or classified, so the list can
-only shrink; the gate is `./scripts/tooling-smoke` (the `tooling` step of `scripts/ci-check`).
+The derivation covers every other shebang script in `scripts/`, so the existing `help <script>` and
+`unknown option <script>` loops assert all ten. Verified: direct probes on all ten return help rc 0
+with a non-blank first line and unknown-option rc 2 (without executing side effects);
+`./scripts/tooling-smoke` exit 0 (369 ok checks). The failure mode closed is the silent typo'd CI
+invocation and the parse-error exit 1 that no gate saw.
 
-Progress 2026-12-24: dd92a33 adopted the contract for the seven check scripts
-(check-capabilities, check-conflict-markers, check-ffi-surface, check-log-hygiene,
-check-macos-minos, check-test-guards, check-theme-tokens) and removed their exemptions;
-probes rc 0/2, tooling-smoke exit 0 (299 checks). Eleven scripts remain.
+Docs mirror: `docs/content/docs/agents/defect-classes.md` now names the single classified exception
+instead of an open BUILD-367 burn-down.
+
+Commits: dd92a33, af8bccb
 
 ## BUILD-368
 
-**fix-forensics' no-test metric misses the tooling harness** - measured 2026-12-24 (defect review,
-default `--no-test` range): 65 of 72 fixes "touched no test path", but `TEST_PATH`
-(scripts/fix-forensics:77) matches only `tests/` dirs and `*_test.*` files - not
-`scripts/tooling-smoke`, where the tooling fixes land their regression fixtures (22 of the
-v0.8.9..HEAD range's fixes touched it, the top hotspot). A fix that added a fixture to the harness
-is reported as test-less, so the metric undercounts exactly the class of fix this release range is
-made of. `skill://gpty-defect-review` frames the rate as context, not a target - but a context
-figure that mislabels the harness is wrong, not imprecise.
+**fix-forensics' no-test metric misses the tooling harness** - closed 2026-12-30: `TEST_PATH` in
+`scripts/fix-forensics` now matches the five one-file test harnesses under `scripts/` -
+`scripts/tooling-smoke`, `scripts/factory-selftest`, `scripts/smoke_pane_api.py`,
+`scripts/audit-probes.py`, `scripts/accessibility-probe` - beside the existing `tests/`-dir and
+`*_test.*` patterns, and the `--no-test` docstring and `--help` text name the same five. No other
+copy of the test-path definition exists in `scripts/`, `githooks/`, or the guides.
 
-Fix direction: add `scripts/tooling-smoke` to `TEST_PATH` as an exact-path alternative (the harness
-is one file with inline fixtures, not a `tests/` dir), and name it in the `--no-test` docstring so
-the definition is discoverable. Do not widen further without a measured instance:
-`scripts/ui-capture-check` and the bench harnesses are gates whose fixes are gate fixes; whether
-their inline assertions count is the row's open question, answered by re-running `--no-test` and
-reading the delta, not by guessing.
+The tooling harness is one file with inline fixtures, so a fix that landed its regression fixture
+there was reported as test-less. Measured over the same 100-commit range as the 2026-12-24 defect
+review (HEAD `8bfbb99`, 72 non-merge fixes): the corrected figure is **43/72** beside the old
+**65/72** - 22 fixes touched `scripts/tooling-smoke` and now count as touched-test. The range was
+re-verified at the review's measurement tree; the default range at this commit reads 42/46.
 
-Acceptance: a fix commit that touches `scripts/tooling-smoke` counts as touched-test; `--no-test`
-re-run over the same 100-commit range reports the corrected figure beside the old 65/72 in this
-section; `python3 scripts/fix-forensics --check --since v0.8.9` still exits 0.
+The failure mode closed is a context metric that labels fixture-bearing tooling fixes as test-less.
+`scripts/ui-capture-check` and the bench harnesses are unchanged: their inline assertions were not
+measured as a mislabelled class, per the row's scope.
+
+Tests: `scripts/tooling-smoke`'s `fix-forensics no-test harness fixture` (a fix touching each of
+the five harnesses is not listed, a fix touching only another script is, summary `1/6 fixes
+touched no test path`; it also asserts `TEST_PATH` matches exactly that five-harness list under
+`scripts/`, so adding or dropping a harness fails it); existing `fix-forensics check range
+fixture` and `fix-forensics sweep fixture` stay green. Verified: `./scripts/tooling-smoke` exit 0
+(all checks), `python3 scripts/fix-forensics --check --since v0.8.9` exit 0.
+
+Commits: 15d8c04, b9afc08, 4c4327e
 
 ## BUILD-369
 
@@ -6948,6 +6852,24 @@ convention, `$HOME/.local/opt/godot-<version>/`) or fail fast with a message nam
 `scripts/install-godot editor --dest DIR`; never silently run the wrong engine. Acceptance: with
 system 4.8 on PATH and no GODOT export, the gate uses 4.7.2 (or refuses with the install recipe);
 `tooling-smoke` covers the resolution.
+
+
+**Implemented 2026-12-29.** New `scripts/godot-select` reads the version pin in
+`scripts/godot-version.json`, validates an explicit `GODOT` and a PATH `godot` (the first
+`--version` token must equal the pin or start with `<pin>.`), falls back to the pinned
+`$HOME/.local/opt/godot-<pin>/` install (`godot`, `godot.exe`, the macOS app binary or `Godot_v*`),
+and fails with the install recipe when a binary mismatches and no pinned install exists (exit 1) or
+reports no engine anywhere (exit 3, which is the only case `ci-check` skips on). `gut-check` and
+`ci-check`'s `prepare_godot_runtime` call it, and `ci-check`'s stamp records the resolved engine
+plus the selector's blob hash. `scripts/tooling-smoke` covers the resolution in `godot-select
+resolution fixture` (explicit/PATH/pinned cases, refusals and gut-check end to end with system 4.8
+on PATH and `GODOT` unset) and the updated gut/gdext fixtures' stubs report the pin. Measured: `env
+-u GODOT ./scripts/gut-check -s test_app_dialog.gd` (22 tests) and `test_wiki_pane.gd` (110 tests)
+pass on pinned 4.7.2 with `/usr/bin/godot` at 4.8 on PATH; `./scripts/tooling-smoke` passed.
+Follow-up f02437b fixed the mismatch failure text and added the selector and pin to the factory
+control plane.
+
+Commits: 967a984
 
 ## BUILD-370
 
@@ -6975,46 +6897,89 @@ the code extraction. Projection generation and writer cutover are separate rows.
 domain semantics and CORE-60/61 the board source model and byte-round-trip writer. Create the
 complete candidate `roadmap/` ledger: canonical `roadmap/roadmap.board`, chain `.board` files,
 details, and screenshots, plus deterministic `scripts/roadmap sync-docs` generation of `ROADMAP.md`
-and `docs/content/docs/roadmap/**`. Emit `board_version: 1` and `read_only: true` in the root and
-every chain board; linked details inherit the root policy. Depends on CORE-60, CORE-61, and
-BUILD-370. Do not switch existing writers or expose the projection in the GUI yet.
+and `docs/content/docs/roadmap/**`. Emit `board_version: 1`, `read_only: true`, and `detail_edit:
+prose_only` in the root and every chain board. Index rows and nested board cards are read-only;
+linked detail prose is guarded rather than read-only. Depends on CORE-60, CORE-61, and BUILD-370. Do
+not switch existing writers or expose the projection in the GUI yet.
 
 Define an explicit lossless adapter for `⬜`, `✅`, `🚫`, and `❌`; no in-progress state and no merged
 dropped/wontfix value. Preserve every ID, row position, title, detail section, commit list, reason,
-release heading/prose, Hugo title/weight, screenshot link, capability join, and generated-row byte
-cap. Generated Markdown tables omit presentation-only board tokens rather than allowing token text
-to break title limits. Add `roadmap/**` REUSE coverage when the new source files land.
+release heading/prose, Hugo title/weight, screenshot reference, section prose, and public link. Do
+not preserve historical generated-table whitespace, line wrapping, or other formatting quirks in
+`.board`: the normalized generator owns presentation. Cover hand-wrapped prose, varying table
+spacing, and `future.md`'s table without a preceding `##` release heading. Add the new `roadmap/**`
+REUSE coverage and generated-source notices in this row. GUI detail editing is limited by the
+prose-only contract; no Kanban index add/close/status/title/order operation is introduced.
 
-Acceptance is comparative, not visual: generated output matches every pre-existing target
-byte-for-byte; global ID-set/order/status/title/detail/provenance diffs are empty; next, stats,
-audit, and release-check results match the old ledger. Both Python and Rust exercise the shared
-`crates/gpty-core/tests/fixtures/kanban/` corpus, and Python-emitted boards must parse and
-byte-round-trip through CORE-60/61 before sync-docs succeeds. Golden fixtures include all statuses,
-the concrete sigil/escaping grammar, read-only policy, malformed IDs, title mismatch, stale mirrors,
-and drift refusal. Run the generator twice to prove determinism. Writer/CI cutover remains
-BUILD-372, so this row cannot strand the project on two writable ledgers.
+Acceptance is semantic and deterministic, not a byte comparison with pre-migration Hugo whitespace:
+empty global ID-set/order/status/title/detail/Commits diffs; identical next, stats, audit, and
+release-check results; clean `python3 scripts/docs-check` and `cd docs && hugo`; and a second
+generator run byte-identical to the first normalized output with zero drift. Both Python and Rust
+exercise the shared `crates/gpty-core/tests/fixtures/kanban/` corpus, and Python-emitted boards must
+parse and byte-round-trip through CORE-60/61 before sync-docs succeeds. Golden fixtures include all
+statuses, the concrete sigil/escaping grammar, read-only index/prose-only detail policy, malformed
+IDs, title mismatch, stale mirrors, and drift refusal. Writer/CI cutover remains BUILD-372, so this
+row cannot strand the project on two writable ledgers.
 
 ## BUILD-372
 
-**Roadmap writers and CI consume only the .board ledger** - BUILD-371 proves a complete byte-exact
-candidate projection. Switch `scripts/roadmap` and the shared domain library to mutate only
-`roadmap/`; generated Hugo/README files have no hand-edit path. Update docs-check, build-docs,
+**Roadmap writers and CI consume only the .board ledger** - BUILD-371 proves a semantically lossless
+deterministic candidate projection. Switch `scripts/roadmap` and the shared domain library to mutate
+only `roadmap/`; generated Hugo/README files have no hand-edit path. Update docs-check, build-docs,
 docs/setup.sh, check-capabilities, capability evidence paths, ci-classes, release/docs workflows,
 and affected guides together so every reader and gate names the same source of truth.
 
 `sync-docs` runs after domain mutations and in release/docs workflows; `--check` fails stale
 generated output before commit/CI. Preserve stable AREA-N links and all existing CLI
-commands/refusals. No Kanban status/title/close mutation is introduced. Existing CLI domain
+commands/refusals. No Kanban index status/title/close mutation is introduced. Existing CLI domain
 operations retain their validated staging/refusal behavior, but this row claims no new crash-atomic
 cross-file transaction: authoritative domain writes complete before deterministic regeneration,
-interruption leaves generated drift visible, and read-only Kanban never invokes those multi-file
-domain mutations.
+interruption leaves generated drift visible, and Kanban never invokes those multi-file domain
+mutations. Guarded detail-prose writes use CORE-62's one-file transaction and cannot alter index
+rows, ID headings, title prefixes, or Commits provenance.
 
-Repeat the complete pre/post evidence on the real repository: empty global
-ID/order/status/title/detail/provenance diffs, byte-identical generated targets, identical
-next/stats/audit/release-check results, valid capability evidence, and successful
-add/move/record/close dry-run fixtures. Re-run the shared Rust/Python `.board` conformance corpus
-after every domain-operation fixture so Python-written source still parses and round-trips through
-the Rust reader/writer. Acceptance: roadmap selftest/audit, docs-check, build-docs,
-check-capabilities, cross-language conformance, and sync drift tests pass. The projected board is
-ready for read-only dogfooding, but GUI activation remains GUI-274.
+Repeat the complete pre/post semantic evidence on the real repository: empty global
+ID/order/status/title/detail/Commits diffs, identical next/stats/audit/release-check results, valid
+capability evidence, successful add/move/record/close dry-run fixtures, clean docs-check and `cd
+docs && hugo`, and a second generator run byte-identical to the first normalized output. Do not
+require equality with historical generated whitespace or wrapping. Re-run the shared Rust/Python
+`.board` conformance corpus after every domain-operation fixture so Python-written source still
+parses and round-trips through the Rust reader/writer. Acceptance: roadmap selftest/audit,
+docs-check, Hugo build, build-docs, check-capabilities, cross-language conformance, and sync drift
+tests pass. The projected board is ready for read-only index browsing in GUI-274 and guarded
+detail-prose editing in GUI-276.
+
+## BUILD-373
+
+**Standalone Godot entry points bypass the version pin** - filed 2026-12-29 while closing BUILD-369.
+`scripts/godot-select` now pins `gut-check` and `ci-check` to `scripts/godot-version.json` (4.7.2),
+and ci-check hands its resolved `GODOT` to the capture, demo and smoke steps, but bare invocations
+of `scripts/ui-capture:44`, `scripts/record-demo:34` and `scripts/smoke_pane_api.py:269` still take
+`GODOT` or `command -v godot` unchecked. On a host whose system Godot is 4.8 (measured 2026-12-29:
+`/usr/bin/godot` reports `4.8.stable.arch_linux.6b1d9928d`) a standalone capture, demo recording or
+live smoke silently runs the mismatched engine, so direct runs can write evidence from the wrong
+build. Fix direction: route all three through `scripts/godot-select` (the Python caller can invoke
+it or share its pin check) so explicit `GODOT` is validated and a mismatched PATH binary resolves to
+`$HOME/.local/opt/godot-<pin>/` or fails fast with the install recipe; update the capture/demo/smoke
+stubs in `scripts/tooling-smoke` to answer `--version` with the pin and cover the fallback.
+
+
+**Implemented 2026-12-29.** `scripts/ui-capture` and `scripts/record-demo` now call
+`scripts/godot-select` before launching, and `scripts/smoke_pane_api.py` mirrors the selector in
+Python (`select_godot` reading `scripts/godot-version.json`, with a Windows-safe executable check)
+so the pwsh smoke needs no bash. Each validates an explicit `GODOT`, uses a matching `godot` on
+PATH, falls back to the pinned `$HOME/.local/opt/godot-4.7.2/` install (`godot`, `godot.exe`, the
+macOS app binary or `Godot_v*`), and refuses a mismatch with the `scripts/install-godot editor
+--dest DIR` recipe; the bash scripts propagate the selector's exit 1/3, and `--help`/invalid-state
+paths still need no engine. `scripts/tooling-smoke` updates the capture/demo fixture repos to carry
+`godot-select` + the pin and makes their godot stubs answer `--version` with the pin, adds
+`standalone Godot pin fixture` (pinned fallback for both bash entry points with system 4.8 on PATH
+and `GODOT` unset, mismatch refusal, explicit-`GODOT` refusal, no-engine exit 3), and extends
+`smoke_pane_api sweep fixture` with the Python resolver's explicit/PATH/pinned/refusal cases;
+`testing.md` and `repo-map.md` mirror the contract. Measured on a host with `/usr/bin/godot`
+4.8.stable: `bash -n` on the edited scripts, `python3 -m py_compile scripts/smoke_pane_api.py`,
+`./scripts/tooling-smoke` (the affected fixtures `ok`; its only red was the stale docs bundle before
+`./scripts/build-docs`), `./scripts/build-docs --check` and `python3 scripts/docs-check` pass; the
+smoke sweep fixture re-ran after the Windows executable-check edit.
+
+Commits: 4403288

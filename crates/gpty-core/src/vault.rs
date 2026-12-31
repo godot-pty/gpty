@@ -20,10 +20,10 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::file;
 use crate::history::sanitize_fts_query;
 use crate::links;
 use crate::store::{open_with_recovery, restrict_to_owner, write_guard};
@@ -342,7 +342,7 @@ fn walk(dir: &Path, dir_real: &Path, rel: &Path, depth: usize, ctx: &mut WalkCtx
             ctx.notes.push(ScannedNote {
                 rel_path: slash_join(&child_rel),
                 abs_path: child.to_string_lossy().into_owned(),
-                mtime: mtime_nanos(&meta),
+                mtime: file::mtime_nanos(&meta),
                 size: meta.len() as i64,
             });
         }
@@ -360,14 +360,6 @@ fn slash_join(path: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn mtime_nanos(meta: &std::fs::Metadata) -> i64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
-        .unwrap_or(0)
 }
 
 /// Read a note the way the display path does: at most [`MAX_NOTE_BYTES`], with
@@ -406,7 +398,7 @@ pub struct NoteStamp {
 impl NoteStamp {
     fn of(meta: &std::fs::Metadata) -> Self {
         NoteStamp {
-            mtime: mtime_nanos(meta) / 1000,
+            mtime: file::mtime_nanos(meta) / 1000,
             size: meta.len() as i64,
         }
     }
@@ -449,6 +441,22 @@ pub enum NoteError {
     Io(String),
 }
 
+impl From<file::FsError> for NoteError {
+    fn from(error: file::FsError) -> Self {
+        match error {
+            file::FsError::BadRoot(root) => NoteError::BadVault(root),
+            file::FsError::BadPath(path) => NoteError::BadPath(path),
+            file::FsError::NotFound | file::FsError::NotRegular => NoteError::NotFound,
+            file::FsError::Exists => NoteError::Exists,
+            file::FsError::Conflict => NoteError::ChangedOnDisk,
+            file::FsError::Outside => NoteError::Outside,
+            file::FsError::TooLarge(size) => NoteError::TooLarge(size),
+            file::FsError::InvalidUtf8 => NoteError::Io("note is not UTF-8".to_string()),
+            file::FsError::Io(message) => NoteError::Io(message),
+        }
+    }
+}
+
 impl NoteError {
     /// The stable code the FFI answers for this error.
     pub fn code(&self) -> &'static str {
@@ -484,57 +492,13 @@ impl std::fmt::Display for NoteError {
     }
 }
 
-/// Longest vault-relative path accepted (a note path, not a filesystem path).
-const MAX_REL_PATH_BYTES: usize = 1024;
-
 /// Resolve `rel_path` under `root`, enforcing the walk's own vocabulary: a
 /// relative path of ordinary components, none of them hidden, whose last one
-/// is `.md`. The shape rule is what makes `..` unrepresentable — a note path
-/// can only name something the walk would have listed.
+/// is `.md`. The shared helper makes `..` unrepresentable.
 fn note_path(root: &str, rel_path: &str) -> Result<std::path::PathBuf, NoteError> {
-    let root_path = Path::new(root);
-    if !root_path.is_absolute() || !root_path.is_dir() {
-        return Err(NoteError::BadVault(root.to_string()));
-    }
-    if rel_path.is_empty() || rel_path.len() > MAX_REL_PATH_BYTES {
-        return Err(NoteError::BadPath(rel_path.to_string()));
-    }
-    let rel = Path::new(rel_path);
-    let mut last: Option<String> = None;
-    for component in rel.components() {
-        let std::path::Component::Normal(name) = component else {
-            return Err(NoteError::BadPath(rel_path.to_string()));
-        };
-        let name = name.to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            return Err(NoteError::BadPath(rel_path.to_string()));
-        }
-        last = Some(name);
-    }
-    let Some(last) = last else {
-        return Err(NoteError::BadPath(rel_path.to_string()));
-    };
-    if !has_md_extension(&last) {
-        return Err(NoteError::BadPath(rel_path.to_string()));
-    }
-    Ok(root_path.join(rel))
-}
-
-/// Resolve one note path, symlinks followed, and require the result to stay
-/// inside the vault root.
-///
-/// This is the containment rule a read, a save and the walk share: a file the
-/// vault does not contain is not a note of the vault, whichever verb reaches
-/// for it. A path that no longer resolves answers [`NoteError::NotFound`]; a
-/// vault whose own root does not resolve answers [`NoteError::BadVault`].
-fn resolve_inside(root: &str, path: &Path) -> Result<PathBuf, NoteError> {
-    let real = std::fs::canonicalize(path).map_err(|_| NoteError::NotFound)?;
-    let root_real =
-        std::fs::canonicalize(root).map_err(|_| NoteError::BadVault(root.to_string()))?;
-    if !real.starts_with(&root_real) {
-        return Err(NoteError::Outside);
-    }
-    Ok(real)
+    let root = file::root_path(root)?;
+    let rel = file::relative_path(rel_path, &["md"])?;
+    Ok(root.join(rel))
 }
 
 /// Load one note of a vault for the editor: the text at the display path's
@@ -548,7 +512,7 @@ fn resolve_inside(root: &str, path: &Path) -> Result<PathBuf, NoteError> {
 /// `File::open`, which would block the GUI thread the FFI runs on.
 pub fn read_vault_note(root: &str, rel_path: &str) -> Result<NoteContent, NoteError> {
     let path = note_path(root, rel_path)?;
-    let real = resolve_inside(root, &path)?;
+    let real = file::resolve_inside(root, &path)?;
     let meta = std::fs::metadata(&real).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
         return Err(NoteError::NotFound);
@@ -587,7 +551,7 @@ pub fn write_vault_note(
         return Err(NoteError::TooLarge(content.len()));
     }
     let path = note_path(root, rel_path)?;
-    let real = resolve_inside(root, &path)?;
+    let real = file::resolve_inside(root, &path)?;
     let meta = std::fs::metadata(&real).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
         return Err(NoteError::NotFound);
@@ -597,26 +561,9 @@ pub fn write_vault_note(
     {
         return Err(NoteError::ChangedOnDisk);
     }
-    let Some(dir) = real.parent() else {
-        return Err(NoteError::Io(
-            "the note has no parent directory".to_string(),
-        ));
-    };
-    let tmp = dir.join(format!(".gpty-note-{:016x}.tmp", temp_suffix()));
-    if let Err(e) = std::fs::write(&tmp, content) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(NoteError::Io(format!("writing {}: {e}", tmp.display())));
-    }
-    // Keep the note's own mode: the temp file was created with the process
-    // umask, and a vault may be shared or deliberately readable by others.
-    if let Err(e) = std::fs::set_permissions(&tmp, meta.permissions()) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(NoteError::Io(format!("setting the note's mode: {e}")));
-    }
-    if let Err(e) = std::fs::rename(&tmp, &real) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(NoteError::Io(format!("replacing {}: {e}", real.display())));
-    }
+    file::atomic_replace(&real, content.as_bytes(), move |current| {
+        expected.is_none_or(|expected| NoteStamp::of(current) == expected)
+    })?;
     let meta =
         std::fs::metadata(&real).map_err(|e| NoteError::Io(format!("stamping the note: {e}")))?;
     Ok(NoteStamp::of(&meta))
@@ -644,25 +591,8 @@ pub fn create_vault_note(
             "{rel_path}: its directory does not exist"
         )));
     };
-    ensure_directory_inside(root, dir, rel_path)?;
-    let mut file = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(NoteError::Exists),
-        Err(e) => {
-            return Err(NoteError::Io(format!("creating {}: {e}", path.display())));
-        }
-    };
-    use std::io::Write as _;
-    if let Err(e) = file.write_all(content.as_bytes()) {
-        drop(file);
-        let _ = std::fs::remove_file(&path);
-        return Err(NoteError::Io(format!("writing {}: {e}", path.display())));
-    }
-    drop(file);
+    file::ensure_directory_inside(root, dir, rel_path)?;
+    file::create_new(&path, content.as_bytes())?;
     let meta =
         std::fs::metadata(&path).map_err(|e| NoteError::Io(format!("stamping the note: {e}")))?;
     Ok(NoteStamp::of(&meta))
@@ -710,18 +640,8 @@ pub fn rename_vault_note(root: &str, rel_path: &str, new_rel_path: &str) -> Resu
             "{new_rel_path}: its directory does not exist"
         )));
     };
-    ensure_directory_inside(root, dir, new_rel_path)?;
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)
-    {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(NoteError::Exists),
-        Err(e) => {
-            return Err(NoteError::Io(format!("claiming {}: {e}", dest.display())));
-        }
-    }
+    file::ensure_directory_inside(root, dir, new_rel_path)?;
+    file::create_new(&dest, &[])?;
     if let Err(e) = std::fs::rename(&path, &dest) {
         let _ = std::fs::remove_file(&dest);
         return Err(if e.kind() == std::io::ErrorKind::NotFound {
@@ -957,51 +877,22 @@ fn rewrite_links(
 
 /// Require `dir` (a path under `root`) to exist and resolve inside the vault.
 ///
-/// `rel_path` only shapes the refusal's message: the caller names the note it
-/// was trying to reach, and a missing directory is a path problem, not a
-/// store failure.
-fn ensure_directory_inside(root: &str, dir: &Path, rel_path: &str) -> Result<(), NoteError> {
-    let root_real =
-        std::fs::canonicalize(root).map_err(|_| NoteError::BadVault(root.to_string()))?;
-    let dir_real = std::fs::canonicalize(dir)
-        .map_err(|_| NoteError::BadPath(format!("{rel_path}: its directory does not exist")))?;
-    if !dir_real.is_dir() {
-        return Err(NoteError::BadPath(format!(
-            "{rel_path}: its directory is not a directory"
-        )));
-    }
-    if !dir_real.starts_with(&root_real) {
-        return Err(NoteError::Outside);
-    }
-    Ok(())
-}
-
-/// 64 bits of process-local randomness for the temp name: time nanos mixed
-/// with the pid and a per-process counter — the same rule the plugin store's
-/// temp files follow. The name is not a secret; it only has to be
-/// unpredictable to another local writer.
-fn temp_suffix() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos() as u64 | d.as_secs() << 32);
-    nanos ^ (std::process::id() as u64) << 16 ^ COUNTER.fetch_add(1, Ordering::Relaxed)
-}
-
 /// Drop the trailing bytes of an incomplete UTF-8 sequence so a body cut at
 /// the cap does not end on a replacement glyph (the display path's
 /// `TextRead._decode_utf8_prefix` does the same thing in GDScript).
 fn trim_torn_tail(mut bytes: Vec<u8>) -> String {
     let size = bytes.len();
     let mut cut = size;
-    // Walk back over up to 3 continuation bytes to the lead of the last
-    // sequence; if that sequence is incomplete, drop it as well.
-    while cut > 0 && size - cut < 4 && (bytes[cut - 1] & 0xC0) == 0x80 {
+    // Walk back over every trailing continuation byte to the lead of the
+    // last sequence; if that sequence is incomplete, drop it as well. A
+    // valid sequence has at most 3 continuation bytes, so walking past that
+    // only crosses stray continuation bytes that must be dropped anyway.
+    while cut > 0 && (bytes[cut - 1] & 0xC0) == 0x80 {
         cut -= 1;
     }
     if cut > 0 {
-        let lead = bytes[cut - 1];
+        let lead_index = cut - 1;
+        let lead = bytes[lead_index];
         let need = if lead & 0xE0 == 0xC0 {
             2
         } else if lead & 0xF0 == 0xE0 {
@@ -1011,9 +902,18 @@ fn trim_torn_tail(mut bytes: Vec<u8>) -> String {
         } else {
             1
         };
-        if size - (cut - 1) < need {
-            cut -= 1;
+        if need > 1 {
+            // Keep a 2/3/4-byte sequence only when it is the whole tail;
+            // otherwise drop the lead as well rather than keeping stray
+            // continuation bytes that would decode to replacement glyphs.
+            cut = if size - lead_index == need {
+                size
+            } else {
+                lead_index
+            };
         }
+        // need == 1: `cut` already stops before any stray continuation
+        // bytes, so a single-byte char is kept without them.
     }
     bytes.truncate(cut);
     String::from_utf8_lossy(&bytes).into_owned()
@@ -1186,7 +1086,7 @@ pub fn write_scratch(
         "text": text,
     })
     .to_string();
-    let tmp = parent.join(format!(".gpty-scratch-{:016x}.tmp", temp_suffix()));
+    let tmp = parent.join(format!(".gpty-scratch-{:016x}.tmp", file::temp_suffix()));
     if let Err(e) = std::fs::write(&tmp, document) {
         let _ = std::fs::remove_file(&tmp);
         return Err(NoteError::Io(format!("writing {}: {e}", tmp.display())));
@@ -1418,6 +1318,13 @@ fn ensure_private_dir(dir: &Path) -> Result<(), NoteError> {
     Ok(())
 }
 
+/// The canonical spelling of a vault root, when it resolves to a UTF-8 path.
+fn canonical_vault_id(vault_id: &str) -> Option<String> {
+    std::fs::canonicalize(vault_id)
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+}
+
 /// The vault index.
 pub struct VaultStore {
     conn: Connection,
@@ -1589,7 +1496,16 @@ impl VaultStore {
     }
 
     /// Drop rows for vault roots that are no longer directories (a moved or
-    /// deleted vault), so the index does not accumulate dead scopes.
+    /// deleted vault), and duplicate rows left under a non-canonical spelling
+    /// of a root that is now indexed canonically (a stale symlink alias, a
+    /// trailing slash, a `/./..` detour), so the index does not accumulate
+    /// dead or duplicate scopes.
+    ///
+    /// A non-canonical id is dropped only when its canonical spelling is also
+    /// indexed: rows written directly under a non-canonical spelling are kept
+    /// until the canonical spelling appears. [`index_vault`] itself keys its
+    /// rows by the canonical spelling, so a pass through an alias cannot undo
+    /// itself here.
     pub fn prune_dead_vaults(&self) -> Result<usize, rusqlite::Error> {
         let _serialized = write_guard();
         let mut stmt = self
@@ -1599,18 +1515,43 @@ impl VaultStore {
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         drop(stmt);
+        let mut live: Vec<(&String, Option<String>)> = Vec::new();
         let mut deleted = 0usize;
-        for vault_id in vaults {
-            if Path::new(&vault_id).is_dir() {
+        for vault_id in &vaults {
+            if Path::new(vault_id).is_dir() {
+                live.push((vault_id, canonical_vault_id(vault_id)));
                 continue;
             }
-            deleted += self
-                .conn
-                .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
-            self.conn
-                .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+            deleted += self.drop_vault_rows(vault_id)?;
+        }
+        let canonical_ids: HashSet<&str> = live
+            .iter()
+            .filter_map(|(vault_id, canonical)| {
+                let canonical = canonical.as_deref()?;
+                (canonical == vault_id.as_str()).then_some(canonical)
+            })
+            .collect();
+        for (vault_id, canonical) in &live {
+            let Some(canonical) = canonical.as_deref() else {
+                continue;
+            };
+            if canonical == vault_id.as_str() || !canonical_ids.contains(canonical) {
+                continue;
+            }
+            deleted += self.drop_vault_rows(vault_id)?;
         }
         Ok(deleted)
+    }
+
+    /// Delete every row indexed for one vault (its notes and their edges),
+    /// returning how many notes went.
+    fn drop_vault_rows(&self, vault_id: &str) -> Result<usize, rusqlite::Error> {
+        let notes = self
+            .conn
+            .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
+        self.conn
+            .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+        Ok(notes)
     }
 
     /// Notes indexed for one vault.
@@ -1625,10 +1566,7 @@ impl VaultStore {
     /// Forget one vault's notes.
     pub fn clear_vault(&self, vault_id: &str) -> Result<(), rusqlite::Error> {
         let _serialized = write_guard();
-        self.conn
-            .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
-        self.conn
-            .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+        self.drop_vault_rows(vault_id)?;
         Ok(())
     }
 
@@ -1968,7 +1906,10 @@ impl VaultStore {
 /// The walk decides which files are notes; a note whose `mtime`/`size` match
 /// the index is not re-read, one that changed is re-indexed, one that vanished
 /// is dropped (only from a complete walk — a truncated list would delete the
-/// notes it did not reach), and rows for dead vault roots are pruned.
+/// notes it did not reach), and rows for dead vault roots are pruned. Rows are
+/// keyed by the vault's canonical spelling when the root resolves, so a
+/// trailing slash, a `/./..` detour, or a symlink alias cannot write an id
+/// that the prune in the same call drops.
 pub fn index_vault(store: &mut VaultStore, root: &str) -> Result<IndexOutcome, rusqlite::Error> {
     index_vault_limited(store, root, MAX_NOTES, MAX_DEPTH)
 }
@@ -1981,8 +1922,12 @@ pub fn index_vault_limited(
     max_notes: usize,
     max_depth: usize,
 ) -> Result<IndexOutcome, rusqlite::Error> {
-    let scan = scan_vault_limited(root, max_notes, max_depth);
-    let indexed = store.indexed(root)?;
+    // Key the pass by the canonical spelling when the root resolves, so an
+    // alias cannot upsert rows that `prune_dead_vaults` drops in this same
+    // call while the outcome still reports them as added.
+    let root = canonical_vault_id(root).unwrap_or_else(|| root.to_string());
+    let scan = scan_vault_limited(&root, max_notes, max_depth);
+    let indexed = store.indexed(&root)?;
     let mut rows = Vec::new();
     let mut added = 0usize;
     let mut updated = 0usize;
@@ -2003,7 +1948,7 @@ pub fn index_vault_limited(
                     added += 1;
                 }
                 rows.push(NoteRow {
-                    vault_id: root.to_string(),
+                    vault_id: root.clone(),
                     rel_path: note.rel_path.clone(),
                     mtime: note.mtime,
                     size: note.size,
@@ -2021,7 +1966,7 @@ pub fn index_vault_limited(
         0
     } else {
         let known: Vec<String> = scan.notes.iter().map(|n| n.rel_path.clone()).collect();
-        store.remove_missing(root, &known)?
+        store.remove_missing(&root, &known)?
     };
     store.prune_dead_vaults()?;
     if added > 0 || removed > 0 {
@@ -2031,7 +1976,7 @@ pub fn index_vault_limited(
         // target that vanished loses its resolution, and a stem that is now
         // shared stops resolving. An ordinary pass — nothing added, nothing
         // removed — writes nothing.
-        store.reresolve_links(root)?;
+        store.reresolve_links(&root)?;
     }
     Ok(IndexOutcome {
         notes: scan.notes,
@@ -2280,6 +2225,84 @@ mod tests {
     }
 
     #[test]
+    fn a_non_canonical_vault_id_is_pruned_once_the_canonical_one_exists() {
+        let (_tmp_path, path) = temp_db("prune_alias");
+        let (_tmp_vault, vault) = temp_vault("prune_alias");
+        let root = std::fs::canonicalize(&vault)
+            .expect("the fixture vault canonicalizes")
+            .to_string_lossy()
+            .into_owned();
+        let alias = format!("{root}/");
+        write_note(&vault, "a.md", "# A alpha\n[[b]]\n");
+        write_note(&vault, "b.md", "# B beta\n");
+        let mut store = VaultStore::open(&path).unwrap();
+
+        // An index pass through the alias keys its rows by the canonical
+        // spelling, so the prune in the same call keeps them and the reported
+        // counts are rows the store still holds.
+        let outcome = index_vault(&mut store, &alias).unwrap();
+        assert_eq!((outcome.added, outcome.updated, outcome.removed), (2, 0, 0));
+        assert_eq!(store.note_count(&root).unwrap(), 2);
+        assert_eq!(store.note_count(&alias).unwrap(), 0);
+        assert_eq!(store.links_for(&root, "b.md").unwrap().backlinks.len(), 1);
+        assert_eq!(store.search_user_text(&root, "alpha", 10).unwrap().len(), 1);
+
+        // Even with the canonical id already indexed, a pass through the alias
+        // updates the canonical rows it reports rather than writing rows the
+        // prune drops.
+        write_note(&vault, "a.md", "# A alpha changed\n[[b]]\n");
+        let outcome = index_vault(&mut store, &alias).unwrap();
+        assert_eq!((outcome.added, outcome.updated, outcome.removed), (0, 1, 0));
+        assert_eq!(store.note_count(&root).unwrap(), 2);
+        assert_eq!(store.note_count(&alias).unwrap(), 0);
+        assert_eq!(
+            store.search_user_text(&root, "changed", 10).unwrap().len(),
+            1
+        );
+
+        // A row left under the non-canonical spelling is dropped once the
+        // canonical spelling is indexed.
+        store
+            .upsert_batch(&[NoteRow {
+                vault_id: alias.clone(),
+                rel_path: "stale.md".into(),
+                mtime: 1,
+                size: 1,
+                title: "Stale".into(),
+                body: "stale".into(),
+            }])
+            .unwrap();
+        assert_eq!(store.prune_dead_vaults().unwrap(), 1);
+        assert_eq!(store.note_count(&alias).unwrap(), 0);
+        assert_eq!(store.note_count(&root).unwrap(), 2);
+        assert!(
+            store
+                .links_for(&alias, "b.md")
+                .unwrap()
+                .backlinks
+                .is_empty()
+        );
+
+        // A lone non-canonical id is left alone until its canonical twin appears.
+        store.clear_vault(&root).unwrap();
+        store
+            .upsert_batch(&[NoteRow {
+                vault_id: alias.clone(),
+                rel_path: "a.md".into(),
+                mtime: 1,
+                size: 1,
+                title: "A".into(),
+                body: "alpha".into(),
+            }])
+            .unwrap();
+        assert_eq!(store.prune_dead_vaults().unwrap(), 0);
+        assert_eq!(store.note_count(&alias).unwrap(), 1);
+        index_vault(&mut store, &root).unwrap();
+        assert_eq!(store.note_count(&root).unwrap(), 2);
+        assert_eq!(store.note_count(&alias).unwrap(), 0);
+    }
+
+    #[test]
     fn porter_stemming_matches_a_word_form() {
         let (_tmp_path, path) = temp_db("porter");
         let (_tmp_vault, vault) = temp_vault("porter");
@@ -2498,6 +2521,50 @@ mod tests {
             "a cut sequence must be dropped, not replaced"
         );
         assert_eq!(text.len(), (MAX_NOTE_BYTES - 1) as usize);
+    }
+
+    #[test]
+    fn complete_trailing_utf8_sequences_survive_the_cap() {
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("2-byte é", b"hi\xC3\xA9", "hié"),
+            ("3-byte 中", b"hi\xE4\xB8\xAD", "hi中"),
+            ("4-byte 😀", b"hi\xF0\x9F\x98\x80", "hi😀"),
+            ("3-byte with newline", b"hi\xE4\xB8\xAD\n", "hi中\n"),
+            ("torn 2-byte", b"hi\xC3", "hi"),
+            ("torn 3-byte lead", b"hi\xE4", "hi"),
+            ("torn 3-byte 2/3", b"hi\xE4\xB8", "hi"),
+            ("torn 4-byte lead", b"hi\xF0", "hi"),
+            ("torn 4-byte 2/4", b"hi\xF0\x9F", "hi"),
+            ("torn 4-byte 3/4", b"hi\xF0\x9F\x98", "hi"),
+            ("ascii before stray continuation bytes", b"a\x80\x80", "a"),
+            (
+                "ascii before five stray continuation bytes",
+                b"a\x80\x80\x80\x80\x80",
+                "a",
+            ),
+            ("only stray continuation bytes", b"\x80\x80\x80\x80\x80", ""),
+            (
+                "complete sequence before stray continuation",
+                b"hi\xE4\xB8\xAD\x80",
+                "hi",
+            ),
+            ("plain ascii", b"hi", "hi"),
+        ];
+        for (label, input, expected) in cases {
+            let got = trim_torn_tail(input.to_vec());
+            assert_eq!(got, *expected, "{label}");
+            assert!(!got.contains('\u{FFFD}'), "{label}: no replacement glyph");
+        }
+        // Through the read path too: a short file ending in a complete
+        // multibyte sequence with no trailing newline is not clipped.
+        let (_guard, vault) = temp_vault("complete_utf8");
+        for (name, suffix) in [("two", "é"), ("three", "中"), ("four", "😀")] {
+            let rel = format!("{name}.md");
+            write_note(&vault, &rel, &format!("hi{suffix}"));
+            let (text, truncated) = read_note(&vault.join(&rel).to_string_lossy()).unwrap();
+            assert!(!truncated, "{name}");
+            assert_eq!(text, format!("hi{suffix}"), "{name}");
+        }
     }
 
     #[test]

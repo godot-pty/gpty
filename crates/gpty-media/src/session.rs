@@ -1084,7 +1084,9 @@ struct AudioPipeline {
     source: Option<(ffmpeg::format::Sample, u32, u32)>,
     acc: Vec<f32>,
     acc_pts_us: u64,
+    acc_pts_rem: u64,
     next_pts_us: u64,
+    next_pts_rem: u64,
 }
 
 impl AudioPipeline {
@@ -1100,7 +1102,9 @@ impl AudioPipeline {
             source: None,
             acc: Vec::new(),
             acc_pts_us: 0,
+            acc_pts_rem: 0,
             next_pts_us: 0,
+            next_pts_rem: 0,
         }
     }
 
@@ -1110,7 +1114,9 @@ impl AudioPipeline {
         self.resampler = None;
         self.source = None;
         self.acc_pts_us = 0;
+        self.acc_pts_rem = 0;
         self.next_pts_us = 0;
+        self.next_pts_rem = 0;
     }
 
     fn push_frame(
@@ -1124,6 +1130,7 @@ impl AudioPipeline {
         }
         if let Some(pts) = frame.pts() {
             self.next_pts_us = frame_time_us(pts, time_base);
+            self.next_pts_rem = 0;
         }
 
         let decoded_channels = frame.ch_layout().channels();
@@ -1197,6 +1204,7 @@ impl AudioPipeline {
         let complete = usable - (usable % (channels * 4));
         if self.acc.is_empty() {
             self.acc_pts_us = self.next_pts_us;
+            self.acc_pts_rem = self.next_pts_rem;
         }
         self.acc.extend(
             data[..complete]
@@ -1205,7 +1213,12 @@ impl AudioPipeline {
                 .iter()
                 .map(|b| f32::from_ne_bytes(*b)),
         );
-        self.next_pts_us += samples as u64 * 1_000_000 / source_rate as u64;
+        advance_audio_pts(
+            &mut self.next_pts_us,
+            &mut self.next_pts_rem,
+            samples as u64,
+            self.target_rate,
+        );
         Ok(self.take_full_chunks())
     }
 
@@ -1222,7 +1235,12 @@ impl AudioPipeline {
                 pts_us: self.acc_pts_us,
                 data,
             });
-            self.acc_pts_us += AUDIO_CHUNK_FRAMES as u64 * 1_000_000 / self.target_rate as u64;
+            advance_audio_pts(
+                &mut self.acc_pts_us,
+                &mut self.acc_pts_rem,
+                AUDIO_CHUNK_FRAMES as u64,
+                self.target_rate,
+            );
         }
         chunks
     }
@@ -1295,6 +1313,15 @@ impl AudioPipeline {
     }
 }
 
+/// Advances a pts accumulator by `samples` target-rate samples, carrying the
+/// fractional microsecond so per-step truncation cannot accumulate into drift.
+fn advance_audio_pts(pts_us: &mut u64, rem: &mut u64, samples: u64, rate: u32) {
+    let rate = rate as u64;
+    let total = *rem + samples * 1_000_000;
+    *pts_us += total / rate;
+    *rem = total % rate;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1339,6 +1366,51 @@ mod tests {
             .push_frame(&mut frame, ffmpeg::Rational(1, 1000))
             .expect("8 kHz is within the cap");
         assert!(!chunks.is_empty(), "the frame must produce audio");
+    }
+
+    /// MEDIA-18: the resampler emits target-rate samples, so the pts-less
+    /// accumulator must advance at the target rate. Advancing by the source
+    /// rate made a 44.1 kHz file played at 48 kHz drift ~8.8% fast per frame.
+    #[test]
+    fn audio_pts_advance_at_the_target_rate() {
+        let mut pipeline = AudioPipeline::new(48_000, 2);
+        let channels = 2usize;
+        let mut frame = ffmpeg::frame::Audio::new(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
+            1024,
+            stereo_mask(),
+        );
+        frame.set_rate(44_100);
+        assert!(frame.pts().is_none(), "the fixture pushes pts-less frames");
+
+        let mut delivered_samples = 0usize;
+        for _ in 0..8 {
+            let chunks = pipeline
+                .push_frame(&mut frame, ffmpeg::Rational(1, 44_100))
+                .expect("a 44.1 kHz frame resamples to 48 kHz");
+            for chunk in chunks {
+                assert_eq!(chunk.sample_rate, 48_000);
+                assert_eq!(chunk.data.len() % channels, 0);
+                assert_eq!(
+                    chunk.pts_us,
+                    delivered_samples as u64 * 1_000_000 / 48_000,
+                    "a chunk starting at target sample {delivered_samples} carries the wrong pts"
+                );
+                delivered_samples += chunk.data.len() / channels;
+            }
+            let total_samples = delivered_samples + pipeline.acc.len() / channels;
+            let expected_next_pts_us = total_samples as u64 * 1_000_000 / 48_000;
+            assert_eq!(
+                pipeline.next_pts_us, expected_next_pts_us,
+                "after {total_samples} target-domain samples the pts-less accumulator \
+                 advanced {} us instead of {expected_next_pts_us} us",
+                pipeline.next_pts_us
+            );
+        }
+        assert!(
+            delivered_samples >= AUDIO_CHUNK_FRAMES * 2,
+            "expected multiple chunks"
+        );
     }
 
     /// The probe refuses a stream that *declares* too large a picture; this is

@@ -45,7 +45,7 @@ class in the right-hand column is caught by whoever remembers the earlier fix.
 | `platform-parity` | the `windows` and `macos` jobs in `.github/workflows/ci.yml`; the BSD cross-check in `scripts/ci-check` | |
 | `input-ownership` | `scripts/ui-capture --audit-focus`; `KeyboardFocus.declare_mouse_only` / `declare_group_arrow_only` in `godot/scenes/ui/keyboard_focus.gd` | |
 | `untrusted-input` | | review tool only: `scripts/audit-probes.py` |
-| `missed-call-site` | `scripts/tooling-smoke`'s derived help/exit-2 contract (tooling siblings; BUILD-367 tracks the exemption burn-down) | [pitfalls.md](pitfalls.md#missed-call-site) |
+| `missed-call-site` | `scripts/tooling-smoke`'s derived help/exit-2 contract (tooling siblings; one sourced-library exception classified in `help_exempt`) | [pitfalls.md](pitfalls.md#missed-call-site) |
 | `silent-failure` | | [pitfalls.md](pitfalls.md#silent-failure), `docs/content/docs/agents/testing.md` |
 | `stale-state` | | [pitfalls.md](pitfalls.md#stale-state) |
 | `race` | | [pitfalls.md](pitfalls.md#race), `docs/content/docs/agents/testing.md` |

@@ -105,6 +105,19 @@ func test_torn_utf8_sequence_at_cap():
 	assert_eq(r.text.length(), 15, "lead byte of incomplete sequence must be dropped")
 
 
+func test_stray_continuation_bytes_in_the_tail_are_dropped():
+	var cases := [
+		[PackedByteArray([0x61, 0x80, 0x80]), "a"],
+		[PackedByteArray([0x61, 0x80, 0x80, 0x80, 0x80, 0x80]), "a"],
+		[PackedByteArray([0x80, 0x80, 0x80, 0x80, 0x80]), ""],
+		[PackedByteArray([0x68, 0x69, 0xE4, 0xB8, 0xAD, 0x80]), "hi"],
+	]
+	for c in cases:
+		var got := TextRead._decode_utf8_prefix(c[0])
+		assert_eq(got, c[1], str(c[0]))
+		assert_false(got.contains("\uFFFD"), "no replacement glyph: %s" % str(c[0]))
+
+
 func test_dynamic_file_reads_bounded_and_reports_read_size():
 	if not FileAccess.file_exists("/proc/version"):
 		pending("not running on Linux /proc")

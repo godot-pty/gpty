@@ -19,7 +19,13 @@ Reports never mix evidence with guesses:
     ./scripts/fix-forensics --since v0.8.3      # everything since a tag
     ./scripts/fix-forensics --all --infer       # inferred classes, labelled
     ./scripts/fix-forensics --hotspots 15       # the files fixes return to
-    ./scripts/fix-forensics --no-test           # fixes that touched no test
+    ./scripts/fix-forensics --no-test           # fixes that touched no test path
+                                                # (tests/ or fuzz/, test_*.gd, *_test.rs,
+                                                # tests.rs, *_test.py, scripts/tooling-smoke,
+                                                # scripts/factory-selftest,
+                                                # scripts/smoke_pane_api.py,
+                                                # scripts/audit-probes.py,
+                                                # scripts/accessibility-probe)
     ./scripts/fix-forensics --check --since v0.8.3   # release gate, exit 1
     ./scripts/fix-forensics --classes           # the ids the hook accepts
     ./scripts/fix-forensics --classes-md        # the guide's table
@@ -73,9 +79,15 @@ FIX_SUBJECT = re.compile(r"^fix(\(|!|: )")
 CAUSE_LINE = re.compile(r"^Cause: ([a-z-]+)$", re.MULTILINE)
 SCOPE = re.compile(r"^[a-z]+(?:\(([^()]+)\))?!?: ")
 # A fix that touched one of these has a test next to it; the rest is context,
-# not a target.
+# not a target. The one-file test harnesses under scripts/ - tooling-smoke
+# (inline fixtures), factory-selftest (temp-repo tests), smoke_pane_api.py
+# (the live pane-API smoke), audit-probes.py (the re-runnable audit probes)
+# and accessibility-probe (the assistive-technology tree probe) - are tests,
+# so touching one counts as touching a test.
 TEST_PATH = re.compile(
     r"(^|/)(tests?|fuzz)/|test_.*\.gd$|.*_test\.rs$|tests\.rs$|_test\.py$"
+    r"|^scripts/(tooling-smoke|factory-selftest|smoke_pane_api\.py"
+    r"|audit-probes\.py|accessibility-probe)$"
 )
 
 DOC_SCOPES = ("docs", "site")
@@ -539,7 +551,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--by-scope", action="store_true", help="fix commits per conventional scope")
     parser.add_argument(
-        "--no-test", action="store_true", help="fix commits that touched no test path"
+        "--no-test",
+        action="store_true",
+        help=(
+            "fix commits that touched no test path"
+            " (tests/ or fuzz/, test_*.gd, *_test.rs, tests.rs, *_test.py,"
+            " scripts/tooling-smoke, scripts/factory-selftest,"
+            " scripts/smoke_pane_api.py, scripts/audit-probes.py,"
+            " scripts/accessibility-probe)"
+        ),
     )
     parser.add_argument(
         "--check",

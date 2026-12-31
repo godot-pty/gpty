@@ -261,6 +261,16 @@ impl CliProcess {
         if self.exit_reason.is_some() {
             return;
         }
+        // A child that exited on its own while a helper it started still runs
+        // in its process group is the same leak as a reaped pane shell: take
+        // the group now, while the unreaped child pins the pid, before the
+        // reap below frees it. Only reap once the probe observed the exit:
+        // reaping while the child was still running risks releasing the pid
+        // before the group could be signalled.
+        #[cfg(unix)]
+        if !crate::pty::kill_process_group_if_exited(self.child.id()) {
+            return;
+        }
         match self.child.try_wait() {
             Ok(Some(status)) => {
                 self.exit_code = status.code();
@@ -601,6 +611,23 @@ mod process_tests {
         }
     }
 
+    /// Assert `pid` stops existing within `deadline`, killing it if it did not.
+    ///
+    /// A failed run must not leave the helper alive for the rest of the suite:
+    /// it would keep the child's pipes open and the detached reader threads
+    /// blocked until its own sleep ends.
+    fn assert_gone_within(pid: i32, deadline: Duration, what: &str) {
+        if gone_within(pid, deadline) {
+            return;
+        }
+        // Leave no stray process behind for the rest of the suite.
+        // SAFETY: `kill` targets the positive pid of the helper this test
+        // spawned, not a group. The process is still alive (the poll just
+        // confirmed it), so the pid cannot have been reused.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        panic!("helper {pid} survived {what}");
+    }
+
     #[test]
     fn stdout_lines_arrive_then_the_child_is_reaped() {
         let mut process = shell("printf 'one\\ntwo\\nthree\\n'");
@@ -659,14 +686,33 @@ mod process_tests {
         assert_eq!(status["exit_reason"], Value::from(KILLED));
         assert_eq!(status["pid"], Value::Null);
         assert!(process.poll_lines().is_empty());
-        assert!(
-            gone_within(helper, Duration::from_secs(5)),
-            "helper {helper} survived its process group"
-        );
+        assert_gone_within(helper, Duration::from_secs(5), "its process group");
         // Idempotent: a second stop is a no-op, not a second kill.
         process.stop();
         let again: Value = serde_json::from_str(&process.status_json()).unwrap();
         assert_eq!(again, status);
+    }
+
+    #[test]
+    fn a_cli_that_exits_on_its_own_still_kills_its_process_group() {
+        // `trap '' HUP` is inherited by the helper: only the group signal
+        // takes it down once the shell is gone.
+        let mut process = shell("trap '' HUP; sleep 30 & echo $!; exit 0");
+        let lines = collect(&process, 1);
+        let helper: i32 = lines[0]
+            .trim()
+            .parse()
+            .expect("the helper's pid on the first line");
+
+        let status = wait_for_exit(&mut process);
+        assert_eq!(status["exit_reason"], Value::from(EXITED));
+        process.stop();
+
+        assert_gone_within(
+            helper,
+            Duration::from_secs(5),
+            "the process group of an exited CLI",
+        );
     }
 
     #[test]

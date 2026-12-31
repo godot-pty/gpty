@@ -108,7 +108,8 @@ pub(crate) async fn run_omp_session(
                 // gone by the time the prompt is written: a child that answers
                 // and exits closes its pipes on the way out, and it is not
                 // reapable for that instant. Re-spawn and ask a fresh child
-                // rather than failing a turn nothing ever received.
+                // when no response frame arrived; a partial response is never
+                // replayed into a second child.
                 match attempt {
                     Err(error) if !respawned && error.is_child_gone() => {
                         log::warn!("omp child died before the prompt landed; re-spawning");
@@ -298,6 +299,7 @@ impl OmpProcess {
         let deadline = tokio::time::Instant::now() + PROMPT_TIMEOUT;
         let mut assembled = String::new();
         let mut saw_answer = false;
+        let mut received_frame = false;
         loop {
             let frame = tokio::select! {
                 biased;
@@ -313,8 +315,13 @@ impl OmpProcess {
                 frame = self.next_frame() => frame?,
             };
             let Some(frame) = frame else {
-                return Err(BackendError::Message("omp stdout closed early".into()));
+                return Err(if received_frame {
+                    BackendError::Message("omp stdout closed early".into())
+                } else {
+                    BackendError::ChildGone
+                });
             };
+            received_frame = true;
             if self.handle_extension_ui(&frame).await? {
                 continue;
             }
@@ -805,6 +812,133 @@ mod tests {
         session.close();
         // SAFETY: the paired set_var above ran under OMP_ENV_LOCK, which this
         // test still holds; the environment is not read by another thread.
+        unsafe { std::env::remove_var("GPTY_OMP") };
+    }
+
+    /// EOF before any response frame is the other half of the exit race: the
+    /// prompt write can succeed while the child is closing, so no BrokenPipe
+    /// is raised. A fresh child must serve that turn once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn omp_session_retries_eof_before_a_response() {
+        let _guard = OMP_ENV_LOCK.lock().await;
+        use crate::registry::AiSession;
+        use crate::types::{SessionOpenRequest, SessionPromptRequest};
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = TempScript::write(
+            "omp_eof_before_response.sh",
+            b"#!/bin/sh\n\
+              echo '{\"type\":\"ready\"}'\n\
+              while IFS= read -r line; do\n\
+                case \"$line\" in\n\
+                  *'\"prompt\"'*)\n\
+                    if [ ! -e \"$0.answered\" ]; then\n\
+                      : > \"$0.answered\"\n\
+                      exec 1>&-\n\
+                      exit 0\n\
+                    fi\n\
+                    echo '{\"type\":\"agent_end\"}'\n\
+                    exit 0\n\
+                    ;;\n\
+                esac\n\
+              done\n",
+        );
+        std::fs::set_permissions(script.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: OMP_ENV_LOCK serializes every test that reads this override.
+        unsafe { std::env::set_var("GPTY_OMP", script.path()) };
+
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Omp,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        session
+            .prompt(SessionPromptRequest {
+                capture: "retry".into(),
+                concept_name: "test".into(),
+                source_pane: "T1".into(),
+            })
+            .unwrap();
+        let events = drain_turn(&session).await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event.event, AiEvent::Done { .. })),
+            "pre-response EOF must be retried by a fresh child: {events:?}"
+        );
+        session.close();
+        // SAFETY: the paired override is removed under the same lock.
+        unsafe { std::env::remove_var("GPTY_OMP") };
+    }
+
+    /// Once any response frame arrived, retrying could execute a partially
+    /// served prompt twice. EOF at that point is terminal, not child-gone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn omp_session_does_not_replay_a_partial_response() {
+        let _guard = OMP_ENV_LOCK.lock().await;
+        use crate::registry::AiSession;
+        use crate::types::{SessionOpenRequest, SessionPromptRequest};
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = TempScript::write(
+            "omp_partial_response.sh",
+            b"#!/bin/sh\n\
+              echo '{\"type\":\"ready\"}'\n\
+              while IFS= read -r line; do\n\
+                case \"$line\" in\n\
+                  *'\"prompt\"'*)\n\
+                    if [ ! -e \"$0.answered\" ]; then\n\
+                      : > \"$0.answered\"\n\
+                      echo '{\"type\":\"agent_start\"}'\n\
+                      exec 1>&-\n\
+                      exit 0\n\
+                    fi\n\
+                    echo '{\"type\":\"agent_end\"}'\n\
+                    exit 0\n\
+                    ;;\n\
+                esac\n\
+              done\n",
+        );
+        std::fs::set_permissions(script.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: OMP_ENV_LOCK serializes every test that reads this override.
+        unsafe { std::env::set_var("GPTY_OMP", script.path()) };
+
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Omp,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        session
+            .prompt(SessionPromptRequest {
+                capture: "partial".into(),
+                concept_name: "test".into(),
+                source_pane: "T1".into(),
+            })
+            .unwrap();
+        let events = drain_turn(&session).await;
+        assert!(
+            events.iter().any(|event| matches!(
+                &event.event,
+                AiEvent::Error { message } if message == "omp stdout closed early"
+            )),
+            "partial response must fail rather than replay: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event.event, AiEvent::Done { .. })),
+            "partial response was replayed into another child: {events:?}"
+        );
+        session.close();
+        // SAFETY: the paired override is removed under the same lock.
         unsafe { std::env::remove_var("GPTY_OMP") };
     }
 
