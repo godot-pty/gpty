@@ -889,7 +889,8 @@ fn trim_torn_tail(mut bytes: Vec<u8>) -> String {
         cut -= 1;
     }
     if cut > 0 {
-        let lead = bytes[cut - 1];
+        let lead_index = cut - 1;
+        let lead = bytes[lead_index];
         let need = if lead & 0xE0 == 0xC0 {
             2
         } else if lead & 0xF0 == 0xE0 {
@@ -899,13 +900,18 @@ fn trim_torn_tail(mut bytes: Vec<u8>) -> String {
         } else {
             1
         };
-        if size - (cut - 1) < need {
-            // Genuinely incomplete: drop the lead as well.
-            cut -= 1;
-        } else {
-            // Complete: keep the whole trailing sequence.
-            cut = size;
+        if need > 1 {
+            // Keep a 2/3/4-byte sequence only when it is the whole tail;
+            // otherwise drop the lead as well rather than keeping stray
+            // continuation bytes that would decode to replacement glyphs.
+            cut = if size - lead_index == need {
+                size
+            } else {
+                lead_index
+            };
         }
+        // need == 1: `cut` already stops before any stray continuation
+        // bytes, so a single-byte char is kept without them.
     }
     bytes.truncate(cut);
     String::from_utf8_lossy(&bytes).into_owned()
@@ -2528,6 +2534,12 @@ mod tests {
             ("torn 4-byte lead", b"hi\xF0", "hi"),
             ("torn 4-byte 2/4", b"hi\xF0\x9F", "hi"),
             ("torn 4-byte 3/4", b"hi\xF0\x9F\x98", "hi"),
+            ("ascii before stray continuation bytes", b"a\x80\x80", "a"),
+            (
+                "complete sequence before stray continuation",
+                b"hi\xE4\xB8\xAD\x80",
+                "hi",
+            ),
             ("plain ascii", b"hi", "hi"),
         ];
         for (label, input, expected) in cases {

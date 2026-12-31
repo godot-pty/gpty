@@ -65,7 +65,11 @@ static func _decode_utf8_prefix(bytes: PackedByteArray) -> String:
 			need = 3
 		elif lead & 0xF8 == 0xF0:
 			need = 4
-		cut = size if size - lead_index >= need else lead_index
+		# Keep a 2/3/4-byte sequence only when it is the whole tail; otherwise
+		# drop the lead rather than keep stray continuation bytes. A
+		# single-byte char (`need == 1`) already stops before the strays.
+		if need > 1:
+			cut = size if size - lead_index == need else lead_index
 	return bytes.slice(0, cut).get_string_from_utf8()
 
 ## The one truncation notice: what a reader is told when a cap — this read's,
