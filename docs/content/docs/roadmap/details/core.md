@@ -573,18 +573,28 @@ on SEC-64's atomic/bounded IO primitive.
 
 ## CORE-35
 
-**Guard palette_from_csv slicing on char boundaries** - palette_from_csv gates on byte length
-(color.rs:90-96: h.len() == 7) and then slices &h[1..3], &h[3..5], &h[5..7]; starts_with('#') only
-guarantees a boundary at offset 1, so "#€€" (7 bytes, boundaries at 0,1,4,7) panics with 'byte index
-3 is not a char boundary' instead of being ignored like the other malformed input the function and
-its tests promise. Theme CSVs come from user or downloaded files, so gate the slicing on the offsets
-actually being char boundaries or parse from h.as_bytes(). Add a unit test asserting
-palette_from_csv("#€€").is_none() next to the existing malformed-input tests in color.rs; recipe
-only, not yet run.
+**Guard palette_from_csv slicing on char boundaries** - `palette_from_csv` now strips `#` and
+requires the body to be 6 ASCII hex digits before slicing `0..2`, `2..4`, `4..6`, the same invariant
+`scheme.rs::parse_hex` already enforces before its own slices (checked as the sibling sweep; it was
+already safe and is unchanged). Previously the byte-length and `starts_with('#')` gate let a 7-byte
+UTF-8 entry through to `&h[1..3]`, so user- or download-supplied theme CSVs such as `"#€€"` panicked
+with `byte index 3 is not a char boundary` instead of leaving the slot at `SYSTEM_COLORS[i]` like
+every other malformed entry. Valid `#rrggbb` entries parse identically; non-hex strings that
+`u8::from_str_radix` would have accepted (e.g. a leading `+`) are now rejected as the format
+document promises.
 
-Reproduced 2026-12-15 (spot proof recorded 2026-12-14): a temporary color.rs test asserting
-palette_from_csv("#€€").is_none() panicked with 'byte index 3 is not a char boundary' (UTF-8
-slicing); the existing recipe is now proven.
+Reproduced before the fix on `dev` at `b7d899a4`: the new test panicked with `end byte index 3 is
+not a char boundary; it is inside '€' (bytes 1..4 of string)` at `color.rs:93`. Regression test
+`a_non_ascii_entry_is_ignored_instead_of_panicking` covers `"#€€"` (equal to `SYSTEM_COLORS`),
+`"#é1123"` beside a valid `"#aabbcc"` entry, and the untouched tail keeping defaults. The row's
+`.is_none()` wording predates the current `[[u8; 3]; 16]` return; the assertion being ignored is
+equality with `SYSTEM_COLORS`.
+
+Verification: `cargo test -p gpty-core` (all passed, including the 3 doctests); `cargo fmt --all --
+--check`; `cargo clippy --workspace -- -D warnings`; `python3 scripts/docs-check`;
+`./scripts/roadmap audit`; `./scripts/build-docs` rebuilt `godot/docs.json`.
+
+Commits: f6c9a73
 
 ## CORE-36
 
