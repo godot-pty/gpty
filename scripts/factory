@@ -835,7 +835,7 @@ fix_prompt() {
     cat <<EOF
 Fix exactly one confirmed OCR finding. Read disposition index $FIX_INDEX in $ROUND_DIR/ocr-triage.json and its matching finding in $ROUND_DIR/ocr-findings-$CURRENT_SCAN.json.
 For a script or tooling change, read docs/content/docs/agents/tooling-review.md and walk the sibling paths, platform branches, and direct callers named in the evidence for the same defect mechanism.
-The disposition evidence is the confirmation; do not reclassify it. Fix the reported finding and directly equivalent siblings of the same mechanism. If the same fix also resolves a separately listed confirmed finding (for example a test finding mirroring the same formula), fix it in the same commit and list its disposition index in the result's "resolved" array instead of creating a second commit for it; otherwise leave a separately listed confirmed finding to its own step. Name the sibling sweep in the commit body.
+The disposition evidence is the confirmation; do not reclassify it. Fix the reported finding and directly equivalent siblings of the same mechanism. If the same fix also resolves another separately listed confirmed finding (for example a test finding mirroring the same formula), fix it in the same commit and list only those other disposition indices in the result's "resolved" array instead of creating a second commit for it; do not list the current index $FIX_INDEX (it is implied). Otherwise leave a separately listed confirmed finding to its own step. Name the sibling sweep in the commit body.
 Make the smallest source fix, update directly affected tests and documentation, run the focused check, and create exactly one signed commit with the required Conventional Commit trailers.
 Do not push, open a PR, merge, close unrelated roadmap rows, or change the OCR report/triage artifacts.
 If the finding cannot be fixed safely, yield status blocked with the exact reason and leave the worktree clean.
@@ -844,7 +844,7 @@ EOF
 }
 
 run_one_fix() {
-    local resume=${1:-0} before after count resolved='[]' idx
+    local resume=${1:-0} before after count resolved='[]' accepted='[]' idx
     before=$(state_get '.fix_start_sha')
     if [ -z "$before" ]; then
         before=$(git rev-parse HEAD)
@@ -864,14 +864,18 @@ run_one_fix() {
     [ -z "$(git status --porcelain)" ] || die 'fix worker left a dirty worktree'
     while IFS= read -r idx; do
         [ -n "$idx" ] || continue
-        jq -e --argjson idx "$idx" --argjson current "$FIX_INDEX" --argjson count "$(finding_count)" '
-            $idx != $current and $idx >= 0 and $idx < $count and
+        [ "$idx" != "$FIX_INDEX" ] || continue
+        if jq -e --argjson idx "$idx" --argjson count "$(finding_count)" '
+            $idx >= 0 and $idx < $count and
             .dispositions[$idx].status == "confirmed" and
             .dispositions[$idx].commit == ""
-        ' "$ROUND_DIR/ocr-triage.json" >/dev/null \
-            || die "fix worker reported an invalid or already-fixed OCR disposition index: $idx"
+        ' "$ROUND_DIR/ocr-triage.json" >/dev/null; then
+            accepted=$(jq -c --argjson i "$idx" '. + [$i] | unique' <<<"$accepted")
+        else
+            printf 'factory: ignoring OCR disposition index %s from fix result (not another confirmed unresolved finding)\n' "$idx"
+        fi
     done < <(jq -r '.[]' <<<"$resolved")
-    jq --arg commit "$after" --argjson index "$FIX_INDEX" --argjson resolved "$resolved" '
+    jq --arg commit "$after" --argjson index "$FIX_INDEX" --argjson resolved "$accepted" '
         .dispositions[$index].commit = $commit |
         reduce $resolved[] as $i (.; .dispositions[$i].commit = $commit)
     ' "$ROUND_DIR/ocr-triage.json" > "$ROUND_DIR/ocr-triage.json.tmp"

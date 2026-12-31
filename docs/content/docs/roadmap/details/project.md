@@ -554,3 +554,29 @@ resolved index (all checks pass). Gates: `jq` schema parse, `bash -n`, `python3 
 audit`.
 
 Commits: 675ef6a
+
+## PROJECT-27
+
+**The factory rejects a fix result that lists the current OCR disposition in resolved** - the
+2026-12-31 v0.8.10 round `20261231T004348Z-985619` stopped after fix worker `fix-2-0` committed
+`7f24959` with `{"status":"done","rows":[],"resolved":[0],"blockers":[]}` while `FIX_INDEX` was 0.
+
+`fix_prompt` says a worker whose fix resolves a separately confirmed finding should "list its
+disposition index in the result's `resolved` array"; the worker reasonably included the finding it
+had just fixed (`0`) as well as meaning the current finding is resolved. `run_one_fix`
+(`scripts/factory:865-873`) required `$idx != $current` and died before recording the commit on
+disposition 0, leaving the round at `fix` with `7f24959` unrecorded; `--resume` adopted the commit
+because it skipped re-running the worker, so the same failure would recur on any later worker that
+includes the current index. Out-of-range or non-confirmed entries also abort a round after the fix
+commit already exists, even though the next OCR scan re-checks every confirmed finding.
+
+Fix direction: in `run_one_fix`, treat `$idx == $current` as an implied duplicate and drop it; for
+any other index, warn and ignore entries that are out of range, not confirmed, or already committed
+instead of dying, recording the fix commit only on confirmed unresolved dispositions. Make
+`fix_prompt` explicit that `resolved` lists only *other* disposition indices and must omit the
+current index (`$FIX_INDEX`), with an example result. Update `scripts/factory-readme.md`. Tests:
+`scripts/factory-selftest` adds a fixture where the worker returns `resolved:[0]` at index 0 and the
+round completes with one fix worker and the commit recorded on disposition 0; another fixture where
+`resolved` mixes a valid sibling and an invalid index records the sibling, warns on the invalid
+entry, and does not abort. Gates: `bash -n`, `scripts/factory-selftest`, `scripts/tooling-smoke`,
+`python3 scripts/docs-check`, `./scripts/build-docs --check`, `./scripts/roadmap audit`.

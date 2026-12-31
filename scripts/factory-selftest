@@ -261,8 +261,10 @@ case "$prompt" in
         "$REAL_GIT" commit -qm 'fix(core): resolve fixture finding'
         touch "$FIXTURE/fix-done"
         if [ "$scenario" = fix-exit3 ]; then exit 3; fi
-        if [ "$scenario" = fix-resolved-invalid ]; then
-            printf '{"status":"done","rows":[],"resolved":[5],"blockers":[]}\n'
+        if [ "$scenario" = fix-resolves-current ]; then
+            printf '{"status":"done","rows":[],"resolved":[0],"blockers":[]}\n'
+        elif [ "$scenario" = fix-resolves-mixed ]; then
+            printf '{"status":"done","rows":[],"resolved":[1,5],"blockers":[]}\n'
         elif [ "$scenario" = fix-resolves-sibling ]; then
             printf '{"status":"done","rows":[],"resolved":[1],"blockers":[]}\n'
         else
@@ -482,15 +484,37 @@ test_fix_resolves_sibling() {
         (.dispositions[0].commit == .dispositions[1].commit) and
         .dispositions[1].status == "confirmed"' "$round/ocr-triage-1.json" >/dev/null \
         || fail 'resolved sibling did not receive the fix commit'
-    grep -q 'list its disposition index' "$dir/omp.log" \
+    grep -q 'list only those other disposition indices' "$dir/omp.log" \
+        && grep -q 'do not list the current index 0' "$dir/omp.log" \
         || fail 'fix prompt omitted resolved disposition contract'
 
-    dir="$TMP/fix-sibling-invalid"
+    dir="$TMP/fix-resolves-mixed"
     make_fixture "$dir"
-    OCR_SCENARIO=confirmed-pair OMP_SCENARIO=fix-resolved-invalid invoke "$dir" --row TEST-1 $(hosted)
-    [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'invalid resolved index was accepted'
-    grep -q 'invalid or already-fixed OCR disposition index: 5' <<<"$OUT" \
-        || fail 'invalid resolved index was not named'
+    OCR_SCENARIO=confirmed-pair OMP_SCENARIO=fix-resolves-mixed invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "mixed resolved round failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'mixed resolved fix did not trigger exactly one rescan'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'mixed resolved fix round pushed more than once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    round=$(dirname "$state")
+    jq -e '(.dispositions | length) == 2 and
+        (.dispositions[0].commit | length == 40) and
+        (.dispositions[0].commit == .dispositions[1].commit)' \
+        "$round/ocr-triage-1.json" >/dev/null || fail 'valid sibling was not recorded with the fix commit'
+    grep -q 'ignoring OCR disposition index 5 from fix result' <<<"$OUT" \
+        || fail 'invalid resolved index was not warned and ignored'
+}
+
+test_fix_resolved_current() {
+    local dir="$TMP/fix-current" state
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-resolves-current invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "current-index resolved round failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'current-index resolved fix did not trigger exactly one rescan'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'current-index resolved fix round pushed more than once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.dispositions[0].status == "confirmed" and (.dispositions[0].commit | length == 40)' \
+        "$(dirname "$state")/ocr-triage-1.json" >/dev/null \
+        || fail 'current-index resolved fix did not record its commit'
 }
 
 test_blocked_resume() {
@@ -974,6 +998,7 @@ check 'empty OCR success and push' test_empty_success
 check 'unconfirmed disposition without fix' test_unconfirmed_disposition
 check 'confirmed finding one fix and rescan' test_confirmed_fix
 check 'fix resolving a sibling confirmed finding records both' test_fix_resolves_sibling
+check 'fix result listing the current disposition index completes' test_fix_resolved_current
 check 'blocked round resumes' test_blocked_resume
 check 'worker exit codes and malformed result' test_worker_exit_codes
 check 'OCR failures stop before push' test_ocr_failure_stops
