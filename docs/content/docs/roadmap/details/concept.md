@@ -279,17 +279,21 @@ Commits: 11b0fcd, ff3a284
 
 ## CONCEPT-16
 
-**Save edited concepts by index rather than new name** - _save_concept never reads its idx parameter
-and locates the existing entry only by the possibly renamed entry["name"]
-(godot/scenes/ui/settings_panel.gd:2743-2785), so renaming an existing concept leaves replaced false
-and appends a new entry while the old concept stays active in the store. Replace by the original
-index, falling back to name matching only for genuine inserts, so a rename is an in-place update.
-Add a unit test that seeds one concept named 'A', calls _save_concept(0, entry named 'B'), and
-asserts the store length is 1 and contains 'B'.
+**Save edited concepts by index rather than new name** - `_save_concept` ignored its `idx` and
+located the existing user entry only by the form's new name, so renaming a concept appended a second
+entry while the old one stayed active (reproduced 2026-12-15: the store held both `A` and `B`). The
+save path now resolves the original concept from the merged list at `idx`, updates the matching user
+entry in place, and keeps the old rule off on a rename: a renamed shipped/plugin rule writes a
+disabled tombstone for the original name (preserving an existing disabled override's off state),
+while genuine inserts (`idx < 0`) still fall back to name matching. Tests:
+`test_renaming_a_concept_updates_it_in_place`, `test_editing_a_shipped_concept_keeps_one_override`,
+`test_renaming_a_shipped_concept_disables_the_old_rule`,
+`test_renaming_a_disabled_shipped_rule_keeps_the_default_off`,
+`test_inserting_a_concept_with_an_existing_name_replaces_it` in
+`godot/tests/unit/test_settings_concepts.gd`. Verified `test_settings_concepts.gd` (10/10) and
+`test_settings_panel.gd` (91/91).
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_46.gd *
-test_renaming_a_concept_duplicates_it_instead_of_replacing 1/1 passed.. Command:
-`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_46.gd`.
+Commits: 042676d
 
 ## CONCEPT-17
 
@@ -335,3 +339,22 @@ read, returned, or iterated anywhere in this file. Dropped rules are still recov
 list is consumed when it is not. Verified 2026-12-15: `invalid_paths` is appended at 397 and 403 but
 never read; the function returns at 423-428 without it, and dropped rules are recovered via
 `claimed`/`_group_drafts` (414-418). Write-only local. Consequence inferred, not reproduced.
+
+## CONCEPT-21
+
+**Renaming a concept strands its name-keyed metadata** - Concepts are referenced by name in several
+side stores, and neither rename path migrates them. In the Settings dialog, `_save_concept`
+(`godot/scenes/ui/settings_panel.gd:2839`) renames the user entry (since CONCEPT-16) but leaves the
+graph block's `order` and `positions` keys using the old name, so the renamed rule loses its canvas
+place and precedence rank (`ConceptManager._apply_canvas_order`,
+`godot/scenes/autoloads/concept_manager.gd:156`; graph positions are keyed `<name>#t` etc.). The
+visual editor re-keys positions on save (`ConceptGraphModel.layout`,
+`godot/scenes/ui/concept_graph_model.gd:584`) but the reactive-effect mapping
+`SettingsManager.cfg_reactive_effects[concept_name]` (`godot/scenes/ui/settings_panel.gd:1736-1759`,
+read by `UiEffects.reactive_for` via `WorkspaceEventRouter.flash_concept`,
+`godot/scenes/terminal/workspace_event_router.gd:291-298`) is left under the old name by both rename
+paths, so a renamed rule silently loses its cue. Verified by reading the code (no write occurs to
+those keys on rename); consequence inferred. Fix direction: a shared rename helper in
+`ConceptManager` (or the dialog/editor save paths) that carries `graph.order`/`graph.positions` keys
+and `cfg_reactive_effects` from the old to the new name when a rename is saved, pinned by unit tests
+for each store.
