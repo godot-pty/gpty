@@ -697,6 +697,74 @@ mod tests {
         session.close();
     }
 
+    /// A cancel during the post-terminal exit wait must kill the lingering
+    /// child without adding a second terminal `Cancelled` over the relayed
+    /// terminal frame. Driven through the worker directly so the cancel lands
+    /// after the frame was relayed, when the public session has no active run
+    /// left to cancel.
+    #[tokio::test]
+    async fn cli_session_cancel_during_post_terminal_wait_keeps_done() {
+        let (_script, command) = fake_adapter(
+            "#!/bin/sh\nread line\n\
+             printf '%s\\n' '{\"type\":\"done\",\"text\":\"delivered\"}'\n\
+             exec sleep 30\n",
+        );
+        let config = SessionOpenRequest {
+            backend: BackendKind::Cli,
+            command,
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let sink = EventSink::test_sink();
+        let worker = tokio::spawn(run_cli_session(rx, sink.clone(), config));
+        let cancel = Arc::new(CancelSignal::new());
+        tx.send(SessionCommand::Prompt {
+            turn_id: 1,
+            run_id: "run-1".into(),
+            request: prompt("x"),
+            cancel: Arc::clone(&cancel),
+        })
+        .unwrap();
+        let mut events: Vec<AiEventEnvelope> = Vec::new();
+        let deadline = tokio::time::Instant::now() + TERMINAL_WAIT;
+        while !events.iter().any(|e| e.event.is_terminal()) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "adapter never relayed a terminal frame"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            events.extend(sink.take_queued());
+        }
+        // The adapter lingers in the post-terminal exit wait; cancel it there.
+        cancel.cancel();
+        let cancelled_at = tokio::time::Instant::now();
+        tx.send(SessionCommand::Close).unwrap();
+        tokio::time::timeout(TERMINAL_WAIT, worker)
+            .await
+            .expect("worker must stop after the lingering child is killed")
+            .expect("worker panicked");
+        let elapsed = cancelled_at.elapsed();
+        events.extend(sink.take_queued());
+        let terminals: Vec<_> = events
+            .iter()
+            .filter(|e| e.event.is_terminal())
+            .map(|e| &e.event)
+            .collect();
+        assert_eq!(
+            terminals.len(),
+            1,
+            "cancel must not add a second terminal event over the relayed frame: {events:?}"
+        );
+        assert!(
+            matches!(terminals[0], AiEvent::Done { text } if text == "delivered"),
+            "the relayed Done frame must stay the turn's terminal event: {events:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancel must interrupt the post-terminal wait promptly, took {elapsed:?}: {events:?}"
+        );
+    }
+
     /// A terminal frame ends the exchange: an adapter that emits `done` and
     /// then never exits (`exec sleep`, so the lingering process is the direct
     /// child and can be reaped — no orphaned grandchild) must not hit the

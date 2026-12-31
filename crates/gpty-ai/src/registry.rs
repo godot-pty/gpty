@@ -77,7 +77,7 @@ pub(crate) struct CancelSignal {
 }
 
 impl CancelSignal {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
@@ -124,6 +124,27 @@ pub(crate) struct EventSink {
     queue: Arc<Mutex<EventQueue>>,
     sequence: Arc<AtomicU64>,
     active: Arc<Mutex<Option<ActiveRun>>>,
+}
+
+#[cfg(test)]
+impl EventSink {
+    /// A standalone sink with no owning session, for tests that drive a
+    /// backend worker directly and inspect its queued envelopes.
+    pub(crate) fn test_sink() -> Self {
+        Self {
+            session_id: "test".to_string(),
+            queue: Arc::new(Mutex::new(EventQueue::default())),
+            sequence: Arc::new(AtomicU64::new(1)),
+            active: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(crate) fn take_queued(&self) -> Vec<AiEventEnvelope> {
+        match self.queue.lock() {
+            Ok(mut queue) => queue.events.drain(..).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
 }
 
 impl EventSink {
