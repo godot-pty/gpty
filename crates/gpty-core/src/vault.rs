@@ -1477,7 +1477,14 @@ impl VaultStore {
     }
 
     /// Drop rows for vault roots that are no longer directories (a moved or
-    /// deleted vault), so the index does not accumulate dead scopes.
+    /// deleted vault), and duplicate rows left under a non-canonical spelling
+    /// of a root that is now indexed canonically (a stale symlink alias, a
+    /// trailing slash, a `/./..` detour), so the index does not accumulate
+    /// dead or duplicate scopes.
+    ///
+    /// A non-canonical id is dropped only when its canonical spelling is also
+    /// indexed: a caller that still indexes under a non-canonical spelling
+    /// keeps its rows until the canonical spelling appears.
     pub fn prune_dead_vaults(&self) -> Result<usize, rusqlite::Error> {
         let _serialized = write_guard();
         let mut stmt = self
@@ -1487,9 +1494,36 @@ impl VaultStore {
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         drop(stmt);
+        let canonical = |vault_id: &str| {
+            std::fs::canonicalize(vault_id)
+                .ok()
+                .and_then(|path| path.into_os_string().into_string().ok())
+        };
+        let mut live: Vec<&String> = Vec::new();
         let mut deleted = 0usize;
-        for vault_id in vaults {
-            if Path::new(&vault_id).is_dir() {
+        for vault_id in &vaults {
+            if Path::new(vault_id).is_dir() {
+                live.push(vault_id);
+                continue;
+            }
+            deleted += self
+                .conn
+                .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
+            self.conn
+                .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+        }
+        let canonical_ids: HashSet<String> = live
+            .iter()
+            .filter_map(|vault_id| {
+                let canonical = canonical(vault_id)?;
+                (canonical.as_str() == vault_id.as_str()).then_some(canonical)
+            })
+            .collect();
+        for vault_id in &live {
+            let Some(canonical) = canonical(vault_id) else {
+                continue;
+            };
+            if canonical.as_str() == vault_id.as_str() || !canonical_ids.contains(&canonical) {
                 continue;
             }
             deleted += self
@@ -2165,6 +2199,46 @@ mod tests {
         let pruned = store.prune_dead_vaults().unwrap();
         assert_eq!(pruned, 1);
         assert_eq!(store.note_count(&root_str(&vault)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_non_canonical_vault_id_is_pruned_once_the_canonical_one_exists() {
+        let (_tmp_path, path) = temp_db("prune_alias");
+        let (_tmp_vault, vault) = temp_vault("prune_alias");
+        let root = root_str(&vault);
+        let alias = format!("{root}/");
+        write_note(&vault, "a.md", "# A alpha\n[[b]]\n");
+        write_note(&vault, "b.md", "# B beta\n");
+        let mut store = VaultStore::open(&path).unwrap();
+        index_vault(&mut store, &alias).unwrap();
+        assert_eq!(store.note_count(&alias).unwrap(), 2);
+        assert_eq!(store.links_for(&alias, "b.md").unwrap().backlinks.len(), 1);
+
+        // The canonical pass writes the canonical id and drops the duplicate.
+        index_vault(&mut store, &root).unwrap();
+        assert_eq!(store.note_count(&root).unwrap(), 2);
+        assert_eq!(store.note_count(&alias).unwrap(), 0);
+        assert!(
+            store
+                .links_for(&alias, "b.md")
+                .unwrap()
+                .backlinks
+                .is_empty()
+        );
+        assert_eq!(store.links_for(&root, "b.md").unwrap().backlinks.len(), 1);
+        assert_eq!(store.search_user_text(&root, "alpha", 10).unwrap().len(), 1);
+        assert!(
+            store
+                .search_user_text(&alias, "alpha", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // A lone non-canonical id is left alone until its canonical twin appears.
+        store.clear_vault(&root).unwrap();
+        index_vault(&mut store, &alias).unwrap();
+        assert_eq!(store.prune_dead_vaults().unwrap(), 0);
+        assert_eq!(store.note_count(&alias).unwrap(), 2);
     }
 
     #[test]
