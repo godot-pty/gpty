@@ -872,21 +872,21 @@ Commits: ed87818
 
 ## IPC-48
 
-**cli_view_pane: missing GptyCliView extension reports success with empty _start_error** - Follow-up
-to IPC-28 (closed). IPC-28 closed on the claim that cli_view start failures are surfaced through
-_start_error so the IPC spawn handler can detect failure; that claim is incomplete because the
-missing-extension branch still bypasses it. _ready (cli_view_pane.gd:47-55) calls _start() whenever
-command != "" even when ClassDB.instantiate("GptyCliView") returned null, and _start (:107-109)
-returns on `_cli == null` without setting _start_error, leaving it "". The newPane handler
-(ipc_handlers.gd:452-457) then reads that "" as success and returns the pane document, so the API
-believes the pane started while only a status label says "GptyCliView unavailable" — violating
-_start_error's own contract that a pane the API was told it created must not be a silent failure.
-Fix: split the guard so the `_cli == null` path records a distinct start error before returning,
-instead of sharing the early return with the empty-command path.
+**cli_view_pane: missing GptyCliView extension reports success with empty _start_error** - fixed
+2026-12-31. `CliViewPane._start` shared one early return between `command == ""` and `_cli == null`,
+so with `GptyCliView` absent and a configured program `_ready` left `_start_error` empty and
+`newPane` answered a pane document while the pane had no child (only its status label said so). The
+guard is split: `command == ""` still returns without an error, while `_cli == null` records
+`GptyCliView unavailable (rebuild gdext)` (the same constant the status label uses) in
+`_start_error`, so `start_error()` is non-empty and the `newPane` handler toasts that sentence,
+calls `_kill_now` and answers `-32000` instead of returning a pane. Test:
+`test_a_missing_extension_is_a_start_error` in `test_cli_view.gd` simulates the absent class on a
+live pane (frees and nulls `_cli`), calls `_start()` with a configured program and asserts a
+non-empty error naming GptyCliView; `test_a_pane_with_no_command_stays_idle` asserts an unconfigured
+pane still reports no error. Existing `test_new_pane_cli_view_refuses_a_program_that_cannot_start`
+still covers the IPC refusal path.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro (simulated absent extension: ClassDB cannot
-unregister at runtime): `_start()` with `_cli == null` and a configured program leaves
-`start_error() == ""`, the value ipc_handlers.gd reads as success.
+Commits: 284b27c
 
 ## IPC-49
 
