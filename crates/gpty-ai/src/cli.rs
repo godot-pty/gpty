@@ -19,7 +19,10 @@
 //! ```
 //! `done` and `error` are terminal: the bridge stops reading, closes the
 //! child's stdin, and does not add an exit-status error (or a `Cancelled`
-//! event) of its own after a terminal frame was relayed.
+//! event) of its own after a terminal frame was relayed. A child that exits
+//! without relaying a terminal frame ends the turn with a synthesized error
+//! (or `Cancelled` when the turn was cancelled), so the session is never
+//! left with an active run.
 //!
 //! Adapters (ecosystem) translate a CLI's documented hooks into this
 //! contract — never tokens, never TUI scraping. One child process serves
@@ -155,8 +158,20 @@ async fn run_one_prompt(
         }
         Ok(Err(message)) => Err(message),
         Ok(Ok(relayed)) => {
-            if !relayed && cancel.is_cancelled() {
-                sink.emit(turn_id, run_id, AiEvent::Cancelled);
+            if !relayed {
+                if cancel.is_cancelled() {
+                    sink.emit(turn_id, run_id, AiEvent::Cancelled);
+                } else {
+                    // A clean exit with no terminal frame would leave the
+                    // run active forever (every later prompt rejected).
+                    sink.emit(
+                        turn_id,
+                        run_id,
+                        AiEvent::Error {
+                            message: "cli backend exited without a terminal frame".into(),
+                        },
+                    );
+                }
             }
             Ok(())
         }
@@ -672,6 +687,45 @@ mod tests {
             matches!(terminals[0].1, AiEvent::Done { text } if text == "delivered"),
             "the Done frame must be the only terminal event: {second:?}"
         );
+        session.close();
+    }
+
+    /// A child that exits cleanly without relaying a terminal frame must still
+    /// end the turn; otherwise the run stays active forever and the next
+    /// prompt is rejected with "a turn is already running".
+    #[tokio::test]
+    async fn cli_session_silent_exit_yields_terminal_event() {
+        let (_script, command) = fake_adapter("#!/bin/sh\nread line\nexit 0\n");
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Cli,
+                command,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (turn, _run) = session.prompt(prompt("x")).unwrap();
+        let events = wait_terminal(&session).await;
+        let terminals: Vec<_> = events
+            .iter()
+            .filter(|e| e.event.is_terminal())
+            .map(|e| (e.turn_id, &e.event))
+            .collect();
+        assert_eq!(
+            terminals.len(),
+            1,
+            "a silent exit must yield exactly one terminal event: {events:?}"
+        );
+        assert_eq!(terminals[0].0, turn);
+        assert!(
+            matches!(&terminals[0].1, AiEvent::Error { message }
+                if message.contains("without a terminal frame")),
+            "a silent exit must surface an error: {events:?}"
+        );
+        session
+            .prompt(prompt("y"))
+            .expect("a silent exit must not leave the turn active");
         session.close();
     }
 

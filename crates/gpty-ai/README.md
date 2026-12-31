@@ -65,7 +65,9 @@ child process serves one prompt:
   `{"type":"thinking"|"delta"|"done"|"error"|"status", ...}` with
   `text`/`message` payloads. `done` and `error` are terminal: gpty stops
   reading frames and closes the child's stdin, and the child's exit status
-  never adds a second terminal event.
+  never adds a second terminal event. A child that exits without a terminal
+  frame ends the turn with a synthesized error instead of leaving the run
+  active.
 
 Cancelling kills the child; the next prompt spawns a fresh one
 (`kill_on_drop` guarantees no orphans). Adapters translate a CLI's
