@@ -607,6 +607,23 @@ mod process_tests {
         }
     }
 
+    /// Assert `pid` stops existing within `deadline`, killing it if it did not.
+    ///
+    /// A failed run must not leave the helper alive for the rest of the suite:
+    /// it would keep the child's pipes open and the detached reader threads
+    /// blocked until its own sleep ends.
+    fn assert_gone_within(pid: i32, deadline: Duration, what: &str) {
+        if gone_within(pid, deadline) {
+            return;
+        }
+        // Leave no stray process behind for the rest of the suite.
+        // SAFETY: `kill` targets the positive pid of the helper this test
+        // spawned, not a group. The process is still alive (the poll just
+        // confirmed it), so the pid cannot have been reused.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        panic!("helper {pid} survived {what}");
+    }
+
     #[test]
     fn stdout_lines_arrive_then_the_child_is_reaped() {
         let mut process = shell("printf 'one\\ntwo\\nthree\\n'");
@@ -665,10 +682,7 @@ mod process_tests {
         assert_eq!(status["exit_reason"], Value::from(KILLED));
         assert_eq!(status["pid"], Value::Null);
         assert!(process.poll_lines().is_empty());
-        assert!(
-            gone_within(helper, Duration::from_secs(5)),
-            "helper {helper} survived its process group"
-        );
+        assert_gone_within(helper, Duration::from_secs(5), "its process group");
         // Idempotent: a second stop is a no-op, not a second kill.
         process.stop();
         let again: Value = serde_json::from_str(&process.status_json()).unwrap();
@@ -690,9 +704,10 @@ mod process_tests {
         assert_eq!(status["exit_reason"], Value::from(EXITED));
         process.stop();
 
-        assert!(
-            gone_within(helper, Duration::from_secs(5)),
-            "helper {helper} survived the process group of an exited CLI"
+        assert_gone_within(
+            helper,
+            Duration::from_secs(5),
+            "the process group of an exited CLI",
         );
     }
 
