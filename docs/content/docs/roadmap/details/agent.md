@@ -590,20 +590,24 @@ Commits: 6dc38b1
 
 ## AGENT-38
 
-**Clear pending chunk state on decoder errors** - Both the interrupted-sequence check
-(crates/gpty-ai/src/omp.rs:530-535) and the decode_base64_into failure (omp.rs:583, via ?) return
-Err while self.pending is still Some with the partially accumulated bytes; because protocol errors
-do not retire the child, every subsequent frame, including the next turn's, hits the stale pending
-state and fails with the same "sequence was interrupted" error (or resumes into old bytes),
-retaining the partial chunk memory for the process lifetime. Clear self.pending whenever a chunk
-sequence is abandoned or decoding fails. Gate with a direct RpcFrameDecoder unit test: push a chunk
-frame with sequence 0, then a non-chunk frame expecting the interrupted error, then a valid
-non-chunk frame that must decode cleanly.
+**Clear pending chunk state on decoder errors** - `RpcFrameDecoder::push` in
+`crates/gpty-ai/src/omp.rs` now clears `self.pending` on every error path: the chunk branch moved
+into `push_chunk`, and `push` sets `self.pending = None` whenever `push_chunk` returns `Err`, while
+the non-chunk interrupted path uses `self.pending.take()` so the abandoned sequence is released
+before returning the error. Previously the interrupted-sequence check and a `decode_base64_into`
+failure returned `Err` with `self.pending` still `Some` (only the invalid/interleaved branch reset
+it), so the next valid frame on the same decoder failed again with `OMP rpc_chunk sequence was
+interrupted` and the partial chunk bytes stayed allocated for the decoder's lifetime. AGENT-37
+already retires the OMP child on a decoder error, so the session path drops the decoder; this closes
+the decoder's own stale-pending contract. Test:
+`rpc_chunks_clear_pending_after_abandonment_and_decode_failure` in `crates/gpty-ai/src/omp.rs`
+pushes a valid `index: 0` chunk, then a non-chunk frame (expecting the interrupted error), then a
+valid non-chunk frame that must decode cleanly; it does the same after a base64 decode failure
+(`data: "!!!!"` at `index: 1`) and after a chunk missing `chunkId`. Pre-fix, the second non-chunk
+push still returned `OMP rpc_chunk sequence was interrupted`. `cargo test -p gpty-ai` passes (50
+tests).
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: 4a first_err=OMP rpc_chunk sequence was interrupted
-pending_bytes=[123, 34, 116, 121, 112, 101, 34, 58, 34] 4a second_push=Err(Message("OMP rpc_chunk
-sequence was interrupted")) 4b base64_err=Err(Message("invalid rpc_chunk base64 character"))
-next=Err(Messa.... Command: `cargo test -p gpty-ai ocr_repro_4 -- --nocapture`.
+Commits: 8a74cd8
 
 ## AGENT-39
 
