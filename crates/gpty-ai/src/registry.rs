@@ -94,10 +94,17 @@ impl CancelSignal {
     }
 
     pub(crate) async fn notified(&self) {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        // Register before checking the flag: cancel() stores the flag then
+        // calls notify_waiters(), which wakes only already-registered
+        // waiters. A cancel landing between the check and registration would
+        // otherwise be lost and leave this future pending forever.
+        notified.as_mut().enable();
         if self.is_cancelled() {
             return;
         }
-        self.notify.notified().await;
+        notified.await;
     }
 }
 
