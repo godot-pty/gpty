@@ -30,9 +30,10 @@
 # environment values override it; CLI OCR options override both.
 #
 # Workers commit locally only. The driver triages every new OCR finding before
-# any fix, carries prior dispositions forward by fingerprint, runs one fresh fix
-# worker per confirmed finding, and stops on repeated confirmed findings. Failed
-# OCR calls retain their scan number and token reservation. --resume accepts
+# any fix, carries prior dispositions forward by canonical fingerprint, runs one
+# fresh fix worker per confirmed finding, and stops on repeated confirmed
+# findings. Failed or incomplete OCR scans are retried twice and retain their
+# scan number and token reservation. --resume accepts
 # explicit budget overrides, including 0 for unlimited scan/total-token budgets.
 # Failures preserve TEMP/factory state for recovery.
 set -euo pipefail
@@ -617,6 +618,7 @@ run_implementation() {
 }
 
 finding_count() { jq 'length' "$ROUND_DIR/ocr-findings-$CURRENT_SCAN.json"; }
+finding_fingerprint() { jq -cS . <<<"$1" | shasum -a 256 | awk '{print $1}'; }
 
 prior_triage_map() {
     local file map="$ROUND_DIR/prior-triage.tmp"
@@ -652,9 +654,13 @@ run_ocr_scan() {
         die \
             "OCR scan budget exhausted: $CURRENT_SCAN of $MAX_OCR_SCANS scans used; another scan is required for the latest fixes"
     fi
-    local per_pass=$OCR_MAX_TOKENS passes=1 reserve available total_budget
-    local report mirror combined stdout stderr timeout rc=0 next_count prior entry fingerprint fixes path
-    if git diff --name-only --diff-filter=d "$START_SHA..HEAD" -- '*.gd' | grep -q .; then passes=2; fi
+    local per_pass=$OCR_MAX_TOKENS passes=1 reserve available total_budget gd_changed=0
+    local report mirror combined stdout stderr rc=0 next_count prior entry fingerprint fixes path
+    local attempt max_attempts=3 valid=0 fail_reason= timeout remaining_seconds retry_delay
+    if git diff --name-only --diff-filter=d "$START_SHA..HEAD" -- '*.gd' | grep -q .; then
+        passes=2
+        gd_changed=1
+    fi
     reserve=$((per_pass * passes))
     if [ "$MAX_TOTAL_OCR_TOKENS" -gt 0 ]; then
         available=$((MAX_TOTAL_OCR_TOKENS - TOTAL_OCR_RESERVED))
@@ -673,24 +679,47 @@ run_ocr_scan() {
     combined="$ROUND_DIR/ocr-findings-$next_scan.json"
     stdout="$ROUND_DIR/ocr-$next_scan.stdout.log"
     stderr="$ROUND_DIR/ocr-$next_scan.stderr.log"
-    timeout=$((OCR_TIMEOUT * 60 * passes + 60))
-    local remaining_seconds
-    remaining_seconds=$(remaining_total_seconds)
-    if [ "$timeout" -gt "$remaining_seconds" ]; then timeout=$remaining_seconds; fi
-    printf 'factory: running hosted OCR scan %s (reserving %s tokens; total reservation %s/%s; actual OCR tokens are unavailable)\n' \
-        "$next_scan" "$reserve" "$((TOTAL_OCR_RESERVED + reserve))" "$total_budget"
-    run_process "$timeout" "$stdout" "$stderr" scripts/ocr-review \
-        --from "$START_SHA" --to HEAD --provider "$OCR_PROVIDER" --model "$OCR_MODEL" \
-        --output "$report" --timeout "$OCR_TIMEOUT" --max-tokens-budget "$per_pass" || rc=$?
-    if [ "$rc" -ne 0 ]; then
+    retry_delay=${FACTORY_OCR_RETRY_DELAY:-5}
+    case $retry_delay in '' | *[!0-9]*) die 'FACTORY_OCR_RETRY_DELAY must be a non-negative integer' ;; esac
+    for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+        rc=0
+        fail_reason=
+        rm -f "$report" "$mirror"
+        remaining_seconds=$(remaining_total_seconds)
+        timeout=$((OCR_TIMEOUT * 60 * passes + 60))
+        if [ "$timeout" -gt "$remaining_seconds" ]; then timeout=$remaining_seconds; fi
+        printf 'factory: running hosted OCR scan %s (attempt %s/%s, reserving %s tokens; total reservation %s/%s; actual OCR tokens are unavailable)\n' \
+            "$next_scan" "$attempt" "$max_attempts" "$reserve" "$((TOTAL_OCR_RESERVED + reserve))" "$total_budget"
+        run_process "$timeout" "$stdout" "$stderr" scripts/ocr-review \
+            --from "$START_SHA" --to HEAD --provider "$OCR_PROVIDER" --model "$OCR_MODEL" \
+            --output "$report" --timeout "$OCR_TIMEOUT" --max-tokens-budget "$per_pass" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            if ! jq -e '.comments | type == "array"' "$report" >/dev/null 2>&1; then
+                fail_reason='OCR returned an invalid report'
+            elif [ "$gd_changed" -eq 1 ] && ! jq -e '.comments | type == "array"' "$mirror" >/dev/null 2>&1; then
+                fail_reason='GDScript OCR mirror is missing or invalid'
+            else
+                valid=1
+                break
+            fi
+        fi
+        if [ "$attempt" -lt "$max_attempts" ]; then
+            printf 'factory: hosted OCR scan %s attempt %s/%s failed%s; retrying in %ss\n' \
+                "$next_scan" "$attempt" "$max_attempts" \
+                "${fail_reason:+ ($fail_reason)}" "$retry_delay"
+            [ "$retry_delay" -eq 0 ] || sleep "$retry_delay"
+        fi
+    done
+    if [ "$valid" -ne 1 ]; then
+        if [ "$rc" -ne 0 ]; then
+            report_failure_output "hosted OCR scan $next_scan" "$stderr" "$stdout"
+            fail_rc "$rc" "hosted OCR failed (exit $rc after $max_attempts attempts); state preserved for --resume"
+        fi
         report_failure_output "hosted OCR scan $next_scan" "$stderr" "$stdout"
-        fail_rc "$rc" "hosted OCR failed (exit $rc); state preserved for --resume"
+        die "${fail_reason:-OCR returned an invalid report} after $max_attempts attempts"
     fi
-    jq -e '.comments | type == "array"' "$report" >/dev/null || die 'OCR returned an invalid report'
     jq '[.comments[] | {source: "main", finding: .}]' "$report" > "$combined.main"
-    if git diff --name-only --diff-filter=d "$START_SHA..HEAD" -- '*.gd' | grep -q .; then
-        jq -e '.comments | type == "array"' "$mirror" >/dev/null \
-            || die 'GDScript OCR mirror is missing or invalid'
+    if [ "$gd_changed" -eq 1 ]; then
         jq '[.comments[] | {source: "gdscript", finding: .}]' "$mirror" > "$combined.mirror"
         jq -s '.[0] + .[1]' "$combined.main" "$combined.mirror" > "$combined"
         rm -f "$combined.mirror"
@@ -702,7 +731,7 @@ run_ocr_scan() {
     next_count=$(jq 'length' "$combined")
     for ((i = 0; i < next_count; i++)); do
         finding=$(jq -c ".[$i]" "$combined")
-        fingerprint=$(printf '%s' "$finding" | shasum -a 256 | awk '{print $1}')
+        fingerprint=$(finding_fingerprint "$finding")
         entry=$(jq -c --arg fp "$fingerprint" '.[$fp] // empty' "$ROUND_DIR/prior-triage.tmp")
         [ -n "$entry" ] || continue
         fixes=$(jq -r '.confirmed_fixes' <<<"$entry")
@@ -734,7 +763,7 @@ prepare_triage() {
     : > "$tmp"
     for ((i = 0; i < count; i++)); do
         finding=$(jq -c ".[$i]" "$ROUND_DIR/ocr-findings-$CURRENT_SCAN.json")
-        fingerprint=$(printf '%s' "$finding" | shasum -a 256 | awk '{print $1}')
+        fingerprint=$(finding_fingerprint "$finding")
         entry=$(jq -c --arg fp "$fingerprint" '.[$fp] // empty' "$ROUND_DIR/prior-triage.tmp")
         status=pending
         evidence=
@@ -773,7 +802,7 @@ When confirming, inspect sibling paths, callers, and platform branches for the s
 Use status "unconfirmed" when the evidence does not confirm a defect; record the investigation evidence.
 Every evidence string must be non-empty. Every commit stays empty. Do not edit source, tests, docs, or Git state.
 Do not ask questions. If a finding cannot be classified, yield status blocked with the exact decision needed.
-Yield {"status":"done","rows":[]," "blockers":[]} only after every finding has a confirmed or unconfirmed disposition.
+Yield {"status":"done","rows":[],"blockers":[]} only after every finding has a confirmed or unconfirmed disposition.
 EOF
 }
 
@@ -782,14 +811,17 @@ validate_triage() {
     count=$(finding_count)
     jq -e --argjson scan "$CURRENT_SCAN" --argjson count "$count" '
       type == "object" and .scan == $scan and (.dispositions | type == "array" and length == $count) and
-      all(.dispositions[]; ((keys | sort) == (["commit", "evidence", "fingerprint", "index", "status"] | sort)) and
+      all(.dispositions[];
+        (.index | type == "number") and
+        (.fingerprint | type == "string" and length > 0) and
         (.status == "confirmed" or .status == "unconfirmed") and
-        (.evidence | type == "string" and length > 0) and .commit == "")
+        (.evidence | type == "string" and length > 0) and
+        (.commit | type == "string") and .commit == "")
     ' "$file" >/dev/null || return 1
     for ((i = 0; i < count; i++)); do
         [ "$(jq -r ".dispositions[$i].index" "$file")" = "$i" ] || return 1
         finding=$(jq -c ".[$i]" "$ROUND_DIR/ocr-findings-$CURRENT_SCAN.json")
-        fingerprint=$(printf '%s' "$finding" | shasum -a 256 | awk '{print $1}')
+        fingerprint=$(finding_fingerprint "$finding")
         [ "$(jq -r ".dispositions[$i].fingerprint" "$file")" = "$fingerprint" ] || return 1
     done
 }
@@ -821,6 +853,10 @@ run_triage() {
             $current.dispositions[$kept.index].status == $kept.status and
             $current.dispositions[$kept.index].evidence == $kept.evidence)
     ' "$ROUND_DIR/ocr-triage.json" >/dev/null || die 'triage worker changed a carried disposition'
+    jq '{scan, dispositions: [.dispositions[] | {index, fingerprint, status, evidence, commit}]}' \
+        "$ROUND_DIR/ocr-triage.json" > "$ROUND_DIR/ocr-triage.json.tmp"
+    mv "$ROUND_DIR/ocr-triage.json.tmp" "$ROUND_DIR/ocr-triage.json"
+    chmod 600 "$ROUND_DIR/ocr-triage.json"
     rm -f "$locked"
     confirmed=$(jq '[.dispositions[] | select(.status == "confirmed")] | length' "$ROUND_DIR/ocr-triage.json")
     unconfirmed=$(jq '[.dispositions[] | select(.status == "unconfirmed")] | length' "$ROUND_DIR/ocr-triage.json")
@@ -836,10 +872,11 @@ fix_prompt() {
 Fix exactly one confirmed OCR finding. Read disposition index $FIX_INDEX in $ROUND_DIR/ocr-triage.json and its matching finding in $ROUND_DIR/ocr-findings-$CURRENT_SCAN.json.
 For a script or tooling change, read docs/content/docs/agents/tooling-review.md and walk the sibling paths, platform branches, and direct callers named in the evidence for the same defect mechanism.
 The disposition evidence is the confirmation; do not reclassify it. Fix the reported finding and directly equivalent siblings of the same mechanism. If the same fix also resolves another separately listed confirmed finding (for example a test finding mirroring the same formula), fix it in the same commit and list only those other disposition indices in the result's "resolved" array instead of creating a second commit for it; do not list the current index $FIX_INDEX (it is implied). Otherwise leave a separately listed confirmed finding to its own step. Name the sibling sweep in the commit body.
-Make the smallest source fix, update directly affected tests and documentation, run the focused check, and create exactly one signed commit with the required Conventional Commit trailers.
+Make the smallest source fix, update directly affected tests and documentation, run the focused check, and create one or more focused signed commits with the required Conventional Commit trailers.
+If the finding is already fixed at HEAD by an earlier commit in this round, create no new commit; do not yield blocked for that case.
 Do not push, open a PR, merge, close unrelated roadmap rows, or change the OCR report/triage artifacts.
 If the finding cannot be fixed safely, yield status blocked with the exact reason and leave the worktree clean.
-Yield {"status":"done","rows":[],"resolved":[],"blockers":[]} after the one commit and focused check.
+Yield {"status":"done","rows":[],"resolved":[],"blockers":[]} after the commits or already-fixed check and focused verification.
 EOF
 }
 
@@ -859,8 +896,12 @@ run_one_fix() {
         printf 'factory: adopting the interrupted fix commit without repeating it\n'
     fi
     after=$(git rev-parse HEAD)
+    git merge-base --is-ancestor "$before" "$after" || die 'fix worker reset round history'
     count=$(git rev-list --count "$before..$after")
-    [ "$count" = 1 ] || die "fix worker must create exactly one commit (got $count)"
+    if [ "$count" -eq 0 ]; then
+        printf 'factory: fix worker created no commit; recording %.12s as the fix commit for disposition %s (next OCR scan verifies)\n' \
+            "$after" "$FIX_INDEX"
+    fi
     [ -z "$(git status --porcelain)" ] || die 'fix worker left a dirty worktree'
     while IFS= read -r idx; do
         [ -n "$idx" ] || continue
@@ -928,7 +969,7 @@ If it is a repository defect, make the smallest root-cause fix with directly aff
 Run only the focused failing test and its affected callers before yielding; the driver owns OCR and the next full pre-push gate.
 If the logs show an external, credential, network, or non-repository blocker, change nothing and yield status blocked with the exact action required. If you cannot establish a repository fix, leave the worktree clean and yield blocked.
 Do not push, open a PR, merge, amend or discard existing commits, weaken a test, suppress an error, or change unrelated code.
-Yield {"status":"done","rows":[]," "blockers":[]} only after at least one new commit and focused verification. List any newly completed roadmap rows in rows.
+Yield {"status":"done","rows":[],"blockers":[]} only after at least one new commit and focused verification. List any newly completed roadmap rows in rows.
 EOF
 }
 

@@ -583,3 +583,67 @@ index 5 warns and is ignored; one rescan and one push). Gates: `bash -n`, `scrip
 --check` (101 documents), `./scripts/roadmap audit`.
 
 Commits: 67efcf6
+
+## PROJECT-28
+
+**The factory stops on benign fix-worker commits and malformed prompt examples** - the 2026-12-30
+factory review found four latent round-stopping paths around worker metadata in `scripts/factory`.
+
+`run_one_fix` (`scripts/factory:862-863`) requires `git rev-list --count before..after` to be
+exactly 1. A fix worker that creates two focused commits, or commits and then exits non-zero so
+`--resume` adopts the whole range, fails this check on every resume with `fix worker must create
+exactly one commit (got 2)`. The adoption branch also has no ancestry check and loses any `resolved`
+sibling metadata that was never emitted.
+
+A fix worker whose finding is already fixed at HEAD (for example after an interrupted fix adopted a
+commit that also covered a sibling disposition) has nothing to commit. `fix_prompt` only says
+`create exactly one signed commit` and never allows a done result with no commit, and the driver
+rejects zero commits with `fix worker must create exactly one commit (got 0)` instead of letting the
+next OCR scan verify.
+
+`triage_prompt` (`scripts/factory:776`) and `gate_repair_prompt` (`scripts/factory:931`) both print
+malformed JSON: `{"status":"done","rows":[]," "blockers":[]}` (stray quote before `blockers`). A
+worker copying that example can fail the strict result schema.
+
+`validate_triage` (`scripts/factory:785`) requires the exact five disposition keys. A worker that
+adds a harmless extra key rejects the otherwise complete triage; if all statuses are now filled,
+`run_triage` sees `pending=0`, skips the worker on resume, and the round is stuck until the file is
+hand-edited. Fingerprints are also computed from `jq -c` object order (`scripts/factory:705`,
+`scripts/factory:737`), so key reordering in the OCR response breaks carry-forward and the two-fix
+non-convergence count.
+
+Fix direction: accept one or more focused fix commits and record HEAD; accept a done fix worker with
+zero new commits when the finding is already fixed at HEAD, recording HEAD and letting the rescan
+decide; check that `before` is an ancestor of `after`; make `fix_prompt` state both cases; correct
+the two JSON examples; relax triage validation to required typed fields and canonicalize extra keys
+away; compute fingerprints from `jq -cS` sorted JSON. Tests in `scripts/factory-selftest`:
+multi-commit fix completes with HEAD recorded; zero-commit done fix completes and rescans; triage
+with an extra key completes and strips it; prompt checks assert valid JSON examples. Gates: `bash
+-n`, `scripts/factory-selftest`, `scripts/tooling-smoke`, `python3 scripts/docs-check`,
+`./scripts/build-docs --check`, `./scripts/roadmap audit`.
+
+## PROJECT-29
+
+**The factory makes one hosted OCR attempt and stops on a transient failure** - `run_ocr_scan`
+(`scripts/factory:682-693`) runs `scripts/ocr-review` once per scan. Any nonzero exit (probe
+timeout, provider 5xx, connection reset) or missing/invalid main report or GDScript mirror stops the
+round with state preserved and requires a manual `--resume`.
+
+The 2026-12-30 v0.8.10 GUI-236 round stopped exactly this way on a single `curl` probe timeout
+(`curl: (28) Connection timed out after 5001 milliseconds`); the endpoint answered minutes later and
+`--resume` ran the same scan successfully. `scripts/ocr-review` also treats a failed GDScript mirror
+pass as advisory and exits 0 without writing the mirror report, so `scripts/factory:692-693` dies
+`GDScript OCR mirror is missing or invalid` on the first mirror failure even though the main report
+succeeded.
+
+Fix direction: retry a failed or incomplete OCR scan up to three total attempts inside
+`run_ocr_scan`, with a short bounded delay (`FACTORY_OCR_RETRY_DELAY`, default 5 seconds; selftest
+sets 0), removing the stale report and mirror before each attempt and recomputing the attempt
+timeout from the remaining total time. Keep scan numbers and token reservations committed only after
+a valid main report (and valid mirror when `.gd` files changed); on final failure preserve the last
+logs and exit code as today. Document the retry in `scripts/factory-readme.md`. Tests in
+`scripts/factory-selftest`: `unavailable-once` completes the round in one invocation with two OCR
+calls and one scan reservation; permanent `unavailable` makes three attempts, preserves scan 0 and
+zero reservation, then resumes with `empty` as scan 1 and one push; a missing GDScript mirror still
+stops after its attempts. Gates: `bash -n`, `scripts/factory-selftest`, `scripts/tooling-smoke`,
+`python3 scripts/docs-check`, `./scripts/build-docs --check`, `./scripts/roadmap audit`.

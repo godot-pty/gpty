@@ -240,6 +240,9 @@ case "$prompt" in
                     {status: (if $k == 0 then "unconfirmed" else "confirmed" end),
                      evidence: "fixture evidence"}))' \
                     "$triage" > "$triage.tmp"
+            elif [ "$scenario" = triage-extra-key ]; then
+                jq --arg status "$status" '.dispositions |= map(.status = $status | .evidence = "fixture evidence" | . + {notes: "worker note"})' \
+                    "$triage" > "$triage.tmp"
             else
                 jq --arg status "$status" '.dispositions |= map(.status = $status | .evidence = "fixture evidence")' \
                     "$triage" > "$triage.tmp"
@@ -256,9 +259,19 @@ case "$prompt" in
             touch "$FIXTURE/partial-fix"
             exit 3
         fi
+        if [ "$scenario" = fix-no-commit ]; then
+            touch "$FIXTURE/fix-done"
+            printf '{"status":"done","rows":[],"blockers":[]}\n'
+            exit 0
+        fi
         printf 'fix\n' >> file.txt
         "$REAL_GIT" add -A
         "$REAL_GIT" commit -qm 'fix(core): resolve fixture finding'
+        if [ "$scenario" = fix-multi-commit ]; then
+            printf 'fix follow-up\n' >> file.txt
+            "$REAL_GIT" add -A
+            "$REAL_GIT" commit -qm 'test(core): cover fixture fix'
+        fi
         touch "$FIXTURE/fix-done"
         if [ "$scenario" = fix-exit3 ]; then exit 3; fi
         if [ "$scenario" = fix-resolves-current ]; then
@@ -382,7 +395,8 @@ invoke() {
             PATH="$dir/bin:$PATH" REAL_GIT="$REAL_GIT" FIXTURE="$dir" HOME="$dir/home" \
             OMP_SCENARIO="${OMP_SCENARIO:-success}" OCR_SCENARIO="${OCR_SCENARIO:-empty}" \
             PR_SCENARIO="${PR_SCENARIO:-success}" \
-            OPEN_PR="${OPEN_PR:-0}" scripts/factory "$@" 2>&1
+            OPEN_PR="${OPEN_PR:-0}" FACTORY_OCR_RETRY_DELAY="${FACTORY_OCR_RETRY_DELAY:-0}" \
+            scripts/factory "$@" 2>&1
     ) || RC=$?
 }
 
@@ -466,6 +480,9 @@ test_confirmed_fix() {
         || fail 'triage prompt omitted sibling-location evidence'
     grep -q 'directly equivalent siblings' "$dir/omp.log" \
         || fail 'fix prompt omitted the sibling-path sweep'
+    grep -Fq '"rows":[],"blockers":[]' "$dir/omp.log" \
+        || fail 'triage prompt omitted a valid result example'
+    if grep -Fq '" "blockers"' "$dir/omp.log"; then fail 'triage prompt kept a malformed result example'; fi
 }
 
 test_fix_resolves_sibling() {
@@ -502,6 +519,45 @@ test_fix_resolves_sibling() {
         "$round/ocr-triage-1.json" >/dev/null || fail 'valid sibling was not recorded with the fix commit'
     grep -q 'ignoring OCR disposition index 5 from fix result' <<<"$OUT" \
         || fail 'invalid resolved index was not warned and ignored'
+}
+
+test_triage_tolerates_extra_keys() {
+    local dir="$TMP/triage-extra" state round
+    make_fixture "$dir"
+    OCR_SCENARIO=unconfirmed OMP_SCENARIO=triage-extra-key invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "triage extra key round failed: $OUT"
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'triage extra key round did not push once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    round=$(dirname "$state")
+    jq -e '.dispositions[0] | (.status == "unconfirmed" and (has("notes") | not))' \
+        "$round/ocr-triage-1.json" >/dev/null || fail 'triage extra key was not stripped'
+}
+
+test_fix_worker_commit_tolerance() {
+    local dir="$TMP/fix-multi" state
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-multi-commit invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "multi-commit fix failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'multi-commit fix did not rescan once'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'multi-commit fix did not push once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e --arg head "$("$REAL_GIT" -C "$dir/repo" rev-parse HEAD)" \
+        '.dispositions[0] | (.status == "confirmed" and .commit == $head)' \
+        "$(dirname "$state")/ocr-triage-1.json" >/dev/null \
+        || fail 'multi-commit fix did not record HEAD'
+
+    dir="$TMP/fix-no-commit"
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once OMP_SCENARIO=fix-no-commit invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "zero-commit done fix failed: $OUT"
+    grep -q 'fix worker created no commit' <<<"$OUT" || fail 'zero-commit done fix was not reported'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'zero-commit fix did not rescan once'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'zero-commit fix did not push once'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e --arg head "$("$REAL_GIT" -C "$dir/repo" rev-parse HEAD)" \
+        '.dispositions[0] | (.status == "confirmed" and .commit == $head)' \
+        "$(dirname "$state")/ocr-triage-1.json" >/dev/null \
+        || fail 'zero-commit fix did not record HEAD'
 }
 
 test_fix_resolved_current() {
@@ -787,13 +843,25 @@ test_failed_ocr_retries_same_scan() {
     local dir="$TMP/ocr-retry" state
     make_fixture "$dir"
     OCR_SCENARIO=unavailable-once invoke "$dir" --row TEST-1 --max-ocr-scans 1 $(hosted)
-    [ "$RC" -eq 2 ] || fail "OCR transient failure became $RC"
+    [ "$RC" -eq 0 ] || fail "transient OCR retry failed: $OUT"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] || fail 'transient OCR was not retried once'
+    [ "$(wc -l < "$dir/pr.log")" -eq 1 ] || fail 'transient OCR retry did not push once'
+    grep -Fq 'attempt 1/3 failed' <<<"$OUT" || fail 'OCR retry attempt was not reported'
+    state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
+    jq -e '.scan == 1 and .ocr_tokens_reserved == 250000' "$state" >/dev/null \
+        || fail 'transient OCR retry consumed the wrong scan or reservation'
+
+    dir="$TMP/ocr-retry-exhausted"
+    make_fixture "$dir"
+    OCR_SCENARIO=unavailable invoke "$dir" --row TEST-1 --max-ocr-scans 1 $(hosted)
+    [ "$RC" -eq 2 ] || fail "persistent OCR failure became $RC"
+    [ "$(wc -l < "$dir/ocr.log")" -eq 3 ] || fail 'persistent OCR failure did not use three attempts'
     state=$(find "$dir/repo/TEMP/factory" -name state.json | head -1)
     jq -e '.scan == 0 and .ocr_tokens_reserved == 0 and .phase == "ocr"' "$state" >/dev/null \
-        || fail 'failed OCR call consumed a scan or token reservation'
+        || fail 'failed OCR attempts consumed a scan or token reservation'
     OCR_SCENARIO=empty invoke "$dir" --resume
     [ "$RC" -eq 0 ] || fail "OCR retry resume failed: $OUT"
-    [ "$(wc -l < "$dir/ocr.log")" -eq 2 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] \
+    [ "$(wc -l < "$dir/ocr.log")" -eq 4 ] && [ "$(wc -l < "$dir/pr.log")" -eq 1 ] \
         || fail 'failed OCR retry did not reuse scan 1 and push once'
 }
 
@@ -881,6 +949,7 @@ test_gdscript_mirror_required() {
     make_fixture "$dir"
     OMP_SCENARIO=gdscript invoke "$dir" --row TEST-1 $(hosted)
     [ "$RC" -ne 0 ] && [ ! -s "$dir/pr.log" ] || fail 'missing GDScript OCR mirror was accepted'
+    [ "$(wc -l < "$dir/ocr.log")" -eq 3 ] || fail 'GDScript mirror failure was not retried twice'
 }
 
 test_dotenv_loading() {
@@ -933,6 +1002,9 @@ test_gate_repair_recovers() {
     [ "$("$REAL_GIT" -C "$dir/repo" rev-list --count HEAD~2..HEAD)" -eq 2 ] || fail 'gate repair did not add its own commit'
     grep -q 'sweep sibling paths, platform variants' "$dir/omp.log" \
         || fail 'gate-repair prompt omitted the sibling-path sweep'
+    grep -Fq '"rows":[],"blockers":[]' "$dir/omp.log" \
+        || fail 'gate-repair prompt omitted a valid result example'
+    if grep -Fq '" "blockers"' "$dir/omp.log"; then fail 'gate-repair prompt kept a malformed result example'; fi
 }
 
 test_gate_failure_bounds() {
@@ -999,6 +1071,8 @@ check 'unconfirmed disposition without fix' test_unconfirmed_disposition
 check 'confirmed finding one fix and rescan' test_confirmed_fix
 check 'fix resolving a sibling confirmed finding records both' test_fix_resolves_sibling
 check 'fix result listing the current disposition index completes' test_fix_resolved_current
+check 'triage extra keys are ignored and stripped' test_triage_tolerates_extra_keys
+check 'fix worker multi-commit and zero-commit done results are tolerated' test_fix_worker_commit_tolerance
 check 'blocked round resumes' test_blocked_resume
 check 'worker exit codes and malformed result' test_worker_exit_codes
 check 'OCR failures stop before push' test_ocr_failure_stops

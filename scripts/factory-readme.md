@@ -305,7 +305,8 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
 - OCR token accounting is reservation-based, not measured usage. A round touching
   `.gd` files reserves a main pass and a GDScript mirror pass from each pass cap.
   The reservation counter is committed only after a valid OCR report; a failed or
-  malformed call keeps the same scan number and does not consume the reservation.
+  malformed attempt keeps the same scan number and does not consume the reservation
+  and is retried up to two more times (three attempts total) with a short delay.
   With a finite `--max-total-ocr-tokens`, the next scan is refused when the
   remaining reservation cannot support it; `0` removes that total cap while keeping
   the per-pass cap. The driver logs the denominator as `unlimited` and still reports
@@ -341,7 +342,9 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
 4. **Local verification:** the driver, not the model, verifies clean Git state,
    signed descendant commits, selected-row closure, and scope compliance.
 5. **Hosted OCR:** scan exactly `round_start_sha..HEAD`. GDScript changes receive
-   the additional mirror review.
+   the additional mirror review. A failed or incomplete scan (nonzero exit,
+   invalid or missing main report, or a missing GDScript mirror) is retried up to
+   three total attempts before stopping with the logs preserved.
 6. **Triage:** a separate worker classifies every *new* finding as confirmed or
    unconfirmed and records evidence before any fix is allowed. Confirmed evidence
    names adjacent sibling paths and platform branches checked for the same
@@ -350,12 +353,14 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
    finding that recurs is carried as still confirmed for another bounded fix.
 7. **Confirmed fixes:** each confirmed finding gets a fresh worker, the smallest
    source fix that includes directly equivalent siblings of the same mechanism,
-   a focused check, and exactly one commit. When that fix also resolves another
-   separately confirmed finding (for example a test finding mirroring the same
-   formula), the worker lists only those other disposition indices in the
-   result's `resolved` array and the driver records the same commit for them,
-   skipping their own fix steps. Listing the current index is harmless (it is
-   implied and ignored); an out-of-range, unconfirmed, or already-committed
+   a focused check, and one or more focused commits (or no new commit when the
+   finding is already fixed at HEAD; the driver records HEAD and the rescan
+   verifies). When that fix also resolves another separately confirmed finding
+   (for example a test finding mirroring the same formula), the worker lists
+   only those other disposition indices in the result's `resolved` array and
+   the driver records the same commit for them, skipping their own fix steps.
+   Listing the current index is harmless (it is implied and ignored); an
+   out-of-range, unconfirmed, or already-committed
    index is warned about and ignored rather than aborting the round. Otherwise a
    separately confirmed finding stays for its own step.
    Unconfirmed findings cause no code change. After triage the
@@ -463,7 +468,8 @@ inspect and resolve its commits and files deliberately first; there is no automa
 | `OCR non-convergence: identical finding ... persisted after ... fixes` | The same confirmed finding survived two fix commits. The attempted scan was not counted and the round was not pushed. Diagnose the root cause; do not blindly retry the same fix. |
 | `OCR token reservation budget exhausted: reserved ...` | The next reserved pass does not fit. Resume with `--max-total-ocr-tokens` (or `0` for unlimited) or a larger `--ocr-max-tokens`; these values are reserved caps, not measured usage. |
 | `OMP phase ... failed` | A worker exited non-zero or timed out. The driver prints the captured stderr/stdout tail (last 20 lines) and names the log paths; state is preserved for `--resume`. |
-| `OCR ... failed; state preserved` | A failed or malformed OCR call kept the same scan number and did not consume the reservation. The driver prints the captured stderr/stdout tail (last 20 lines) and names the log paths; repair the provider issue and resume to retry that scan. |
+| `OCR ... failed; state preserved` | A failed or malformed OCR scan was retried twice and still did not produce a valid report; it kept the same scan number and did not consume the reservation. The driver prints the captured stderr/stdout tail (last 20 lines) and names the log paths; repair the provider issue and resume to retry that scan. |
+| `GDScript OCR mirror is missing or invalid` | A `.gd` change requires the mirror pass; the scan was retried twice and still lacked a valid mirror report, so no scan or token reservation was consumed. Inspect the OCR logs and resume. |
 | `--resume uses persisted OCR provider/model` | Budget limits may change on resume; provider and model stay fixed for the round. Finish or resolve this round before changing them. |
 | `pre-push gate failed; logs preserved ...` | The driver is starting a bounded repair, or stopped because its repair budget is exhausted. Read the named `ci-check-N/` logs; do not rerun the unchanged tree merely to fish for green. |
 | `gate-repair worker produced no commits` | The repair returned done without changing HEAD, so no retry is permitted. Inspect its result and logs, resolve the issue, and resume. |
