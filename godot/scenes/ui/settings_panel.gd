@@ -2869,13 +2869,48 @@ func _save_concept(idx: int, p_name: String, regex_pat: String, target: String,
 		entry["stop_on_input"] = stop_input
 	ConceptManager._migrate_actions_target(entry)
 	var user = ConceptManager._load_from_file()
-	var replaced := false
-	for i in user.size():
-		if user[i] is Dictionary and user[i].get("name", "") == entry["name"]:
-			user[i] = entry
-			replaced = true
-			break
-	if not replaced:
+	# The list index is the merged concept's position (shipped defaults first,
+	# then plugins, then user entries), so resolve the original name from the
+	# list rather than the entry's new name; a rename updates that entry in
+	# place instead of appending beside it.
+	var original_name := ""
+	if idx >= 0:
+		var listed = ConceptManager.get_concepts()
+		if idx < listed.size() and listed[idx] is Dictionary:
+			original_name = str(listed[idx].get("name", ""))
+	var renamed := original_name != "" and str(entry["name"]) != original_name
+	var old_is_shipped := false
+	if original_name != "":
+		old_is_shipped = ConceptManager._default_names(
+			ConceptManager._load_defaults()).has(original_name) \
+			or ConceptManager.plugin_sources().has(original_name)
+	var old_index := -1
+	if original_name != "":
+		for i in user.size():
+			if user[i] is Dictionary and user[i].get("name", "") == original_name:
+				old_index = i
+				break
+	# A shipped or plugin rule has no user entry to replace, and even an
+	# existing user override must leave the old name off after a rename: a
+	# tombstone keeps the old rule from staying active beside the new one.
+	var handled := false
+	if old_index >= 0:
+		if renamed and old_is_shipped:
+			user[old_index] = {"name": original_name, "enabled": false}
+		else:
+			user[old_index] = entry
+			handled = true
+	elif renamed and old_is_shipped:
+		user.append({"name": original_name, "enabled": false})
+	# Genuine inserts, renames, and a stale index fall back to matching by the
+	# new name, then append.
+	if not handled:
+		for i in user.size():
+			if user[i] is Dictionary and user[i].get("name", "") == entry["name"]:
+				user[i] = entry
+				handled = true
+				break
+	if not handled:
 		user.append(entry)
 	ConceptManager.save_concepts(user)
 	_refresh_concept_list()

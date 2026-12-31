@@ -73,3 +73,97 @@ func test_a_concept_without_a_source_tooltips_its_full_text():
 	assert_eq(lbl.tooltip_text, "mine  →  x")
 	assert_eq(lbl.mouse_filter, Control.MOUSE_FILTER_STOP,
 		"the hover target is the clipped label itself")
+
+# ── Editing and renaming ───────────────────────────────────────────────
+
+func _merged_index(concept_name: String) -> int:
+	var merged = ConceptManager.get_concepts()
+	for i in merged.size():
+		if merged[i] is Dictionary and merged[i].get("name", "") == concept_name:
+			return i
+	return -1
+
+func _concept_named(concepts: Array, concept_name: String):
+	for c in concepts:
+		if c is Dictionary and c.get("name", "") == concept_name:
+			return c
+	return null
+
+func test_renaming_a_concept_updates_it_in_place():
+	ConceptManager.save_state([
+		{"name": "A", "trigger": "a-trigger", "enabled": true,
+		 "actions": [{"target": "note"}], "conditions": []}], {})
+	var idx := _merged_index("A")
+	assert_gt(idx, -1, "the seeded concept is listed")
+	if idx < 0:
+		return
+	_panel._save_concept(idx, "B", "b-trigger", "note", true)
+	var user = ConceptManager._load_from_file()
+	assert_eq(user.size(), 1,
+		"a rename must replace the original entry instead of appending beside it")
+	assert_null(_concept_named(user, "A"), "the old name must not stay in the store")
+	assert_not_null(_concept_named(user, "B"), "the renamed concept is stored")
+	var merged = ConceptManager.get_concepts()
+	assert_null(_concept_named(merged, "A"), "the old concept must not stay live")
+	assert_not_null(_concept_named(merged, "B"), "the renamed concept is listed")
+
+func test_editing_a_shipped_concept_keeps_one_override():
+	var idx := _merged_index("cat_command")
+	assert_gt(idx, -1, "the shipped concept is listed")
+	if idx < 0:
+		return
+	_panel._save_concept(idx, "cat_command", "custom-trigger", "note", true)
+	var user = ConceptManager._load_from_file()
+	assert_eq(user.size(), 1, "editing a shipped rule writes one user override")
+	var merged = ConceptManager.get_concepts()
+	var cat = _concept_named(merged, "cat_command")
+	assert_not_null(cat)
+	if cat == null:
+		return
+	assert_eq(cat.get("trigger", ""), "custom-trigger")
+
+func test_renaming_a_shipped_concept_disables_the_old_rule():
+	var idx := _merged_index("cat_command")
+	assert_gt(idx, -1, "the shipped concept is listed")
+	if idx < 0:
+		return
+	_panel._save_concept(idx, "renamed_cat", "cat-trigger", "note", true)
+	var user = ConceptManager._load_from_file()
+	var old = _concept_named(user, "cat_command")
+	assert_not_null(old, "renaming a shipped rule tombstones the old name")
+	if old != null:
+		assert_false(old.get("enabled", true), "the old shipped rule must be disabled")
+	assert_not_null(_concept_named(user, "renamed_cat"), "the renamed rule is stored")
+	var merged = ConceptManager.get_concepts()
+	var live_old = _concept_named(merged, "cat_command")
+	assert_not_null(live_old, "the shipped default is still listed as a tombstone")
+	if live_old != null:
+		assert_false(live_old.get("enabled", true), "the old rule must not stay active")
+	assert_not_null(_concept_named(merged, "renamed_cat"), "the renamed rule is live")
+
+func test_inserting_a_concept_with_an_existing_name_replaces_it():
+	ConceptManager.save_state([
+		{"name": "A", "trigger": "old-trigger", "enabled": true,
+		 "actions": [{"target": "note"}], "conditions": []}], {})
+	_panel._save_concept(-1, "A", "new-trigger", "note", true)
+	var user = ConceptManager._load_from_file()
+	assert_eq(user.size(), 1, "a genuine insert still matches an existing user name")
+	var saved = _concept_named(user, "A")
+	assert_not_null(saved)
+	if saved != null:
+		assert_eq(saved.get("trigger", ""), "new-trigger")
+
+func test_renaming_a_disabled_shipped_rule_keeps_the_default_off():
+	ConceptManager.save_state([{"name": "cat_command", "enabled": false}], {})
+	var idx := _merged_index("cat_command")
+	assert_gt(idx, -1, "the shipped concept is listed")
+	if idx < 0:
+		return
+	_panel._save_concept(idx, "renamed_cat", "cat-trigger", "note", true)
+	var merged = ConceptManager.get_concepts()
+	var old = _concept_named(merged, "cat_command")
+	assert_not_null(old)
+	if old != null:
+		assert_false(old.get("enabled", true),
+			"renaming a disabled shipped rule must not reactivate the default")
+	assert_not_null(_concept_named(merged, "renamed_cat"), "the renamed rule is live")
