@@ -537,18 +537,18 @@ Commits: 4da6120, c9f4bad
 
 ## AGENT-35
 
-**Emit a terminal event when the CLI child exits without one** - EOF with exit status 0 returns
-Ok(()) from drive_child and run_cli_session only emits on Err (crates/gpty-ai/src/cli.rs:96-106), so
-a child that exits silently produces no terminal event; is_terminal() covers only
-Done/Error/Cancelled (types.rs:146-152) and EventSink::emit clears ActiveRun only on terminal events
-(registry.rs:127-142), leaving the session permanently wedged in "a turn is already running". Track
-whether a terminal frame was relayed and synthesize AiEvent::Error (or Done) at EOF/exit when it was
-not. Gate with a stub child that prints nothing and exits 0: prompt() then poll() for 2s must yield
-a terminal event, and a following prompt() must not fail with the active-run error.
+**Emit a terminal event when the CLI child exits without one** - `run_one_prompt` now synthesizes
+`AiEvent::Error{"cli backend exited without a terminal frame"}` when the child reaches EOF and exits
+without having relayed a terminal frame (a cancelled turn still emits `Cancelled` instead), so
+`EventSink::emit` clears `ActiveRun` and the next `prompt()` is accepted instead of failing with `a
+turn is already running`. A non-zero exit keeps its exit-status error; a relayed `done`/`error`
+still yields exactly one terminal event with no synthesized follow-up. Test:
+`cli_session_silent_exit_yields_terminal_event` in `crates/gpty-ai/src/cli.rs` (stub adapter reads
+the request line and `exit 0`: one terminal `Error` naming the missing terminal frame, then a second
+`prompt()` returns `Ok`). Contract recorded in `crates/gpty-ai/src/cli.rs` module docs,
+`crates/gpty-ai/README.md` and the inspector wiki.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: 1 events in 3s: 2 (terminals: 0); expected none
-under the defect 1 second prompt: Err("a turn is already running"). Command: `cargo test -p gpty-ai
-ocr_repro_1 -- --nocapture`.
+Commits: b128de3
 
 ## AGENT-36
 
