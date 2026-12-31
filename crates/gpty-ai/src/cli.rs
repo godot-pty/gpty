@@ -585,7 +585,12 @@ mod tests {
     /// promptly - not wait out `FRAME_TIMEOUT` and surface a frame timeout.
     #[tokio::test]
     async fn cli_session_cancel_interrupts_blocked_read() {
-        let (_script, command) = fake_adapter("#!/bin/sh\nread line\nexec sleep 30\n");
+        let (script, command) = fake_adapter(
+            "#!/bin/sh\nread line\n\
+             : > \"$(dirname \"$0\")/ready\"\n\
+             exec sleep 30\n",
+        );
+        let ready = script.path().parent().unwrap().join("ready");
         let session = AiSession::open(
             &tokio::runtime::Handle::current(),
             SessionOpenRequest {
@@ -596,8 +601,17 @@ mod tests {
         )
         .unwrap();
         session.prompt(prompt("x")).unwrap();
-        // Let the worker block reading a frame this adapter never emits.
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // Wait for the adapter to take the prompt line and go silent, then
+        // cancel: the worker is blocked reading a frame this adapter never
+        // emits. A fixed sleep instead raced the 10s FRAME_TIMEOUT.
+        let deadline = tokio::time::Instant::now() + TERMINAL_WAIT;
+        while !ready.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "adapter never took the prompt line"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert!(session.cancel(), "the turn must still be active to cancel");
         let cancelled_at = tokio::time::Instant::now();
         let events = wait_terminal(&session).await;
@@ -653,8 +667,11 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // Let the worker observe EOF and block in the child exit wait.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Cancel as soon as stdout is closed: whether the worker is still in
+        // the frame read or already blocked in the child exit wait, the
+        // cancel branch kills the child and yields a single Cancelled. A
+        // fixed sleep could outlast the 2s EXIT_WAIT, after which the worker
+        // had already emitted its exit-wait Error and cancel() returned false.
         assert!(session.cancel(), "the turn must still be active to cancel");
         let cancelled_at = tokio::time::Instant::now();
         let events = wait_terminal(&session).await;
