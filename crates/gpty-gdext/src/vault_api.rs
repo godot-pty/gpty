@@ -191,6 +191,11 @@ fn reindex_vault(root: &str) -> bool {
 }
 
 /// Why `path` cannot be a vault root, or `None` when it can.
+///
+/// A path that stats as a non-directory is refused here; one that cannot be
+/// statted (missing, a broken link, an unsearchable ancestor) is left to
+/// `canonicalize` so callers report the resolve failure as unresolvable
+/// instead of as a malformed "not a directory" request.
 pub(crate) fn vault_path_problem(path: &str) -> Option<String> {
     let candidate = std::path::Path::new(path);
     if path.is_empty() {
@@ -199,10 +204,11 @@ pub(crate) fn vault_path_problem(path: &str) -> Option<String> {
     if !candidate.is_absolute() {
         return Some(format!("not an absolute path: {path}"));
     }
-    if !candidate.is_dir() {
-        return Some(format!("not a directory: {path}"));
+    match candidate.metadata() {
+        Ok(metadata) if metadata.is_dir() => None,
+        Ok(_) => Some(format!("not a directory: {path}")),
+        Err(_) => None,
     }
-    None
 }
 
 /// The canonical spelling of `path` when it can be a vault root, or why not.
@@ -1033,5 +1039,10 @@ mod tests {
             Err(VaultRootRefusal::Unresolvable(message))
                 if message.starts_with(&format!("cannot resolve vault path: {missing}: "))
         ));
+        assert!(
+            canonical_vault_root(missing)
+                .expect_err("a missing root is not a vault")
+                .starts_with(&format!("cannot resolve vault path: {missing}: "))
+        );
     }
 }

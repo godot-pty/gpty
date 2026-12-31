@@ -420,6 +420,52 @@ mod tests {
         assert_eq!(no_path.code, JsonRpcError::INVALID_PARAMS);
     }
 
+    /// A vault that vanished or moved is not a malformed request: it is a
+    /// well-formed path the server cannot resolve, and the stable
+    /// `data.code` says so instead of a bare "not a directory" `-32602`.
+    #[test]
+    fn a_vanished_vault_root_is_refused_as_unresolvable() {
+        let fixture = Fixture::unregistered();
+        let missing = fixture.dir.path().join("moved-away");
+        let missing = missing.to_str().expect("the missing name is valid UTF-8");
+
+        let refused = search_work(
+            &fixture.db(),
+            &serde_json::json!({"vault_path": missing, "pattern": "x"}),
+        )
+        .expect_err("a vanished vault root is refused");
+        assert_eq!(refused.code, JsonRpcError::SERVER_ERROR);
+        assert_eq!(
+            refused.data.as_ref().expect("a stable code")["code"],
+            "unresolvable",
+            "a vanished vault root must not read as malformed input"
+        );
+        assert!(
+            refused.message.contains("cannot resolve vault path"),
+            "the message names the resolve failure: {}",
+            refused.message
+        );
+    }
+
+    /// An absolute path that exists but is not a directory is still a
+    /// malformed request, not an unresolvable one.
+    #[test]
+    fn a_non_directory_vault_root_is_refused_as_invalid_params() {
+        let fixture = Fixture::unregistered();
+        let file = fixture.dir.path().join("note.md");
+        std::fs::write(&file, "not a vault").expect("write a regular file");
+        let file = file.to_str().expect("the file name is valid UTF-8");
+
+        let refused = read_work(&serde_json::json!({"vault_path": file, "path": "note.md"}))
+            .expect_err("a regular file is not a vault root");
+        assert_eq!(refused.code, JsonRpcError::INVALID_PARAMS);
+        assert!(
+            refused.message.contains("not a directory"),
+            "the message names the malformed path: {}",
+            refused.message
+        );
+    }
+
     /// The gate this test pins: a control-socket client may not point the
     /// vault verbs at a directory the user never registered. It is a valid
     /// request the server refuses (its own code), and registering the very
