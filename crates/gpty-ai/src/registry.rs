@@ -126,7 +126,10 @@ pub(crate) struct EventSink {
     active: Arc<Mutex<Option<ActiveRun>>>,
 }
 
-#[cfg(test)]
+// Gated `all(test, unix)` to match its only callers (`cli.rs`'s worker tests
+// spawn a POSIX `/bin/sh` fake adapter): a bare `#[cfg(test)]` helper is dead
+// code in the Windows `--tests` cross-check, which builds with `-Dwarnings`.
+#[cfg(all(test, unix))]
 impl EventSink {
     /// A standalone sink with no owning session, for tests that drive a
     /// backend worker directly and inspect its queued envelopes.
