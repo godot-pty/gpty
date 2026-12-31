@@ -1029,7 +1029,7 @@ mod tests {
                   *'\"prompt\"'*)\n\
                     echo '{\"type\":\"agent_end\"}'\n\
                     exec 0<&- 1>&-\n\
-                    sleep 30\n\
+                    exec sleep 30\n\
                     ;;\n\
                 esac\n\
               done\n",

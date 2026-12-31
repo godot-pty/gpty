@@ -507,14 +507,15 @@ mod tests {
     }
 
     /// A terminal frame ends the exchange: an adapter that emits `done` and
-    /// then lingers with stdout open must not hit the frame timeout and turn
-    /// the delivered answer into a second terminal Error.
+    /// then never exits (`exec sleep`, so the lingering process is the direct
+    /// child and can be reaped — no orphaned grandchild) must not hit the
+    /// frame timeout, add a second terminal Error, or hold the worker loop.
     #[tokio::test]
     async fn cli_session_done_lingering_child_emits_only_done() {
         let (_script, command) = fake_adapter(
             "#!/bin/sh\nread line\n\
              printf '%s\\n' '{\"type\":\"done\",\"text\":\"delivered\"}'\n\
-             sleep 15\n",
+             exec sleep 300\n",
         );
         let session = AiSession::open(
             &tokio::runtime::Handle::current(),
@@ -525,34 +526,45 @@ mod tests {
             },
         )
         .unwrap();
-        session.prompt(prompt("x")).unwrap();
-        let mut events = wait_terminal(&session).await;
+        let (turn, _run) = session.prompt(prompt("x")).unwrap();
+        let events = wait_terminal(&session).await;
         assert!(
             events
                 .iter()
                 .any(|e| matches!(&e.event, AiEvent::Done { text } if text == "delivered")),
             "expected the Done frame among: {events:?}"
         );
-        // Watch past FRAME_TIMEOUT (10 s): the old loop timed the lingering
-        // child out and added an Error after the answer had been delivered.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(10_500);
-        while tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            events.extend(session.poll(128));
+        // The lingering child is killed after EXIT_WAIT (2 s) and the worker
+        // loop is free again: the next prompt must be served promptly, well
+        // before FRAME_TIMEOUT (10 s) or the 300 s sleep would end. An
+        // unbounded post-terminal wait hangs here; the old frame-timeout loop
+        // emits a terminal Error for turn 1 first.
+        let (second_turn, _run) = session.prompt(prompt("y")).unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        let mut second: Vec<AiEventEnvelope> = Vec::new();
+        while tokio::time::Instant::now() < deadline
+            && !second.iter().any(|e| e.event.is_terminal())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            second.extend(session.poll(128));
         }
-        let terminals: Vec<_> = events
+        let terminals: Vec<_> = second
             .iter()
             .filter(|e| e.event.is_terminal())
-            .map(|e| &e.event)
+            .map(|e| (e.turn_id, &e.event))
             .collect();
         assert_eq!(
             terminals.len(),
             1,
-            "a lingering child after Done must not add a timeout Error: {events:?}"
+            "the lingering child must not emit a terminal Error for turn {turn}: {second:?}"
+        );
+        assert_eq!(
+            terminals[0].0, second_turn,
+            "second prompt must be served: {second:?}"
         );
         assert!(
-            matches!(terminals[0], AiEvent::Done { text } if text == "delivered"),
-            "the Done frame must be the only terminal event: {events:?}"
+            matches!(terminals[0].1, AiEvent::Done { text } if text == "delivered"),
+            "the Done frame must be the only terminal event: {second:?}"
         );
         session.close();
     }
