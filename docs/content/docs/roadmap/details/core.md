@@ -598,19 +598,31 @@ Commits: f6c9a73
 
 ## CORE-36
 
-**Bound write_with_backpressure retries so the select loop stays responsive** - write_with_backpressure
-(engine.rs:831-850) loops on WouldBlock with 1ms sleeps and is awaited inside the select! input arm
-(engine.rs:1102/1113), so while the child stops reading stdin the loop cannot poll pty_rx,
-child_poll.tick(), or timeout_sleep: output stops draining, exit detection freezes, and capture
-deadlines are never re-evaluated, leaving a suspended child's pane unresponsive until teardown.
-Bound the retry count or add a deadline after which the write is abandoned and reported, so control
-returns to the select loop. A regression test should drive a child that stops reading and assert
-pty_rx and child-exit still make progress; the current note is a code-reading recipe, not an
-executed repro.
+**Bound write_with_backpressure retries so the select loop stays responsive** - `write_with_backpressure`
+looped on `WouldBlock` with 1 ms sleeps inside the `stdin_rx` select arm, so a child that stopped
+reading stdin froze `pty_rx`, `child_poll.tick()` and `timeout_sleep`. The awaited loop is gone:
+`run_terminal_task` now keeps writes in a bounded `VecDeque<PendingWrite>` (`MAX_PENDING_WRITES =
+64`), retried from the select loop on `WRITE_RETRY_MS = 1` ms, with `stdin_rx` gated while the queue
+is non-empty so the existing bounded stdin queue still refuses input and ordering is preserved. A
+`WouldBlock` leaves the write queued and the writer alive; a fatal error still logs, closes the
+ingress and clears the queue. PTY output keeps draining while one write is stalled; past the pending
+cap output polling pauses to keep reply generation bounded, and resumes once the child exits.
 
-Code-trace confirmed 2026-12-14 by hosted deepseek-flash review: write_with_backpressure loops on
-WouldBlock inside the select! input arm, so pty_rx, child_poll.tick() and timeout_sleep freeze while
-the child stops reading stdin; code-reading proof only, not runtime-reproduced.
+Reproduced before the fix at `93f6d718b0`:
+`a_stalled_stdin_write_keeps_pty_output_and_child_exit_flowing` (Unix, `sh` with `stty raw -echo`
+and a grandchild holding the pty open) failed at the `AFTER` assertion after 10.04 s while the stdin
+and writer queues were full. After the fix it passes: `AFTER` reaches the grid and the task finishes
+with exit code 0 through `child_poll` while the pty stays open. The unit tests
+`a_terminal_write_error_closes_the_input_gate` and
+`a_wouldblock_write_is_retried_and_keeps_the_input_gate_open` now exercise `flush_pending_writes`
+(fatal clears the queue and closes the ingress; `WouldBlock` leaves the write queued and the gate
+open, and the next pass delivers it).
+
+Verification: `cargo test -p gpty-core` (all passed, including the new regression test and
+doctests); `cargo fmt --all`; `cargo clippy --workspace -- -D warnings`; `python3
+scripts/docs-check`; `./scripts/build-docs`; `./scripts/roadmap audit`.
+
+Commits: 75eed12
 
 ## CORE-37
 
