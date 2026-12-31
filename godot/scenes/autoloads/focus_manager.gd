@@ -18,7 +18,14 @@ func _shift_focus(dir: Vector2):
 
 	var panes_nodes = get_tree().get_nodes_in_group("panes")
 	var panes: Array[Control] = []
-	for n in panes_nodes: if n is Control: panes.append(n)
+	for n in panes_nodes:
+		if not (n is Control): continue
+		var pane: Control = n
+		# Hidden workspaces keep their panes in the group and their old layout
+		# rects; ranking one picks a pane the user cannot see, and grab_focus()
+		# on a hidden pane drops the keyboard. Only visible panes compete.
+		if pane == current or not pane.is_visible_in_tree(): continue
+		panes.append(pane)
 	if panes.is_empty(): return
 
 	# Find the geographically closest pane in the given direction
@@ -27,8 +34,6 @@ func _shift_focus(dir: Vector2):
 	var best_dist = INF
 
 	for p in panes:
-		if p == current:
-			continue
 		var pc = _pane_center(p)
 		var delta = pc - current_center
 
