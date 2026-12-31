@@ -6283,21 +6283,24 @@ Commits: 512ea02
 
 ## GUI-244
 
-**Check double_click before pressed in the window chrome mouse handler** - In
-godot/scenes/ui/window_chrome.gd:358-362 the drag branch tests `pressed` and `button_index ==
-MOUSE_BUTTON_LEFT` first, so Godot's second press of a double click (which carries `double_click ==
-true` and `pressed == true`) matches it and only starts a window drag; the `elif` that calls
-`toggle_fullscreen()` is unreachable, and the drag also kicks in on the first press, which is what
-makes the gesture feel broken. Reorder the handler to test `event.double_click` before `pressed`,
-and suppress drag start while the press is part of a double click. Gate with a unit test that feeds
-`InputEventMouseButton{pressed=true, button_index=MOUSE_BUTTON_LEFT, double_click=true}` and asserts
-`toggle_fullscreen()` fires and no drag begins; note the recipe is written but not yet executed, and
-Godot only sets `double_click` on the second press (godotengine/godot#88872, still open), so the
-test must model that.
+**Check double_click before pressed in the window chrome mouse handler** - fixed 2026-12-31.
+`_on_titlebar_gui_input()` tested the left-button `pressed` branch first, so Godot's second press of
+a double-click (`double_click == true` and `pressed == true`) started a window drag and the
+`toggle_fullscreen()` branch was unreachable. The handler now tests `double_click` before `pressed`,
+calls `toggle_fullscreen()` for that press, and returns without starting a drag; normal single
+presses route through the overridable `_start_window_drag()` seam to
+`DisplayServer.window_start_drag()`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_53.gd *
-test_second_press_of_a_double_click_never_reaches_the_toggle_branch 1/1 passed.. Command:
-`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_53.gd`.
+Headless regression test `test_the_second_press_of_a_double_click_toggles_without_dragging` in
+`godot/tests/unit/test_window_chrome.gd` models Godot's two-press sequence (only the second press
+carries `double_click = true`): the first left press starts one drag and no toggle, the second
+starts no additional drag and toggles fullscreen once. Against the old handler the new test failed
+(7/8 unit tests, with 0 toggles observed and the old direct `DisplayServer` drag call bypassing the
+seam), and after the fix `GODOT=<pinned 4.7.2> ./scripts/gut-check -d unit -s test_window_chrome.gd`
+passed 8/8 tests with 30 asserts; `./scripts/gut-check -d integration -s test_window_chrome.gd`
+passed 10/10.
+
+Commits: 233d178
 
 ## GUI-245
 
