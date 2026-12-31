@@ -1099,19 +1099,28 @@ stable-path virtual-lane mutations are GUI-275.
 
 ## CORE-64
 
-**Kill a reaped shell's background process group before dropping the handle** - CORE-37 gates
-`PtyHandle::drop`'s `kill(-pid, SIGKILL)` on the `reaped` flag so a recycled pid is never signalled,
-but the gate also skips the group signal when the shell has already been reaped while a background
-descendant still lives in that process group. Measured 2026-12-31 on `dev` at `153f6c2` with a
-throwaway integration probe: spawning `sh -c "trap '' HUP; sleep 30 & echo CHILD=$!; exit 0"`,
-waiting for `try_wait()` to return `Some`, then dropping the handle left the descendant alive
-(`kill(pid, 0) == 0`); before CORE-37 the same drop killed it through `kill(-pid, SIGKILL)`. The
-engine's exit-drain loop reaps the shell during the 500 ms quiet window while a job holding the pty
-is still alive, so closing that pane now leaks the descendant until it exits.
+**Kill a reaped shell's background process group before dropping the handle** - `PtyHandle::try_wait`
+now probes its Unix child with `waitid(P_PID, ..., WEXITED | WNOHANG | WNOWAIT)`, and when the shell
+has exited but is still an unreaped zombie it calls `kill(-pid, SIGKILL)` before collecting the
+status. The zombie still pins the pid, so the process group is attributable and a surviving
+descendant (`trap '' HUP; sleep 30 & exit 0`) is killed; the reap afterwards sets `reaped`, so
+`Drop` still leaves the released pid alone (CORE-37).
 
-Fix direction: kill the process group while it is still attributable (for example when the engine
-sees the child exit, or with a safe group-liveness check before signalling) while keeping CORE-37's
-stale-pid guard for a fully gone group. Test: the probe above as a permanent regression test,
-asserting the descendant is gone after the reaped handle's drop and cleaning up the pid if the
-assertion fails. Separate from CORE-47 (a killed child left unreaped) and from CORE-37 (signalling a
-recycled pid).
+The shared helper `pty::kill_process_group_if_exited` is also called by `CliProcess::refresh`, whose
+`stop()` early return on `exit_reason` had the same reaped-child group leak.
+
+Tests: `pty::tests::reaping_a_shell_kills_its_surviving_process_group` (the CORE-64 probe: the shell
+exits with a SIGHUP-ignoring background child, `try_wait` reaps it, and the descendant is gone after
+the handle's drop, with the pid cleaned up if the assertion fails) and
+`cli::process_tests::a_cli_that_exits_on_its_own_still_kills_its_process_group`.
+`dropped_reaped_handle_does_not_signal_the_pid` still passes: `waitid` on the fake non-child victim
+returns `ECHILD`, so `Drop` makes no signal.
+
+Verification: `cargo test -p gpty-core --lib pty::tests::`, `cargo test -p gpty-core --lib
+cli::process_tests::`, `cargo test -p gpty-core --lib
+engine::tests::a_shell_that_exits_while_the_pty_is_held_open_is_still_reported`, `cargo test -p
+gpty-core --lib engine::tests::a_stalled_stdin_write_keeps_pty_output_and_child_exit_flowing` (all
+passed); `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --lib --tests -- -D warnings`;
+`python3 scripts/docs-check`; `./scripts/roadmap audit`; `./scripts/build-docs`.
+
+Commits: 25eb6d6
