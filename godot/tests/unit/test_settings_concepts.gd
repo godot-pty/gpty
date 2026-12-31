@@ -107,6 +107,33 @@ func test_renaming_a_concept_updates_it_in_place():
 	assert_null(_concept_named(merged, "A"), "the old concept must not stay live")
 	assert_not_null(_concept_named(merged, "B"), "the renamed concept is listed")
 
+func test_renaming_a_concept_onto_an_existing_name_replaces_the_duplicate():
+	ConceptManager.save_state([
+		{"name": "A", "trigger": "a-trigger", "enabled": true,
+		 "actions": [{"target": "note"}], "conditions": []},
+		{"name": "B", "trigger": "old-b-trigger", "enabled": true,
+		 "actions": [{"target": "note"}], "conditions": []}], {})
+	var idx := _merged_index("A")
+	assert_gt(idx, -1, "the seeded concept is listed")
+	if idx < 0:
+		return
+	_panel._save_concept(idx, "B", "new-trigger", "note", true)
+	var user = ConceptManager._load_from_file()
+	assert_eq(user.size(), 1,
+		"renaming onto an existing name must not leave two entries sharing it")
+	var saved = _concept_named(user, "B")
+	assert_not_null(saved)
+	if saved != null:
+		assert_eq(saved.get("trigger", ""), "new-trigger",
+			"the renamed entry wins over the stale entry")
+	assert_null(_concept_named(user, "A"), "the old name must not stay in the store")
+	var merged = ConceptManager.get_concepts()
+	var live = _concept_named(merged, "B")
+	assert_not_null(live)
+	if live != null:
+		assert_eq(live.get("trigger", ""), "new-trigger",
+			"the merge must expose the renamed rule's overlay")
+
 func test_editing_a_shipped_concept_keeps_one_override():
 	var idx := _merged_index("cat_command")
 	assert_gt(idx, -1, "the shipped concept is listed")

@@ -2899,6 +2899,16 @@ func _save_concept(idx: int, p_name: String, regex_pat: String, target: String,
 			user[old_index] = {"name": original_name, "enabled": false}
 		else:
 			user[old_index] = entry
+			if renamed:
+				# A rename onto an existing name would leave two entries with
+				# the same name; drop the shadowed one so the merge cannot pick it.
+				var kept: Array = []
+				for i in user.size():
+					if i != old_index and user[i] is Dictionary \
+						and user[i].get("name", "") == entry["name"]:
+						continue
+					kept.append(user[i])
+				user = kept
 			handled = true
 	elif renamed and old_is_shipped:
 		user.append({"name": original_name, "enabled": false})
