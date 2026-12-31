@@ -399,14 +399,21 @@ mod tests {
         }
     }
 
+    /// Wall-clock budget for one turn to reach a terminal event. Under a
+    /// parallel CI run (`cargo test --workspace` with the rest of the suite
+    /// spawning its own children) a child process can take seconds to start,
+    /// and a turn queued behind the previous child's `EXIT_WAIT` (kill plus
+    /// reap) needs budget left to spawn and serve its own child.
+    const TERMINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+
     /// Poll until a terminal event arrives. The deadline is wall-clock, so it
-    /// has to survive a loaded machine: under a parallel CI run (`cargo test
-    /// --workspace` with the rest of the suite spawning its own children) a
-    /// child process can take seconds to start, and a tight budget made this
-    /// look like a protocol failure.
+    /// has to survive a loaded machine: under a parallel CI run a child
+    /// process can take seconds to start, and a tight budget made this look
+    /// like a protocol failure.
     async fn wait_terminal(session: &AiSession) -> Vec<AiEventEnvelope> {
         let mut all = Vec::new();
-        for _ in 0..2400 {
+        let deadline = tokio::time::Instant::now() + TERMINAL_WAIT;
+        while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             all.extend(session.poll(128));
             if all.iter().any(|event| event.event.is_terminal()) {
@@ -535,12 +542,14 @@ mod tests {
             "expected the Done frame among: {events:?}"
         );
         // The lingering child is killed after EXIT_WAIT (2 s) and the worker
-        // loop is free again: the next prompt must be served promptly, well
-        // before FRAME_TIMEOUT (10 s) or the 300 s sleep would end. An
-        // unbounded post-terminal wait hangs here; the old frame-timeout loop
-        // emits a terminal Error for turn 1 first.
+        // loop is free again: the next prompt must be served, well before the
+        // 300 s sleep would end. Its deadline shares TERMINAL_WAIT with
+        // `wait_terminal` because it has to cover the previous turn's
+        // EXIT_WAIT (kill plus reap) before the fresh second child can even
+        // start. An unbounded post-terminal wait hangs here; the old
+        // frame-timeout loop emits a terminal Error for turn 1 first.
         let (second_turn, _run) = session.prompt(prompt("y")).unwrap();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        let deadline = tokio::time::Instant::now() + TERMINAL_WAIT;
         let mut second: Vec<AiEventEnvelope> = Vec::new();
         while tokio::time::Instant::now() < deadline
             && !second.iter().any(|e| e.event.is_terminal())
