@@ -32,6 +32,26 @@ const MAX_CHUNKS: usize = 4096;
 const MAX_ASSEMBLED_ANSWER_BYTES: usize = 8 * 1024 * 1024;
 static NEXT_COMMAND_ID: AtomicU64 = AtomicU64::new(1);
 
+/// The outcome of one bounded write to the child's stdin.
+enum WriteOutcome {
+    Done(Result<(), BackendError>),
+    Cancelled,
+    TimedOut,
+}
+
+/// What `handle_extension_ui` did with a frame.
+enum ExtensionUi {
+    /// Not an `extension_ui_request`; dispatch it normally.
+    NotRequest,
+    /// The request was answered (or carried no id to answer).
+    Handled,
+    /// The reply write was cancelled; the child has been killed.
+    Cancelled,
+    /// The reply write did not land before the deadline; the child has been
+    /// killed.
+    TimedOut,
+}
+
 pub struct OmpBackend {
     pub extra_args: Vec<String>,
     pub timeout: Duration,
@@ -242,23 +262,34 @@ impl OmpProcess {
     /// The `ready` frame and the protocol negotiation, in one place so a
     /// failure carries the child's own stderr.
     async fn handshake(&mut self) -> Result<(), String> {
-        let ready = tokio::time::timeout(START_TIMEOUT, self.next_frame())
+        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+        let ready = tokio::time::timeout_at(deadline, self.next_frame())
             .await
             .map_err(|_| "timeout waiting for omp ready".to_string())?
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "omp stdout closed before ready".to_string())?;
         if ready.get("type").and_then(Value::as_str) != Some("ready") {
-            self.wait_for_type("ready", START_TIMEOUT)
+            self.wait_for_type("ready", deadline)
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        self.write(json!({
-            "id": next_id(),
-            "type": "negotiate_protocol",
-            "protocolVersion": 2
-        }))
-        .await
-        .map_err(|error| error.to_string())
+        match self
+            .write_bounded(
+                json!({
+                    "id": next_id(),
+                    "type": "negotiate_protocol",
+                    "protocolVersion": 2
+                }),
+                deadline,
+                None,
+            )
+            .await
+        {
+            WriteOutcome::Done(result) => result.map_err(|error| error.to_string()),
+            WriteOutcome::Cancelled | WriteOutcome::TimedOut => {
+                Err("timeout negotiating protocol with omp".to_string())
+            }
+        }
     }
 
     /// A failure message that carries what the child said, when it said
@@ -295,38 +326,20 @@ impl OmpProcess {
         }
         let message = build_user_message(&request.as_observation(config));
         let deadline = tokio::time::Instant::now() + PROMPT_TIMEOUT;
-        // A child that stops draining stdin fills the pipe buffer and a plain
-        // write_all blocks forever: the turn would hang, cancel would never
-        // be observed and the session task would stay stuck until the child
-        // exits. Bound the write by the turn deadline and the cancel signal,
-        // and kill the child if either fires - a partial JSON line left in
-        // its stdin would corrupt the next turn.
-        enum PromptWrite {
-            Done(Result<(), BackendError>),
-            Cancelled,
-            TimedOut,
-        }
-        // Scope the write future so its borrow of `self` ends before the
-        // child is killed on the cancel or timeout arm.
-        let outcome = {
-            let write = self.write(json!({"id": next_id(), "type": "prompt", "message": message}));
-            tokio::pin!(write);
-            tokio::select! {
-                biased;
-                _ = cancel.notified() => PromptWrite::Cancelled,
-                _ = tokio::time::sleep_until(deadline) => PromptWrite::TimedOut,
-                result = &mut write => PromptWrite::Done(result),
-            }
-        };
-        match outcome {
-            PromptWrite::Done(result) => result?,
-            PromptWrite::Cancelled => {
-                self.kill_and_wait().await;
+        match self
+            .write_bounded(
+                json!({"id": next_id(), "type": "prompt", "message": message}),
+                deadline,
+                Some(cancel),
+            )
+            .await
+        {
+            WriteOutcome::Done(result) => result?,
+            WriteOutcome::Cancelled => {
                 sink.emit(turn_id, run_id, AiEvent::Cancelled);
                 return Ok(());
             }
-            PromptWrite::TimedOut => {
-                self.kill_and_wait().await;
+            WriteOutcome::TimedOut => {
                 return Err(BackendError::Message("omp prompt timed out".into()));
             }
         }
@@ -355,8 +368,19 @@ impl OmpProcess {
                 });
             };
             received_frame = true;
-            if self.handle_extension_ui(&frame).await? {
-                continue;
+            match self
+                .handle_extension_ui(&frame, deadline, Some(cancel))
+                .await?
+            {
+                ExtensionUi::NotRequest => {}
+                ExtensionUi::Handled => continue,
+                ExtensionUi::Cancelled => {
+                    sink.emit(turn_id, run_id, AiEvent::Cancelled);
+                    return Ok(());
+                }
+                ExtensionUi::TimedOut => {
+                    return Err(BackendError::Message("omp prompt timed out".into()));
+                }
             }
             match frame.get("type").and_then(Value::as_str) {
                 Some("agent_start") | Some("message_update") => {
@@ -408,14 +432,22 @@ impl OmpProcess {
         // Even the small abort line can stall behind a full pipe if the child
         // stopped draining stdin: bound it like the prompt write and kill the
         // child when it does not land.
-        let written = tokio::time::timeout(
-            CANCEL_WAIT,
-            self.write(json!({"id": next_id(), "type": "abort"})),
-        )
-        .await;
-        if !matches!(written, Ok(Ok(()))) {
-            self.kill_and_wait().await;
-            return;
+        let write_deadline = tokio::time::Instant::now() + CANCEL_WAIT;
+        match self
+            .write_bounded(
+                json!({"id": next_id(), "type": "abort"}),
+                write_deadline,
+                None,
+            )
+            .await
+        {
+            WriteOutcome::Done(Ok(())) => {}
+            WriteOutcome::Done(Err(_)) => {
+                self.kill_and_wait().await;
+                return;
+            }
+            // The helper already killed and retired the child.
+            WriteOutcome::Cancelled | WriteOutcome::TimedOut => return,
         }
         let deadline = tokio::time::Instant::now() + CANCEL_WAIT;
         loop {
@@ -497,9 +529,8 @@ impl OmpProcess {
     async fn wait_for_type(
         &mut self,
         wanted: &str,
-        timeout: Duration,
+        deadline: tokio::time::Instant,
     ) -> Result<Value, BackendError> {
-        let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let frame = tokio::time::timeout_at(deadline, self.next_frame())
                 .await
@@ -511,8 +542,14 @@ impl OmpProcess {
                     "omp stdout closed before {wanted}"
                 )));
             };
-            if self.handle_extension_ui(&frame).await? {
-                continue;
+            match self.handle_extension_ui(&frame, deadline, None).await? {
+                ExtensionUi::NotRequest => {}
+                ExtensionUi::Handled => continue,
+                ExtensionUi::Cancelled | ExtensionUi::TimedOut => {
+                    return Err(BackendError::Message(format!(
+                        "timeout waiting for omp {wanted}"
+                    )));
+                }
             }
             if frame.get("type").and_then(Value::as_str) == Some(wanted) {
                 return Ok(frame);
@@ -520,21 +557,75 @@ impl OmpProcess {
         }
     }
 
-    async fn handle_extension_ui(&mut self, frame: &Value) -> Result<bool, BackendError> {
+    async fn handle_extension_ui(
+        &mut self,
+        frame: &Value,
+        deadline: tokio::time::Instant,
+        cancel: Option<&CancelSignal>,
+    ) -> Result<ExtensionUi, BackendError> {
         if frame.get("type").and_then(Value::as_str) != Some("extension_ui_request") {
-            return Ok(false);
+            return Ok(ExtensionUi::NotRequest);
         }
         if let Some(id) = frame.get("id").and_then(Value::as_str) {
-            self.write(json!({
-                "type": "extension_ui_response",
-                "id": id,
-                "cancelled": true
-            }))
-            .await?;
+            match self
+                .write_bounded(
+                    json!({
+                        "type": "extension_ui_response",
+                        "id": id,
+                        "cancelled": true
+                    }),
+                    deadline,
+                    cancel,
+                )
+                .await
+            {
+                WriteOutcome::Done(result) => result?,
+                WriteOutcome::Cancelled => return Ok(ExtensionUi::Cancelled),
+                WriteOutcome::TimedOut => return Ok(ExtensionUi::TimedOut),
+            }
         }
-        Ok(true)
+        Ok(ExtensionUi::Handled)
     }
 
+    /// The one path to the child's stdin. A child that stops draining stdin
+    /// fills the pipe buffer and a plain write_all blocks forever, wedging
+    /// the caller and hiding every deadline and cancel. Bound the write by
+    /// `deadline` (and `cancel` where one exists); when either fires, kill
+    /// and retire the child, because a partial JSON line left in its stdin
+    /// would corrupt the next turn.
+    async fn write_bounded(
+        &mut self,
+        value: Value,
+        deadline: tokio::time::Instant,
+        cancel: Option<&CancelSignal>,
+    ) -> WriteOutcome {
+        // Scope the write future so its borrow of `self` ends before the
+        // child is killed when the deadline or cancel fires.
+        let outcome = {
+            let write = self.write(value);
+            tokio::pin!(write);
+            match cancel {
+                Some(cancel) => tokio::select! {
+                    biased;
+                    _ = cancel.notified() => WriteOutcome::Cancelled,
+                    _ = tokio::time::sleep_until(deadline) => WriteOutcome::TimedOut,
+                    result = &mut write => WriteOutcome::Done(result),
+                },
+                None => tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => WriteOutcome::TimedOut,
+                    result = &mut write => WriteOutcome::Done(result),
+                },
+            }
+        };
+        if matches!(outcome, WriteOutcome::Cancelled | WriteOutcome::TimedOut) {
+            self.kill_and_wait().await;
+        }
+        outcome
+    }
+
+    /// Raw framed write. Callers go through `write_bounded` so no stdin write
+    /// can block the session unbounded.
     async fn write(&mut self, value: Value) -> Result<(), BackendError> {
         let mut line = serde_json::to_string(&value)
             .map_err(|error| BackendError::Message(error.to_string()))?;
@@ -1300,6 +1391,54 @@ mod tests {
         session.close();
         // SAFETY: the paired override is removed under the same lock.
         unsafe { std::env::remove_var("GPTY_OMP") };
+    }
+
+    /// Every stdin write goes through `write_bounded`: a child that never
+    /// drains its stdin must not hold the writer past the deadline, and the
+    /// partial line it leaves behind retires the child.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn omp_write_bounded_times_out_and_retires_child() {
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let stderr_tail = Arc::new(StderrTail::new());
+        let stderr_task = spawn_drain(stderr, "omp", Arc::clone(&stderr_tail));
+        let mut process = OmpProcess {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            decoder: RpcFrameDecoder::default(),
+            stderr_task,
+            stderr_tail,
+            dead: false,
+        };
+
+        // Past the 64 KiB pipe buffer on every Unix platform, so a child that
+        // never reads leaves write_all blocked.
+        let started = std::time::Instant::now();
+        let outcome = process
+            .write_bounded(
+                json!({"type": "prompt", "message": "x".repeat(128 * 1024)}),
+                tokio::time::Instant::now() + Duration::from_millis(100),
+                None,
+            )
+            .await;
+        assert!(matches!(outcome, WriteOutcome::TimedOut));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the write must be bounded: {:?}",
+            started.elapsed()
+        );
+        assert!(process.dead, "a partial write must retire the child");
     }
 
     /// The window between "the child answered" and "the child is gone" is real:
