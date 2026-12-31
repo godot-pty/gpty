@@ -270,10 +270,12 @@ inspector is explicitly forbidden. Verified by
 `test_toggle_refuses_an_observer_target_concept_so_state_is_honest` in
 `godot/tests/unit/test_concept_manager.gd` (seeds an observer-target concept, asserts
 `toggle_concept` returns false, reloads and asserts the reported and persisted `enabled` flags
-agree) plus the existing migration/merge tests; `test_settings_concepts.gd` and
-`test_ipc_dispatch_contract.gd` pass.
+agree) plus the existing migration/merge tests; `test_settings_concepts.gd` passes.
+`conceptToggle` now answers `Concept cannot be toggled` for a listed rule the migration pins off
+rather than calling it unknown (`test_an_observer_target_concept_toggle_names_the_refusal_and_writes_nothing`
+in `godot/tests/integration/test_ipc_dispatch_contract.gd`).
 
-Commits: 11b0fcd
+Commits: 11b0fcd, ff3a284
 
 ## CONCEPT-16
 
