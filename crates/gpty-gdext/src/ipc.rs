@@ -640,8 +640,9 @@ mod tests {
     // A10. IPC-46: the responder is inserted before the request is published,
     // so a drain landing between the two still finds its sender. The hook
     // parks the handler in that exact window: the drain must see nothing while
-    // it is parked, and once the request is published the completion must
-    // deliver the answer rather than being dropped as "no pending request".
+    // the responder already exists, and once the request is published the
+    // completion must deliver the answer rather than being dropped as
+    // "no pending request".
     #[tokio::test]
     #[serial]
     async fn responder_is_inserted_before_the_request_is_published() {
@@ -662,6 +663,11 @@ mod tests {
         assert!(
             drained.is_empty(),
             "the request was published before its responder existed: {drained:?}"
+        );
+        assert_eq!(
+            PENDING_RESPONSES.lock().unwrap().len(),
+            1,
+            "the responder must already exist while the request is still unpublished"
         );
         guard.release();
         let future = call.await.expect("handler task must join");

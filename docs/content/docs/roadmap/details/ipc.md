@@ -840,9 +840,9 @@ between the two lock scopes always finds a live responder. The previous order dr
 with `respond_ipc: no pending request for id` and left the client waiting out the method's fallback
 (up to 300 s for `pluginInstall`). A `#[cfg(test)]` one-shot park hook between the two steps
 (`run_before_publish_hook`) lets `ipc::tests::responder_is_inserted_before_the_request_is_published`
-hold the handler in the window, assert the drain sees nothing while parked, release, and assert
-`complete_response` delivers the result instead of a timeout; reverting the order fails the test at
-the parked drain assertion.
+hold the handler in the window, assert the drain sees nothing and the responder already exists while
+parked, release, and assert `complete_response` delivers the result instead of a timeout; reverting
+the order fails the test at the parked responder assertion.
 
 Commits: 1ce1056
 
