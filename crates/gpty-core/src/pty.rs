@@ -419,6 +419,9 @@ pub struct PtyHandle {
     writer_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
     _child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// Set once `try_wait` has reaped the child. The kernel is then free to
+    /// reuse the pid, so Drop must not signal it again.
+    reaped: bool,
     _read_thread: thread::JoinHandle<()>,
     _write_thread: thread::JoinHandle<()>,
 }
@@ -431,11 +434,11 @@ impl PtyHandle {
 
     /// Non-blocking exit reaping. `None` while the child is still running.
     pub fn try_wait(&mut self) -> Option<i32> {
-        self._child
-            .try_wait()
-            .ok()
-            .flatten()
-            .map(|s| s.exit_code() as i32)
+        let status = self._child.try_wait().ok().flatten();
+        if status.is_some() {
+            self.reaped = true;
+        }
+        status.map(|s| s.exit_code() as i32)
     }
 
     /// Whether a process other than the spawned child owns the PTY's
@@ -467,6 +470,12 @@ impl PtyHandle {
 }
 impl Drop for PtyHandle {
     fn drop(&mut self) {
+        // Once the child has been reaped the pid belongs to the kernel again
+        // and may already name an unrelated process or group. There is no
+        // child left to kill or reap, so leave the released pid alone.
+        if self.reaped {
+            return;
+        }
         // Take the whole process group, not just the shell. The child is a
         // session leader (portable-pty calls `setsid` before the exec), so its
         // pgid is its pid and a negative pid signals exactly its descendants —
@@ -680,6 +689,7 @@ impl PtyHandle {
             writer_tx,
             master,
             _child: child,
+            reaped: false,
             _read_thread: read_thread,
             _write_thread: write_thread,
         })
@@ -1231,6 +1241,125 @@ mod tests {
         // But the trusted vec is well-formed for direct injection.
         assert_eq!(trusted[0], ("GPTY_ENV".to_string(), "1".to_string()));
         assert_eq!(trusted[1], ("GPTY_PANE_ID".to_string(), attachment_id));
+    }
+
+    /// Once `try_wait` has reaped the child, the pid is released by the
+    /// kernel and Drop must not signal it (nor call the child's kill): the
+    /// pid may already belong to an unrelated process or group. A fake child
+    /// reports the pid of a live victim in its own process group, so an
+    /// unconditional Drop signals the victim and is caught deterministically.
+    #[test]
+    #[cfg(unix)]
+    fn dropped_reaped_handle_does_not_signal_the_pid() {
+        use std::os::unix::process::CommandExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct MockChild {
+            pid: Option<u32>,
+            kills: Arc<AtomicUsize>,
+        }
+        impl portable_pty::ChildKiller for MockChild {
+            fn kill(&mut self) -> std::io::Result<()> {
+                self.kills.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+                Box::new(MockChild {
+                    pid: self.pid,
+                    kills: Arc::clone(&self.kills),
+                })
+            }
+        }
+        impl portable_pty::Child for MockChild {
+            fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+                Ok(Some(portable_pty::ExitStatus::with_exit_code(0)))
+            }
+            fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+                Ok(portable_pty::ExitStatus::with_exit_code(0))
+            }
+            fn process_id(&self) -> Option<u32> {
+                self.pid
+            }
+            #[cfg(windows)]
+            fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+                None
+            }
+        }
+
+        struct Victim(Option<std::process::Child>);
+        impl Victim {
+            fn is_running(&mut self) -> bool {
+                let Some(child) = self.0.as_mut() else {
+                    return false;
+                };
+                match child.try_wait() {
+                    Ok(None) => true,
+                    Ok(Some(_)) => {
+                        self.0.take();
+                        false
+                    }
+                    Err(_) => true,
+                }
+            }
+        }
+        impl Drop for Victim {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    // SAFETY: positive pid of a child this test spawned.
+                    unsafe {
+                        libc::kill(child.id() as libc::pid_t, libc::SIGKILL);
+                    }
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        // Own process group so Drop's `kill(-pid, SIGKILL)` can reach it.
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("spawn victim");
+        let pid = child.id();
+        let mut victim = Victim(Some(child));
+        let kills = Arc::new(AtomicUsize::new(0));
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("open pty");
+        let (writer_tx, _writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let mut handle = PtyHandle {
+            id: 9700,
+            writer_tx,
+            master: pair.master,
+            _child: Box::new(MockChild {
+                pid: Some(pid),
+                kills: Arc::clone(&kills),
+            }),
+            reaped: false,
+            _read_thread: thread::spawn(|| {}),
+            _write_thread: thread::spawn(|| {}),
+        };
+
+        assert_eq!(handle.try_wait(), Some(0), "the fake child reports exit");
+        assert!(handle.reaped, "try_wait must record the reap");
+        drop(handle);
+
+        assert_eq!(
+            kills.load(Ordering::SeqCst),
+            0,
+            "Drop must not call kill() once the child has been reaped"
+        );
+        assert!(
+            victim.is_running(),
+            "Drop must not signal the process group of a reaped pid"
+        );
     }
 
     /// A pane that goes away takes its grandchildren with it.
