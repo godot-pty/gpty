@@ -43,6 +43,10 @@ use crate::types::{AiEvent, BackendKind, SessionOpenRequest};
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Read timeout for a single frame line from the child.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait for a child to exit before killing it. Bounds the
+/// post-terminal/EOF wait so a lingering adapter cannot hold the worker loop
+/// or turn a delivered turn into a `PROMPT_TIMEOUT` Error.
+const EXIT_WAIT: Duration = Duration::from_secs(2);
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 pub struct CliBackend {
@@ -231,7 +235,7 @@ async fn drive_child(
     loop {
         if cancel.is_cancelled() {
             bridge.child.kill().await.ok();
-            bridge.child.wait().await.ok();
+            let _ = timeout(EXIT_WAIT, bridge.child.wait()).await;
             bridge.stderr_task.abort();
             return Ok(());
         }
@@ -263,12 +267,25 @@ async fn drive_child(
     // Child exited (EOF). Surface a non-zero exit as an error, unless the
     // adapter already ended the turn with a terminal frame (an error frame
     // is commonly followed by a non-zero exit and must not produce a second
-    // terminal event).
-    let status = bridge
-        .child
-        .wait()
-        .await
-        .map_err(|e| format!("cli backend wait: {e}"))?;
+    // terminal event). Bound the wait: a child that lingers after a terminal
+    // frame or after closing stdout must not hold the worker loop (and a
+    // terminal frame must never become a second terminal Error via
+    // PROMPT_TIMEOUT).
+    let status = match timeout(EXIT_WAIT, bridge.child.wait()).await {
+        Ok(waited) => waited.map_err(|e| format!("cli backend wait: {e}"))?,
+        Err(_) => {
+            bridge.child.kill().await.ok();
+            let _ = timeout(EXIT_WAIT, bridge.child.wait()).await;
+            bridge.stderr_task.abort();
+            if relayed_terminal {
+                return Ok(());
+            }
+            return Err(format!(
+                "cli backend did not exit within {}s after closing stdout",
+                EXIT_WAIT.as_secs()
+            ));
+        }
+    };
     if !relayed_terminal && !status.success() {
         let code = status
             .code()
