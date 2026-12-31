@@ -264,9 +264,13 @@ impl CliProcess {
         // A child that exited on its own while a helper it started still runs
         // in its process group is the same leak as a reaped pane shell: take
         // the group now, while the unreaped child pins the pid, before the
-        // reap below frees it.
+        // reap below frees it. Only reap once the probe observed the exit:
+        // reaping while the child was still running risks releasing the pid
+        // before the group could be signalled.
         #[cfg(unix)]
-        crate::pty::kill_process_group_if_exited(self.child.id());
+        if !crate::pty::kill_process_group_if_exited(self.child.id()) {
+            return;
+        }
         match self.child.try_wait() {
             Ok(Some(status)) => {
                 self.exit_code = status.code();

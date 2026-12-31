@@ -412,16 +412,18 @@ pub fn validate_program(program: &str, path_value: Option<&str>) -> Result<(), S
 }
 
 /// Kill the process group led by `pid` once the child has exited but before
-/// it is reaped.
+/// it is reaped. Returns whether the exit was observed.
 ///
 /// An exited-but-unreaped child is a zombie: the kernel still pins its pid, so
 /// the process group it leads cannot have been recycled and a surviving
 /// descendant in that group is still attributable to this child. `waitid`
 /// with `WNOWAIT` observes the exit without collecting it, leaving the status
 /// for the caller's own reap; after that reap the pid is released and must
-/// not be signalled (CORE-37).
+/// not be signalled (CORE-37). A caller that reaps without this probe having
+/// observed the exit loses the group for good, so it must only reap when this
+/// returns `true`.
 #[cfg(unix)]
-pub(crate) fn kill_process_group_if_exited(pid: u32) {
+pub(crate) fn kill_process_group_if_exited(pid: u32) -> bool {
     // SAFETY: a zeroed `siginfo_t` is a valid value for `waitid` to fill.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     // SAFETY: `pid` is the caller's own child; WNOWAIT leaves it waitable.
@@ -435,7 +437,7 @@ pub(crate) fn kill_process_group_if_exited(pid: u32) {
     };
     // SAFETY: `si_pid()` is the accessor for the filled sigchld fields.
     if observed != 0 || unsafe { info.si_pid() } != pid as libc::pid_t {
-        return;
+        return false;
     }
     // SAFETY: `kill(2)` with a negative pid signals the group led by that pid.
     // The zombie still holds the pid, and `setsid()` put the child in a group
@@ -443,6 +445,7 @@ pub(crate) fn kill_process_group_if_exited(pid: u32) {
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
+    true
 }
 
 /// A handle to a spawned PTY: shell process + I/O thread.
@@ -471,12 +474,15 @@ impl PtyHandle {
         // The shell can exit while a background job still lives in its
         // process group. Take the group now, while the unreaped zombie pins
         // the pid: after the reap below, Drop must leave the released pid
-        // alone (CORE-37), so this is the last attributable moment.
+        // alone (CORE-37), so this is the last attributable moment. Only reap
+        // once the probe observed the zombie — reaping first would release the
+        // pid and lose the group if the child exited between the two syscalls.
         #[cfg(unix)]
         if !self.reaped
             && let Some(pid) = self._child.process_id()
+            && !kill_process_group_if_exited(pid)
         {
-            kill_process_group_if_exited(pid);
+            return None;
         }
         let status = self._child.try_wait().ok().flatten();
         if status.is_some() {
@@ -1294,6 +1300,9 @@ mod tests {
     /// pid may already belong to an unrelated process or group. A fake child
     /// reports the pid of a live victim in its own process group, so an
     /// unconditional Drop signals the victim and is caught deterministically.
+    /// The handle is constructed in the post-reap state: `try_wait` only reaps
+    /// once the exit probe has observed the zombie, so a fake child reporting
+    /// a still-running pid cannot take that path.
     #[test]
     #[cfg(unix)]
     fn dropped_reaped_handle_does_not_signal_the_pid() {
@@ -1380,7 +1389,7 @@ mod tests {
             })
             .expect("open pty");
         let (writer_tx, _writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
-        let mut handle = PtyHandle {
+        let handle = PtyHandle {
             id: 9700,
             writer_tx,
             master: pair.master,
@@ -1388,13 +1397,11 @@ mod tests {
                 pid: Some(pid),
                 kills: Arc::clone(&kills),
             }),
-            reaped: false,
+            reaped: true,
             _read_thread: thread::spawn(|| {}),
             _write_thread: thread::spawn(|| {}),
         };
 
-        assert_eq!(handle.try_wait(), Some(0), "the fake child reports exit");
-        assert!(handle.reaped, "try_wait must record the reap");
         drop(handle);
 
         assert_eq!(
