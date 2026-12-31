@@ -13,6 +13,17 @@ var _chrome: WindowChrome
 var _bar: Control
 
 
+class MouseSpy extends WindowChrome:
+	var drags := 0
+	var toggles := 0
+
+	func _start_window_drag():
+		drags += 1
+
+	func toggle_fullscreen():
+		toggles += 1
+
+
 func before_each():
 	UiPalette.use(UiPalette.MODE_DARK)
 	_host = Control.new()
@@ -123,6 +134,27 @@ func test_the_wordmark_ink_follows_the_bar_colour():
 		"the derived ink clears the pair minimum on the light bar")
 	SettingsManager.cfg_title_bar_bg = original
 	_chrome.apply_bar_colors()
+
+
+## GUI-244: Godot marks only the second press of a double-click with
+## `double_click`, and that press still carries `pressed = true`, so the
+## handler must test the double-click branch before the drag branch.
+func test_the_second_press_of_a_double_click_toggles_without_dragging():
+	var spy := MouseSpy.new()
+	var first := InputEventMouseButton.new()
+	first.button_index = MOUSE_BUTTON_LEFT
+	first.pressed = true
+	spy._on_titlebar_gui_input(first)
+	assert_eq(spy.drags, 1, "the first press starts the window drag")
+	assert_eq(spy.toggles, 0, "a single press does not toggle fullscreen")
+
+	var second := InputEventMouseButton.new()
+	second.button_index = MOUSE_BUTTON_LEFT
+	second.pressed = true
+	second.double_click = true
+	spy._on_titlebar_gui_input(second)
+	assert_eq(spy.toggles, 1, "the double-click press toggles fullscreen")
+	assert_eq(spy.drags, 1, "the double-click press must not start another drag")
 
 
 func test_the_bar_adds_no_focus_stop():
