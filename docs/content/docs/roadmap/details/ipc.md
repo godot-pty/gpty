@@ -848,20 +848,27 @@ Commits: 1ce1056
 
 ## IPC-47
 
-**Return the canonical vault root spelling from the registration gate** - vault_root
-(crates/gpty-gdext/src/vault_ipc.rs:119-123) returns the raw path string while the gate
-vault_root_registered canonicalizes (vault_api.rs:52) and the test
-a_registered_root_is_matched_by_canonical_spelling proves a `/./..` detour spelling passes.
-Downstream, index_vault_limited keys every row by `vault_id: root.to_string()` and search_user_text
-queries by the same raw string, so a detour spelling passes the gate and re-indexes the whole vault
-under a duplicate vault_id, duplicating rows and FTS content in the shared vaults.db. Return the
-canonical spelling already computed inside the gate so the gate and the vault_id agree on one entry
-per vault, which also narrows the check-then-use window. Add a test that registers `/vault` and
-asserts vault_root(`/vault/./notes/..`) yields `/vault` and that a second index pass is a no-op.
+**Return the canonical vault root spelling from the registration gate** - `vault_root()` in
+`crates/gpty-gdext/src/vault_ipc.rs` now returns the canonical spelling `registered_vault_root()`
+(formerly the bool `vault_root_registered()`) matched against `REGISTERED_VAULT_ROOTS`, instead of
+the caller's raw string. The same canonicalization is applied by the shared FFI vault entry points
+in `crates/gpty-gdext/src/vault_api.rs` (`vault_index`, `vault_search`, `vault_links`,
+`vault_graph`, `vault_link_resolve`, `vault_note_read`/`write`/`create`/`delete`/`rename`,
+`vault_link_rewrite_preview`/`rewrite`, `vault_scratch_read`/`write`/`clear`) through
+`canonical_vault_root()`, so the gate, the pane and the derived `vault_id` agree on one entry per
+vault. Failure mode closed: a `/./..` detour or symlink alias passed the registration gate and keyed
+a second `vault_id` in `vaults.db`, duplicating notes and FTS rows on every search. GDScript
+`VaultRegistry` and `vaultWeight` were swept and already normalize through
+`LinkWeights.normalize_vault`; `vaultWeight` writes only `link_weights.json`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: vault_root("/tmp/.tmpZ6L9PZ/vault/./notes/..") ->
-"/tmp/.tmpZ6L9PZ/vault/./notes/.." rows under "/tmp/.tmpZ6L9PZ/vault": 1; under the detour vault_id:
-1. Command: `cargo test -p gpty-gdext --lib ocr_repro_23 -- --nocapture`.
+Test: `the_registration_gate_answers_the_canonical_spelling_and_indexes_once` in
+`crates/gpty-gdext/src/vault_ipc.rs` registers the fixture root, asserts `vault_root()` on a
+`<root>/./notes/..` detour yields the canonical root, asserts the detour search produces
+`note_count(canonical) == 1` and `note_count(detour) == 0`, and asserts a second `index_vault` pass
+adds, updates and removes nothing. Verified with `cargo fmt --all -- --check`, `cargo clippy -p
+gpty-gdext --all-targets -- -D warnings` and `cargo test -p gpty-gdext` (88 passed).
+
+Commits: ed87818
 
 ## IPC-48
 
