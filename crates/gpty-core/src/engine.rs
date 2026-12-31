@@ -94,6 +94,10 @@ pub struct WorkspaceEngine {
 pub struct PtyTerminalHandle {
     pub id: u32,
     stdin_tx: mpsc::Sender<StdinInput>,
+    /// Control commands (resize, capture flush/acknowledge) travel on their
+    /// own channel so a backed-up write cannot hold them behind the stdin
+    /// backpressure gate.
+    control_tx: mpsc::Sender<StdinInput>,
 }
 
 impl PtyTerminalHandle {
@@ -120,7 +124,7 @@ impl PtyTerminalHandle {
     /// user input, so it has no caller to refuse.
     pub fn resize_pty(&self, rows: u16, cols: u16) {
         if self
-            .stdin_tx
+            .control_tx
             .try_send(StdinInput::Resize { rows, cols })
             .is_err()
         {
@@ -131,7 +135,7 @@ impl PtyTerminalHandle {
     /// Tell the terminal task to flush a captured buffer to the grid.
     pub fn flush_capture(&self, id: u64) {
         if self
-            .stdin_tx
+            .control_tx
             .try_send(StdinInput::FlushCapture(id))
             .is_err()
         {
@@ -145,7 +149,7 @@ impl PtyTerminalHandle {
     /// Tell the terminal task to discard a captured buffer.
     pub fn acknowledge_capture(&self, id: u64) {
         if self
-            .stdin_tx
+            .control_tx
             .try_send(StdinInput::AcknowledgeCapture(id))
             .is_err()
         {
@@ -408,6 +412,7 @@ impl WorkspaceEngine {
             pty_tx,
         )?;
         let (stdin_tx, stdin_rx) = mpsc::channel::<StdinInput>(STDIN_QUEUE_CAP);
+        let (control_tx, control_rx) = mpsc::channel::<StdinInput>(STDIN_QUEUE_CAP);
 
         let mut grid = TermGrid::new(rows, cols);
         // The child exists from the spawn above, whether or not the task has
@@ -436,6 +441,7 @@ impl WorkspaceEngine {
             pty_handle,
             pty_rx,
             stdin_rx,
+            control_rx,
             Some(grid_clone),
         ));
 
@@ -443,6 +449,7 @@ impl WorkspaceEngine {
             handle: PtyTerminalHandle {
                 id: config.id,
                 stdin_tx,
+                control_tx,
             },
             grid,
             capture_queue,
@@ -840,6 +847,39 @@ fn handle_command(
     }
 }
 
+/// Service a control command that never touches the PTY writer queue:
+/// resize (SIGWINCH ioctl) and capture flush/acknowledge (grid-only work).
+fn handle_control_input(
+    input: StdinInput,
+    pty_handle: &mut crate::pty::PtyHandle,
+    grid: &Option<Arc<Mutex<TermGrid>>>,
+    ctx: &mut TaskContext,
+) {
+    match input {
+        StdinInput::Resize { rows, cols } => {
+            if let Err(e) = pty_handle.resize(rows, cols) {
+                log::error!("[Pane {}] PTY resize error: {e}", ctx.id);
+            }
+            if let Some(g) = grid
+                && let Some(mut locked) = lock_or_warn(g, "pane grid")
+            {
+                locked.resize(rows as usize, cols as usize);
+            }
+            ctx.suppress_pty_concept_match_until = Some(
+                tokio::time::Instant::now()
+                    + Duration::from_millis(POST_RESIZE_CONCEPT_SUPPRESS_MS),
+            );
+        }
+        StdinInput::FlushCapture(id) => {
+            handle_command(&StdinInput::FlushCapture(id), grid, &ctx.session);
+        }
+        StdinInput::AcknowledgeCapture(id) => {
+            handle_command(&StdinInput::AcknowledgeCapture(id), grid, &ctx.session);
+        }
+        StdinInput::Line(_) | StdinInput::Raw(_) => {}
+    }
+}
+
 /// How often the terminal task retries a queued PTY write that is backed up.
 const WRITE_RETRY_MS: u64 = 1;
 
@@ -866,9 +906,9 @@ const MAX_PENDING_WRITES: usize = 64;
 /// The writer thread exits on the same fatal error this sees. Closing the
 /// ingress here is what stops `send_text`/`send_line` from answering `true`
 /// for bytes no thread will write: their `try_send` then answers `Closed`
-/// until the task ends. Buffered commands are still drained (tokio's `close`
-/// refuses new sends but yields what was already queued), so a resize or a
-/// capture flush can land while the read side finishes.
+/// until the task ends. Buffered stdin input is still drained (tokio's
+/// `close` refuses new sends but yields what was already queued) while the
+/// read side finishes; control commands use their own channel.
 ///
 /// Returns whether the writer is still alive; on `false` the pending queue is
 /// dropped and `stdin_rx` is closed.
@@ -900,6 +940,7 @@ async fn run_terminal_task(
     mut pty_handle: crate::pty::PtyHandle,
     mut pty_rx: mpsc::Receiver<Vec<u8>>,
     mut stdin_rx: mpsc::Receiver<StdinInput>,
+    mut control_rx: mpsc::Receiver<StdinInput>,
     grid: Option<Arc<Mutex<TermGrid>>>,
 ) {
     // Initialize status primitives: pid and start time are known at spawn.
@@ -932,6 +973,7 @@ async fn run_terminal_task(
     // `ingress_open` only disables this select branch once the close has been
     // drained to `None`; the read side keeps running to the exit code.
     let mut ingress_open = true;
+    let mut control_open = true;
     let mut writer_alive = true;
     // PTY writes that answered `WouldBlock` wait here instead of stalling a
     // select arm: the loop keeps running while the writer queue is full.
@@ -1113,6 +1155,13 @@ async fn run_terminal_task(
                     }
                 }
             }
+            msg = control_rx.recv(), if control_open => {
+                let Some(input) = msg else {
+                    control_open = false;
+                    continue;
+                };
+                handle_control_input(input, &mut pty_handle, &grid, &mut ctx);
+            }
             msg = stdin_rx.recv(), if can_read_stdin => {
                 let Some(input) = msg else {
                     // Every sender is gone, or a terminal write error closed
@@ -1121,16 +1170,9 @@ async fn run_terminal_task(
                     ingress_open = false;
                     continue;
                 };
-                // Only real user input (typed lines or raw keys) may stop an
-                // active capture. Resize (SIGWINCH) and flush/acknowledge
-                // commands share this channel but are internal plumbing —
-                // letting them finalize a capture replays old output into
-                // the grid and fires spurious "no receiver" toasts.
-                let is_user_input = matches!(
-                    &input,
-                    StdinInput::Line(_) | StdinInput::Raw(_)
-                );
-                if is_user_input && writer_alive && ctx.session.is_active() {
+                // Only real user input (typed lines or raw keys) reaches this
+                // channel and may stop an active capture.
+                if writer_alive && ctx.session.is_active() {
                     let matcher = read_or_warn(&ctx.concepts, "concepts");
                     let stops = matcher
                         .as_deref()
@@ -1167,33 +1209,10 @@ async fn run_terminal_task(
                             pending_writes.push_back(PendingWrite::Raw(data));
                         }
                     }
-                    StdinInput::Resize { rows, cols } => {
-                        if let Err(e) = pty_handle.resize(rows, cols) {
-                            log::error!("[Pane {}] PTY resize error: {e}", ctx.id);
-                        }
-                        if let Some(g) = &grid
-                            && let Some(mut locked) = lock_or_warn(g, "pane grid") {
-                                locked.resize(rows as usize, cols as usize);
-                            }
-                        ctx.suppress_pty_concept_match_until = Some(
-                            tokio::time::Instant::now()
-                                + Duration::from_millis(POST_RESIZE_CONCEPT_SUPPRESS_MS),
-                        );
-                    }
-                    StdinInput::FlushCapture(id) => {
-                        handle_command(
-                            &StdinInput::FlushCapture(id),
-                            &grid,
-                            &ctx.session,
-                        );
-                    }
-                    StdinInput::AcknowledgeCapture(id) => {
-                        handle_command(
-                            &StdinInput::AcknowledgeCapture(id),
-                            &grid,
-                            &ctx.session,
-                        );
-                    }
+                    // Control commands arrive on `control_rx`.
+                    StdinInput::Resize { .. }
+                    | StdinInput::FlushCapture(_)
+                    | StdinInput::AcknowledgeCapture(_) => {}
                 }
             }
         }
@@ -1979,9 +1998,11 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_write_error_closes_the_input_gate() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
+        let (control_tx, _control_rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
         let handle = PtyTerminalHandle {
             id: 7,
             stdin_tx: tx,
+            control_tx,
         };
         assert!(handle.send_text("queued before the error"));
 
@@ -2004,8 +2025,7 @@ mod tests {
             "input queued after the writer thread exited must be refused"
         );
         // Close drains, it does not discard: the task can still process what
-        // was already queued (a resize or a capture flush) while the read side
-        // finishes.
+        // was already queued while the read side finishes.
         assert!(matches!(rx.recv().await, Some(StdinInput::Raw(_))));
         assert!(rx.recv().await.is_none());
     }
@@ -2015,9 +2035,11 @@ mod tests {
     #[tokio::test]
     async fn a_wouldblock_write_is_retried_and_keeps_the_input_gate_open() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
+        let (control_tx, _control_rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
         let handle = PtyTerminalHandle {
             id: 8,
             stdin_tx: tx,
+            control_tx,
         };
         let mut pending = VecDeque::from([PendingWrite::Raw(b"retry me".to_vec())]);
         let mut attempts = 0;
@@ -2217,6 +2239,67 @@ mod tests {
         assert_eq!(status["exit_code"], serde_json::json!(0), "{status}");
     }
 
+    /// Control commands must not wait behind a stalled PTY write. While the
+    /// child stops reading, the stdin gate closes to bound queued data; a
+    /// resize (and capture flush/acknowledge) still reaches the task and
+    /// updates the grid instead of sitting unread in the bounded channel.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn control_commands_are_serviced_while_a_stdin_write_is_stalled() {
+        let engine = WorkspaceEngine::new(vec![]);
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                TerminalConfig { id: 57 },
+                "sh",
+                &["-c", "stty raw -echo; echo READY; sleep 60"],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("Failed to spawn terminal");
+
+        let ready = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| grid.plain_text(200).join("\n").contains("READY"))
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(ready, "the child must enter raw mode before the burst");
+
+        let payload = "x".repeat(64 * 1024);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut refused = false;
+        while std::time::Instant::now() < deadline {
+            if !spawned.handle.send_text(&payload) {
+                refused = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            refused,
+            "a child that never reads must eventually refuse input"
+        );
+
+        spawned.handle.resize_pty(12, 40);
+        let resized = wait_until(Duration::from_secs(5), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| grid.num_rows() == 12 && grid.num_cols() == 40)
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(
+            resized,
+            "a control command must be serviced while a write is stalled"
+        );
+    }
+
     type CaptureBufs = Arc<Mutex<HashMap<u64, Vec<Vec<u8>>>>>;
     type CaptureQueue = Arc<Mutex<Vec<CapturedOutput>>>;
 
@@ -2293,7 +2376,7 @@ mod tests {
     }
 
     /// A resize (SIGWINCH) must NOT finalize an active UntilStop capture.
-    /// Regression: resize shares the stdin channel with user input; the
+    /// Regression: resize used to share the stdin channel with user input; the
     /// old code treated it as stop-on-input, which flushed the capture,
     /// replayed its bytes into the grid, and surfaced a spurious
     /// "no receiver" toast on every resize while a capture was live.
