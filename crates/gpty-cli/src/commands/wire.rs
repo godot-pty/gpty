@@ -194,26 +194,24 @@ pub fn wire_params(tool: &str, arguments: &Value) -> Result<Value, String> {
 /// spellings the previous schema advertised (a numeric or boolean string) so
 /// a client built against it keeps working.
 fn coerce(spec: &ArgSpec, value: &Value) -> Result<Value, String> {
-    match spec.kind {
+    let coerced = match spec.kind {
         Kind::Text => match value {
-            Value::String(_) => Ok(value.clone()),
-            other => Err(mismatch(spec, other)),
+            Value::String(_) => value.clone(),
+            other => return Err(mismatch(spec, other)),
         },
         Kind::Integer => match value {
             Value::String(text) => text
                 .trim()
                 .parse::<i64>()
                 .map(Value::from)
-                .map_err(|_| mismatch(spec, value)),
-            other if other.is_i64() || other.is_u64() => Ok(other.clone()),
-            other => Err(mismatch(spec, other)),
+                .map_err(|_| mismatch(spec, value))?,
+            other if other.is_i64() || other.is_u64() => other.clone(),
+            other => return Err(mismatch(spec, other)),
         },
         Kind::Bool => match value {
-            Value::Bool(_) => Ok(value.clone()),
-            Value::String(text) if text == "true" || text == "false" => {
-                Ok(Value::Bool(text == "true"))
-            }
-            other => Err(mismatch(spec, other)),
+            Value::Bool(_) => value.clone(),
+            Value::String(text) if text == "true" || text == "false" => Value::Bool(text == "true"),
+            other => return Err(mismatch(spec, other)),
         },
         Kind::List(delim) => match value {
             Value::Array(items) => {
@@ -226,20 +224,59 @@ fn coerce(spec: &ArgSpec, value: &Value) -> Result<Value, String> {
                         ));
                     }
                 }
-                Ok(value.clone())
+                value.clone()
             }
             // Only where clap joins the flag's value itself (`--tags a,b`):
             // splitting an argv list on commas would corrupt an argument that
             // contains one.
             Value::String(text) => match delim {
-                Some(d) => Ok(Value::Array(split_delimited(text, Some(d)))),
-                None => Err(format!(
-                    "argument '{}' must be an array of strings, not one string (send [\"a\", \"b\"])",
-                    spec.id
-                )),
+                Some(d) => Value::Array(split_delimited(text, Some(d))),
+                None => {
+                    return Err(format!(
+                        "argument '{}' must be an array of strings, not one string (send [\"a\", \"b\"])",
+                        spec.id
+                    ));
+                }
             },
-            other => Err(mismatch(spec, other)),
+            other => return Err(mismatch(spec, other)),
         },
+    };
+    enforce_possible(spec, &coerced)?;
+    Ok(coerced)
+}
+
+/// Refuse a value clap's closed set does not name. `schema.rs` publishes
+/// `spec.possible` as the property's `enum`; accepting anything else here
+/// would forward it to the handler, which either ignores the unknown value or
+/// answers a later, less direct refusal.
+fn enforce_possible(spec: &ArgSpec, value: &Value) -> Result<(), String> {
+    if spec.possible.is_empty() || spec.kind == Kind::Bool {
+        return Ok(());
+    }
+    match value {
+        Value::String(text) => check_allowed(spec, text),
+        Value::Number(number) => check_allowed(spec, &number.to_string()),
+        Value::Array(items) => {
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    check_allowed(spec, text)?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_allowed(spec: &ArgSpec, got: &str) -> Result<(), String> {
+    if spec.possible.iter().any(|allowed| allowed == got) {
+        Ok(())
+    } else {
+        Err(format!(
+            "argument '{}' must be one of: {}, got {got:?}",
+            spec.id,
+            spec.possible.join(", ")
+        ))
     }
 }
 
@@ -606,6 +643,56 @@ mod tests {
             json!(false)
         );
         assert!(wire_params("new-pane", &json!({"focus": 1})).is_err());
+    }
+
+    #[test]
+    fn possible_values_refuse_a_value_outside_the_enum() {
+        let spec = |kind: Kind, possible: &[&str]| ArgSpec {
+            id: "split".to_string(),
+            kind,
+            help: String::new(),
+            required: false,
+            possible: possible.iter().map(|v| v.to_string()).collect(),
+            default: None,
+        };
+
+        let sides = spec(Kind::Text, &["left", "right", "top", "bottom"]);
+        let why = coerce(&sides, &json!("sideways")).unwrap_err();
+        assert!(why.contains("one of"), "{why}");
+        for allowed in ["left", "right", "top", "bottom"] {
+            assert!(why.contains(allowed), "{why}");
+        }
+        assert_eq!(coerce(&sides, &json!("left")).unwrap(), json!("left"));
+
+        // The wire spelling of an integer is coerced before the set is read.
+        let counts = ArgSpec {
+            id: "count".to_string(),
+            ..spec(Kind::Integer, &["1", "2"])
+        };
+        assert_eq!(coerce(&counts, &json!("1")).unwrap(), json!(1));
+        assert!(coerce(&counts, &json!("3")).is_err());
+        assert!(coerce(&counts, &json!(3)).is_err());
+
+        // A list's enum constrains every entry after the joined string splits.
+        let modes = ArgSpec {
+            id: "modes".to_string(),
+            ..spec(Kind::List(Some(',')), &["edit", "split"])
+        };
+        assert_eq!(
+            coerce(&modes, &json!("edit, split")).unwrap(),
+            json!(["edit", "split"])
+        );
+        assert!(coerce(&modes, &json!(["edit", "bogus"])).is_err());
+
+        // The tool surface reaches the same refusal through wire_params.
+        let why = wire_params("new-pane", &json!({"split": "sideways"})).unwrap_err();
+        assert!(why.contains("left") && why.contains("bottom"), "{why}");
+        assert_eq!(
+            wire_params("new-pane", &json!({"split": "left"})).unwrap()["split"],
+            json!("left")
+        );
+        let why = wire_params("pane-view", &json!({"pane_id": "p1", "mode": "bogus"})).unwrap_err();
+        assert!(why.contains("edit") && why.contains("preview"), "{why}");
     }
 
     #[test]
