@@ -1205,7 +1205,7 @@ impl AudioPipeline {
                 .iter()
                 .map(|b| f32::from_ne_bytes(*b)),
         );
-        self.next_pts_us += samples as u64 * 1_000_000 / source_rate as u64;
+        self.next_pts_us += samples as u64 * 1_000_000 / self.target_rate as u64;
         Ok(self.take_full_chunks())
     }
 
@@ -1339,6 +1339,50 @@ mod tests {
             .push_frame(&mut frame, ffmpeg::Rational(1, 1000))
             .expect("8 kHz is within the cap");
         assert!(!chunks.is_empty(), "the frame must produce audio");
+    }
+
+    /// MEDIA-18: the resampler emits target-rate samples, so the pts-less
+    /// accumulator must advance at the target rate. Advancing by the source
+    /// rate made a 44.1 kHz file played at 48 kHz drift ~8.8% fast per frame.
+    #[test]
+    fn audio_pts_advance_at_the_target_rate() {
+        let mut pipeline = AudioPipeline::new(48_000, 2);
+        let channels = 2usize;
+        let mut frame = ffmpeg::frame::Audio::new(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
+            1024,
+            stereo_mask(),
+        );
+        frame.set_rate(44_100);
+        assert!(frame.pts().is_none(), "the fixture pushes pts-less frames");
+
+        let mut expected_next_pts_us = 0u64;
+        let mut delivered_samples = 0usize;
+        let mut total_samples = 0usize;
+        for _ in 0..8 {
+            let chunks = pipeline
+                .push_frame(&mut frame, ffmpeg::Rational(1, 44_100))
+                .expect("a 44.1 kHz frame resamples to 48 kHz");
+            for chunk in chunks {
+                assert_eq!(chunk.sample_rate, 48_000);
+                assert_eq!(chunk.data.len() % channels, 0);
+                delivered_samples += chunk.data.len() / channels;
+            }
+            let before = total_samples;
+            total_samples = delivered_samples + pipeline.acc.len() / channels;
+            let produced = total_samples - before;
+            expected_next_pts_us += produced as u64 * 1_000_000 / 48_000;
+            assert_eq!(
+                pipeline.next_pts_us, expected_next_pts_us,
+                "after {total_samples} target-domain samples the pts-less accumulator \
+                 advanced {} us instead of {expected_next_pts_us} us",
+                pipeline.next_pts_us
+            );
+        }
+        assert!(
+            delivered_samples >= AUDIO_CHUNK_FRAMES * 2,
+            "expected multiple chunks"
+        );
     }
 
     /// The probe refuses a stream that *declares* too large a picture; this is
