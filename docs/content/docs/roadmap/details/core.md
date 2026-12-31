@@ -737,8 +737,8 @@ acknowledge it, and assert the grid is untouched. Hosted deepseek-flash rescan 2
 
 **Do not silently drop capture flush and acknowledge commands** - `flush_capture` and
 `acknowledge_capture` (`crates/gpty-core/src/engine.rs:104-126`) send on the bounded stdin queue
-with `try_send` and only log at debug when it fails; while `write_with_backpressure` retries a
-stalled write it does not poll `stdin_rx` (CORE-36), so the 256-entry queue can fill and these
+with `try_send` and only log at debug when it fails; while a stalled write stays pending
+(CORE-36) it does not poll `stdin_rx`, so the 256-entry queue can fill and these
 control commands are discarded with no retry from GDScript — chunks are never flushed and the pane's
 trailing prompt is never restored. Fix: a separate control channel (unbounded or reserved capacity),
 or have the caller observe the failure and retry. Test: fill the stdin queue, issue a

@@ -30,11 +30,12 @@ pub const OUTPUT_QUEUE_CHUNKS: usize = 256;
 /// Chunks the PTY's writer thread may hold. This is the second and smaller
 /// stage after the engine's own stdin queue: a child that stops reading blocks
 /// the writer thread in `write_all` and fills this channel; [`PtyHandle::send`]
-/// then answers `WouldBlock`, the engine task retries with a short async sleep
-/// (never a synchronous write on a tokio worker), its own queue fills, and the
-/// handle's `try_send` finally refuses the input instead of growing the
-/// process. 16 chunks is 1 MiB at the inject API's 64 KiB per-call cap - enough
-/// to absorb a paste while the child catches up.
+/// then answers `WouldBlock`, the engine task keeps the write queued and retries
+/// it from its select loop on a short timer (never a synchronous write on a
+/// tokio worker), its own queue fills, and the handle's `try_send` finally
+/// refuses the input instead of growing the process. 16 chunks is 1 MiB at the
+/// inject API's 64 KiB per-call cap - enough to absorb a paste while the child
+/// catches up.
 pub const WRITER_QUEUE_CHUNKS: usize = 16;
 
 /// Environment variables that may not be set via pane/profile config.
