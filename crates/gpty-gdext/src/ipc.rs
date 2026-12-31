@@ -157,10 +157,22 @@ fn handler_outcome(success: bool, result: String) -> Result<serde_json::Value, J
 type BeforePublishHook = Box<dyn FnOnce() + Send>;
 #[cfg(test)]
 static BEFORE_PUBLISH: Mutex<Option<BeforePublishHook>> = Mutex::new(None);
+#[cfg(test)]
+type AfterPublishHook = Box<dyn FnOnce() + Send>;
+#[cfg(test)]
+static AFTER_PUBLISH: Mutex<Option<AfterPublishHook>> = Mutex::new(None);
 
 #[cfg(test)]
 fn run_before_publish_hook() {
     let hook = BEFORE_PUBLISH.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+fn run_after_publish_hook() {
+    let hook = AFTER_PUBLISH.lock().unwrap().take();
     if let Some(hook) = hook {
         hook();
     }
@@ -200,6 +212,8 @@ fn make_gdscript_handler(method: String, timeout: std::time::Duration) -> Handle
                 deadline: std::time::Instant::now() + timeout,
             });
         }
+        #[cfg(test)]
+        run_after_publish_hook();
 
         Box::pin(async move {
             match tokio::time::timeout(timeout, rx).await {
@@ -414,19 +428,29 @@ mod tests {
         PENDING_REQUESTS.lock().unwrap().clear();
         PENDING_RESPONSES.lock().unwrap().clear();
         *BEFORE_PUBLISH.lock().unwrap() = None;
+        *AFTER_PUBLISH.lock().unwrap() = None;
     }
 
     /// Disarm the BEFORE_PUBLISH hook and release a parked handler on drop,
     /// so a panic before the hook is consumed cannot leave it armed for the
-    /// next `#[serial]` test.
+    /// next `#[serial]` test. When a parked handler is released on the panic
+    /// path, wait for its post-publish acknowledgement and scrub the shared
+    /// state: dropping the `JoinHandle` neither waits for nor aborts the
+    /// blocking task, so a late push would otherwise race the next test's
+    /// `clear_state`.
     struct BeforePublishGuard {
         release_tx: Option<std::sync::mpsc::Sender<()>>,
+        published_rx: std::sync::mpsc::Receiver<()>,
     }
 
     impl BeforePublishGuard {
-        fn new(release_tx: std::sync::mpsc::Sender<()>) -> Self {
+        fn new(
+            release_tx: std::sync::mpsc::Sender<()>,
+            published_rx: std::sync::mpsc::Receiver<()>,
+        ) -> Self {
             Self {
                 release_tx: Some(release_tx),
+                published_rx,
             }
         }
 
@@ -440,8 +464,13 @@ mod tests {
     impl Drop for BeforePublishGuard {
         fn drop(&mut self) {
             *BEFORE_PUBLISH.lock().unwrap() = None;
+            *AFTER_PUBLISH.lock().unwrap() = None;
             if let Some(tx) = self.release_tx.take() {
-                let _ = tx.send(());
+                if tx.send(()).is_ok() {
+                    let _ = self.published_rx.recv_timeout(GDS_RESPONSE_TIMEOUT);
+                    PENDING_REQUESTS.lock().unwrap().clear();
+                    PENDING_RESPONSES.lock().unwrap().clear();
+                }
             }
         }
     }
@@ -649,10 +678,14 @@ mod tests {
         clear_state();
         let (parked_tx, parked_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let mut guard = BeforePublishGuard::new(release_tx);
+        let (published_tx, published_rx) = std::sync::mpsc::channel();
+        let mut guard = BeforePublishGuard::new(release_tx, published_rx);
         *BEFORE_PUBLISH.lock().unwrap() = Some(Box::new(move || {
             parked_tx.send(()).expect("signal parked");
             release_rx.recv().expect("release");
+        }));
+        *AFTER_PUBLISH.lock().unwrap() = Some(Box::new(move || {
+            let _ = published_tx.send(());
         }));
         let handler = make_gdscript_handler("listPanes".into(), fallback_timeout("listPanes"));
         let call = tokio::task::spawn_blocking(move || handler(serde_json::json!({})));
@@ -708,6 +741,7 @@ mod integration_tests {
         PENDING_REQUESTS.lock().unwrap().clear();
         PENDING_RESPONSES.lock().unwrap().clear();
         *BEFORE_PUBLISH.lock().unwrap() = None;
+        *AFTER_PUBLISH.lock().unwrap() = None;
     }
 
     fn start_test_server(name: &str) -> (tempfile::TempDir, String) {
