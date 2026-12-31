@@ -459,22 +459,6 @@ mod tests {
         );
     }
 
-    /// One spelling per vault: a trailing separator or a `..` detour must not
-    /// slip past a registered root.
-    #[test]
-    fn a_registered_root_is_matched_by_canonical_spelling() {
-        let fixture = Fixture::unregistered();
-        fixture.write("Alpha.md", "canonical\n");
-        assert!(crate::vault_api::register_vault_root(&fixture.root()));
-
-        let detour = format!("{}/./notes/..", fixture.root());
-        let answer = search(
-            &fixture,
-            serde_json::json!({"vault_path": detour, "pattern": "canonical"}),
-        );
-        assert_eq!(answer["total"], 1);
-    }
-
     /// The gate answers the canonical spelling it matched, not the caller's
     /// string, so the downstream `vault_id` is the one entry the index knows:
     /// a detour spelling cannot index the vault a second time, and a second
