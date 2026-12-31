@@ -86,13 +86,17 @@ impl Default for Palette {
 pub fn palette_from_csv(csv: &str) -> [[u8; 3]; 16] {
     let mut palette = SYSTEM_COLORS;
     for (i, hex) in csv.split(',').enumerate().take(16) {
-        let h = hex.trim();
-        if h.len() == 7
-            && h.starts_with('#')
+        let Some(body) = hex.trim().strip_prefix('#') else {
+            continue;
+        };
+        // All-ASCII hex digits make offsets 0/2/4/6 char boundaries, so a
+        // malformed UTF-8 entry is skipped rather than slicing mid-character.
+        if body.len() == 6
+            && body.bytes().all(|b| b.is_ascii_hexdigit())
             && let (Ok(r), Ok(g), Ok(b)) = (
-                u8::from_str_radix(&h[1..3], 16),
-                u8::from_str_radix(&h[3..5], 16),
-                u8::from_str_radix(&h[5..7], 16),
+                u8::from_str_radix(&body[0..2], 16),
+                u8::from_str_radix(&body[2..4], 16),
+                u8::from_str_radix(&body[4..6], 16),
             )
         {
             palette[i] = [r, g, b];
@@ -226,6 +230,17 @@ mod tests {
         assert_eq!(palette[3], SYSTEM_COLORS[3]);
         assert_eq!(palette[4], [0x44, 0x55, 0x66]);
         assert_eq!(&palette[5..], &SYSTEM_COLORS[5..]);
+    }
+
+    #[test]
+    fn a_non_ascii_entry_is_ignored_instead_of_panicking() {
+        // Seven bytes, but '#' is the only char boundary before offset 4.
+        assert_eq!(palette_from_csv("#€€"), SYSTEM_COLORS);
+        // A 7-byte entry mixing a 2-byte char with hex digits: still malformed.
+        let mixed = palette_from_csv("#é1123, #aabbcc");
+        assert_eq!(mixed[0], SYSTEM_COLORS[0]);
+        assert_eq!(mixed[1], [0xaa, 0xbb, 0xcc]);
+        assert_eq!(&mixed[2..], &SYSTEM_COLORS[2..]);
     }
 
     #[test]
