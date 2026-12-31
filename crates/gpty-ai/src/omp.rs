@@ -547,14 +547,21 @@ struct PendingChunks {
 impl RpcFrameDecoder {
     fn push(&mut self, frame: Value) -> Result<Option<Value>, BackendError> {
         if frame.get("type").and_then(Value::as_str) != Some("rpc_chunk") {
-            if self.pending.is_some() {
+            if self.pending.take().is_some() {
                 return Err(BackendError::Message(
                     "OMP rpc_chunk sequence was interrupted".into(),
                 ));
             }
             return Ok(Some(frame));
         }
+        let result = self.push_chunk(frame);
+        if result.is_err() {
+            self.pending = None;
+        }
+        result
+    }
 
+    fn push_chunk(&mut self, frame: Value) -> Result<Option<Value>, BackendError> {
         let id = required_str(&frame, "chunkId")?;
         let index = required_usize(&frame, "index")?;
         let count = required_usize(&frame, "count")?;
@@ -590,7 +597,6 @@ impl RpcFrameDecoder {
             || pending.byte_length != byte_length
             || pending.next_index != index
         {
-            self.pending = None;
             return Err(BackendError::Message(
                 "invalid or interleaved OMP rpc_chunk sequence".into(),
             ));
@@ -743,6 +749,65 @@ mod tests {
                     "byteLength":MAX_REASSEMBLED_FRAME_BYTES + 1, "data":"eA=="
                 }))
                 .is_err()
+        );
+    }
+
+    /// Every way a chunk sequence can end in an error must also clear the
+    /// partial buffer: a later non-chunk frame has to decode cleanly instead
+    /// of hitting the abandoned sequence and reporting it as interrupted.
+    #[test]
+    fn rpc_chunks_clear_pending_after_abandonment_and_decode_failure() {
+        let chunk = json!({
+            "type":"rpc_chunk", "chunkId":"one", "index":0, "count":2,
+            "byteLength":4, "data":"eyJ0"
+        });
+
+        let mut decoder = RpcFrameDecoder::default();
+        assert!(decoder.push(chunk.clone()).unwrap().is_none());
+        assert!(
+            decoder
+                .push(json!({"type":"ready"}))
+                .unwrap_err()
+                .to_string()
+                .contains("interrupted")
+        );
+        assert_eq!(
+            decoder.push(json!({"type":"ready"})).unwrap(),
+            Some(json!({"type":"ready"}))
+        );
+
+        let mut decoder = RpcFrameDecoder::default();
+        assert!(decoder.push(chunk.clone()).unwrap().is_none());
+        assert!(
+            decoder
+                .push(json!({
+                    "type":"rpc_chunk", "chunkId":"one", "index":1, "count":2,
+                    "byteLength":4, "data":"!!!!"
+                }))
+                .unwrap_err()
+                .to_string()
+                .contains("base64 character")
+        );
+        assert_eq!(
+            decoder.push(json!({"type":"ready"})).unwrap(),
+            Some(json!({"type":"ready"}))
+        );
+
+        let mut decoder = RpcFrameDecoder::default();
+        assert!(decoder.push(chunk).unwrap().is_none());
+        assert!(
+            decoder
+                .push(json!({
+                    "type":"rpc_chunk", "index":1, "count":2,
+                    "byteLength":4, "data":"eA=="
+                }))
+                .unwrap_err()
+                .to_string()
+                .contains("missing chunkId")
+        );
+        assert_eq!(
+            decoder.push(json!({"type":"ready"})).unwrap(),
+            Some(json!({"type":"ready"}))
         );
     }
 
