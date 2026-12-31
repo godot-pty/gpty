@@ -833,19 +833,18 @@ standardized deferred cancellation to Rust (IPC-41) and enforce capability tiers
 
 ## IPC-46
 
-**Insert the response sender before publishing the IPC request** - make_gdscript_handler
-(crates/gpty-gdext/src/ipc.rs:176-179) pushes the IpcRequest into PENDING_REQUESTS in one lock scope
-and only then inserts the sender into PENDING_RESPONSES in a second scope, while drain_requests and
-complete_response run on the Godot main thread (bridge_api.rs:25/:197). A drain landing in that gap
-finds no responder, logs `respond_ipc: no pending request for id`, and the answer is lost, so the
-client waits out the full fallback (up to 300 s for pluginInstall) before reporting a timeout.
-Insert the sender first, then publish the request, so any drained request always has a live
-responder. Add a race harness that parks the handler between the two inserts and asserts the
-response still arrives, and keep it in the IPC concurrency test set.
+**Insert the response sender before publishing the IPC request** - `make_gdscript_handler`
+(`crates/gpty-gdext/src/ipc.rs`) now inserts the oneshot sender into `PENDING_RESPONSES` before
+pushing the `IpcRequest` into `PENDING_REQUESTS`, so a main-thread `drain_requests()` landing
+between the two lock scopes always finds a live responder. The previous order dropped the answer
+with `respond_ipc: no pending request for id` and left the client waiting out the method's fallback
+(up to 300 s for `pluginInstall`). A `#[cfg(test)]` one-shot park hook between the two steps
+(`run_before_publish_hook`) lets `ipc::tests::responder_is_inserted_before_the_request_is_published`
+hold the handler in the window, assert the drain sees nothing while parked, release, and assert
+`complete_response` delivers the result instead of a timeout; reverting the order fails the test at
+the parked drain assertion.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-gdext --lib ocr_repro_21 --
---test-threads=1` hit the push-before-insert window (133446 drains lost out of 11.3M iterations;
-contention round breaches it).
+Commits: 1ce1056
 
 ## IPC-47
 
