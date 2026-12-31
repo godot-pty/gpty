@@ -2172,9 +2172,17 @@ mod tests {
         // queues: yielding lets the task drain into the writer queue until the
         // writer thread blocks, and the next send fills the engine queue and
         // is refused only once a write is parked as pending.
+        // A raw-mode Linux master absorbs a variable number of 64 KiB chunks
+        // into the tty flip buffers before the writer thread blocks (measured
+        // 288 on 2026-11-21; CORE-17 records that the count depends on prior
+        // output), so the loop is bounded by time rather than a multiple of
+        // the queue caps that could fall short of kernel absorption.
         let payload = "x".repeat(64 * 1024);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut refused = false;
-        for _ in 0..(super::STDIN_QUEUE_CAP * 2 + 64) {
+        let mut sends = 0usize;
+        while std::time::Instant::now() < deadline {
+            sends += 1;
             if !spawned.handle.send_text(&payload) {
                 refused = true;
                 break;
@@ -2183,7 +2191,8 @@ mod tests {
         }
         assert!(
             refused,
-            "a child that never reads must eventually refuse input"
+            "a child that never reads must eventually refuse input \
+             (after {sends} sends)"
         );
 
         let after = wait_until(Duration::from_secs(10), || {
