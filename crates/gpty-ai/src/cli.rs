@@ -551,11 +551,13 @@ mod tests {
     async fn cli_session_cancel_racing_terminal_frame_emits_only_done() {
         let (script, command) = fake_adapter(
             "#!/bin/sh\nread line\n\
-             : > \"$(dirname \"$0\")/ready\"\n\
-             sleep 1\n\
+             dir=$(dirname \"$0\")\n\
+             : > \"$dir/ready\"\n\
+             while [ ! -e \"$dir/go\" ]; do sleep 1; done\n\
              printf '%s\\n' '{\"type\":\"done\",\"text\":\"delivered\"}'\n",
         );
         let ready = script.path().parent().unwrap().join("ready");
+        let go = script.path().parent().unwrap().join("go");
         let session = AiSession::open(
             &tokio::runtime::Handle::current(),
             SessionOpenRequest {
@@ -574,11 +576,14 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        // The adapter now holds the terminal frame for a second; by the time
-        // this cancel lands the worker has passed its loop-top check and is
-        // waiting on the frame that ends the turn.
+        // Let the worker pass its loop-top check and block on the frame that
+        // ends the turn. The adapter holds that frame until this test creates
+        // the `go` file below, so the turn cannot end before the cancel lands
+        // on a stalled runner (only the 10s FRAME_TIMEOUT bounds the wait).
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(session.cancel(), "the turn must still be active to cancel");
+        // Release the terminal frame now that the cancel has raced the read.
+        std::fs::write(&go, b"").unwrap();
         let mut events = wait_terminal(&session).await;
         // Give a second terminal event a chance to land after Done.
         let settle = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
