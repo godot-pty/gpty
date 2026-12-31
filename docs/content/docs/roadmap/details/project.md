@@ -622,3 +622,77 @@ for a missing mirror; `test_ocr_failure_stops` still covers propagated failure. 
 `./scripts/build-docs --check` (101 documents), `./scripts/roadmap audit`.
 
 Commits: ffef588
+
+## PROJECT-30
+
+**The factory discards per-phase token, cost, duration, and finding statistics** - Each round
+persists only `cost_spent` (an aggregate provider-reported OMP cost delta) and `ocr_tokens_reserved`
+(reservation caps) in `state.json`; it records no per-phase tokens, actual OCR usage, costs,
+durations, retries, or finding/fix outcome totals. Raw data partly survives in
+`ocr-findings-N.json`, `ocr-triage-N.json`, `*-result.json`, and per-phase `omp/<phase>/*.jsonl`
+session logs (message usage carries input/output/cache/reasoning tokens and provider cost), but
+there is no schema, incremental writer, or query command.
+
+Record every measurable point in a versioned per-round `stats.json` (plus an append-only round event
+log if needed), updated after every phase and every attempt, preserved across `--resume`, and
+written atomically with mode `0600`. Do not record prompt text, source text, finding content, or
+environment values; record ids, paths, counts, usage, costs, and timings only.
+
+- Round identity: `round_id`, selector kind/value, requested/resolved rows, `start_sha`, final `end_sha`.
+- Round outcome: status (`completed`, `blocked`, `failed`, `interrupted`), stop reason.
+- Round timestamps: start/end UTC, wall-clock duration, phase timeline.
+- Round limits: initial limits and every resume override with timestamp; attempt count.
+- OMP phase identity: implementation, `triage-N`, `fix-N-M`, `gate-repair-N`; index and attempt.
+- OMP phase model: resolved provider/model/effort and session id/directory.
+- OMP phase status: start/end UTC, duration, exit code, status, blocker text.
+- OMP phase output: rows closed, resolved disposition indices, commit SHAs/subjects/parents.
+- OMP phase diff: commit files, insertions, deletions, and round commit list.
+- OMP phase usage: input/output/cache-read/cache-write/reasoning/total tokens.
+- OMP phase cost: provider-reported cost, or `null` with explicit unpriced/subscription reason.
+- OMP phase telemetry: request count, successful/failed requests, cache rate/savings.
+- OMP phase timing: average duration, TTFT, tokens/second per model/request where exposed.
+- OCR scan identity: scan number, attempt/max attempts, provider/model, exact scope.
+- OCR scan diff: `START_SHA..HEAD`, changed path count, GDScript mirror pass usage.
+- OCR scan limits: per-pass timeout, per-pass reservation, cumulative reservation.
+- OCR scan actual usage: tokens if provider ever returns them; otherwise unavailable plus reason.
+- OCR scan execution: start/end UTC, duration, exit code/status, report/mirror paths.
+- OCR scan metadata: session id, report summary/status/message, groups/tool-call counts.
+- OCR findings: count by source (`main`/`gdscript`), severity, group, and fingerprint.
+- OCR triage counts: confirmed, unconfirmed, carried, new, duplicate.
+- OCR convergence: every retry, failure, duplicate, and non-convergence outcome.
+- Triage worker: used vs all-carried skip; finding/confirmed/unconfirmed/carried/new counts.
+- Triage validity: evidence completeness, malformed/incomplete failures, status.
+- Triage phase: OMP metrics, start/end, duration, status.
+- Fix disposition: index, fingerprint, path, severity, source.
+- Fix outcome: fixed, adopted after resume, already fixed at HEAD, or no-commit.
+- Fix commits: SHAs, sibling disposition indices resolved by the same commit.
+- Fix verification: focused-test name/status, OMP metrics, start/end, duration, status.
+- Fix verification link: the rescan that verified the fix.
+- Gate repair identity: each pre-push attempt number, start/end, duration, exit code/status.
+- Gate failure: log directory, failed gate/check names, parsed failure summary.
+- Gate repair output: repair worker metrics and commits.
+- Push outcome: `origin/dev` before/after, pushed SHA, skipped-because-already-landed flag.
+- Push stop: control-plane-changed stop reason.
+- Round totals: tokens by type, provider cost across every OMP phase, OCR reserved vs actual.
+- Round totals: scans, triage runs, fixes, commits, gate repairs, retries.
+- Round totals: wall time, phase shares, and chronological phase timeline.
+- Derived rates: tokens/cost per phase, scan, confirmed finding, fix, row, and round.
+- Cross-round aggregation: by round, row, area, release, selector, model, OCR provider.
+- Cross-round dimensions: tokens, cost, durations, scans, fixes, repairs, failures.
+- Commands: add `scripts/factory stats [ROUND|all] [--json]`; print round summary at completion.
+- Source of truth: keep per-round `stats.json`; `all` reads completed and active round files.
+- Resume accounting: failed OCR/OMP/push attempts retained and not double-counted.
+- Resume accounting: adopted commits/phases retain original timestamps and attempts.
+- Interrupted rounds: show last completed phase and pending phase.
+- Budget stops: record which limit fired, observed value, configured value.
+- Backfill: optionally derive existing completed rounds from `omp/*.jsonl` and artifact mtimes,
+marking inferred timestamps and unrecoverable values.
+
+Acceptance: extend `scripts/factory-selftest` with fixture assertions for successful completion, a
+failed OCR retry, resume/adopted fix, multi-finding fix with `resolved`, GDScript mirror passes,
+gate repair, provider cost `0`/unpriced, unavailable actual OCR usage, unlimited budgets, and a
+crash/interrupted round. Assert every required field is present and numeric/when-applicable
+nullable, timestamps are UTC and durations non-negative, totals reconcile with the per-phase
+entries, no prompt/source content appears in `stats.json`, and `scripts/factory stats --json`
+round-trips. Document the schema, fields, retention/privacy rules, and query command in
+`scripts/factory-readme.md`.

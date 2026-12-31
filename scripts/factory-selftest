@@ -42,8 +42,8 @@ make_fixture() {
     local dir=$1 rows=${2:-'TEST-1|v0.0.0|TEST'}
     rm -rf "$dir"
     mkdir -p "$dir/repo/scripts" "$dir/bin" "$dir/home" "$dir/closed"
-    cp "$SOURCE_ROOT/scripts/factory" "$SOURCE_ROOT/scripts/factory-round.md" \
-        "$SOURCE_ROOT/scripts/factory.schema.json" "$dir/repo/scripts/"
+    cp "$SOURCE_ROOT/scripts/factory" "$SOURCE_ROOT/scripts/factory-stats.py" \
+        "$SOURCE_ROOT/scripts/factory-round.md" "$SOURCE_ROOT/scripts/factory.schema.json" "$dir/repo/scripts/"
     printf '%s\n' "$rows" > "$dir/queue"
     printf 'TEMP/\n' > "$dir/repo/.gitignore"
     (
@@ -193,7 +193,21 @@ while [ "$#" -gt 0 ]; do
     elif [ "$1" = --session-dir ]; then session_dir=$2; shift 2
     else shift; fi
 done
-scenario=${OMP_SCENARIO:-success}
+ scenario=${OMP_SCENARIO:-success}
+case $scenario in
+    success | gate-repair | control)
+        if [ -n "$session_dir" ]; then
+            mkdir -p "$session_dir"
+            seq=$(cat "$FIXTURE/omp-session-seq" 2>/dev/null || printf 0)
+            seq=$((seq + 1))
+            printf '%s\n' "$seq" > "$FIXTURE/omp-session-seq"
+            cat > "$session_dir/fixture-$seq.jsonl" <<'JSON'
+{"type":"session","id":"fixture-session"}
+{"type":"message","message":{"role":"assistant","usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":0,"totalTokens":18,"reasoningTokens":1,"cost":{"input":0.1,"output":0.05,"cacheRead":0.01,"cacheWrite":0,"total":0.16}}}}
+JSON
+        fi
+        ;;
+esac
 if [ "$scenario" = exit3 ]; then printf 'fixture OMP failure: exit 3\n' >&2; exit 3; fi
 if [ "$scenario" = exit4 ]; then exit 4; fi
 if [ "$scenario" = malformed ]; then printf '{}\n'; exit 0; fi
@@ -447,6 +461,52 @@ test_empty_success() {
     grep -q 'selected TEST-1' <<<"$OUT" || fail 'selection was not reported'
     grep -q 'docs/content/docs/agents/tooling-review.md' "$dir/omp.log" \
         || fail 'implementation prompt omitted the tooling review checklist'
+}
+
+test_stats_recording() {
+    local dir="$TMP/stats-recording" round stats
+    make_fixture "$dir"
+    OCR_SCENARIO=confirmed-once invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -eq 0 ] || fail "stats round failed: $OUT"
+    round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
+    stats="$round/stats.json"
+    [ -f "$stats" ] || fail 'round did not write stats.json'
+    [ -f "$round/events.jsonl" ] || fail 'round did not write events.jsonl'
+    jq -e '
+      .version == 1 and .status == "completed" and .resolved_rows == ["TEST-1"] and
+       (.phases | map(.phase) | index("implementation") != null) and
+       (.ocr.attempts | length >= 2) and .ocr.attempts[0].changed_path_count >= 1 and
+       .totals.fixes >= 1 and .totals.commits >= 1 and
+       .totals.omp_tokens.totalTokens > 0 and .totals.omp_cost.total > 0 and
+       .totals.ocr_actual_tokens == null and
+       .privacy.contains_prompt_text == false and .privacy.contains_finding_content == false
+    ' "$stats" >/dev/null || fail 'stats.json is missing required fields'
+    if grep -q 'fixture evidence' "$stats"; then fail 'stats.json leaked finding content'; fi
+    if grep -q '"content"' "$stats"; then fail 'stats.json leaked finding fields'; fi
+    (cd "$dir/repo" && PATH="$dir/bin:$PATH" REAL_GIT="$REAL_GIT" scripts/factory stats all --json) | \
+        jq -e '.version == 1 and (.rounds | length) == 1 and .aggregate.commits >= 1' >/dev/null \
+        || fail 'factory stats all --json did not return the round'
+}
+
+test_stats_failure_and_resume() {
+    local dir="$TMP/stats-failure" round stats
+    make_fixture "$dir"
+    OCR_SCENARIO=unavailable invoke "$dir" --row TEST-1 $(hosted)
+    [ "$RC" -ne 0 ] || fail 'unavailable OCR unexpectedly succeeded'
+    round=$(find "$dir/repo/TEMP/factory" -mindepth 1 -maxdepth 1 -type d | head -1)
+    stats="$round/stats.json"
+    jq -e '.status == "failed" and (.stop_reason | test("OCR|hosted")) and
+        (.ocr.attempts | length) == 3 and .totals.ocr_reserved_tokens == 0' "$stats" >/dev/null \
+        || fail 'failed OCR attempts were not recorded without reservation'
+    OCR_SCENARIO=empty invoke "$dir" --resume
+    [ "$RC" -eq 0 ] || fail "stats resume failed: $OUT"
+    python3 - "$stats" <<'PY' || fail 'resumed round did not record completed phases'
+import json, sys
+data = json.load(open(sys.argv[1]))
+phases = data.get("phases", [])
+print(data.get("status"), [(p.get("phase"), p.get("attempt"), p.get("status")) for p in phases])
+raise SystemExit(0 if data.get("status") == "completed" else 1)
+PY
 }
 
 test_unconfirmed_disposition() {
@@ -1067,6 +1127,8 @@ check 'unknown option' test_unknown_option
 check 'dry-run is inert' test_dry_run_inert
 check 'dotenv-only round reaches preflight and push' test_dotenv_only_round
 check 'empty OCR success and push' test_empty_success
+check 'round statistics are recorded and queryable' test_stats_recording
+check 'failed OCR and resume statistics are recorded' test_stats_failure_and_resume
 check 'unconfirmed disposition without fix' test_unconfirmed_disposition
 check 'confirmed finding one fix and rescan' test_confirmed_fix
 check 'fix resolving a sibling confirmed finding records both' test_fix_resolves_sibling

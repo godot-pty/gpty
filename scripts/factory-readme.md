@@ -497,9 +497,11 @@ Each round has a UTC timestamp/PID directory:
 TEMP/factory/
 ├── active.json                    # Pointer/state for the unfinished round
 ├── lock/                          # Per-checkout mutex while running
-└── <round-id>/
-    ├── state.json                 # Versioned selector, phase, base, and budgets
-    ├── implementation-result.json # Strict worker result
+ └── <round-id>/
+     ├── state.json                 # Versioned selector, phase, base, and budgets
+     ├── events.jsonl               # Append-only phase/attempt/stop event log
+     ├── stats.json                 # Rebuilt per-round token/cost/duration/finding statistics
+     ├── implementation-result.json # Strict worker result
     ├── implementation.stderr.log  # Worker diagnostics
     ├── omp/                       # Resumable per-phase OMP sessions
     ├── ocr-N.json                 # Main hosted OCR report
@@ -519,9 +521,33 @@ fingerprint for carry-forward. Round directories and OMP sessions are mode `0700
 state and reports are mode `0600` where the driver creates them. `TEMP/` is
 gitignored, so these artifacts are not committed.
 
-Treat the logs as potentially sensitive source-bearing data. Do not paste complete
-reports or credentials into public issues. Use the round ID and specific finding
-references when asking for help.
+ Treat the logs as potentially sensitive source-bearing data. Do not paste complete
+ reports or credentials into public issues. Use the round ID and specific finding
+ references when asking for help.
+
+### Statistics
+
+Each round maintains an append-only `events.jsonl` and a rebuilt, mode-`0600`
+`stats.json`. The driver records round identity/outcome, every phase and attempt
+(implementation, triage, each confirmed fix, gate repair), OMP session token and
+provider-cost totals from its JSONL logs, OCR scan attempts and findings counts,
+triage confirmed/unconfirmed/carried counts, fix outcomes/commits, push attempts,
+limits/overrides, and UTC timestamps/durations. It records metadata only: never
+prompt text, source text, finding content, or environment values.
+
+Query the active or completed rounds:
+
+```bash
+scripts/factory stats                 # human summary of every round
+scripts/factory stats <round-id>      # one round
+scripts/factory stats all --json      # machine-readable all rounds
+```
+
+`stats.json` is the source of truth. A round with no `events.jsonl` (older rounds)
+is skipped by `stats`, or can be bootstrapped with
+`python3 scripts/factory-stats.py bootstrap TEMP/factory/<round-id>`. OCR actual
+token usage remains `null` with an explicit reason; reservations and per-pass caps
+are recorded. OMP provider-reported cost may be `0` for an unpriced subscription.
 
 ## 12. Exit status
 
