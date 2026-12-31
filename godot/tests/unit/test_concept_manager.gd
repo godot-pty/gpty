@@ -479,6 +479,37 @@ func test_toggle_refuses_a_name_the_merged_set_does_not_hold():
 	assert_null(_find_by_name(ConceptManager._merge_concepts(), "no-such-concept"),
 		"the merged set must not report an invented rule")
 
+func test_toggle_refuses_an_observer_target_concept_so_state_is_honest():
+	# The legacy target migration pins an observer-target concept off. The
+	# toggle must refuse instead of reporting success while every merge and
+	# save forces the flag back to false.
+	ConceptManager.save_concepts([
+		{"name": "legacy_observe", "trigger": "err", "enabled": true,
+		 "capture_mode": "until_stop", "stop_timeout_ms": 300, "stop_on_input": true,
+		 "actions": [{"target": "observer"}]},
+	])
+	var stored_before = _find_by_name(
+		ConceptManager._read_file(ConceptManager.CONCEPTS_FILE).get("concepts", []),
+		"legacy_observe")
+	assert_not_null(stored_before, "precondition: the concept is stored")
+	assert_false(bool(stored_before.get("enabled", true)),
+		"precondition: the stored flag is off")
+
+	assert_false(ConceptManager.toggle_concept("legacy_observe"),
+		"a concept the migration pins off must not report a successful toggle")
+	var reported = _find_by_name(ConceptManager.get_concepts(), "legacy_observe")
+	var persisted = _find_by_name(
+		ConceptManager._read_file(ConceptManager.CONCEPTS_FILE).get("concepts", []),
+		"legacy_observe")
+	assert_not_null(reported, "the merged set still reports the concept")
+	assert_false(bool(reported.get("enabled", true)),
+		"the reported state must stay disabled")
+	assert_not_null(persisted, "the concept stays in the store")
+	assert_false(bool(persisted.get("enabled", true)),
+		"the persisted state must stay disabled")
+	assert_eq(persisted.get("enabled"), reported.get("enabled"),
+		"reported and persisted enabled flags must agree")
+
 func test_a_plugin_name_yields_to_defaults_and_to_earlier_plugins():
 	var defaults = ConceptManager._load_defaults()
 	assert_gt(defaults.size(), 0, "the shipped defaults are the other name holder here")
