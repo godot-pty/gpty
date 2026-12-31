@@ -276,7 +276,14 @@ async fn drive_child(
     // terminal frame must never become a second terminal Error via
     // PROMPT_TIMEOUT).
     let status = match timeout(EXIT_WAIT, bridge.child.wait()).await {
-        Ok(waited) => waited.map_err(|e| format!("cli backend wait: {e}"))?,
+        Ok(Ok(status)) => status,
+        Ok(Err(e)) => {
+            bridge.stderr_task.abort();
+            if relayed_terminal {
+                return Ok(true);
+            }
+            return Err(format!("cli backend wait: {e}"));
+        }
         Err(_) => {
             bridge.child.kill().await.ok();
             let _ = timeout(EXIT_WAIT, bridge.child.wait()).await;
