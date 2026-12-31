@@ -26,8 +26,10 @@
 //!
 //! Adapters (ecosystem) translate a CLI's documented hooks into this
 //! contract — never tokens, never TUI scraping. One child process serves
-//! one prompt; cancelling kills it (`kill_on_drop` guarantees no orphans
-//! when the session closes), and the next prompt spawns a fresh child.
+//! one prompt; cancelling interrupts a blocked frame read or exit wait,
+//! kills the child promptly and reports `Cancelled` unless a terminal frame
+//! was already relayed (`kill_on_drop` guarantees no orphans when the
+//! session closes), and the next prompt spawns a fresh child.
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -214,11 +216,19 @@ impl CliChild {
     fn stderr_summary(&self) -> String {
         self.stderr_tail.summary()
     }
+
+    /// Kill the child and stop draining its stderr. `Child::kill` already
+    /// awaits the reaped exit status, so no second `wait()` is needed.
+    async fn stop(&mut self) {
+        self.child.kill().await.ok();
+        self.stderr_task.abort();
+    }
 }
 
-/// Returns whether a terminal frame was relayed: a cancel that lands after
-/// the loop-top check but while that frame is read, or during the post-frame
-/// exit wait, must not become a second terminal `Cancelled` over the turn.
+/// Returns whether a terminal frame was relayed: a cancel that lands while
+/// the worker is blocked reading interrupts the read and reports `Cancelled`,
+/// while a cancel during the post-frame exit wait must not become a second
+/// terminal `Cancelled` over the relayed frame.
 #[allow(clippy::too_many_arguments)]
 async fn drive_child(
     mut child: Child,
@@ -271,26 +281,28 @@ async fn drive_child(
 
     let mut relayed_terminal = false;
     loop {
-        if cancel.is_cancelled() {
-            bridge.child.kill().await.ok();
-            let _ = timeout(EXIT_WAIT, bridge.child.wait()).await;
-            bridge.stderr_task.abort();
-            return Ok(false);
-        }
-        let line = match timeout(
-            FRAME_TIMEOUT,
-            crate::frame::read_frame(&mut bridge.stdout, MAX_FRAME_BYTES, "cli"),
-        )
-        .await
-        {
-            Err(_) => {
-                bridge.child.kill().await.ok();
-                bridge.stderr_task.abort();
+        // Cancellation interrupts a blocked frame read; without this the
+        // cancel stayed invisible until FRAME_TIMEOUT.
+        let frame = tokio::select! {
+            biased;
+            _ = cancel.notified() => None,
+            frame = timeout(
+                FRAME_TIMEOUT,
+                crate::frame::read_frame(&mut bridge.stdout, MAX_FRAME_BYTES, "cli"),
+            ) => Some(frame),
+        };
+        let line = match frame {
+            None => {
+                bridge.stop().await;
+                return Ok(false);
+            }
+            Some(Err(_)) => {
+                bridge.stop().await;
                 return Err("cli backend stopped emitting frames".into());
             }
-            Ok(Err(e)) => return Err(e),
-            Ok(Ok(None)) => break,
-            Ok(Ok(Some(line))) => line,
+            Some(Ok(Err(e))) => return Err(e),
+            Some(Ok(Ok(None))) => break,
+            Some(Ok(Ok(Some(line)))) => line,
         };
         if relay_frame(&line, turn_id, run_id, sink)? {
             // The adapter has delivered its final answer. Drop stdin so one
@@ -310,19 +322,28 @@ async fn drive_child(
     // frame or after closing stdout must not hold the worker loop (and a
     // terminal frame must never become a second terminal Error via
     // PROMPT_TIMEOUT).
-    let status = match timeout(EXIT_WAIT, bridge.child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(e)) => {
+    // A cancel during this wait interrupts it and kills the child instead of
+    // waiting out EXIT_WAIT; a terminal frame already relayed stays the turn's
+    // only terminal event.
+    let status = match tokio::select! {
+        biased;
+        _ = cancel.notified() => None,
+        status = timeout(EXIT_WAIT, bridge.child.wait()) => Some(status),
+    } {
+        None => {
+            bridge.stop().await;
+            return Ok(relayed_terminal);
+        }
+        Some(Ok(Ok(status))) => status,
+        Some(Ok(Err(e))) => {
             bridge.stderr_task.abort();
             if relayed_terminal {
                 return Ok(true);
             }
             return Err(format!("cli backend wait: {e}"));
         }
-        Err(_) => {
-            bridge.child.kill().await.ok();
-            let _ = timeout(EXIT_WAIT, bridge.child.wait()).await;
-            bridge.stderr_task.abort();
+        Some(Err(_)) => {
+            bridge.stop().await;
             if relayed_terminal {
                 return Ok(true);
             }
@@ -559,20 +580,61 @@ mod tests {
         session.close();
     }
 
-    /// A cancel that lands after `drive_child`'s loop-top check but before
-    /// the adapter's terminal frame is relayed must not add a second terminal
-    /// `Cancelled` over the `Done` that already ended the turn.
+    /// A cancel while the worker is blocked waiting for the adapter's first
+    /// frame must interrupt the read, kill the child and report `Cancelled`
+    /// promptly - not wait out `FRAME_TIMEOUT` and surface a frame timeout.
     #[tokio::test]
-    async fn cli_session_cancel_racing_terminal_frame_emits_only_done() {
+    async fn cli_session_cancel_interrupts_blocked_read() {
+        let (_script, command) = fake_adapter("#!/bin/sh\nread line\nexec sleep 30\n");
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Cli,
+                command,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        session.prompt(prompt("x")).unwrap();
+        // Let the worker block reading a frame this adapter never emits.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(session.cancel(), "the turn must still be active to cancel");
+        let cancelled_at = tokio::time::Instant::now();
+        let events = wait_terminal(&session).await;
+        let elapsed = cancelled_at.elapsed();
+        let terminals: Vec<_> = events
+            .iter()
+            .filter(|e| e.event.is_terminal())
+            .map(|e| &e.event)
+            .collect();
+        assert_eq!(
+            terminals.len(),
+            1,
+            "cancel must produce one terminal event: {events:?}"
+        );
+        assert!(
+            matches!(terminals[0], AiEvent::Cancelled),
+            "cancel must win over the frame timeout: {events:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancel must kill the blocked read promptly, took {elapsed:?}: {events:?}"
+        );
+        session.close();
+    }
+
+    /// A cancel after the adapter closes stdout but before it exits must
+    /// interrupt the post-EOF exit wait and report `Cancelled` promptly
+    /// instead of waiting out `EXIT_WAIT` and erroring.
+    #[tokio::test]
+    async fn cli_session_cancel_interrupts_post_eof_wait() {
         let (script, command) = fake_adapter(
             "#!/bin/sh\nread line\n\
-             dir=$(dirname \"$0\")\n\
-             : > \"$dir/ready\"\n\
-             while [ ! -e \"$dir/go\" ]; do sleep 1; done\n\
-             printf '%s\\n' '{\"type\":\"done\",\"text\":\"delivered\"}'\n",
+             exec 1>&-\n\
+             : > \"$(dirname \"$0\")/eof\"\n\
+             exec sleep 30\n",
         );
-        let ready = script.path().parent().unwrap().join("ready");
-        let go = script.path().parent().unwrap().join("go");
+        let eof = script.path().parent().unwrap().join("eof");
         let session = AiSession::open(
             &tokio::runtime::Handle::current(),
             SessionOpenRequest {
@@ -584,30 +646,19 @@ mod tests {
         .unwrap();
         session.prompt(prompt("x")).unwrap();
         let deadline = tokio::time::Instant::now() + TERMINAL_WAIT;
-        while !ready.exists() {
+        while !eof.exists() {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "adapter never read its request line"
+                "adapter never closed its stdout"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // Let the worker pass its loop-top check and block on the frame that
-        // ends the turn. The adapter holds that frame until this test creates
-        // the `go` file below, so the turn cannot end before the cancel lands
-        // on a stalled runner (only the 10s FRAME_TIMEOUT bounds the wait).
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // Let the worker observe EOF and block in the child exit wait.
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(session.cancel(), "the turn must still be active to cancel");
-        // Release the terminal frame now that the cancel has raced the read.
-        std::fs::write(&go, b"").unwrap();
-        let mut events = wait_terminal(&session).await;
-        // Give a second terminal event a chance to land after Done.
-        let settle = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
-        while tokio::time::Instant::now() < settle
-            && events.iter().filter(|e| e.event.is_terminal()).count() < 2
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            events.extend(session.poll(128));
-        }
+        let cancelled_at = tokio::time::Instant::now();
+        let events = wait_terminal(&session).await;
+        let elapsed = cancelled_at.elapsed();
         let terminals: Vec<_> = events
             .iter()
             .filter(|e| e.event.is_terminal())
@@ -616,11 +667,15 @@ mod tests {
         assert_eq!(
             terminals.len(),
             1,
-            "a cancel racing a relayed terminal frame must produce one terminal event: {events:?}"
+            "cancel must produce one terminal event: {events:?}"
         );
         assert!(
-            matches!(&terminals[0], AiEvent::Done { text } if text == "delivered"),
-            "the relayed Done frame must be the turn's terminal event: {events:?}"
+            matches!(terminals[0], AiEvent::Cancelled),
+            "cancel must interrupt the post-EOF wait: {events:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancel must interrupt the exit wait promptly, took {elapsed:?}: {events:?}"
         );
         session.close();
     }

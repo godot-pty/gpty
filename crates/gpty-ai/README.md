@@ -69,9 +69,11 @@ child process serves one prompt:
   frame ends the turn with a synthesized error instead of leaving the run
   active.
 
-Cancelling kills the child; the next prompt spawns a fresh one
-(`kill_on_drop` guarantees no orphans). Adapters translate a CLI's
-documented hooks into this contract - never tokens, never TUI scraping.
+Cancelling interrupts a blocked frame read or the post-EOF exit wait, kills
+the child promptly and reports `Cancelled` (unless a terminal frame was already
+relayed); the next prompt spawns a fresh child (`kill_on_drop` guarantees no
+orphans). Adapters translate a CLI's documented hooks into this contract -
+never tokens, never TUI scraping.
 
 ### Oh-My-Pi surfaces
 
