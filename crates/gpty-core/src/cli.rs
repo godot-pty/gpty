@@ -261,6 +261,12 @@ impl CliProcess {
         if self.exit_reason.is_some() {
             return;
         }
+        // A child that exited on its own while a helper it started still runs
+        // in its process group is the same leak as a reaped pane shell: take
+        // the group now, while the unreaped child pins the pid, before the
+        // reap below frees it.
+        #[cfg(unix)]
+        crate::pty::kill_process_group_if_exited(self.child.id());
         match self.child.try_wait() {
             Ok(Some(status)) => {
                 self.exit_code = status.code();
@@ -667,6 +673,27 @@ mod process_tests {
         process.stop();
         let again: Value = serde_json::from_str(&process.status_json()).unwrap();
         assert_eq!(again, status);
+    }
+
+    #[test]
+    fn a_cli_that_exits_on_its_own_still_kills_its_process_group() {
+        // `trap '' HUP` is inherited by the helper: only the group signal
+        // takes it down once the shell is gone.
+        let mut process = shell("trap '' HUP; sleep 30 & echo $!; exit 0");
+        let lines = collect(&process, 1);
+        let helper: i32 = lines[0]
+            .trim()
+            .parse()
+            .expect("the helper's pid on the first line");
+
+        let status = wait_for_exit(&mut process);
+        assert_eq!(status["exit_reason"], Value::from(EXITED));
+        process.stop();
+
+        assert!(
+            gone_within(helper, Duration::from_secs(5)),
+            "helper {helper} survived the process group of an exited CLI"
+        );
     }
 
     #[test]
