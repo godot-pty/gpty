@@ -529,3 +529,36 @@ probe diagnostic and exit 2. Gates: `bash -n` on all four scripts, `python3 scri
 --summary`.
 
 Commits: 6bb8363
+
+## PROJECT-26
+
+**The factory blocks when one fix commit resolves two confirmed OCR findings** - the 2026-12-31
+`--release v0.8.10` round `20261231T000119Z-569728` completed MEDIA-18 locally, then stopped at
+`fix` index 1 with `worker blocked: OCR disposition index 1 (test
+audio_pts_advance_at_the_target_rate mirrors the truncating formula) is already fixed at HEAD commit
+7ef5ed646dca20664e680966da2e6c958774c9b7`.
+
+OCR scan 1 returned two findings on `crates/gpty-media/src/session.rs`: disposition 0 (the per-frame
+truncating pts accumulator) and disposition 1 (its test mirroring the same truncating formula).
+Triage confirmed both. Fix worker 0 committed `7ef5ed6`, which carried the fractional remainder and
+updated the directly affected test at `crates/gpty-media/src/session.rs:1394-1402`; that one commit
+resolved both findings. `fix_prompt` requires updating directly affected tests yet says to leave a
+separately listed confirmed finding to its own step, and the result schema
+(`scripts/factory.schema.json`) has no way to report a co-resolved disposition. Fix worker 1
+therefore had nothing to commit and yielded blocked, while `run_one_fix` (`scripts/factory:854`)
+requires exactly one commit and `run_omp` (`scripts/factory:548`) aborts on blocked. The round
+stayed at `fix_index` 1 with `7ef5ed6` unpushed; the maintainer recovered it by recording
+disposition 1's commit as `7ef5ed6`, advancing state past index 1, and resuming, which scanned clean
+and pushed.
+
+Fix direction: add an optional `resolved` array of disposition indices to
+`scripts/factory.schema.json` and `validate_result`; `run_omp` exposes it and `run_one_fix`
+validates each index is a different, confirmed, still-uncommitted disposition, records the fix
+commit on both the current and resolved dispositions, and the `run_fixes` loop skips resolved
+entries. Update `fix_prompt` so a worker whose fix also resolves a separately confirmed finding
+lists those indices in `resolved` instead of leaving a doomed second step, and document the contract
+in `scripts/factory-readme.md`. Tests: `scripts/factory-selftest` adds a two-finding fixture where
+fix 0 returns `resolved:[1]` and asserts one fix worker, both dispositions share the commit, one
+rescan and one push, plus a fixture refusing an out-of-range resolved index. Gates: `bash -n`,
+`scripts/factory-selftest`, `scripts/tooling-smoke`, `python3 scripts/docs-check`,
+`./scripts/build-docs --check`, `./scripts/roadmap audit`.

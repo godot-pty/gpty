@@ -350,8 +350,12 @@ Durations accept a positive bare number of seconds or compound `s`, `m`, `h`, an
    finding that recurs is carried as still confirmed for another bounded fix.
 7. **Confirmed fixes:** each confirmed finding gets a fresh worker, the smallest
    source fix that includes directly equivalent siblings of the same mechanism,
-   a focused check, and exactly one commit. A separately confirmed finding stays
-   for its own step. Unconfirmed findings cause no code change. After triage the
+   a focused check, and exactly one commit. When that fix also resolves a
+   separately confirmed finding (for example a test finding mirroring the same
+   formula), the worker lists its disposition index in the result's `resolved`
+   array and the driver records the same commit for it, skipping its own fix
+   step; otherwise a separately confirmed finding stays for its own step.
+   Unconfirmed findings cause no code change. After triage the
    driver logs `OCR triage scan N: X confirmed, Y unconfirmed`; when no finding is
    confirmed it logs the push transition without entering fix phases.
 8. **Rescan:** only a confirmed fix triggers another OCR scan. An all-clean or

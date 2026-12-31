@@ -490,7 +490,14 @@ PY
 validate_result() {
     local file=$1
     jq -e '
-      type == "object" and ((keys | sort) == (["blockers", "rows", "status"] | sort)) and
+      type == "object" and
+      ((keys | sort) == (["blockers", "rows", "status"] | sort) or
+       (keys | sort) == (["blockers", "resolved", "rows", "status"] | sort)) and
+      (if has("resolved") then
+          (.resolved | type == "array" and
+            all(.[]; type == "number" and . >= 0 and . == floor) and
+            ((unique | length) == length))
+       else true end) and
       (.status == "done" or .status == "blocked") and
       (.rows | type == "array" and all(.[]; type == "string" and test("^[A-Z]+-[0-9]+$"))) and
       (.blockers | type == "array" and all(.[]; type == "string" and length > 0)) and
@@ -545,6 +552,7 @@ PY
     validate_result "$result" || fail_rc 4 "OMP phase $phase returned an invalid result; state preserved"
     OMP_STATUS=$(jq -r '.status' "$result")
     OMP_ROWS=$(jq -c '.rows' "$result")
+    OMP_RESOLVED=$(jq -c '.resolved // []' "$result")
     [ "$OMP_STATUS" = done ] || die "worker blocked: $(jq -r '.blockers | join("; ")' "$result")"
 }
 
@@ -827,16 +835,16 @@ fix_prompt() {
     cat <<EOF
 Fix exactly one confirmed OCR finding. Read disposition index $FIX_INDEX in $ROUND_DIR/ocr-triage.json and its matching finding in $ROUND_DIR/ocr-findings-$CURRENT_SCAN.json.
 For a script or tooling change, read docs/content/docs/agents/tooling-review.md and walk the sibling paths, platform branches, and direct callers named in the evidence for the same defect mechanism.
-The disposition evidence is the confirmation; do not reclassify it. Fix the reported finding and directly equivalent siblings of the same mechanism that are not separately listed confirmed findings. Leave a separately listed confirmed finding to its own step, and name the sibling sweep in the commit body.
+The disposition evidence is the confirmation; do not reclassify it. Fix the reported finding and directly equivalent siblings of the same mechanism. If the same fix also resolves a separately listed confirmed finding (for example a test finding mirroring the same formula), fix it in the same commit and list its disposition index in the result's "resolved" array instead of creating a second commit for it; otherwise leave a separately listed confirmed finding to its own step. Name the sibling sweep in the commit body.
 Make the smallest source fix, update directly affected tests and documentation, run the focused check, and create exactly one signed commit with the required Conventional Commit trailers.
 Do not push, open a PR, merge, close unrelated roadmap rows, or change the OCR report/triage artifacts.
 If the finding cannot be fixed safely, yield status blocked with the exact reason and leave the worktree clean.
-Yield {"status":"done","rows":[]," "blockers":[]} after the one commit and focused check.
+Yield {"status":"done","rows":[],"resolved":[],"blockers":[]} after the one commit and focused check.
 EOF
 }
 
 run_one_fix() {
-    local resume=${1:-0} before after count
+    local resume=${1:-0} before after count resolved='[]' idx
     before=$(state_get '.fix_start_sha')
     if [ -z "$before" ]; then
         before=$(git rev-parse HEAD)
@@ -846,6 +854,7 @@ run_one_fix() {
     set_phase fix
     if [ "$(git rev-parse HEAD)" = "$before" ]; then
         run_omp "fix-$CURRENT_SCAN-$FIX_INDEX" "$(fix_prompt)" "$resume"
+        resolved="${OMP_RESOLVED:-[]}"
     else
         printf 'factory: adopting the interrupted fix commit without repeating it\n'
     fi
@@ -853,8 +862,19 @@ run_one_fix() {
     count=$(git rev-list --count "$before..$after")
     [ "$count" = 1 ] || die "fix worker must create exactly one commit (got $count)"
     [ -z "$(git status --porcelain)" ] || die 'fix worker left a dirty worktree'
-    jq --arg commit "$after" '.dispositions[$index].commit = $commit' \
-        --argjson index "$FIX_INDEX" "$ROUND_DIR/ocr-triage.json" > "$ROUND_DIR/ocr-triage.json.tmp"
+    while IFS= read -r idx; do
+        [ -n "$idx" ] || continue
+        jq -e --argjson idx "$idx" --argjson current "$FIX_INDEX" --argjson count "$(finding_count)" '
+            $idx != $current and $idx >= 0 and $idx < $count and
+            .dispositions[$idx].status == "confirmed" and
+            .dispositions[$idx].commit == ""
+        ' "$ROUND_DIR/ocr-triage.json" >/dev/null \
+            || die "fix worker reported an invalid or already-fixed OCR disposition index: $idx"
+    done < <(jq -r '.[]' <<<"$resolved")
+    jq --arg commit "$after" --argjson index "$FIX_INDEX" --argjson resolved "$resolved" '
+        .dispositions[$index].commit = $commit |
+        reduce $resolved[] as $i (.; .dispositions[$i].commit = $commit)
+    ' "$ROUND_DIR/ocr-triage.json" > "$ROUND_DIR/ocr-triage.json.tmp"
     mv "$ROUND_DIR/ocr-triage.json.tmp" "$ROUND_DIR/ocr-triage.json"
     chmod 600 "$ROUND_DIR/ocr-triage.json"
     state_update '.fix_start_sha = ""'

@@ -17,6 +17,14 @@
         "pattern": "^[A-Z]+-[0-9]+$"
       }
     },
+    "resolved": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
     "blockers": {
       "type": "array",
       "items": {
