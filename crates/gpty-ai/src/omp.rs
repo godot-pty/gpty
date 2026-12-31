@@ -149,7 +149,8 @@ struct OmpProcess {
     /// the one place the child's own account of it is still visible.
     stderr_tail: Arc<StderrTail>,
     /// Set once the child can no longer serve a prompt: killed by an abort,
-    /// or its stdout closed. The session re-spawns before the next turn.
+    /// its stdout closed, or a protocol error left the stream desynchronized.
+    /// The session re-spawns before the next turn.
     dead: bool,
 }
 
@@ -437,11 +438,22 @@ impl OmpProcess {
             if line.trim().is_empty() {
                 continue;
             }
-            let physical: Value = serde_json::from_str(&line).map_err(|error| {
-                BackendError::Message(format!("invalid omp RPC frame: {error}"))
-            })?;
-            if let Some(frame) = self.decoder.push(physical)? {
-                return Ok(Some(frame));
+            let physical: Value = match serde_json::from_str(&line) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.dead = true;
+                    return Err(BackendError::Message(format!(
+                        "invalid omp RPC frame: {error}"
+                    )));
+                }
+            };
+            match self.decoder.push(physical) {
+                Ok(Some(frame)) => return Ok(Some(frame)),
+                Ok(None) => {}
+                Err(error) => {
+                    self.dead = true;
+                    return Err(error);
+                }
             }
         }
     }
@@ -870,6 +882,100 @@ mod tests {
                 .any(|event| matches!(event.event, AiEvent::Done { .. })),
             "pre-response EOF must be retried by a fresh child: {events:?}"
         );
+        session.close();
+        // SAFETY: the paired override is removed under the same lock.
+        unsafe { std::env::remove_var("GPTY_OMP") };
+    }
+
+    /// A malformed frame or chunk leaves the stream desynchronized even though
+    /// the child is alive: the turn errors, and the next prompt must be served
+    /// by a freshly spawned child instead of the disoriented one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn omp_session_respawns_after_protocol_errors() {
+        let _guard = OMP_ENV_LOCK.lock().await;
+        use crate::registry::AiSession;
+        use crate::types::{SessionOpenRequest, SessionPromptRequest};
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = TempScript::write(
+            "omp_protocol_error.sh",
+            b"#!/bin/sh\n\
+              echo \"$$\" >> \"$0.pids\"\n\
+              echo '{\"type\":\"ready\"}'\n\
+              while IFS= read -r line; do\n\
+                case \"$line\" in\n\
+                  *'\"prompt\"'*)\n\
+                    if [ ! -e \"$0.bad_json\" ]; then\n\
+                      : > \"$0.bad_json\"\n\
+                      echo 'not json'\n\
+                    elif [ ! -e \"$0.bad_chunk\" ]; then\n\
+                      : > \"$0.bad_chunk\"\n\
+                      echo '{\"type\":\"rpc_chunk\",\"chunkId\":\"x\",\"index\":1,\"count\":1,\"byteLength\":1,\"data\":\"eA==\"}'\n\
+                    else\n\
+                      echo '{\"type\":\"agent_end\"}'\n\
+                      exit 0\n\
+                    fi\n\
+                    ;;\n\
+                esac\n\
+              done\n",
+        );
+        std::fs::set_permissions(script.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: OMP_ENV_LOCK serializes every test that reads this override.
+        unsafe { std::env::set_var("GPTY_OMP", script.path()) };
+
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Omp,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let request = |text: &str| SessionPromptRequest {
+            capture: text.into(),
+            concept_name: "test".into(),
+            source_pane: "T1".into(),
+        };
+
+        session.prompt(request("malformed json")).unwrap();
+        let first = drain_turn(&session).await;
+        assert!(
+            first.iter().any(|event| matches!(
+                &event.event,
+                AiEvent::Error { message } if message.starts_with("invalid omp RPC frame:")
+            )),
+            "malformed frame must fail the turn: {first:?}"
+        );
+
+        session.prompt(request("malformed chunk")).unwrap();
+        let second = drain_turn(&session).await;
+        assert!(
+            second.iter().any(|event| matches!(
+                &event.event,
+                AiEvent::Error { message } if message.contains("rpc_chunk")
+            )),
+            "malformed chunk must fail the turn: {second:?}"
+        );
+
+        session.prompt(request("healthy")).unwrap();
+        let third = drain_turn(&session).await;
+        assert!(
+            third
+                .iter()
+                .any(|event| matches!(event.event, AiEvent::Done { .. })),
+            "a protocol error must retire the child, not poison later turns: {third:?}"
+        );
+
+        let pids = std::fs::read_to_string(format!("{}.pids", script.path().display()))
+            .expect("the stub recorded its child pids");
+        let unique: std::collections::BTreeSet<&str> = pids.lines().collect();
+        assert_eq!(
+            unique.len(),
+            3,
+            "each protocol error must be followed by a fresh child: {pids:?}"
+        );
+
         session.close();
         // SAFETY: the paired override is removed under the same lock.
         unsafe { std::env::remove_var("GPTY_OMP") };
