@@ -48,12 +48,16 @@ pub(crate) fn clear_vault_roots() {
     registered_roots().clear();
 }
 
-/// Whether the user registered `root`.
-pub(crate) fn vault_root_registered(root: &str) -> bool {
-    match std::fs::canonicalize(root) {
-        Ok(canonical) => registered_roots().contains(&canonical),
-        Err(_) => false,
-    }
+/// The canonical spelling of a registered vault root, or `None` when the user
+/// never registered `root`. The canonical path is what the gate returns so the
+/// caller's `vault_id` and the registration match stay on one spelling: a
+/// `/./..` detour or a symlink alias cannot pass the gate and then index the
+/// same vault under a second id.
+pub(crate) fn registered_vault_root(root: &str) -> Option<String> {
+    let canonical = std::fs::canonicalize(root).ok()?;
+    registered_roots()
+        .contains(&canonical)
+        .then(|| canonical.to_string_lossy().into_owned())
 }
 
 /// Where the vault index lives: the app's private state directory, beside the
@@ -152,6 +156,21 @@ pub(crate) fn vault_path_problem(path: &str) -> Option<String> {
     None
 }
 
+/// The canonical spelling of `path` when it can be a vault root, or why not.
+/// Every FFI vault entry point keys the derived index by this spelling (the
+/// `vault_id`), so a layout-supplied `/./..` detour or symlink alias cannot
+/// index one vault under a second id while the pane path stays readable.
+fn canonical_vault_root(path: &str) -> Result<String, String> {
+    if let Some(problem) = vault_path_problem(path) {
+        return Err(problem);
+    }
+    match std::fs::canonicalize(path) {
+        Ok(canonical) if canonical.is_dir() => Ok(canonical.to_string_lossy().into_owned()),
+        Ok(_) => Err(format!("not a directory: {path}")),
+        Err(e) => Err(format!("cannot resolve vault path: {path}: {e}")),
+    }
+}
+
 #[godot_api(secondary)]
 impl GptyTerminal {
     /// Index a vault and return its note list (JSON).
@@ -170,10 +189,10 @@ impl GptyTerminal {
     /// cannot be opened, so "empty vault" and "failed" stay distinguishable.
     #[func]
     fn vault_index(vault_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(db) = vault_db_path() else {
             return vault_error("no writable state directory for the vault index");
         };
@@ -222,10 +241,10 @@ impl GptyTerminal {
     /// clamped to 1..=500.
     #[func]
     fn vault_search(vault_path: GString, pattern: GString, limit: i64) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let text = pattern.to_string();
         let Some(db) = vault_db_path() else {
             return vault_error("no writable state directory for the vault index");
@@ -276,10 +295,10 @@ impl GptyTerminal {
     /// when the vault or the store cannot be used.
     #[func]
     fn vault_links(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(db) = vault_db_path() else {
             return vault_error("no writable state directory for the vault index");
         };
@@ -355,10 +374,10 @@ impl GptyTerminal {
     /// the vault or the store cannot be used.
     #[func]
     fn vault_graph(vault_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(db) = vault_db_path() else {
             return vault_error("no writable state directory for the vault index");
         };
@@ -422,10 +441,10 @@ impl GptyTerminal {
     /// store cannot be used — "not found" is an answer, not a failure.
     #[func]
     fn vault_link_resolve(vault_path: GString, target: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let target = target.to_string();
         // An empty or oversized target cannot have been stored as a link
         // (`links::parse_links` refuses both), so it is a missing answer
@@ -479,10 +498,10 @@ impl GptyTerminal {
     /// `code` is the stable discriminator the pane switches on.
     #[func]
     fn vault_note_read(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         match gpty_core::vault::read_vault_note(&path, &rel_path.to_string()) {
             Ok(note) => {
                 let document = serde_json::json!({
@@ -527,10 +546,10 @@ impl GptyTerminal {
         expected_size: i64,
         force: bool,
     ) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let expected = if force || expected_mtime < 0 {
             None
         } else {
@@ -580,10 +599,10 @@ impl GptyTerminal {
     /// caught up), or `{"error", "code"}`.
     #[func]
     fn vault_note_create(vault_path: GString, rel_path: GString, content: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         match gpty_core::vault::create_vault_note(
             &path,
             &rel_path.to_string(),
@@ -616,10 +635,10 @@ impl GptyTerminal {
     /// could not be brought up to date), or `{"error", "code"}`.
     #[func]
     fn vault_note_delete(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         match gpty_core::vault::delete_vault_note(&path, &rel_path.to_string()) {
             Ok(()) => {
                 let indexed = reindex_vault(&path);
@@ -646,10 +665,10 @@ impl GptyTerminal {
     /// mtime and size — or `{"error", "code"}`.
     #[func]
     fn vault_note_rename(vault_path: GString, rel_path: GString, new_rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let new_rel = new_rel_path.to_string();
         match gpty_core::vault::rename_vault_note(&path, &rel_path.to_string(), &new_rel) {
             Ok(()) => {
@@ -690,10 +709,10 @@ impl GptyTerminal {
         new_rel_path: GString,
         include_renamed: bool,
     ) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         match gpty_core::vault::preview_link_rewrite(
             &path,
             &rel_path.to_string(),
@@ -742,10 +761,10 @@ impl GptyTerminal {
         new_rel_path: GString,
         include_renamed: bool,
     ) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let new_rel = new_rel_path.to_string();
         match gpty_core::vault::rewrite_links_after_rename(
             &path,
@@ -796,10 +815,10 @@ impl GptyTerminal {
     /// at all.
     #[func]
     fn vault_scratch_read(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(dir) = scratch_dir_path() else {
             return vault_error("no writable state directory for recovery copies");
         };
@@ -841,10 +860,10 @@ impl GptyTerminal {
         expected_mtime: i64,
         expected_size: i64,
     ) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(dir) = scratch_dir_path() else {
             return vault_error("no writable state directory for recovery copies");
         };
@@ -873,10 +892,10 @@ impl GptyTerminal {
     /// is not an error. Answers `{"ok": true}` or `{"error", "code"}`.
     #[func]
     fn vault_scratch_clear(vault_path: GString, rel_path: GString) -> GString {
-        let path = vault_path.to_string();
-        if let Some(problem) = vault_path_problem(&path) {
-            return vault_error(&problem);
-        }
+        let path = match canonical_vault_root(&vault_path.to_string()) {
+            Ok(path) => path,
+            Err(problem) => return vault_error(&problem),
+        };
         let Some(dir) = scratch_dir_path() else {
             return vault_error("no writable state directory for recovery copies");
         };

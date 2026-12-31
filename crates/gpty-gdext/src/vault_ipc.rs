@@ -113,6 +113,11 @@ fn int_param(params: &Value, key: &str, default: i64) -> i64 {
 /// refuses (`-32000` with `data.code = "not_registered"`), because the caller
 /// can fix it by opening the vault in a pane's settings.
 ///
+/// The answer is the canonical spelling the gate matched, not the caller's
+/// string: downstream `vault_id` keys (the index rows and FTS queries) must
+/// agree with the registration entry, so a `/./..` detour or a symlink alias
+/// cannot create a second copy of one vault.
+///
 /// Without the second check these handlers are a file-read primitive over any
 /// directory a client names: a same-user process could read those files
 /// anyway, but a prompt-injected agent confined to gPTY's own tools could not.
@@ -120,12 +125,16 @@ fn vault_root(params: &Value) -> Result<String, JsonRpcError> {
     let path = string_param(params, "vault_path")?;
     match vault_path_problem(&path) {
         Some(problem) => Err(JsonRpcError::new(JsonRpcError::INVALID_PARAMS, problem)),
-        None if crate::vault_api::vault_root_registered(&path) => Ok(path),
-        None => Err(JsonRpcError::with_data(
-            JsonRpcError::SERVER_ERROR,
-            format!("vault is not registered: {path} - open it in a Wiki pane's settings first"),
-            serde_json::json!({ "code": "not_registered" }),
-        )),
+        None => match crate::vault_api::registered_vault_root(&path) {
+            Some(canonical) => Ok(canonical),
+            None => Err(JsonRpcError::with_data(
+                JsonRpcError::SERVER_ERROR,
+                format!(
+                    "vault is not registered: {path} - open it in a Wiki pane's settings first"
+                ),
+                serde_json::json!({ "code": "not_registered" }),
+            )),
+        },
     }
 }
 
@@ -464,5 +473,54 @@ mod tests {
             serde_json::json!({"vault_path": detour, "pattern": "canonical"}),
         );
         assert_eq!(answer["total"], 1);
+    }
+
+    /// The gate answers the canonical spelling it matched, not the caller's
+    /// string, so the downstream `vault_id` is the one entry the index knows:
+    /// a detour spelling cannot index the vault a second time, and a second
+    /// pass over the canonical root changes nothing.
+    #[test]
+    fn the_registration_gate_answers_the_canonical_spelling_and_indexes_once() {
+        let fixture = Fixture::unregistered();
+        fixture.write("Alpha.md", "canonical\n");
+        assert!(crate::vault_api::register_vault_root(&fixture.root()));
+
+        let canonical = std::fs::canonicalize(fixture.vault())
+            .expect("the fixture vault canonicalizes")
+            .to_string_lossy()
+            .into_owned();
+        let detour = format!("{}/./notes/..", fixture.root());
+        assert_eq!(
+            vault_root(&serde_json::json!({"vault_path": detour})).expect("registered"),
+            canonical,
+            "the gate must return the canonical root"
+        );
+
+        let answer = search(
+            &fixture,
+            serde_json::json!({"vault_path": detour, "pattern": "canonical"}),
+        );
+        assert_eq!(answer["total"], 1);
+        let mut store = gpty_core::vault::VaultStore::open(&fixture.db()).expect("open the index");
+        assert_eq!(
+            store
+                .note_count(&canonical)
+                .expect("count the canonical vault"),
+            1
+        );
+        assert_eq!(
+            store
+                .note_count(&detour)
+                .expect("count the detour spelling"),
+            0,
+            "the detour spelling must not create a duplicate vault_id"
+        );
+        let second = gpty_core::vault::index_vault(&mut store, &canonical).expect("second pass");
+        assert_eq!(
+            (second.added, second.updated, second.removed),
+            (0, 0, 0),
+            "a second index pass is a no-op"
+        );
+        assert_eq!(store.note_count(&canonical).expect("count again"), 1);
     }
 }
