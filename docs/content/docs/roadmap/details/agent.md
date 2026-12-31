@@ -522,20 +522,18 @@ display-only, never logged.
 
 ## AGENT-34
 
-**End the CLI exchange once a terminal frame is relayed** - drive_child's frame loop relays
-done/error via relay_frame but never breaks and never closes stdin
-(crates/gpty-ai/src/cli.rs:229-252), so an adapter that emits done and then lingers hits the 10s
-FRAME_TIMEOUT and returns Err("cli backend stopped emitting frames") at cli.rs:253-283, converting a
-delivered answer into an Error and killing the child; an adapter that emits error and then exits
-non-zero produces a second Error from the exit-status check. Make relay_frame report whether the
-frame was terminal, then break the loop, shut down stdin, and skip the non-zero-exit error when a
-terminal frame was already relayed. Gate with two stub-child unit tests: one writing {"type":"done"}
-then sleeping 15s with stdout open (expect only Done, no timeout Err), and one writing an error
-frame then exiting non-zero (expect exactly one terminal event).
+**End the CLI exchange once a terminal frame is relayed** - `relay_frame` now returns whether the
+relayed event was terminal, and `drive_child` breaks its frame loop and drops the child's stdin on a
+`done` or `error` frame; the post-exit non-zero-status check is skipped once a terminal frame was
+relayed. A delivered answer can no longer be turned into `Error{"cli backend stopped emitting
+frames"}` by a lingering adapter, and an error frame followed by a non-zero exit yields one terminal
+event instead of two. Tests: `cli_session_done_lingering_child_emits_only_done` (adapter writes
+`done` then sleeps 15s with stdout open; past the 10s `FRAME_TIMEOUT` only `Done{"delivered"}` is
+observed) and `cli_session_surfaces_child_error_frame` (error frame then `exit 1` produces exactly
+one terminal event, the adapter's own error). The terminal-frame contract is recorded in
+`crates/gpty-ai/README.md` and the inspector wiki.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: 0A elapsed=10.035s terminals=[Done{delivered},
-Error{cli backend stopped emitting frames}] 0B terminals=[Error{adapter exploded}, Error{cli backend
-exited with 1}]. Command: `cargo test -p gpty-ai ocr_repro_0 -- --nocapture --test-threads=1`.
+Commits: 4da6120, c9f4bad
 
 ## AGENT-35
 
