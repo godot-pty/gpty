@@ -294,10 +294,42 @@ impl OmpProcess {
             return Ok(());
         }
         let message = build_user_message(&request.as_observation(config));
-        self.write(json!({"id": next_id(), "type": "prompt", "message": message}))
-            .await?;
-
         let deadline = tokio::time::Instant::now() + PROMPT_TIMEOUT;
+        // A child that stops draining stdin fills the pipe buffer and a plain
+        // write_all blocks forever: the turn would hang, cancel would never
+        // be observed and the session task would stay stuck until the child
+        // exits. Bound the write by the turn deadline and the cancel signal,
+        // and kill the child if either fires - a partial JSON line left in
+        // its stdin would corrupt the next turn.
+        enum PromptWrite {
+            Done(Result<(), BackendError>),
+            Cancelled,
+            TimedOut,
+        }
+        // Scope the write future so its borrow of `self` ends before the
+        // child is killed on the cancel or timeout arm.
+        let outcome = {
+            let write = self.write(json!({"id": next_id(), "type": "prompt", "message": message}));
+            tokio::pin!(write);
+            tokio::select! {
+                biased;
+                _ = cancel.notified() => PromptWrite::Cancelled,
+                _ = tokio::time::sleep_until(deadline) => PromptWrite::TimedOut,
+                result = &mut write => PromptWrite::Done(result),
+            }
+        };
+        match outcome {
+            PromptWrite::Done(result) => result?,
+            PromptWrite::Cancelled => {
+                self.kill_and_wait().await;
+                sink.emit(turn_id, run_id, AiEvent::Cancelled);
+                return Ok(());
+            }
+            PromptWrite::TimedOut => {
+                self.kill_and_wait().await;
+                return Err(BackendError::Message("omp prompt timed out".into()));
+            }
+        }
         let mut assembled = String::new();
         let mut saw_answer = false;
         let mut received_frame = false;
@@ -373,11 +405,15 @@ impl OmpProcess {
     }
 
     async fn abort_and_wait(&mut self) {
-        if self
-            .write(json!({"id": next_id(), "type": "abort"}))
-            .await
-            .is_err()
-        {
+        // Even the small abort line can stall behind a full pipe if the child
+        // stopped draining stdin: bound it like the prompt write and kill the
+        // child when it does not land.
+        let written = tokio::time::timeout(
+            CANCEL_WAIT,
+            self.write(json!({"id": next_id(), "type": "abort"})),
+        )
+        .await;
+        if !matches!(written, Ok(Ok(()))) {
             self.kill_and_wait().await;
             return;
         }
@@ -1176,6 +1212,94 @@ mod tests {
             "the escape sequence must be stripped: {message}"
         );
         session.close();
+    }
+
+    /// A child that stops draining stdin fills the pipe buffer: the prompt
+    /// write must be cancellable and promptly kill the child (a partial JSON
+    /// line would corrupt the next turn), leaving the session able to serve
+    /// the next prompt on a fresh child.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn omp_prompt_write_is_bounded_and_cancellable() {
+        let _guard = OMP_ENV_LOCK.lock().await;
+        use crate::registry::AiSession;
+        use crate::types::{SessionOpenRequest, SessionPromptRequest};
+        use std::os::unix::fs::PermissionsExt;
+
+        // First invocation never reads stdin, so a prompt larger than the
+        // pipe buffer blocks the write; the second answers normally.
+        let script = TempScript::write(
+            "omp_blocks_stdin.sh",
+            b"#!/bin/sh\n\
+              echo '{\"type\":\"ready\"}'\n\
+              if [ -e \"$0.blocked\" ]; then\n\
+                while IFS= read -r line; do\n\
+                  case \"$line\" in\n\
+                    *'\"prompt\"'*) echo '{\"type\":\"agent_end\"}'; exit 0 ;;\n\
+                  esac\n\
+                done\n\
+              fi\n\
+              : > \"$0.blocked\"\n\
+              exec sleep 30\n",
+        );
+        std::fs::set_permissions(script.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: OMP_ENV_LOCK serializes every test that reads this override.
+        unsafe { std::env::set_var("GPTY_OMP", script.path()) };
+
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Omp,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Quotes double under JSON encoding, so the line is ~128 KiB - past
+        // the 64 KiB pipe buffer while inside MAX_CAPTURE_BYTES.
+        session
+            .prompt(SessionPromptRequest {
+                capture: "\"".repeat(crate::types::MAX_CAPTURE_BYTES),
+                concept_name: "test".into(),
+                source_pane: "T1".into(),
+            })
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let started = std::time::Instant::now();
+        assert!(
+            session.cancel(),
+            "a blocked prompt turn must be cancellable"
+        );
+        let events = drain_turn(&session).await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "cancel must not wait for the blocked write: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event.event, AiEvent::Cancelled)),
+            "cancel on a blocked prompt write must emit Cancelled: {events:?}"
+        );
+
+        session
+            .prompt(SessionPromptRequest {
+                capture: "next".into(),
+                concept_name: "test".into(),
+                source_pane: "T1".into(),
+            })
+            .unwrap();
+        let next = drain_turn(&session).await;
+        assert!(
+            next.iter()
+                .any(|event| matches!(event.event, AiEvent::Done { .. })),
+            "the killed child must be replaced for the next prompt: {next:?}"
+        );
+
+        session.close();
+        // SAFETY: the paired override is removed under the same lock.
+        unsafe { std::env::remove_var("GPTY_OMP") };
     }
 
     /// The window between "the child answered" and "the child is gone" is real:

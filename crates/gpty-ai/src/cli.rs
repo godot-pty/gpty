@@ -263,14 +263,34 @@ async fn drive_child(
         "model": config.model,
     })
     .to_string();
-    stdin
-        .write_all(request_line.as_bytes())
-        .await
-        .map_err(|e| format!("cli backend write: {e}"))?;
-    stdin
-        .write_all(b"\n")
-        .await
-        .map_err(|e| format!("cli backend write: {e}"))?;
+    // An adapter that stops draining stdin fills the pipe buffer and a plain
+    // write_all blocks: bound the request write by the cancel signal too, and
+    // kill the child when it fires (a fresh child serves the next prompt).
+    let written = {
+        let write = async {
+            stdin
+                .write_all(request_line.as_bytes())
+                .await
+                .map_err(|e| format!("cli backend write: {e}"))?;
+            stdin
+                .write_all(b"\n")
+                .await
+                .map_err(|e| format!("cli backend write: {e}"))?;
+            Ok::<(), String>(())
+        };
+        tokio::pin!(write);
+        tokio::select! {
+            biased;
+            _ = cancel.notified() => None,
+            result = &mut write => Some(result),
+        }
+    };
+    let Some(written) = written else {
+        let _ = child.kill().await;
+        stderr_task.abort();
+        return Ok(false);
+    };
+    written?;
     let mut bridge = CliChild {
         child,
         stdin: Some(stdin),
@@ -633,6 +653,54 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(2),
             "cancel must kill the blocked read promptly, took {elapsed:?}: {events:?}"
+        );
+        session.close();
+    }
+
+    /// An adapter that never drains stdin fills the pipe buffer: the request
+    /// write must observe cancel, kill the child and report `Cancelled`
+    /// promptly instead of waiting out `PROMPT_TIMEOUT`.
+    #[tokio::test]
+    async fn cli_session_cancel_interrupts_blocked_write() {
+        let (_script, command) = fake_adapter("#!/bin/sh\nexec sleep 30\n");
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Cli,
+                command,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        session
+            .prompt(SessionPromptRequest {
+                capture: "\"".repeat(crate::types::MAX_CAPTURE_BYTES),
+                concept_name: "test".into(),
+                source_pane: "T1".into(),
+            })
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let cancelled_at = tokio::time::Instant::now();
+        assert!(session.cancel(), "the turn must still be active to cancel");
+        let events = wait_terminal(&session).await;
+        let elapsed = cancelled_at.elapsed();
+        let terminals: Vec<_> = events
+            .iter()
+            .filter(|e| e.event.is_terminal())
+            .map(|e| &e.event)
+            .collect();
+        assert_eq!(
+            terminals.len(),
+            1,
+            "cancel must produce one terminal event: {events:?}"
+        );
+        assert!(
+            matches!(terminals[0], AiEvent::Cancelled),
+            "cancel must interrupt the blocked write: {events:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancel must kill the blocked write promptly, took {elapsed:?}: {events:?}"
         );
         session.close();
     }

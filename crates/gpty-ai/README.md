@@ -27,7 +27,10 @@ A dead OMP child is replaced before the next prompt. A broken pipe or an EOF
 before any response frame also gets one fresh-child retry: an exiting child can
 accept the write and close stdout between the liveness probe and the response.
 Once any response frame has arrived, EOF is terminal instead; replaying that
-partial prompt into another child could serve it twice.
+partial prompt into another child could serve it twice. A prompt or abort write
+that blocks on a full stdin pipe (the child stopped reading) is bounded by the
+turn deadline / cancel signal and kills the child, so the session re-spawns a
+fresh one for the next prompt instead of hanging on a partial JSON line.
 
 ### Stderr and logs
 
@@ -69,11 +72,11 @@ child process serves one prompt:
   frame ends the turn with a synthesized error instead of leaving the run
   active.
 
-Cancelling interrupts a blocked frame read or the post-EOF exit wait, kills
-the child promptly and reports `Cancelled` (unless a terminal frame was already
-relayed); the next prompt spawns a fresh child (`kill_on_drop` guarantees no
-orphans). Adapters translate a CLI's documented hooks into this contract -
-never tokens, never TUI scraping.
+Cancelling interrupts a blocked request write, a blocked frame read or the
+post-EOF exit wait, kills the child promptly and reports `Cancelled` (unless a
+terminal frame was already relayed); the next prompt spawns a fresh child
+(`kill_on_drop` guarantees no orphans). Adapters translate a CLI's documented
+hooks into this contract - never tokens, never TUI scraping.
 
 ### Oh-My-Pi surfaces
 
@@ -122,7 +125,7 @@ This crate powers **Inspector only**. Terminal-hosted OMP observability
 | In-memory sessions | Inspector history is RAM-only for the pane lifetime. Closing the pane tears down the OMP child (`session_close`). Nothing is written to layout/profile JSON. |
 | Capture size | Concept/capture text is truncated to `MAX_CAPTURE_BYTES` before prompt construction. |
 | Tool-free OMP | Inspector spawns `omp --mode rpc` with `--no-tools --no-extensions --no-skills --no-rules`. No shell/edit from analysis turns. |
-| Prompt timeout | Default 120 s per prompt (`PROMPT_TIMEOUT`). Cancellation is cooperative via `tokio::select!` on stdout reads; very slow OMP responses may still run until timeout. |
+| Prompt timeout | Default 120 s per prompt (`PROMPT_TIMEOUT`). Cancellation and the timeout cover the prompt write, the abort write and stdout reads via `tokio::select!`; a child that stops draining stdin is killed on cancel, timeout or stalled abort so a partial JSON line never reaches the next turn. |
 | RPC framing | Protocol v2 `rpc_chunk` frames are reassembled with a 64 MiB cap. Oversized or interleaved chunk streams fail the turn. |
 | Single backend process | One long-lived OMP RPC process per Inspector session, shared across sequential prompts - not the user's terminal OMP TUI. |
 | `GPTY_OMP` only | Binary path override applies to Inspector's private OMP child, not to OMP launched in terminal panes. |
