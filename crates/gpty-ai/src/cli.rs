@@ -294,9 +294,10 @@ async fn drive_child(
     Ok(())
 }
 
-/// Validate one NDJSON frame line and relay it as an AiEvent. Unknown
-/// frame types are ignored (forward-compatible); malformed lines error.
-fn relay_frame(line: &str, turn_id: u64, run_id: &str, sink: &EventSink) -> Result<(), String> {
+/// Validate one NDJSON frame line and relay it as an AiEvent, answering
+/// whether the frame ended the turn. Unknown frame types are ignored
+/// (forward-compatible); malformed lines error.
+fn relay_frame(line: &str, turn_id: u64, run_id: &str, sink: &EventSink) -> Result<bool, String> {
     // Size is capped while reading (see read_frame); this only validates.
     let frame: Value =
         serde_json::from_str(line).map_err(|e| format!("cli backend frame not JSON: {e}"))?;
