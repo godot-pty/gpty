@@ -328,18 +328,20 @@ Commits: b4703be, a2bfbb3
 
 ## CLI-13
 
-**Enforce spec.possible enum values in coerce** - schema.rs:163-165 publishes spec.possible as the
-property's "enum" (populated from clap get_possible_values, e.g. split's
-["left","right","top","bottom"]), but coerce (wire.rs:196-239) only type-checks and never reads
-spec.possible, so any string such as split: "sideways" or an unknown pane_type is forwarded verbatim
-to the handler — the silent wrong-behaviour class this module exists to refuse. Validate coerced
-text, and integer strings against the possible set, before forwarding and return an Err naming the
-allowed values. Gate with a unit test on coerce using possible=["left","right","top","bottom"] and
-value "sideways", which today yields Ok("sideways"); this is a test recipe, not an executed repro.
+**Enforce spec.possible enum values in coerce** - `crates/gpty-cli/src/commands/wire.rs::coerce` now
+validates every coerced value against `ArgSpec::possible` (the same clap `get_possible_values` list
+`schema.rs` publishes as the property's `enum`) before forwarding it: a text value (`split:
+"sideways"`, `pane-view` `mode: "bogus"`), a coerced integer string or number, and every entry of a
+list are refused with an error naming the allowed values instead of reaching the handler. Booleans
+keep their type check because clap's `true`/`false` possible values are the type, not a closed set.
+The `newPane` handler already refuses an unknown `pane_type` with `-32602` (`Unknown pane type: …`);
+`pane_type` has no clap possible-value set. Test: `possible_values_refuse_a_value_outside_the_enum`
+in `wire.rs` (direct text/integer/list `coerce` and `wire_params` for `new-pane split` and
+`pane-view mode`); `cargo test -p gpty` passes 106 tests. Docs:
+`.agents/skills/gpty-public-surface/SKILL.md` and `docs/content/wiki/gpty/mcp.md` name the enum
+refusal, `godot/knowledge.json` rebuilt, `python3 scripts/docs-check` OK.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: coerce(split, "sideways") -> Ok(String("sideways"))
-(correct: Err naming left/right/top/bottom) wire_params(new-pane, {"split": "sideways"}) ->
-Ok(Object {"split": String("sideways")}). Command: `cargo test -p gpty ocr_repro_9 -- --nocapture`.
+Commits: 325e086
 
 ## CLI-14
 
