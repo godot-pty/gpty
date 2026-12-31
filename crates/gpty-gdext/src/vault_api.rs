@@ -53,16 +53,60 @@ pub(crate) fn clear_vault_roots() {
     registered_roots().clear();
 }
 
-/// The canonical spelling of a registered vault root, or `None` when the user
-/// never registered `root`. The canonical path is what the gate returns so the
-/// caller's `vault_id` and the registration match stay on one spelling: a
-/// `/./..` detour or a symlink alias cannot pass the gate and then index the
-/// same vault under a second id. A canonical target that is not valid UTF-8
-/// yields `None` instead of a U+FFFD spelling.
-pub(crate) fn registered_vault_root(root: &str) -> Option<String> {
-    let canonical = std::fs::canonicalize(root).ok()?;
-    let canonical = canonical.into_os_string().into_string().ok()?;
-    registered_roots().contains(&canonical).then_some(canonical)
+/// Why a vault root did not pass the registration gate.
+///
+/// Only [`Self::NotRegistered`] is cured by opening the vault in a pane's
+/// settings; the other two name a path registration itself refuses, so an
+/// unactionable remedy would hide the real failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VaultRootRefusal {
+    /// `canonicalize` failed: permission, a vanished path, or a broken link.
+    Unresolvable(String),
+    /// The canonical target is not valid UTF-8; registration refuses it too.
+    NotUtf8(String),
+    /// The path resolved cleanly, but the user never registered it.
+    NotRegistered(String),
+}
+
+impl VaultRootRefusal {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Unresolvable(_) => "unresolvable",
+            Self::NotUtf8(_) => "not_utf8",
+            Self::NotRegistered(_) => "not_registered",
+        }
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Unresolvable(message) | Self::NotUtf8(message) | Self::NotRegistered(message) => {
+                message
+            }
+        }
+    }
+}
+
+/// The canonical spelling of a registered vault root, or why the gate cannot
+/// match it. The canonical path is what the gate returns so the caller's
+/// `vault_id` and the registration match stay on one spelling: a `/./..`
+/// detour or a symlink alias cannot pass the gate and then index the same
+/// vault under a second id. A canonical target that is not valid UTF-8 is
+/// refused instead of becoming a U+FFFD spelling.
+pub(crate) fn registered_vault_root(root: &str) -> Result<String, VaultRootRefusal> {
+    let canonical = std::fs::canonicalize(root).map_err(|e| {
+        VaultRootRefusal::Unresolvable(format!("cannot resolve vault path: {root}: {e}"))
+    })?;
+    let canonical = canonical
+        .into_os_string()
+        .into_string()
+        .map_err(|_| VaultRootRefusal::NotUtf8(format!("vault path is not valid UTF-8: {root}")))?;
+    if registered_roots().contains(&canonical) {
+        Ok(canonical)
+    } else {
+        Err(VaultRootRefusal::NotRegistered(format!(
+            "vault is not registered: {root} - open it in a Wiki pane's settings first"
+        )))
+    }
 }
 
 /// Where the vault index lives: the app's private state directory, beside the
@@ -950,7 +994,9 @@ impl GptyTerminal {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{canonical_vault_root, register_vault_root, registered_vault_root};
+    use super::{
+        VaultRootRefusal, canonical_vault_root, register_vault_root, registered_vault_root,
+    };
 
     /// A symlink whose valid-UTF-8 name resolves to a target directory whose
     /// name is not valid UTF-8 (possible on Linux): the root must be refused,
@@ -973,6 +1019,19 @@ mod tests {
             !register_vault_root(path),
             "registration refuses the same canonical root"
         );
-        assert_eq!(registered_vault_root(path), None);
+        assert_eq!(
+            registered_vault_root(path),
+            Err(VaultRootRefusal::NotUtf8(format!(
+                "vault path is not valid UTF-8: {path}"
+            )))
+        );
+
+        let missing = dir.path().join("missing");
+        let missing = missing.to_str().expect("the missing name is valid UTF-8");
+        assert!(matches!(
+            registered_vault_root(missing),
+            Err(VaultRootRefusal::Unresolvable(message))
+                if message.starts_with(&format!("cannot resolve vault path: {missing}: "))
+        ));
     }
 }

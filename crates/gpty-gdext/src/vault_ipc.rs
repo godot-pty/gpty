@@ -111,7 +111,10 @@ fn int_param(params: &Value, key: &str, default: i64) -> i64 {
 /// path that is a directory, and one the user registered. The first is a
 /// malformed request (`-32602`); the second is a valid request the server
 /// refuses (`-32000` with `data.code = "not_registered"`), because the caller
-/// can fix it by opening the vault in a pane's settings.
+/// can fix it by opening the vault in a pane's settings. A path that cannot
+/// be resolved or whose canonical target is not valid UTF-8 is refused with
+/// its own `data.code` (`unresolvable` / `not_utf8`): registering it cannot
+/// fix that.
 ///
 /// The answer is the canonical spelling the gate matched, not the caller's
 /// string: downstream `vault_id` keys (the index rows and FTS queries) must
@@ -126,13 +129,11 @@ fn vault_root(params: &Value) -> Result<String, JsonRpcError> {
     match vault_path_problem(&path) {
         Some(problem) => Err(JsonRpcError::new(JsonRpcError::INVALID_PARAMS, problem)),
         None => match crate::vault_api::registered_vault_root(&path) {
-            Some(canonical) => Ok(canonical),
-            None => Err(JsonRpcError::with_data(
+            Ok(canonical) => Ok(canonical),
+            Err(refusal) => Err(JsonRpcError::with_data(
                 JsonRpcError::SERVER_ERROR,
-                format!(
-                    "vault is not registered: {path} - open it in a Wiki pane's settings first"
-                ),
-                serde_json::json!({ "code": "not_registered" }),
+                refusal.message().to_string(),
+                serde_json::json!({ "code": refusal.code() }),
             )),
         },
     }
@@ -456,6 +457,42 @@ mod tests {
         assert_eq!(
             answer["total"], 1,
             "registration is what the refusal wanted"
+        );
+    }
+
+    /// A symlink whose target name is not valid UTF-8 can never be registered
+    /// (`register_vault_root` refuses it too), so the gate must report the
+    /// encoding failure, not the unregistered root's settings remedy.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_canonical_vault_root_is_refused_as_not_utf8() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let fixture = Fixture::unregistered();
+        let target = fixture
+            .dir
+            .path()
+            .join(OsString::from_vec(vec![b'v', 0xff]));
+        std::fs::create_dir(&target).expect("create the non-UTF-8 target");
+        let link = fixture.dir.path().join("alias");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink to the target");
+        let path = link.to_str().expect("the alias is valid UTF-8");
+
+        let refused = search_work(
+            &fixture.db(),
+            &serde_json::json!({"vault_path": path, "pattern": "x"}),
+        )
+        .expect_err("a non-UTF-8 canonical root is refused");
+        assert_eq!(refused.code, JsonRpcError::SERVER_ERROR);
+        assert_eq!(
+            refused.data.as_ref().expect("a stable code")["code"],
+            "not_utf8"
+        );
+        assert!(
+            refused.message.contains("not valid UTF-8"),
+            "the reason is the encoding, not registration: {}",
+            refused.message
         );
     }
 
