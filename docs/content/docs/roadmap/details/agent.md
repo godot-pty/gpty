@@ -575,17 +575,18 @@ Commits: 508e829
 
 ## AGENT-37
 
-**Retire the OMP child on protocol errors** - next_frame sets self.dead only on read/EOF errors
-(crates/gpty-ai/src/omp.rs:415-427), while the serde_json parse failure (omp.rs:433-435) and the
-decoder.push failure (omp.rs:436) return BackendError::Message via ? without retiring the process;
-run_omp_session respawns only when is_dead() or is_child_gone() (BrokenPipe) holds, so a malformed
-line leaves a live but desynchronized child that every later turn keeps reusing until the pane is
-reopened. Mark the process dead on any protocol error so the session re-spawns before the next
-prompt. Gate with a stub child that emits one malformed line and stays alive: the first prompt()
-returns BackendError::Message and the second must be served by a freshly spawned child.
+**Retire the OMP child on protocol errors** - `OmpProcess::next_frame` now marks the child dead on
+both protocol-error paths that previously returned `BackendError::Message` without retiring it: a
+malformed JSON frame from `serde_json::from_str` and a rejected frame from `RpcFrameDecoder::push`
+(invalid/interleaved `rpc_chunk` metadata, base64, or reassembled JSON). `run_omp_session` sees
+`is_dead()` before the next prompt and spawns a fresh child, so a live but desynchronized process is
+never reused after the turn that failed on it. Test: `omp_session_respawns_after_protocol_errors` in
+`crates/gpty-ai/src/omp.rs` drives a stub child through a malformed JSON line, an invalid
+`rpc_chunk` (fresh child), and a healthy `agent_end` turn (third child); it asserts the first two
+turns surface `Error` events and the pid file records three distinct child PIDs. Pre-fix, the first
+child stayed alive and was reused for every later turn.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: 3 turn1=Error(rpc_chunk) turn2=Done pid1=33656
-pid2=33656. Command: `cargo test -p gpty-ai ocr_repro_3 -- --nocapture`.
+Commits: 6dc38b1
 
 ## AGENT-38
 
