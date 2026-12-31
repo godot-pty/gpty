@@ -1356,6 +1356,9 @@ mod tests {
             0,
             "Drop must not call kill() once the child has been reaped"
         );
+        // SIGKILL delivery is asynchronous: give a group signal from Drop a
+        // moment to show up before asserting the victim survived.
+        std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(
             victim.is_running(),
             "Drop must not signal the process group of a reaped pid"
