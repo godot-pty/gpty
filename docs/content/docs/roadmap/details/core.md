@@ -653,20 +653,33 @@ Commits: 645176f
 
 ## CORE-38
 
-**Keep complete trailing UTF-8 sequences intact in capped vault reads** - In
-crates/gpty-core/src/vault.rs:997-1018 the backward walk that trims a capped read to a character
-boundary leaves `cut` at lead_index+1 when the file ends with a complete multibyte sequence: the
-completeness test `size-(cut-1) < need` is false, so `cut` is never reset to `size`, and
-`bytes.truncate(cut)` drops the continuation bytes that `from_utf8_lossy` then renders as U+FFFD.
-Reproduced on b"hi" + E4 B8 AD with no trailing newline: the reader returns `hi\u{FFFD}` instead of
-`hi` plus the character. Compare `size - start < need` and only drop the sequence when it is
-genuinely incomplete; otherwise leave `cut` at `size`. Add a unit test over a table of complete
-2/3/4-byte trailing sequences plus truncated ones, and gate it in the vault read tests.
+**Keep complete trailing UTF-8 sequences intact in capped vault reads** - `vault::trim_torn_tail`
+walked back over continuation bytes to a sequence lead, then only dropped the lead when `size - (cut
+- 1) < need`; for a complete 2/3/4-byte trailing sequence that test was false, so `cut` stayed at
+`lead_index + 1` and `bytes.truncate(cut)` discarded the continuation bytes, rendering U+FFFD. The
+walk now compares the available bytes against the sequence's length, drops only a genuinely
+incomplete tail, and otherwise leaves `cut` at `size`. Short files ending in a complete multibyte
+sequence with no trailing newline (`hi` + `E4 B8 AD`, `C3 A9`, `F0 9F 98 80`) now read back intact;
+a sequence the cap split is still dropped with no replacement glyph.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: E4 B8 AD -> "hi\u{FFFD}" (correct: "hi\u{4E2D}") C3
-A9 -> "hi\u{FFFD}" (correct: "hi\u{E9}") F0 9F 98 80 -> "hi\u{FFFD}" (correct: "hi\u{1F600}") with
-trailing newline -> "hi\u{4E2D}\n" (intact). Command: `cargo test -p gpty-core --test ocr_repro_18
--- --nocapture`.
+Sibling sweep: `godot/scenes/panes/text_read.gd` `_decode_utf8_prefix` already had the completeness
+comparison (`cut = size if size - lead_index >= need else lead_index`);
+`godot/scenes/panes/reasoning_pane.gd` `_truncate_utf8` always dropped the lead after the backward
+walk, losing a complete trailing character when the byte cap landed on a sequence boundary (`éx` cap
+2, `a中b` cap 4, `a😀b` cap 5), and now uses the same comparison.
+
+Tests: `vault::tests::complete_trailing_utf8_sequences_survive_the_cap` (table of complete
+2/3/4-byte tails, newline, torn 2/3/4-byte tails, ASCII, plus `read_note` over short files ending in
+complete sequences) and the existing
+`vault::tests::a_torn_utf8_tail_at_the_cap_is_dropped_not_replaced`;
+`godot/tests/unit/test_reasoning_pane.gd`'s `test_the_turn_cap_keeps_complete_trailing_utf8`.
+
+Verification: `cargo test -p gpty-core --lib vault::tests` (66 passed); `cargo fmt --all --
+--check`; `cargo clippy -p gpty-core --all-targets -- -D warnings`; `./scripts/gut-check
+test_reasoning_pane.gd` (32 passed); `python3 scripts/docs-check`; `./scripts/roadmap audit`;
+`./scripts/build-docs`.
+
+Commits: bfa94df
 
 ## CORE-39
 
