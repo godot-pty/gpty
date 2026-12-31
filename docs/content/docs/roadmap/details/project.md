@@ -646,3 +646,37 @@ Files: `scripts/factory`, `scripts/factory-stats.py`, `scripts/factory-selftest`
 generated `godot/docs.json`. Commit: `d605642ef6`.
 
 Commits: d605642
+
+## PROJECT-31
+
+**The factory has no live control channel for pause, resume, reload, or self-healing** - The current
+`scripts/factory` is a one-shot driver: its options are fixed at launch, it has no status/command
+interface, and the only interruption path is a signal leaving manual `--resume`. While an OMP
+implementation, hosted OCR scan, or pre-push gate is running, the operator cannot pause at a clean
+boundary, inspect the active phase, grant a budget, reload updated scripts/skills, or stop without
+guessing at a process signal. Control-plane changes stop the driver and require a human to restart
+it; there is no supervisor to pick the next selector, preserve budgets, or retry only classified
+transient failures.
+
+Build a repository-local supervisor and command channel, leaving the existing state machine as the
+one-round executor:
+
+- Add `scripts/factory serve` as a long-lived supervisor that owns the selector, control endpoint, and lock; it launches one `scripts/factory` child round at a time and records the child PID/round ID. The child remains the only process that changes the worktree, commits, OCR, or pushes.
+- Add `scripts/factory ctl status`, `pause`, `resume`, `restart`, `reload`, and `stop`. Use a Unix-domain socket under `TEMP/factory/` (mode `0700` dir, `0600` socket) or an atomic command file there if portability requires; accept allowlisted JSON only, bind to the same user and repository root, reject stale/PID-mismatched/unknown commands, and never expose a network listener or accept arbitrary shell/argv.
+- `status` is read-only and reports supervisor/child PIDs, active/paused phase, round ID and selected row, remaining budgets, last child exit, control-plane/script hash, and the last few control events; it reads `state.json`/`stats.json` rather than mutating them.
+- `pause` lets the current atomic phase/attempt finish, stops launching the next phase/round, leaves the active round resumable (`active.json` preserved), and releases the worktree for maintenance while a paused marker prevents a second driver. Never interrupt an in-flight commit, OCR scan, or push at an unsafe point; a forced stop uses the existing state-preserving signal path and is reported as interrupted.
+- `resume` relaunches the one-round executor with `--resume` and the persisted selector/limits; it must accept the same explicit budget overrides as a direct resume and never silently change the selector or start a different row.
+- `reload`/`restart` re-exec the supervisor from disk at a round/phase boundary after its script hash or a control-plane change, preserving selector, remaining budgets, and interrupted round state. Do not let a running Bash process reread a rewritten script; an incompatible state/schema stops and reports instead of guessing. `stop` exits after the current checkpoint and does not relaunch.
+- Self-heal is opt-in and bounded: reuse the existing OCR retry and pre-push gate-repair paths, classify only transient transport/process exits for supervisor retries, persist attempt counts/backoff, and never auto-clean a dirty worktree, discard commits/state, or retry blocked/permanent failures. Expose the last failure and stop reason in `status` and `stats`.
+- Record supervisor start/stop, control commands, pause/resume/reload, child launches/exits, retry decisions, and stop reasons in the existing per-round `events.jsonl`/`stats.json` (metadata only; no command secrets or prompt text). Extend `scripts/factory-readme.md` with the control lifecycle, permissions, recovery caveats, and examples:
+
+```bash
+scripts/factory serve --release v0.8.10 --rounds 0 --max-ocr-scans 0 --max-total-ocr-tokens 0
+scripts/factory ctl status
+scripts/factory ctl pause
+scripts/factory ctl resume
+scripts/factory ctl reload
+scripts/factory ctl stop
+```
+
+- Keep the existing one-round CLI fully usable without `serve`; preserve `scripts/pr push` as the only push path and do not add PR/merge automation. Add selftests for allowlisted commands, stale/wrong-repo/wrong-PID rejection, boundary pause and resume, paused-lock refusal, reload/re-exec after script change, clean stop, transient-vs-permanent retry policy, dirty-worktree preservation, and statistics events. Update `scripts/factory-readme.md`, the repository map, `scripts/ci-classes.env` if new scripts are added, `docs/content/docs/agents/roadmap-workflow.md`, and generated docs.
