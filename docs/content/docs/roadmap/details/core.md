@@ -1096,3 +1096,22 @@ directory with bounded files/bytes and report scan time, poll latency, peak queu
 cancellation latency. Acceptance: scoped Rust/FFI tests and the benchmark pass with responsive
 polling and no unbounded scan or worker-side Godot call. Nested navigation is GUI-273 and
 stable-path virtual-lane mutations are GUI-275.
+
+## CORE-64
+
+**Kill a reaped shell's background process group before dropping the handle** - CORE-37 gates
+`PtyHandle::drop`'s `kill(-pid, SIGKILL)` on the `reaped` flag so a recycled pid is never signalled,
+but the gate also skips the group signal when the shell has already been reaped while a background
+descendant still lives in that process group. Measured 2026-12-31 on `dev` at `153f6c2` with a
+throwaway integration probe: spawning `sh -c "trap '' HUP; sleep 30 & echo CHILD=$!; exit 0"`,
+waiting for `try_wait()` to return `Some`, then dropping the handle left the descendant alive
+(`kill(pid, 0) == 0`); before CORE-37 the same drop killed it through `kill(-pid, SIGKILL)`. The
+engine's exit-drain loop reaps the shell during the 500 ms quiet window while a job holding the pty
+is still alive, so closing that pane now leaks the descendant until it exits.
+
+Fix direction: kill the process group while it is still attributable (for example when the engine
+sees the child exit, or with a safe group-liveness check before signalling) while keeping CORE-37's
+stale-pid guard for a fully gone group. Test: the probe above as a permanent regression test,
+asserting the descendant is gone after the reaped handle's drop and cleaning up the pid if the
+assertion fails. Separate from CORE-47 (a killed child left unreaped) and from CORE-37 (signalling a
+recycled pid).
