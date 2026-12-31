@@ -293,20 +293,18 @@ bounded read into the existing AVIO path) or FFmpeg's protocol layer; the local-
 
 ## MEDIA-18
 
-**Advance audio pts by the target rate, not the source rate** - In
-crates/gpty-media/src/session.rs:1208 the audio pump advances acc_pts_us by `samples / source_rate`,
-but `samples` is output.samples(), the resampled frame in the target_rate domain (resampler built
-source to target at :1147-1157), while take_full_chunks advances the same accumulator by target_rate
-(:1225). The two rules disagree by a target/source factor, so a 44.1 kHz file played at 48 kHz
-accumulates roughly 9% too much time per frame and every AudioChunk.pts_us taken from acc_pts_us
-drifts. Divide by target_rate here so both advance paths agree on the accumulator. Add a unit test
-that pumps a 44.1 kHz source into a 48 kHz target and asserts acc_pts_us matches samples/target_rate
-across several frames.
+**Advance audio pts by the target rate, not the source rate** - `AudioPipeline::push_frame` now
+advances `next_pts_us` by `samples * 1_000_000 / self.target_rate`, because `samples` is the
+resampled output in the target-rate domain, matching `take_full_chunks`'s `AUDIO_CHUNK_FRAMES *
+1_000_000 / target_rate` increment. Before the fix a 44.1 kHz source resampled to 48 kHz drifted
+~8.8% fast on pts-less frames: the regression test observed `next_pts_us = 24897` us against `22875`
+us expected after 1098 target-domain samples. `audio_pts_advance_at_the_target_rate` pumps eight
+1024-sample pts-less 44.1 kHz frames through a 48 kHz stereo pipeline and asserts each frame's
+`next_pts_us` equals the target-rate increment and delivered chunks carry `sample_rate = 48000`.
+Verified: `cargo test -p gpty-media` (17 tests) and `cargo clippy -p gpty-media --all-targets -- -D
+warnings`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: consumed=4783 target-domain samples;
-next_pts_us=108458 observed rule N/44100 = 108458 us (~8.8% too much) correct rule N/48000 = 99645
-us after two pts-less frames: next_pts_us=217301 (true elapsed ~199290 us). Command: `cargo test -p
-gpty-media --lib ocr_repro_27 -- --nocapture`.
+Commits: b763382
 
 ## MEDIA-19
 
