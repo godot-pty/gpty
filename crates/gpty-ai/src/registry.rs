@@ -188,6 +188,8 @@ pub struct AiSession {
     active: Arc<Mutex<Option<ActiveRun>>>,
     command_tx: mpsc::UnboundedSender<SessionCommand>,
     task: Mutex<Option<JoinHandle<()>>>,
+    // Written under the `active` mutex so the closed state and the order of
+    // `SessionCommand::Prompt` versus `SessionCommand::Close` agree.
     closed: AtomicBool,
 }
 
@@ -246,13 +248,16 @@ impl AiSession {
     }
 
     pub fn prompt(&self, request: SessionPromptRequest) -> Result<(u64, String), String> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err("session is closed".into());
-        }
         let mut active = self
             .active
             .lock()
             .map_err(|_| "session state poisoned".to_string())?;
+        // Checked under the active lock so close() cannot order Close ahead of
+        // the Prompt below: either prompt sees the closed state, or its Prompt
+        // send completes before close() takes the lock and sends Close.
+        if self.closed.load(Ordering::Acquire) {
+            return Err("session is closed".into());
+        }
         if active.is_some() {
             return Err("a turn is already running".into());
         }
@@ -298,10 +303,16 @@ impl AiSession {
     }
 
     pub fn close(&self) {
+        let active = match self.active.lock() {
+            Ok(active) => active,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.cancel();
+        if let Some(run) = active.as_ref() {
+            run.cancel.cancel();
+        }
         let _ = self.command_tx.send(SessionCommand::Close);
     }
 
@@ -456,6 +467,93 @@ mod tests {
             queue.dropped, 0,
             "the gap is reported once, not on every drain"
         );
+    }
+
+    fn test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn close_marks_closed_under_the_active_lock() {
+        let runtime = test_runtime();
+        let session = AiSession::open(runtime.handle(), SessionOpenRequest::default()).unwrap();
+        let guard = session.active.lock().unwrap();
+        let closer = {
+            let session = Arc::clone(&session);
+            std::thread::spawn(move || session.close())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !session.closed.load(Ordering::Acquire),
+            "close() must set closed while holding the active lock, not before"
+        );
+        drop(guard);
+        closer.join().unwrap();
+        assert!(session.closed.load(Ordering::Acquire));
+        assert_eq!(
+            session.prompt(prompt("after close")).unwrap_err(),
+            "session is closed"
+        );
+    }
+
+    #[test]
+    fn prompt_and_close_race_never_wedges() {
+        let runtime = test_runtime();
+        for iteration in 0..2000 {
+            let session = AiSession::open(runtime.handle(), SessionOpenRequest::default()).unwrap();
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let prompt_thread = {
+                let session = Arc::clone(&session);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    session.prompt(prompt("race"))
+                })
+            };
+            let close_thread = {
+                let session = Arc::clone(&session);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    session.close();
+                })
+            };
+            let result = prompt_thread.join().unwrap();
+            close_thread.join().unwrap();
+
+            assert_eq!(
+                session.prompt(prompt("after close")).unwrap_err(),
+                "session is closed",
+                "iteration {iteration}: prompt() succeeded after close()"
+            );
+            if result.is_ok() {
+                let terminal = runtime.block_on(async {
+                    for _ in 0..100 {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                        if session
+                            .poll(64)
+                            .iter()
+                            .any(|event| event.event.is_terminal())
+                        {
+                            return true;
+                        }
+                    }
+                    false
+                });
+                assert!(
+                    terminal,
+                    "iteration {iteration}: prompt() returned Ok but no terminal event arrived"
+                );
+            }
+            assert!(
+                session.active.lock().unwrap().is_none(),
+                "iteration {iteration}: active run left behind"
+            );
+        }
     }
 
     #[test]
