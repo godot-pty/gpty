@@ -1264,14 +1264,16 @@ mod tests {
             2,
             "a bounded drain takes at most the limit"
         );
+        // Run the zero-limit check while one reply is still queued so the
+        // following full drain proves it left the remainder intact.
+        assert!(
+            g.drain_replies_up_to(0).is_empty(),
+            "a zero limit drains nothing"
+        );
         assert_eq!(
             g.drain_replies().len(),
             1,
             "the replies past the limit stay queued"
-        );
-        assert!(
-            g.drain_replies_up_to(0).is_empty(),
-            "a zero limit drains nothing"
         );
         assert!(g.drain_replies().is_empty(), "queue must drain");
     }
