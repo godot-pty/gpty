@@ -849,7 +849,9 @@ const WRITE_RETRY_MS: u64 = 1;
 /// detection and capture deadlines stay live; replies generated from that
 /// output queue here. Past this cap the loop stops draining PTY output until
 /// the writer catches up, restoring the output queue's own backpressure so a
-/// query-flooding child cannot grow the process.
+/// query-flooding child cannot grow the process. Once the child has exited,
+/// buffered output still drains, but generated replies are dropped: no child
+/// remains to read them, so they cannot grow the queue past the cap.
 const MAX_PENDING_WRITES: usize = 64;
 
 /// Try to hand queued writes to the PTY's writer thread without blocking.
@@ -943,7 +945,8 @@ async fn run_terminal_task(
         // Keep draining output while the writer is backed up, so exit status
         // and capture deadlines still advance - but bounded, so replies the
         // output generates cannot grow without limit. Once the child has
-        // exited, finish draining its buffered output regardless.
+        // exited, finish draining its buffered output regardless; the reply
+        // loop below drops what that output generates.
         let can_read_pty = pending_writes.len() < MAX_PENDING_WRITES || child_exit.is_some();
         tokio::select! {
             _ = &mut retry_sleep, if retry_writes => {}
@@ -1216,6 +1219,12 @@ async fn run_terminal_task(
         for reply in replies {
             if !writer_alive {
                 break;
+            }
+            // No reader remains once the child has exited: dropping the reply
+            // keeps the pending queue bounded even though buffered output keeps
+            // draining past MAX_PENDING_WRITES.
+            if child_exit.is_some() {
+                continue;
             }
             // A query's answer is not optional: dropping it leaves the TUI
             // re-anchoring against a cursor position it never learned. Queue it
