@@ -611,19 +611,21 @@ Commits: 8a74cd8
 
 ## AGENT-39
 
-**Bound and make interruptible the OMP prompt write** - prompt() computes the deadline after the
-stdin write (crates/gpty-ai/src/omp.rs:295-298) and the select! wraps only next_frame, while write()
-is a plain write_all plus flush with no timeout or cancel (omp.rs:483-491); a child that stops
-draining stdin fills the pipe buffer and blocks write_all forever, so the turn hangs, cancel is
-never observed, and the session task stays stuck until the child exits. The same applies to the
-abort write in abort_and_wait. Compute the deadline first, wrap the write in select! against the
-deadline and cancel, and kill the child if either fires, since a partial JSON line left in its stdin
-would corrupt the next turn; this is distinct from the closed CORE-7 terminal PTY writer fix. Gate
-with a stub child that never reads stdin: send a prompt whose payload exceeds the 64KiB pipe buffer,
-then cancel, and expect Cancelled promptly.
+**Bound and make interruptible the OMP prompt write** - `prompt()` in `crates/gpty-ai/src/omp.rs`
+now computes the turn deadline before the stdin write and wraps that write in `tokio::select!`
+against both the deadline and `cancel.notified()`; if either fires it kills the child
+(`kill_and_wait`) and emits `Cancelled` or the `omp prompt timed out` error, because a partial JSON
+line left in stdin would corrupt the next turn. `abort_and_wait()`'s abort write is bounded by
+`CANCEL_WAIT` and also kills the child when it fails to land. The equivalent CLI-bridge request
+write in `drive_child()` (`crates/gpty-ai/src/cli.rs`) was swept into the same cancel select, so an
+adapter that stops draining stdin no longer leaves cancel invisible until `PROMPT_TIMEOUT`. Tests:
+`omp_prompt_write_is_bounded_and_cancellable` drives a stub that never reads stdin with a 64 KiB
+capture (JSON-escaped past the pipe buffer), cancels, and requires `Cancelled` within 2 s plus a
+successful next turn on a fresh child; `cli_session_cancel_interrupts_blocked_write` proves the same
+for the CLI bridge. Verified with `cargo fmt --all`, `cargo clippy -p gpty-ai --all-targets -- -D
+warnings`, `cargo test -p gpty-ai` (52 passed).
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: 5 after cancel+4s: terminal_events=0 child_pid=34306
-alive=true elapsed=4.050155458s. Command: `cargo test -p gpty-ai ocr_repro_5 -- --nocapture`.
+Commits: 41565e5
 
 ## AGENT-40
 
