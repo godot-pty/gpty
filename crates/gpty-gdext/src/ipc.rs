@@ -150,6 +150,22 @@ fn handler_outcome(success: bool, result: String) -> Result<serde_json::Value, J
     }
 }
 
+/// Test seam: park the handler in the window between inserting the response
+/// sender and publishing the request, so the race harness exercises it
+/// deterministically. Compiled out of production builds.
+#[cfg(test)]
+type BeforePublishHook = Box<dyn FnOnce() + Send>;
+#[cfg(test)]
+static BEFORE_PUBLISH: Mutex<Option<BeforePublishHook>> = Mutex::new(None);
+
+#[cfg(test)]
+fn run_before_publish_hook() {
+    let hook = BEFORE_PUBLISH.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 /// Make a handler that routes a named method through the pending queue.
 fn make_gdscript_handler(method: String, timeout: std::time::Duration) -> HandlerFn {
     std::sync::Arc::new(move |params| {
@@ -164,6 +180,17 @@ fn make_gdscript_handler(method: String, timeout: std::time::Duration) -> Handle
 
         let (tx, rx) = oneshot::channel();
 
+        // Insert the responder *before* publishing the request: `drain_requests`
+        // and `complete_response` run concurrently on the Godot main thread, so a
+        // drain landing between the two must always find its sender. The reverse
+        // order lost the answer (`no pending request for id`) and left the client
+        // waiting out the whole fallback (IPC-46).
+        {
+            let mut map = PENDING_RESPONSES.lock().unwrap();
+            map.insert(id, tx);
+        }
+        #[cfg(test)]
+        run_before_publish_hook();
         {
             let mut queue = PENDING_REQUESTS.lock().unwrap();
             queue.push_back(IpcRequest {
@@ -172,10 +199,6 @@ fn make_gdscript_handler(method: String, timeout: std::time::Duration) -> Handle
                 params: params_json,
                 deadline: std::time::Instant::now() + timeout,
             });
-        }
-        {
-            let mut map = PENDING_RESPONSES.lock().unwrap();
-            map.insert(id, tx);
         }
 
         Box::pin(async move {
@@ -581,6 +604,51 @@ mod tests {
         let error = handler_outcome(false, "not json".into()).unwrap_err();
         assert_eq!(error.code, -32000);
         assert_eq!(error.message, "not json");
+    }
+
+    // A10. IPC-46: the responder is inserted before the request is published,
+    // so a drain landing between the two still finds its sender. The hook
+    // parks the handler in that exact window: the drain must see nothing while
+    // it is parked, and once the request is published the completion must
+    // deliver the answer rather than being dropped as "no pending request".
+    #[tokio::test]
+    #[serial]
+    async fn responder_is_inserted_before_the_request_is_published() {
+        clear_state();
+        let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *BEFORE_PUBLISH.lock().unwrap() = Some(Box::new(move || {
+            parked_tx.send(()).expect("signal parked");
+            release_rx.recv().expect("release");
+        }));
+        let handler = make_gdscript_handler("listPanes".into(), fallback_timeout("listPanes"));
+        let call = tokio::task::spawn_blocking(move || handler(serde_json::json!({})));
+        parked_rx
+            .recv_timeout(GDS_RESPONSE_TIMEOUT)
+            .expect("handler must reach the publish window");
+        let drained = drain_requests();
+        assert!(
+            drained.is_empty(),
+            "the request was published before its responder existed: {drained:?}"
+        );
+        release_tx.send(()).expect("release handler");
+        let future = call.await.expect("handler task must join");
+        let drained = drain_requests();
+        assert_eq!(
+            drained.len(),
+            1,
+            "the released handler publishes its request"
+        );
+        let request = drained.into_iter().next().unwrap();
+        let response = tokio::spawn(future);
+        complete_response(request.id, true, r#"{"panes":[]}"#.into());
+        let result = tokio::time::timeout(GDS_RESPONSE_TIMEOUT, response)
+            .await
+            .expect("the response must arrive inside the fallback")
+            .expect("response task must join")
+            .expect("the handler must answer with the completion, not a timeout");
+        assert_eq!(result, serde_json::json!({"panes": []}));
+        clear_state();
     }
 }
 
