@@ -552,18 +552,26 @@ Commits: b128de3
 
 ## AGENT-36
 
-**Make CLI cancellation interrupt blocking reads and waits** - Cancellation is only observed at the
-top of the frame loop (crates/gpty-ai/src/cli.rs:230-235); read_frame and child.wait() are never
-selected against cancel.notified() (notified() is used only in omp.rs:304) and AiSession::cancel()
-only sets the flag without killing the child, so a cancel during a blocked read surfaces as the
-FRAME_TIMEOUT Err after 10s, or after the remainder of the 120s prompt timeout when blocked in
-wait(). Wrap the read and the post-EOF wait in select! against cancel.notified() so cancellation
-kills the child promptly and yields a Cancelled outcome; also drop the redundant wait().await after
-kill().await, which already reaps the child. Gate with a stub child that emits no frames and sleeps
-30s: cancel 1s after prompt() must produce Cancelled within roughly 1s.
+**Make CLI cancellation interrupt blocking reads and waits** - `drive_child` now wraps the
+`read_frame` call and the post-EOF/post-terminal `child.wait()` in `tokio::select!` (biased, cancel
+first) against `cancel.notified()`. A cancel while blocked calls `CliChild::stop()` (kill plus
+stderr-drain abort) and returns without a terminal frame, so `run_one_prompt` emits one
+`AiEvent::Cancelled`; a terminal frame relayed before a cancel during the exit wait still stays the
+turn's only terminal event via `relayed_terminal`. `CliChild::stop()` also drops the redundant
+`timeout(EXIT_WAIT, child.wait())` after `Child::kill().await` (tokio's `kill` already awaits the
+reaped exit status) from the cancel and exit-wait timeout paths. Tests:
+`cli_session_cancel_interrupts_blocked_read` (stub `read line; exec sleep 30` emits no frames;
+cancel 1s after `prompt()` yields exactly one `Cancelled` within a 2s bound; pre-fix it produced
+`Error{"cli backend stopped emitting frames"}` after the 10s `FRAME_TIMEOUT`, total test run 10.01s)
+and `cli_session_cancel_interrupts_post_eof_wait` (adapter closes stdout, signals EOF, then sleeps
+30s; cancel yields one `Cancelled` instead of the pre-fix `Error{"cli backend did not exit within 2s
+after closing stdout"}`). The obsolete `cli_session_cancel_racing_terminal_frame_emits_only_done`
+test was removed because a cancel while the frame read is blocked now interrupts the read rather
+than waiting for the frame; `cli_session_done_lingering_child_emits_only_done` still covers the
+delayed exit after a relayed terminal. Contract recorded in `crates/gpty-ai/src/cli.rs`
+module/function docs, `crates/gpty-ai/README.md` and the inspector wiki.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: 2 terminals after cancel: [Error{cli backend stopped
-emitting frames}] at 9.022695785s. Command: `cargo test -p gpty-ai ocr_repro_2 -- --nocapture`.
+Commits: 508e829
 
 ## AGENT-37
 
