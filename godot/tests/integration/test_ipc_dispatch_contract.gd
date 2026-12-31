@@ -1179,6 +1179,26 @@ func test_an_unknown_concept_toggle_is_refused_and_writes_nothing():
 	var toggled = WorkspaceIpcHandlers.handle(_ws, "conceptToggle", {"name": "cat_command"})
 	assert_true(toggled.get("success", false), "a name the merged set holds must still toggle")
 
+## A legacy observer-target rule is listed but pinned disabled by the
+## migration: the refusal must say it cannot be toggled rather than call a
+## listed concept unknown, and must leave the store untouched.
+func test_an_observer_target_concept_toggle_names_the_refusal_and_writes_nothing():
+	var before: Array = ConceptManager._read_file(ConceptManager.CONCEPTS_FILE).get("concepts", [])
+	var seeded: Array = before.duplicate(true)
+	seeded.append({"name": "gpty-legacy-observe", "trigger": "err", "enabled": true,
+		"capture_mode": "until_stop", "stop_timeout_ms": 300, "stop_on_input": true,
+		"actions": [{"target": "observer"}]})
+	ConceptManager.save_concepts(seeded)
+	var stored: Array = ConceptManager._read_file(ConceptManager.CONCEPTS_FILE).get("concepts", [])
+	var refused = WorkspaceIpcHandlers.handle(_ws, "conceptToggle", {"name": "gpty-legacy-observe"})
+	assert_true(refused.has("error"), "a migration-pinned concept must be refused")
+	assert_eq(int(refused["error"]["code"]), -32602, "the refusal is a bad parameter")
+	assert_string_contains(str(refused["error"]["message"]), "cannot be toggled",
+		"the message must not call a listed concept unknown")
+	var after: Array = ConceptManager._read_file(ConceptManager.CONCEPTS_FILE).get("concepts", [])
+	assert_eq(after, stored, "a refused toggle must not write to the store")
+	ConceptManager.save_concepts(before)
+
 # ── Workspace listing and pane moves ───────────────────────────────────
 
 func test_workspace_list_reports_every_workspace():

@@ -811,8 +811,13 @@ static func handle(ws, method: String, params: Dictionary):
 				return bad_param("Concept name required")
 			# The toggle only knows the merged set; a name it does not hold is a
 			# bad parameter (an unknown enum member), and `toggle_concept`
-			# writes nothing for it.
+			# writes nothing for it. A listed rule can still refuse (the
+			# observer migration pins legacy targets disabled); name that
+			# reason too instead of calling a listed concept unknown.
 			if not ConceptManager.toggle_concept(concept_name):
+				for c in ConceptManager.get_concepts():
+					if c is Dictionary and c.get("name", "") == concept_name:
+						return bad_param("Concept cannot be toggled: %s" % concept_name)
 				return bad_param("Unknown concept: %s" % concept_name)
 			ConceptManager._push_to_rust()
 			return {"success": true, "name": concept_name}
