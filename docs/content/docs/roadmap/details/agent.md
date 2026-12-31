@@ -642,18 +642,25 @@ Commits: 358a11f
 
 ## AGENT-41
 
-**Linearize prompt against session close** - prompt() checks closed before taking the active lock
-(crates/gpty-ai/src/registry.rs:217-227), so close() can set closed and enqueue
-SessionCommand::Close after that check but before Prompt is sent; the worker then exits and drops
-the receiver while prompt() still returns Ok((turn_id, run_id)) with active set to a run nobody
-reads, wedging the session so every later prompt() fails with "a turn is already running" and poll()
-never yields a terminal event. Move the closed check inside the active lock and have close() set
-closed while holding the same lock before sending Close, so the two commands are ordered. Gate with
-a race harness that loops prompt() and close() concurrently with a yield between the closed check
-and the send: once closed, prompt() must never return Ok.
+**Linearize prompt against session close** - `AiSession::prompt` now takes the `active` mutex before
+checking `closed`, and `AiSession::close` takes the same mutex, sets `closed`, cancels the active
+run and sends `SessionCommand::Close` while still holding it, so `Prompt` and `Close` are ordered:
+once closed, `prompt()` returns `Err("session is closed")` and never returns `Ok` with a run the
+exiting worker will not read. Previously the closed check ran before the lock, so `close()` could
+set closed and enqueue `Close` between that check and the `Prompt` send; the worker read `Close`,
+exited and dropped the receiver while `prompt()` returned `Ok`, leaving `active` set with no reader
+- every later prompt failed with "a turn is already running" and `poll()` never yielded a terminal
+event. Tests in `crates/gpty-ai/src/registry.rs`: `close_marks_closed_under_the_active_lock` holds
+the active lock and asserts `close()` does not mark the session closed until the lock is released
+(fails on the pre-fix code); `prompt_and_close_race_never_wedges` loops 2000 concurrent
+`prompt()`/`close()` races and requires any `Ok` prompt to reach a terminal event, post-close
+prompts to return "session is closed", and the active slot to clear. Pre-fix reproduction on
+9b8af10b: the 20,000-iteration concurrent harness without an injected yield gave prompt_ok=60
+wedged=0 (the row's recorded repro was iterations=20000 prompt_ok=789 wedged=true on
+docs/ocr-triage-repro with the yield). Verified with `cargo fmt --all -- --check`, `cargo clippy
+--workspace -- -D warnings`, `cargo test -p gpty-ai` (55 passed).
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: 7 result: iterations=20000 prompt_ok=789 wedged=true
-elapsed=1.366208158s. Command: `cargo test -p gpty-ai --lib ocr_repro_7 -- --nocapture`.
+Commits: 17e2bf2
 
 ## AGENT-42
 
