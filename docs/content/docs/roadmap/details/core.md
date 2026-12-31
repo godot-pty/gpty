@@ -626,19 +626,30 @@ Commits: 75eed12
 
 ## CORE-37
 
-**Skip kill once the child has been reaped** - Drop signals kill(-pid, SIGKILL) and
-self._child.kill() unconditionally (pty.rs:476-477), but portable-pty 0.9.0's
-UnixChild::process_id() keeps returning the pid stored at spawn while engine.rs's poll loop reaps
-via pty_handle.try_wait() during the ~500ms exit-drain window with the handle still alive, so Drop
-can signal a PID the kernel already released and may have recycled for an unrelated process or
-group. Track a reaped flag set when try_wait returns Some and gate both the group and child kills on
-it. A race harness that spawns an immediately-exiting child, lets try_wait return Some, keeps the
-handle through the drain window, then drops it should show no kill syscall; recipe only, not
-executed.
+**Skip kill once the child has been reaped** - `PtyHandle::try_wait` now records a `reaped` flag
+when `portable_pty::Child::try_wait` reports an exit, and `Drop for PtyHandle` returns before
+`kill(-pid, SIGKILL)`, `_child.kill()` and the final non-blocking reap once that flag is set. Before
+the fix all three ran unconditionally, so a handle whose child was reaped during the engine's
+exit-drain window could signal a pid the kernel had already released and reused for an unrelated
+process or group.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-core --test ocr_repro_16`
-re-execs in an unprivileged pid namespace with pid_max lowered, recycles the reaped child's pid into
-a victim sleep, and observes Drop SIGKILL hitting the victim (signal 9).
+The reaped gate lives in `crates/gpty-core/src/pty.rs` and is paired with
+`dropped_reaped_handle_does_not_signal_the_pid`: a fake `portable_pty::Child` reports a live `sleep`
+victim's pid as its own, `try_wait()` reaps it, then dropping the handle asserts both that
+`child.kill()` was never called and that the victim (spawned in its own process group so the group
+kill can reach it) is still running. Without the early return the test fails through the victim
+group kill and the kill counter.
+
+Sibling check: `CliProcess::stop` (`crates/gpty-core/src/cli.rs`) already calls `refresh()` and
+returns when `exit_reason` is set, so a reaped CLI child is not killed again; the two
+`spawn_with_cwd` thread-spawn error paths act before a handle exists and before any reap, so they
+are unchanged.
+
+Verification: `cargo test -p gpty-core` (all passed, including the new regression test and
+doctests); `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings`; `python3
+scripts/docs-check`; `./scripts/roadmap audit`; `./scripts/build-docs`.
+
+Commits: 645176f
 
 ## CORE-38
 
