@@ -6190,19 +6190,25 @@ and all tables agree.
 
 ## GUI-239
 
-**Rank only visible panes for Alt+Arrow focus** - _shift_focus collects get_nodes_in_group("panes")
-tree-wide with no visibility or workspace filter (godot/scenes/autoloads/focus_manager.gd:19-21),
-while hidden-workspace panes stay in that group (pane_body.gd:58) and Workspace only toggles
-grid.visible and process_mode (workspace.gd:1933-1934). A hidden pane can win best, where
-grab_focus() is a no-op or raises an engine error — the same failure worked around at
-workspace.gd:1947-1949 — and its never-laid-out zero-sized get_global_rect() puts its centre at
-(0,0), skewing the distance ranking. Filter candidates to panes that are visible in the tree within
-the active workspace before ranking. Add a headless test with two workspaces asserting Alt+Arrow
-lands on a pane in the active workspace.
+**Rank only visible panes for Alt+Arrow focus** - fixed 2026-12-31. `FocusManager._shift_focus`
+collected the whole `panes` group and ranked every control, including panes in hidden workspaces
+whose stale layout rects could sit closer than the visible neighbour. The candidate loop now drops
+any pane that is not `is_visible_in_tree()` (the active workspace's grid is the only visible one, so
+hidden-workspace panes no longer compete) and skips the current focus owner there, before the
+direction and distance ranking. A hidden pane can no longer win and `grab_focus()` never targets
+one.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: OCR31 owner after _shift_focus(RIGHT):
-HiddenPane:<Control#161732364327> OCR31 owner==hidden_pane: true OCR31 owner==visible_pane: false
-1/1 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_31.gd`.
+Headless regression tests: `test_alt_left_lands_on_the_visible_left_pane` and
+`test_alt_right_lands_on_the_visible_right_pane` in
+`godot/tests/integration/test_focus_navigation.gd` restore two workspaces (one hidden full-width
+pane whose laid-out centre sits between the active workspace's two side-by-side panes), switch to
+the active workspace, focus a visible pane and dispatch real Alt+Left/Alt+Right key events. Before
+the fix the hidden pane won the ranking and the focus owner became null; after the fix focus lands
+on the visible neighbour in the active workspace. `test_focus_navigation.gd` 2/2 passed;
+`test_keyboard_focus.gd` 14/14, `test_startup_focus.gd` 3/3 and `test_workspace_switch_arrival.gd`
+4/4 passed; `check-uid-pairs`, `check-workspace-extraction` and `check-ui-widgets` passed.
+
+Commits: 9719b26
 
 ## GUI-240
 
