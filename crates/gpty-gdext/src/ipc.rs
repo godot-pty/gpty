@@ -413,6 +413,37 @@ mod tests {
     fn clear_state() {
         PENDING_REQUESTS.lock().unwrap().clear();
         PENDING_RESPONSES.lock().unwrap().clear();
+        *BEFORE_PUBLISH.lock().unwrap() = None;
+    }
+
+    /// Disarm the BEFORE_PUBLISH hook and release a parked handler on drop,
+    /// so a panic before the hook is consumed cannot leave it armed for the
+    /// next `#[serial]` test.
+    struct BeforePublishGuard {
+        release_tx: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl BeforePublishGuard {
+        fn new(release_tx: std::sync::mpsc::Sender<()>) -> Self {
+            Self {
+                release_tx: Some(release_tx),
+            }
+        }
+
+        fn release(&mut self) {
+            if let Some(tx) = self.release_tx.take() {
+                tx.send(()).expect("release handler");
+            }
+        }
+    }
+
+    impl Drop for BeforePublishGuard {
+        fn drop(&mut self) {
+            *BEFORE_PUBLISH.lock().unwrap() = None;
+            if let Some(tx) = self.release_tx.take() {
+                let _ = tx.send(());
+            }
+        }
     }
 
     // A1. drain_returns_empty_when_no_requests
@@ -617,6 +648,7 @@ mod tests {
         clear_state();
         let (parked_tx, parked_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut guard = BeforePublishGuard::new(release_tx);
         *BEFORE_PUBLISH.lock().unwrap() = Some(Box::new(move || {
             parked_tx.send(()).expect("signal parked");
             release_rx.recv().expect("release");
@@ -631,7 +663,7 @@ mod tests {
             drained.is_empty(),
             "the request was published before its responder existed: {drained:?}"
         );
-        release_tx.send(()).expect("release handler");
+        guard.release();
         let future = call.await.expect("handler task must join");
         let drained = drain_requests();
         assert_eq!(
@@ -669,6 +701,7 @@ mod integration_tests {
     fn clear_state() {
         PENDING_REQUESTS.lock().unwrap().clear();
         PENDING_RESPONSES.lock().unwrap().clear();
+        *BEFORE_PUBLISH.lock().unwrap() = None;
     }
 
     fn start_test_server(name: &str) -> (tempfile::TempDir, String) {
