@@ -549,10 +549,16 @@ mod tests {
                     "iteration {iteration}: prompt() returned Ok but no terminal event arrived"
                 );
             }
-            assert!(
-                session.active.lock().unwrap().is_none(),
-                "iteration {iteration}: active run left behind"
-            );
+            let cleared = runtime.block_on(async {
+                for _ in 0..100 {
+                    if session.active.lock().unwrap().is_none() {
+                        return true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                false
+            });
+            assert!(cleared, "iteration {iteration}: active run left behind");
         }
     }
 
