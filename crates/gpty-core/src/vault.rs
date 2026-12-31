@@ -883,9 +883,11 @@ fn rewrite_links(
 fn trim_torn_tail(mut bytes: Vec<u8>) -> String {
     let size = bytes.len();
     let mut cut = size;
-    // Walk back over up to 3 continuation bytes to the lead of the last
-    // sequence; if that sequence is incomplete, drop it as well.
-    while cut > 0 && size - cut < 4 && (bytes[cut - 1] & 0xC0) == 0x80 {
+    // Walk back over every trailing continuation byte to the lead of the
+    // last sequence; if that sequence is incomplete, drop it as well. A
+    // valid sequence has at most 3 continuation bytes, so walking past that
+    // only crosses stray continuation bytes that must be dropped anyway.
+    while cut > 0 && (bytes[cut - 1] & 0xC0) == 0x80 {
         cut -= 1;
     }
     if cut > 0 {
@@ -2535,6 +2537,12 @@ mod tests {
             ("torn 4-byte 2/4", b"hi\xF0\x9F", "hi"),
             ("torn 4-byte 3/4", b"hi\xF0\x9F\x98", "hi"),
             ("ascii before stray continuation bytes", b"a\x80\x80", "a"),
+            (
+                "ascii before five stray continuation bytes",
+                b"a\x80\x80\x80\x80\x80",
+                "a",
+            ),
+            ("only stray continuation bytes", b"\x80\x80\x80\x80\x80", ""),
             (
                 "complete sequence before stray continuation",
                 b"hi\xE4\xB8\xAD\x80",
