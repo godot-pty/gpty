@@ -900,7 +900,11 @@ fn trim_torn_tail(mut bytes: Vec<u8>) -> String {
             1
         };
         if size - (cut - 1) < need {
+            // Genuinely incomplete: drop the lead as well.
             cut -= 1;
+        } else {
+            // Complete: keep the whole trailing sequence.
+            cut = size;
         }
     }
     bytes.truncate(cut);
@@ -2509,6 +2513,38 @@ mod tests {
             "a cut sequence must be dropped, not replaced"
         );
         assert_eq!(text.len(), (MAX_NOTE_BYTES - 1) as usize);
+    }
+
+    #[test]
+    fn complete_trailing_utf8_sequences_survive_the_cap() {
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("2-byte é", b"hi\xC3\xA9", "hié"),
+            ("3-byte 中", b"hi\xE4\xB8\xAD", "hi中"),
+            ("4-byte 😀", b"hi\xF0\x9F\x98\x80", "hi😀"),
+            ("3-byte with newline", b"hi\xE4\xB8\xAD\n", "hi中\n"),
+            ("torn 2-byte", b"hi\xC3", "hi"),
+            ("torn 3-byte lead", b"hi\xE4", "hi"),
+            ("torn 3-byte 2/3", b"hi\xE4\xB8", "hi"),
+            ("torn 4-byte lead", b"hi\xF0", "hi"),
+            ("torn 4-byte 2/4", b"hi\xF0\x9F", "hi"),
+            ("torn 4-byte 3/4", b"hi\xF0\x9F\x98", "hi"),
+            ("plain ascii", b"hi", "hi"),
+        ];
+        for (label, input, expected) in cases {
+            let got = trim_torn_tail(input.to_vec());
+            assert_eq!(got, *expected, "{label}");
+            assert!(!got.contains('\u{FFFD}'), "{label}: no replacement glyph");
+        }
+        // Through the read path too: a short file ending in a complete
+        // multibyte sequence with no trailing newline is not clipped.
+        let (_guard, vault) = temp_vault("complete_utf8");
+        for (name, suffix) in [("two", "é"), ("three", "中"), ("four", "😀")] {
+            let rel = format!("{name}.md");
+            write_note(&vault, &rel, &format!("hi{suffix}"));
+            let (text, truncated) = read_note(&vault.join(&rel).to_string_lossy()).unwrap();
+            assert!(!truncated, "{name}");
+            assert_eq!(text, format!("hi{suffix}"), "{name}");
+        }
     }
 
     #[test]
