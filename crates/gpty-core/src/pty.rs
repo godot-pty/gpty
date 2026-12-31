@@ -702,11 +702,12 @@ impl PtyHandle {
 
     /// Hand bytes to the PTY's writer thread.
     ///
-    /// Never blocks: a full writer queue answers [`std::io::ErrorKind::WouldBlock`]
-    /// and the engine task retries after a yield. Blocking here would park a
-    /// tokio worker inside a synchronous write, where `abort` cannot reach it
-    /// and a pane close could never drop this handle to kill the child. The
-    /// bytes reach the child in order, once the child reads.
+    /// Never blocks: a full writer queue answers [`std::io::ErrorKind::WouldBlock`],
+    /// and the engine task keeps the write queued and retries it from its
+    /// select loop on a short timer. Blocking here would park a tokio worker
+    /// inside a synchronous write, where `abort` cannot reach it and a pane
+    /// close could never drop this handle to kill the child. The bytes reach
+    /// the child in order, once the child reads.
     fn send(&self, data: &[u8]) -> Result<(), std::io::Error> {
         match self.writer_tx.try_send(data.to_vec()) {
             Ok(()) => Ok(()),
