@@ -2205,7 +2205,10 @@ mod tests {
     fn a_non_canonical_vault_id_is_pruned_once_the_canonical_one_exists() {
         let (_tmp_path, path) = temp_db("prune_alias");
         let (_tmp_vault, vault) = temp_vault("prune_alias");
-        let root = root_str(&vault);
+        let root = std::fs::canonicalize(&vault)
+            .expect("the fixture vault canonicalizes")
+            .to_string_lossy()
+            .into_owned();
         let alias = format!("{root}/");
         write_note(&vault, "a.md", "# A alpha\n[[b]]\n");
         write_note(&vault, "b.md", "# B beta\n");
