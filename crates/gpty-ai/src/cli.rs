@@ -28,6 +28,7 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -126,19 +127,35 @@ async fn run_one_prompt(
         );
     }
     let child = spawn_child(config)?;
+    let relayed_terminal = Arc::new(AtomicBool::new(false));
     let result = timeout(
         PROMPT_TIMEOUT,
-        drive_child(child, config, request, cancel, turn_id, run_id, sink),
+        drive_child(
+            child,
+            config,
+            request,
+            cancel,
+            turn_id,
+            run_id,
+            sink,
+            &relayed_terminal,
+        ),
     )
     .await;
     match result {
-        Err(_) => Err(format!(
-            "cli backend timed out after {}s",
-            PROMPT_TIMEOUT.as_secs()
-        )),
+        Err(_) => {
+            if relayed_terminal.load(Ordering::Relaxed) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "cli backend timed out after {}s",
+                    PROMPT_TIMEOUT.as_secs()
+                ))
+            }
+        }
         Ok(Err(message)) => Err(message),
-        Ok(Ok(relayed_terminal)) => {
-            if !relayed_terminal && cancel.is_cancelled() {
+        Ok(Ok(relayed)) => {
+            if !relayed && cancel.is_cancelled() {
                 sink.emit(turn_id, run_id, AiEvent::Cancelled);
             }
             Ok(())
@@ -187,6 +204,7 @@ impl CliChild {
 /// Returns whether a terminal frame was relayed: a cancel that lands after
 /// the loop-top check but while that frame is read, or during the post-frame
 /// exit wait, must not become a second terminal `Cancelled` over the turn.
+#[allow(clippy::too_many_arguments)]
 async fn drive_child(
     mut child: Child,
     config: &SessionOpenRequest,
@@ -195,6 +213,7 @@ async fn drive_child(
     turn_id: u64,
     run_id: &str,
     sink: &EventSink,
+    relayed_shared: &AtomicBool,
 ) -> Result<bool, String> {
     let mut stdin = child
         .stdin
@@ -264,6 +283,7 @@ async fn drive_child(
             // reading: its child's lingering stdout is not a missing frame.
             // (tokio's ChildStdin::shutdown is a no-op; dropping closes it.)
             relayed_terminal = true;
+            relayed_shared.store(true, Ordering::Relaxed);
             drop(bridge.stdin.take());
             break;
         }
