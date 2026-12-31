@@ -1499,40 +1499,43 @@ impl VaultStore {
                 .ok()
                 .and_then(|path| path.into_os_string().into_string().ok())
         };
-        let mut live: Vec<&String> = Vec::new();
+        let mut live: Vec<(&String, Option<String>)> = Vec::new();
         let mut deleted = 0usize;
         for vault_id in &vaults {
             if Path::new(vault_id).is_dir() {
-                live.push(vault_id);
+                live.push((vault_id, canonical(vault_id)));
                 continue;
             }
-            deleted += self
-                .conn
-                .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
-            self.conn
-                .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+            deleted += self.drop_vault_rows(vault_id)?;
         }
-        let canonical_ids: HashSet<String> = live
+        let canonical_ids: HashSet<&str> = live
             .iter()
-            .filter_map(|vault_id| {
-                let canonical = canonical(vault_id)?;
-                (canonical.as_str() == vault_id.as_str()).then_some(canonical)
+            .filter_map(|(vault_id, canonical)| {
+                let canonical = canonical.as_deref()?;
+                (canonical == vault_id.as_str()).then_some(canonical)
             })
             .collect();
-        for vault_id in &live {
-            let Some(canonical) = canonical(vault_id) else {
+        for (vault_id, canonical) in &live {
+            let Some(canonical) = canonical.as_deref() else {
                 continue;
             };
-            if canonical.as_str() == vault_id.as_str() || !canonical_ids.contains(&canonical) {
+            if canonical == vault_id.as_str() || !canonical_ids.contains(canonical) {
                 continue;
             }
-            deleted += self
-                .conn
-                .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
-            self.conn
-                .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+            deleted += self.drop_vault_rows(vault_id)?;
         }
         Ok(deleted)
+    }
+
+    /// Delete every row indexed for one vault (its notes and their edges),
+    /// returning how many notes went.
+    fn drop_vault_rows(&self, vault_id: &str) -> Result<usize, rusqlite::Error> {
+        let notes = self
+            .conn
+            .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
+        self.conn
+            .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+        Ok(notes)
     }
 
     /// Notes indexed for one vault.
@@ -1547,10 +1550,7 @@ impl VaultStore {
     /// Forget one vault's notes.
     pub fn clear_vault(&self, vault_id: &str) -> Result<(), rusqlite::Error> {
         let _serialized = write_guard();
-        self.conn
-            .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
-        self.conn
-            .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+        self.drop_vault_rows(vault_id)?;
         Ok(())
     }
 
