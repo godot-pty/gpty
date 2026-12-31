@@ -258,18 +258,22 @@ demand evidence, not before.
 
 ## CONCEPT-15
 
-**Stop the observer migration from reverting concept toggles** - toggle_concept writes a {name,
-enabled: true} overlay and returns true (godot/scenes/autoloads/concept_manager.gd:322,335), but
-_merge_concepts runs _migrate_actions_target on every merge (:137-140), which forces enabled=false
-for observer-target actions (:583-589), and save_concepts -> _sanitize_concepts persists that false
-again. Either refuse the toggle for entries the migration disables (return false) or perform the
-migration as an explicit one-time rewrite that drops or rewrites the observer action so the stored
-flag is the one the merge honours. Add a regression test that toggles an observer-target concept on,
-reloads, and asserts the reported state matches the persisted state.
+**Stop the observer migration from reverting concept toggles** - `ConceptManager.toggle_concept`
+refuses any concept whose action targets the removed `observer` pane and returns false without
+writing an overlay. The migration (`_migrate_actions_target`) pins such concepts disabled at merge
+and save time, so a `{name, enabled: true}` overlay could never stick: the toggle reported success
+while `_merge_concepts` and `_sanitize_concepts` forced the flag back to false. The observer-target
+predicate is now one helper (`_has_observer_target`) shared by the migration and the toggle, so the
+rule is applied on the toggle path as well as merge/save. Rewriting or dropping the observer action
+was rejected: it would leave an enabled concept with no routable target, and migrating observer to
+inspector is explicitly forbidden. Verified by
+`test_toggle_refuses_an_observer_target_concept_so_state_is_honest` in
+`godot/tests/unit/test_concept_manager.gd` (seeds an observer-target concept, asserts
+`toggle_concept` returns false, reloads and asserts the reported and persisted `enabled` flags
+agree) plus the existing migration/merge tests; `test_settings_concepts.gd` and
+`test_ipc_dispatch_contract.gd` pass.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_30.gd *
-test_toggle_reports_true_but_the_observer_rule_stays_disabled 1/1 passed.. Command:
-`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_30.gd`.
+Commits: 11b0fcd
 
 ## CONCEPT-16
 
