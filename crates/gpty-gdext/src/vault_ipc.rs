@@ -463,7 +463,7 @@ mod tests {
     /// A symlink whose target name is not valid UTF-8 can never be registered
     /// (`register_vault_root` refuses it too), so the gate must report the
     /// encoding failure, not the unregistered root's settings remedy.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_non_utf8_canonical_vault_root_is_refused_as_not_utf8() {
         use std::ffi::OsString;

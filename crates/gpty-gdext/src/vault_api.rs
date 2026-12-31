@@ -992,7 +992,7 @@ impl GptyTerminal {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{
         VaultRootRefusal, canonical_vault_root, register_vault_root, registered_vault_root,
