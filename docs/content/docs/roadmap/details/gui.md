@@ -6228,17 +6228,20 @@ Commits: d499c6d
 
 ## GUI-241
 
-**Reset graph node modulate to neutral white** - _update_error_display resets non-error nodes with
-self_modulate = UiPalette.active().TEXT (godot/scenes/ui/concept_graph_editor.gd:615-618), but TEXT
-is label ink (#e6e8ec dark, #1b1e24 light per ui_palette.gd), not white; because self_modulate
-multiplies the rendered colour, every clean node is permanently tinted — slightly dim in dark mode,
-almost black in light mode. Use Color(1,1,1,1) or a named neutral constant for the reset. Add a
-headless assertion that after a rebuild with no errors every node's self_modulate equals
-Color(1,1,1,1) under both palettes.
+**Reset graph node modulate to neutral white** - fixed 2026-12-31. `_update_error_display()` reset
+clean nodes' `self_modulate` to `UiPalette.active().TEXT` (label ink, `#e6e8ec` dark / `#1b1e24`
+light); because `self_modulate` multiplies the rendered colour, every clean graph node was
+permanently tinted — dim in dark mode, near-black in light mode. The clean reset is now identity
+white `Color(1, 1, 1, 1)`; error-referenced nodes still take `UiPalette.active().DANGER`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_41.gd *
-test_clean_node_is_reset_to_ink_instead_of_white 1/1 passed.. Command: `GODOT=/tmp/godot-4.7.2/godot
-./scripts/gut-check test_ocr_repro_41.gd`.
+Headless regression test: `test_clean_nodes_reset_to_neutral_white_under_both_palettes` in
+`godot/tests/integration/test_concept_graph_editor.gd` opens a clean rule set, rebuilds the canvas
+under `UiPalette.MODE_DARK` and `UiPalette.MODE_LIGHT`, asserts no errors, and asserts every node's
+`self_modulate == Color(1, 1, 1, 1)`. Before the fix it failed under both palettes (dark `#e6e8ec`,
+light `#1b1e24`); after the fix `GODOT=<pinned 4.7.2> ./scripts/gut-check
+test_concept_graph_editor.gd` passed 12/12 tests with 135 asserts.
+
+Commits: 7b0ae19
 
 ## GUI-242
 
