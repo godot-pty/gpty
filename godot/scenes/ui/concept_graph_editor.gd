@@ -615,7 +615,9 @@ func _update_error_display() -> void:
 	for id in _node_names:
 		var gn := _graph.get_node_or_null(NodePath(_node_names[id]))
 		if gn is GraphNode:
-			gn.self_modulate = UiPalette.active().DANGER if error_ids.has(id) else UiPalette.active().TEXT
+			# self_modulate multiplies the node's colours: a clean node must reset
+			# to identity white, not the palette's ink (which tinted every node).
+			gn.self_modulate = UiPalette.active().DANGER if error_ids.has(id) else Color(1, 1, 1, 1)
 
 ## The error tint is a palette colour: a switch while the editor is open must
 ## re-tint the nodes. The frames' 12 % accent wash refreshes on the next open
