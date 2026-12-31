@@ -431,13 +431,14 @@ mod tests {
         *AFTER_PUBLISH.lock().unwrap() = None;
     }
 
-    /// Disarm the BEFORE_PUBLISH hook and release a parked handler on drop,
-    /// so a panic before the hook is consumed cannot leave it armed for the
-    /// next `#[serial]` test. When a parked handler is released on the panic
-    /// path, wait for its post-publish acknowledgement and scrub the shared
-    /// state: dropping the `JoinHandle` neither waits for nor aborts the
-    /// blocking task, so a late push would otherwise race the next test's
-    /// `clear_state`.
+    /// Release a parked handler on drop, wait for its post-publish
+    /// acknowledgement, scrub the shared state, and only then disarm both
+    /// hooks. The hooks stay armed through the wait: clearing `BEFORE_PUBLISH`
+    /// or `AFTER_PUBLISH` first drops the parked handler's `release_rx` or the
+    /// acknowledgement's `published_tx`, which would skip the wait and let the
+    /// released blocking task race the next test's `clear_state` (dropping the
+    /// `JoinHandle` neither waits for nor aborts the blocking task). Only a
+    /// handler that never runs pays the `recv_timeout`.
     struct BeforePublishGuard {
         release_tx: Option<std::sync::mpsc::Sender<()>>,
         published_rx: std::sync::mpsc::Receiver<()>,
@@ -463,15 +464,14 @@ mod tests {
 
     impl Drop for BeforePublishGuard {
         fn drop(&mut self) {
+            if let Some(tx) = self.release_tx.take() {
+                let _ = tx.send(());
+            }
+            let _ = self.published_rx.recv_timeout(GDS_RESPONSE_TIMEOUT);
+            PENDING_REQUESTS.lock().unwrap().clear();
+            PENDING_RESPONSES.lock().unwrap().clear();
             *BEFORE_PUBLISH.lock().unwrap() = None;
             *AFTER_PUBLISH.lock().unwrap() = None;
-            if let Some(tx) = self.release_tx.take() {
-                if tx.send(()).is_ok() {
-                    let _ = self.published_rx.recv_timeout(GDS_RESPONSE_TIMEOUT);
-                    PENDING_REQUESTS.lock().unwrap().clear();
-                    PENDING_RESPONSES.lock().unwrap().clear();
-                }
-            }
         }
     }
 
