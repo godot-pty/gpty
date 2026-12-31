@@ -1306,6 +1306,13 @@ fn ensure_private_dir(dir: &Path) -> Result<(), NoteError> {
     Ok(())
 }
 
+/// The canonical spelling of a vault root, when it resolves to a UTF-8 path.
+fn canonical_vault_id(vault_id: &str) -> Option<String> {
+    std::fs::canonicalize(vault_id)
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+}
+
 /// The vault index.
 pub struct VaultStore {
     conn: Connection,
@@ -1483,8 +1490,10 @@ impl VaultStore {
     /// dead or duplicate scopes.
     ///
     /// A non-canonical id is dropped only when its canonical spelling is also
-    /// indexed: a caller that still indexes under a non-canonical spelling
-    /// keeps its rows until the canonical spelling appears.
+    /// indexed: rows written directly under a non-canonical spelling are kept
+    /// until the canonical spelling appears. [`index_vault`] itself keys its
+    /// rows by the canonical spelling, so a pass through an alias cannot undo
+    /// itself here.
     pub fn prune_dead_vaults(&self) -> Result<usize, rusqlite::Error> {
         let _serialized = write_guard();
         let mut stmt = self
@@ -1494,16 +1503,11 @@ impl VaultStore {
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         drop(stmt);
-        let canonical = |vault_id: &str| {
-            std::fs::canonicalize(vault_id)
-                .ok()
-                .and_then(|path| path.into_os_string().into_string().ok())
-        };
         let mut live: Vec<(&String, Option<String>)> = Vec::new();
         let mut deleted = 0usize;
         for vault_id in &vaults {
             if Path::new(vault_id).is_dir() {
-                live.push((vault_id, canonical(vault_id)));
+                live.push((vault_id, canonical_vault_id(vault_id)));
                 continue;
             }
             deleted += self.drop_vault_rows(vault_id)?;
@@ -1890,7 +1894,10 @@ impl VaultStore {
 /// The walk decides which files are notes; a note whose `mtime`/`size` match
 /// the index is not re-read, one that changed is re-indexed, one that vanished
 /// is dropped (only from a complete walk — a truncated list would delete the
-/// notes it did not reach), and rows for dead vault roots are pruned.
+/// notes it did not reach), and rows for dead vault roots are pruned. Rows are
+/// keyed by the vault's canonical spelling when the root resolves, so a
+/// trailing slash, a `/./..` detour, or a symlink alias cannot write an id
+/// that the prune in the same call drops.
 pub fn index_vault(store: &mut VaultStore, root: &str) -> Result<IndexOutcome, rusqlite::Error> {
     index_vault_limited(store, root, MAX_NOTES, MAX_DEPTH)
 }
@@ -1903,8 +1910,12 @@ pub fn index_vault_limited(
     max_notes: usize,
     max_depth: usize,
 ) -> Result<IndexOutcome, rusqlite::Error> {
-    let scan = scan_vault_limited(root, max_notes, max_depth);
-    let indexed = store.indexed(root)?;
+    // Key the pass by the canonical spelling when the root resolves, so an
+    // alias cannot upsert rows that `prune_dead_vaults` drops in this same
+    // call while the outcome still reports them as added.
+    let root = canonical_vault_id(root).unwrap_or_else(|| root.to_string());
+    let scan = scan_vault_limited(&root, max_notes, max_depth);
+    let indexed = store.indexed(&root)?;
     let mut rows = Vec::new();
     let mut added = 0usize;
     let mut updated = 0usize;
@@ -1925,7 +1936,7 @@ pub fn index_vault_limited(
                     added += 1;
                 }
                 rows.push(NoteRow {
-                    vault_id: root.to_string(),
+                    vault_id: root.clone(),
                     rel_path: note.rel_path.clone(),
                     mtime: note.mtime,
                     size: note.size,
@@ -1943,7 +1954,7 @@ pub fn index_vault_limited(
         0
     } else {
         let known: Vec<String> = scan.notes.iter().map(|n| n.rel_path.clone()).collect();
-        store.remove_missing(root, &known)?
+        store.remove_missing(&root, &known)?
     };
     store.prune_dead_vaults()?;
     if added > 0 || removed > 0 {
@@ -1953,7 +1964,7 @@ pub fn index_vault_limited(
         // target that vanished loses its resolution, and a stem that is now
         // shared stops resolving. An ordinary pass — nothing added, nothing
         // removed — writes nothing.
-        store.reresolve_links(root)?;
+        store.reresolve_links(&root)?;
     }
     Ok(IndexOutcome {
         notes: scan.notes,
@@ -2213,14 +2224,45 @@ mod tests {
         write_note(&vault, "a.md", "# A alpha\n[[b]]\n");
         write_note(&vault, "b.md", "# B beta\n");
         let mut store = VaultStore::open(&path).unwrap();
-        index_vault(&mut store, &alias).unwrap();
-        assert_eq!(store.note_count(&alias).unwrap(), 2);
-        assert_eq!(store.links_for(&alias, "b.md").unwrap().backlinks.len(), 1);
 
-        // The canonical pass writes the canonical id and drops the duplicate.
-        index_vault(&mut store, &root).unwrap();
+        // An index pass through the alias keys its rows by the canonical
+        // spelling, so the prune in the same call keeps them and the reported
+        // counts are rows the store still holds.
+        let outcome = index_vault(&mut store, &alias).unwrap();
+        assert_eq!((outcome.added, outcome.updated, outcome.removed), (2, 0, 0));
         assert_eq!(store.note_count(&root).unwrap(), 2);
         assert_eq!(store.note_count(&alias).unwrap(), 0);
+        assert_eq!(store.links_for(&root, "b.md").unwrap().backlinks.len(), 1);
+        assert_eq!(store.search_user_text(&root, "alpha", 10).unwrap().len(), 1);
+
+        // Even with the canonical id already indexed, a pass through the alias
+        // updates the canonical rows it reports rather than writing rows the
+        // prune drops.
+        write_note(&vault, "a.md", "# A alpha changed\n[[b]]\n");
+        let outcome = index_vault(&mut store, &alias).unwrap();
+        assert_eq!((outcome.added, outcome.updated, outcome.removed), (0, 1, 0));
+        assert_eq!(store.note_count(&root).unwrap(), 2);
+        assert_eq!(store.note_count(&alias).unwrap(), 0);
+        assert_eq!(
+            store.search_user_text(&root, "changed", 10).unwrap().len(),
+            1
+        );
+
+        // A row left under the non-canonical spelling is dropped once the
+        // canonical spelling is indexed.
+        store
+            .upsert_batch(&[NoteRow {
+                vault_id: alias.clone(),
+                rel_path: "stale.md".into(),
+                mtime: 1,
+                size: 1,
+                title: "Stale".into(),
+                body: "stale".into(),
+            }])
+            .unwrap();
+        assert_eq!(store.prune_dead_vaults().unwrap(), 1);
+        assert_eq!(store.note_count(&alias).unwrap(), 0);
+        assert_eq!(store.note_count(&root).unwrap(), 2);
         assert!(
             store
                 .links_for(&alias, "b.md")
@@ -2228,20 +2270,24 @@ mod tests {
                 .backlinks
                 .is_empty()
         );
-        assert_eq!(store.links_for(&root, "b.md").unwrap().backlinks.len(), 1);
-        assert_eq!(store.search_user_text(&root, "alpha", 10).unwrap().len(), 1);
-        assert!(
-            store
-                .search_user_text(&alias, "alpha", 10)
-                .unwrap()
-                .is_empty()
-        );
 
         // A lone non-canonical id is left alone until its canonical twin appears.
         store.clear_vault(&root).unwrap();
-        index_vault(&mut store, &alias).unwrap();
+        store
+            .upsert_batch(&[NoteRow {
+                vault_id: alias.clone(),
+                rel_path: "a.md".into(),
+                mtime: 1,
+                size: 1,
+                title: "A".into(),
+                body: "alpha".into(),
+            }])
+            .unwrap();
         assert_eq!(store.prune_dead_vaults().unwrap(), 0);
-        assert_eq!(store.note_count(&alias).unwrap(), 2);
+        assert_eq!(store.note_count(&alias).unwrap(), 1);
+        index_vault(&mut store, &root).unwrap();
+        assert_eq!(store.note_count(&root).unwrap(), 2);
+        assert_eq!(store.note_count(&alias).unwrap(), 0);
     }
 
     #[test]
