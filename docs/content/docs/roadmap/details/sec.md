@@ -1455,17 +1455,28 @@ executed in this round (Linux host); the platform rule is testable on every plat
 
 ## SEC-72
 
-**Block remaining startup-evaluation env vectors in the denylist** - SEC-66 added `PYTHONPATH` and
-`PYTHONHOME` to `BLOCKED_ENV_KEYS` (`crates/gpty-core/src/pty.rs`), but the hosted deepseek-flash
-rescan of 2026-12-14 flagged further env-only code-execution vectors still missing from the same
-table: `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` (git reads the named config, which can set
-`core.pager`, aliases, `core.fsmonitor`, `core.sshCommand` and hooks), `GIT_CONFIG_COUNT` with
-`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` (the `_n` suffix is dynamic, so the exact-name table
-needs a prefix rule in `blocked_env_key_for` alongside the count), `OPENSSL_CONF` (OpenSSL loads the
-named config, including engines/providers and included files), and `XONSHRC` (xonsh startup rc, the
-same shell-startup class as `ZDOTDIR`). They reach spawn through the same user-owned
-`shell_env`/`PaneEnvStore` overlay that SEC-19 left `sanitize_envs` as the floor for, so the fix is
-the same table plus the prefix rule, the rationale beside the existing git entries,
-`security.md`/`SECURITY.md` mirrors, and a `sanitize_envs` test covering every new key and a
-`GIT_CONFIG_KEY_0` spelling (with the Windows case-rule check). The rescan evidence is inference
-from each tool's documented env handling; none of these vectors was executed in this round.
+**Block remaining startup-evaluation env vectors in the denylist** - `crates/gpty-core/src/pty.rs`
+now blocks `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_COUNT`, `OPENSSL_CONF` and
+`XONSHRC` in `BLOCKED_ENV_KEYS`, with the git rationale beside the existing git entries and the
+OpenSSL/xonsh rationale on their entries. A `BLOCKED_ENV_PREFIXES` table adds `GIT_CONFIG_KEY_` and
+`GIT_CONFIG_VALUE_` prefix matching in `blocked_env_key_for` (exact-case on Unix,
+ASCII-case-insensitive on Windows alongside the exact keys), so the numbered git config pairs are
+dropped as well as the count; the `LD_*`/`DYLD_*` Unix-only exact-case exception is unchanged.
+`sanitize_envs` stays the single spawn choke point (`PtyHandle::spawn_with_cwd`; `cli_view` shares
+the blocklist).
+
+`sanitize_envs_drops_startup_evaluation_keys` now includes every new key plus a `GIT_CONFIG_KEY_0`
+/`GIT_CONFIG_VALUE_0` pair and leaves `EDITOR=vim`; before the fix it failed with all seven entries
+surviving. `blocklist_case_rule_on_windows_only` pins Windows case-insensitive matching for each new
+exact key and dynamic prefix and Unix exact-case matching (lowercase variants survive on Unix). The
+Windows-only `sanitize_envs_case_matches_on_windows` test adds lowercase forms; the Windows runtime
+was not executed on this Linux host, as with SEC-71, and the platform rule is tested cross-platform
+through `blocked_env_key_for`.
+
+`docs/content/docs/agents/security.md` and `SECURITY.md` list the new keys and prefix rule, and
+`godot/docs.json` is rebuilt. Verified with `cargo fmt --all -- --check`, `cargo clippy --workspace
+-- -D warnings`, `cargo test -p gpty-core`, `cargo test --workspace`, `python3 scripts/docs-check`
+and `./scripts/build-docs --check`. The rescan evidence remains inference from each tool's
+documented env handling; no git/OpenSSL/xonsh runtime side-effect recipe was executed.
+
+Commits: dca73cb
