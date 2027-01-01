@@ -1610,7 +1610,14 @@ impl VaultStore {
     /// (the next index pass only calls this when the note set moves again).
     pub fn reresolve_links(&self, vault_id: &str) -> Result<usize, rusqlite::Error> {
         let _serialized = write_guard();
-        let tx = self.conn.unchecked_transaction()?;
+        // IMMEDIATE: this transaction reads before its first write. A deferred
+        // read snapshot that another process commits over cannot upgrade to a
+        // writer — SQLite returns SQLITE_BUSY_SNAPSHOT without invoking the
+        // busy handler, so busy_timeout cannot absorb the contention.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let notes: Vec<String> = {
             let mut stmt = tx.prepare_cached("SELECT rel_path FROM notes WHERE vault_id = ?1")?;
             stmt.query_map(params![vault_id], |row| row.get(0))?
