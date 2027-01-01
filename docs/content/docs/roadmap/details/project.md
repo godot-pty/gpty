@@ -680,3 +680,31 @@ scripts/factory ctl stop
 ```
 
 - Keep the existing one-round CLI fully usable without `serve`; preserve `scripts/pr push` as the only push path and do not add PR/merge automation. Add selftests for allowlisted commands, stale/wrong-repo/wrong-PID rejection, boundary pause and resume, paused-lock refusal, reload/re-exec after script change, clean stop, transient-vs-permanent retry policy, dirty-worktree preservation, and statistics events. Update `scripts/factory-readme.md`, the repository map, `scripts/ci-classes.env` if new scripts are added, `docs/content/docs/agents/roadmap-workflow.md`, and generated docs.
+
+**Follow-ups from the supervised v0.8.10 run** (32/32 rounds completed in ~19 h,
+two gate repairs, two 8-hour budget stops):
+
+- Add a planned round-boundary stop (`stop --after-round` or `drain`): finish the active row
+  through its push and accounting, then exit without selecting the next row or leaving an
+  abandoned `active.json`. A plain phase-boundary stop leaves the round resumable; stopping
+  after a completed row must not create a new round that needs manual cleanup, and the operator
+  must not need an external watcher script to implement it.
+- Treat `--max-total-time` as a round-boundary stop: check it before selecting the next row
+  instead of letting it fire inside an in-flight fix, OCR scan, commit hook, or push. Both hard
+  stops in the supervised v0.8.10 run (`IPC-49` and `CORE-47`) were the default 8 h total-time
+  cap killing an in-flight fix phase and leaving an orphaned pre-commit hook process group. On
+  any timeout, terminate the whole worker process group and reap hook children; report the real
+  reason (`total-time budget reached` vs `--max-time` phase timeout) in output, `status`, and
+  `stats` instead of `OMP phase fix-x failed (exit 124)`.
+- For `--rounds 0` (drain the selection), default `--max-total-time` to unlimited (`0`) or
+  require an explicit budget; a resumed round must preserve the budget overrides applied to it
+  (PROJECT-30 records the values).
+- Close the recurring Windows cross-check gap in worker guidance or gates: test-only helpers and
+  imports must be gated (`#[cfg(test)]`, `#[cfg(unix)]`, or `#[cfg(all(test, unix))]`) and/or
+  checked with a cheap Windows-target `cargo check`/clippy step before commit. Two of 32 rows
+  (`AGENT-36`: `dead_code` on `gpty-ai` `test_sink`/`take_queued`; `CORE-39`: unused `super::*`
+  import in `crates/gpty-core/src/file.rs`) needed a gate-repair round solely for Windows lint
+  failures in test code.
+- Record the budget snapshot and stop reason in `stats` (PROJECT-30) and expose remaining
+  budgets in `status` so a future supervisor run can be audited without scanning `ci-check`
+  logs.
