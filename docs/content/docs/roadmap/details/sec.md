@@ -1313,18 +1313,23 @@ tests passing.
 
 ## SEC-65
 
-**Match the env blocklist case-insensitively on Windows** - sanitize_envs matches BLOCKED_ENV_KEYS
-with exact-case contains (pty.rs:142), and the in-code justification is scoped to dynamic loaders
-('case variants are inert'), but GPTY_SECRET and GPTY_SOCKET are control credentials and Windows env
-lookups plus Rust's Command env handling are case-insensitive, so an entry spelled gpty_secret
-survives the filter and re-injects the variable the child sees as GPTY_SECRET, defeating the
-env_remove in spawn_with_cwd. Compare case-insensitively under cfg(windows) for the GPTY_* keys
-while keeping the dynamic-loader names Unix-only. Gate with a Windows-only unit test asserting
-`sanitize_envs(vec![("gpty_secret","x"),("gpty_socket","y")])` drops both; recipe only, not run.
+**Match the env blocklist case-insensitively on Windows** - `sanitize_envs` compared
+`BLOCKED_ENV_KEYS` with exact-case `contains`, so on Windows a pane-env entry spelled `gpty_secret`
+or `gpty_socket` survived the filter and reached the child as `GPTY_SECRET`/`GPTY_SOCKET`,
+re-injecting the control credential the inherited-env strip in `spawn_with_cwd` had removed.
+`blocked_env_key`/`blocked_env_key_for` (`crates/gpty-core/src/pty.rs`) now match the `GPTY_*`
+namespace case-insensitively on Windows while the dynamic-loader and startup-evaluation names keep
+exact-case matching (lowercase variants are inert). Tests:
+`blocklist_matches_gpty_keys_case_insensitively_on_windows_only` exercises the platform rule on
+every platform; the `#[cfg(windows)]` `sanitize_envs_drops_gpty_keys_case_insensitively_on_windows`
+asserts the real filter drops `gpty_secret`/`gpty_socket` and keeps `HOME`. Reproduced before the
+fix with a temporary integration test: `sanitize_envs` kept
+`[("gpty_secret","x"),("gpty_socket","y")]` while dropping `GPTY_SECRET`. Verified with `cargo fmt
+--all -- --check`, `cargo clippy --workspace -- -D warnings`, `cargo test -p gpty-core`, and the
+Windows-target workspace check (`RUSTFLAGS=-Dwarnings cargo check --workspace --tests --locked
+--target x86_64-pc-windows-msvc`). Updated `docs/content/docs/agents/security.md` and `SECURITY.md`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-core --test ocr_repro_13` shows
-lowercase gpty_secret/gpty_socket survive sanitize_envs while exact-case GPTY_SECRET/GPTY_SOCKET are
-dropped; Windows case-insensitive override impact is inferred from env semantics (Linux run).
+Commits: 6f75909
 
 ## SEC-66
 
