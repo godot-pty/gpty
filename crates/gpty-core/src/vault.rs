@@ -1604,31 +1604,44 @@ impl VaultStore {
     /// not change), a target can vanish, and a stem two notes now share must
     /// stop resolving. The index pass calls this only when the set actually
     /// moved (`added`/`removed`), so an ordinary pass writes nothing here.
+    ///
+    /// Every update commits together: a failure partway through rolls back the
+    /// whole pass, so the derived resolutions can never be left half-updated
+    /// (the next index pass only calls this when the note set moves again).
     pub fn reresolve_links(&self, vault_id: &str) -> Result<usize, rusqlite::Error> {
         let _serialized = write_guard();
-        let notes = self.note_paths(vault_id)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let notes: Vec<String> = {
+            let mut stmt = tx.prepare_cached("SELECT rel_path FROM notes WHERE vault_id = ?1")?;
+            stmt.query_map(params![vault_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?
+        };
         let refs: Vec<&str> = notes.iter().map(String::as_str).collect();
         let index = links::NoteIndex::new(&refs);
         let rows: Vec<(String, i64, String, Option<String>)> = {
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT src, seq, target, resolved FROM links WHERE vault_id = ?1",
+            let mut stmt = tx.prepare_cached(
+                "SELECT src, seq, target, resolved FROM links
+                 WHERE vault_id = ?1 ORDER BY src, seq",
             )?;
             stmt.query_map(params![vault_id], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<Result<_, _>>()?
         };
-        let mut update = self.conn.prepare_cached(
-            "UPDATE links SET resolved = ?1 WHERE vault_id = ?2 AND src = ?3 AND seq = ?4",
-        )?;
         let mut changed = 0usize;
-        for (src, seq, target, was) in rows {
-            let now = index.resolve(&target).note().map(str::to_string);
-            if now != was {
-                update.execute(params![now, vault_id, src, seq])?;
-                changed += 1;
+        {
+            let mut update = tx.prepare_cached(
+                "UPDATE links SET resolved = ?1 WHERE vault_id = ?2 AND src = ?3 AND seq = ?4",
+            )?;
+            for (src, seq, target, was) in rows {
+                let now = index.resolve(&target).note().map(str::to_string);
+                if now != was {
+                    update.execute(params![now, vault_id, src, seq])?;
+                    changed += 1;
+                }
             }
         }
+        tx.commit()?;
         Ok(changed)
     }
 
@@ -3038,6 +3051,65 @@ mod tests {
         assert_eq!(final_links.outgoing[1].resolved, None);
         assert_eq!(final_links.outgoing[1].target, "gone");
         assert_eq!(final_links.unresolved.len(), 1);
+    }
+
+    #[test]
+    fn a_mid_loop_failure_leaves_no_partial_resolutions() {
+        let (_tmp_path, path) = temp_db("links_tx");
+        let (_tmp_vault, vault) = temp_vault("links_tx");
+        let root = root_str(&vault);
+        let mut store = VaultStore::open(&path).unwrap();
+        store
+            .upsert_batch(&rows(
+                &root,
+                &[("a.md", "# A\n[[later]]\n"), ("z.md", "# Z\n[[later]]\n")],
+            ))
+            .unwrap();
+        assert!(
+            store.links_for(&root, "a.md").unwrap().outgoing[0]
+                .resolved
+                .is_none()
+        );
+        store
+            .upsert_batch(&rows(&root, &[("later.md", "# Later\n")]))
+            .unwrap();
+
+        // Fail the second update (sorted by src, z.md comes after a.md). Without
+        // one transaction, a.md's resolution has already committed when z.md
+        // aborts, leaving the vault partially re-resolved forever.
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_z BEFORE UPDATE ON links
+                 WHEN old.src = 'z.md'
+                 BEGIN SELECT RAISE(ABORT, 'forced mid-loop failure'); END;",
+            )
+            .unwrap();
+        assert!(store.reresolve_links(&root).is_err());
+        assert_eq!(
+            store.links_for(&root, "a.md").unwrap().outgoing[0].resolved,
+            None,
+            "a.md's update must roll back with the failed transaction"
+        );
+        assert_eq!(
+            store.links_for(&root, "z.md").unwrap().outgoing[0].resolved,
+            None
+        );
+
+        store.conn.execute_batch("DROP TRIGGER fail_z;").unwrap();
+        assert_eq!(store.reresolve_links(&root).unwrap(), 2);
+        assert_eq!(
+            store.links_for(&root, "a.md").unwrap().outgoing[0]
+                .resolved
+                .as_deref(),
+            Some("later.md")
+        );
+        assert_eq!(
+            store.links_for(&root, "z.md").unwrap().outgoing[0]
+                .resolved
+                .as_deref(),
+            Some("later.md")
+        );
     }
 
     #[test]
