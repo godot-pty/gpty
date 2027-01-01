@@ -973,22 +973,42 @@ Commits: 267a9d8
 
 ## IPC-52
 
-**Type-check timeout_ms before calling int() in IPC handlers** - `godot/scenes/terminal/ipc_handlers.gd:111`
-`timeout_ms` comes straight from caller-supplied JSON and is coerced with `int()` without a type
-check. In GDScript 4 `String`→`int` is not a valid Variant conversion (that is why `String.to_int()`
-exists), so `{"timeout_ms": "5000"}`, `{"timeout_ms": []}` or `{"timeout_ms": {}}` raises a runtime
-conversion error *inside* `dispatch_request` — which, per this file's own `request_params`
-docstring, aborts the poll loop and leaves every other request already drained from the Rust queue
-neither handled nor answered. This is the exact batch-loss failure `request_params` was written to
-prevent, and it contradicts the standard `newPane` sets for `focus` ("a value that is not a boolean
-is refused rather than coerced"). Validate the type first (accept int/float only, refuse everything
-else with `bad_param`) and only then `clampi`. The same unchecked coercion appears at `paneRead`'s
-`int(params.get("lines", 200))` and at the envelope-level `int(req.get("timeout_ms", 0))` in the
-`paneView`/`pluginInstall` arms. Verified 2026-12-15: Line 111 coerces caller JSON with int() and no
-typeof check, unlike the explicit TYPE_BOOL guard at 144-145. A String/Array/Dictionary timeout_ms
-raises a conversion error inside dispatch_request, aborting the batch and losing already-drained
-requests. Recipe: Send a paneWait request with {"timeout_ms": "5000"} plus a second valid request in
-the same batch and observe the conversion error dropping both. Consequence inferred, not reproduced.
+**Type-check timeout_ms before calling int() in IPC handlers** - implemented in `3ce4820083`
+(`fix(ipc): type-check numeric request fields before int() coercion`, `Cause: untrusted-input`):
+`WorkspaceIpcHandlers` in `godot/scenes/terminal/ipc_handlers.gd` now reads every request-derived
+number through `number_param(source, key, default)` - int or float accepted, any other Variant
+refused with `bad_param` (`-32602`). `paneWait`'s `timeout_ms` (default 10000, clamped 100..60000)
+and `paneRead`'s `lines` (default 200, clamped 1..2000) go through it before `clampi`, and
+`dispatch_request` validates the envelope `timeout_ms` once at entry before the `paneView` graph and
+`pluginInstall` arms read it.
+
+Reproduced on Godot 4.7.2 before the fix: `int([])`, `int({})` and `int(null)` raise `Invalid call.
+Nonexistent 'int' constructor` inside `dispatch_request`, aborting the drain loop and dropping every
+request already drained behind the bad one. Correction to the row's premise: `int("5000")` does not
+raise (it returns 5000); only Array, Dictionary and null raise. The fixed contract still refuses a
+String number with `-32602` because JSON numbers arrive as int/float only.
+
+Tests in `godot/tests/integration/test_ipc_dispatch_contract.gd`:
+`test_a_non_numeric_timeout_costs_only_its_own_answer` (a `paneWait` with `"timeout_ms": []`
+followed by a valid `paneStatus` in the same batch - the bad request answers `-32602` naming
+`timeout_ms`, books no pending wait, and the valid one still succeeds),
+`test_a_non_numeric_envelope_timeout_is_refused` (String/Array/Dictionary/null envelope `timeout_ms`
+refused `-32602`), plus refusal-table rows for `timeout_ms` and `lines` as Array, Dictionary, String
+and null. Existing `test_a_pane_wait_is_booked_rather_than_answered_in_the_batch` (JSON float 500)
+and `paneRead` lines tests stay green. `crates/gpty-cli/src/commands/wire.rs`'s handler-key scanner
+now reads `number_param(params, "…")` as well as `params.get("…")`, keeping `pane-wait`/`pane-read`
+keys in `wire_keys_are_the_keys_the_handlers_read`.
+
+Verification: `GODOT=<4.7.2> ./scripts/gut-check test_ipc_dispatch_contract.gd` (51 tests, 619
+asserts passed), `cargo test -p gpty` (106 passed), `cargo fmt --all -- --check`, `cargo clippy -p
+gpty --all-targets -- -D warnings`, `python3 scripts/docs-check`, `./scripts/build-docs --check`,
+`./scripts/roadmap audit`.
+
+Doc mirrors: `docs/content/docs/agents/security.md` IPC params contract, `SECURITY.md`
+control-socket hardening guard, `.agents/skills/gpty-public-surface/SKILL.md` Params bullet,
+`godot/docs.json` rebuilt.
+
+Commits: 3ce4820
 
 ## IPC-53
 
