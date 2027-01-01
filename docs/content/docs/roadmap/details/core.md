@@ -710,19 +710,32 @@ Commits: af01017
 
 ## CORE-40
 
-**Check the source parent for symlink escape before renaming a vault note** - rename_vault_note
-(crates/gpty-core/src/vault.rs:701-704) validates only the lexical note_path plus metadata for the
-source and calls ensure_directory_inside solely on `dest.parent()`; the source parent is never
-canonicalization-checked, and std::fs::rename follows intermediate symlinks, so a symlinked source
-directory can move an outside file into the vault. Recipe: a tempdir root with `root/src` symlinked
-to a directory holding a.md, then rename_vault_note(root, `src/a.md`, `dst/b.md`) is expected to
-return Err but today succeeds. Validate that `path.parent()` resolves inside the vault before
-renaming, mirroring the destination check. Cover it with a symlinked-source unit test alongside the
-existing rename containment tests.
+**Check the source parent for symlink escape before renaming a vault note** - `vault::rename_vault_note`
+validated only the lexical source path and called `file::ensure_directory_inside` on the destination
+parent, so `std::fs::rename` followed a source directory symlinked out of the vault and moved an
+outside note in (reproduced 2026-12-15 on `docs/ocr-triage-repro`: `rename_vault_note(vault,
+"src/a.md", "dst/b.md")` returned `Ok(())` and the outside file landed at `vault/dst/b.md`). The
+source parent now resolves through `file::ensure_directory_inside(root, &src_dir, rel_path)` exactly
+like the destination: the checked canonical path joined with the validated file name is what
+`metadata` and `std::fs::rename` act on, so a source directory symlinked outside the vault answers
+`NoteError::Outside` and the outside file stays put, while a vanished or non-directory source parent
+still answers `NotFound`. The source entry itself still moves as a link, its target untouched.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: rename_vault_note(vault, "src/a.md", "dst/b.md") ->
-Ok(()) observed: outside/a.md now lives at vault/dst/b.md. Command: `cargo test -p gpty-core --test
-ocr_repro_20 -- --nocapture`.
+Tests: `vault::tests::create_and_rename_refuse_a_directory_symlinked_out_of_the_vault` (unix; `src`
+symlinked to an outside directory holding `a.md`, `rename_vault_note(&root, "src/a.md", "moved.md")`
+returns `NoteError::Outside`, the outside file's content is unchanged, and no destination claim
+remains) and `vault::tests::renaming_moves_the_note_and_refuses_an_existing_destination` (vanished
+and non-directory source parents return `NotFound`).
+
+Doc mirrors: `docs/content/docs/agents/security.md` vault containment bullet names a rename's source
+and destination; `docs/content/docs/agents/rust.md` creating/renaming/deleting paragraph mirrors the
+same rule; `godot/docs.json` rebuilt.
+
+Verification: `cargo test -p gpty-core --lib vault::tests` (67 passed); `cargo test -p gpty-core`
+(368 lib + integration suites passed); `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --
+-D warnings`; `python3 scripts/docs-check`; `./scripts/build-docs`.
+
+Commits: acc2d0f
 
 ## CORE-41
 
