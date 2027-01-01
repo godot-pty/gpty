@@ -739,16 +739,32 @@ Commits: acc2d0f
 
 ## CORE-41
 
-**Open create_vault_note through the validated directory** - `crates/gpty-core/src/vault.rs:647`
-`ensure_directory_inside` canonicalizes `dir` and checks containment, but the file is then opened on
-the non-canonical `path`. If the parent directory is swapped to an outside symlink between the check
-and the `open`, the create escapes the vault. Return the canonical directory from
-`ensure_directory_inside` and open `dir_real.join(file_name)` instead. Verified 2026-12-15:
-create_vault_note (vault.rs:647) calls ensure_directory_inside(root, dir, rel_path) then
-OpenOptions::open(&path) (651) on the non-canonical path; a parent swap to an out-of-vault symlink
-between check and open writes outside the vault. Recipe: Race a swap of dir to a symlink after
-ensure_directory_inside: create_new writes the note outside the vault. Consequence inferred, not
-reproduced.
+**Open create_vault_note through the validated directory** - implemented in `63ac066` (`fix(core):
+act on the canonical directory checked for containment`, `Cause: race`):
+`file::ensure_directory_inside` returns the canonical in-vault directory instead of `()` and
+`vault::create_vault_note` joins the validated file name from `file::relative_parts` onto that
+returned path before `file::create_new` and the stamp metadata. The sibling call sites were swept in
+the same commit: `vault::delete_vault_note`, both parents of `vault::rename_vault_note`, and Kanban
+`create_board_impl` all act on the canonical directory returned by the containment check. Current
+HEAD (`4d3668e`) re-verified: `create_vault_note` opens `dir.join(name)` on the returned canonical
+`dir`; no call site opens the lexical parent path.
+
+Tests: `file::tests::ensure_directory_inside_returns_the_canonical_directory` pins the returned
+canonical path for an in-vault directory symlink;
+`vault::tests::create_and_rename_refuse_a_directory_symlinked_out_of_the_vault` and
+`vault::tests::delete_refuses_a_directory_symlinked_out_of_the_vault` pin check-time refusal of
+out-of-vault directory symlinks;
+`vault::tests::a_note_can_be_created_but_never_over_an_existing_entry` and the delete/rename
+contract tests pin normal behavior. Verification: `cargo test -p gpty-core --lib vault::tests` (67
+passed), `cargo test -p gpty-core --lib file::tests` (1 passed), `python3 scripts/docs-check`,
+`./scripts/roadmap audit`.
+
+Doc mirrors: `docs/content/docs/agents/security.md` vault containment and
+`docs/content/docs/agents/rust.md` creating/renaming/deleting paragraph name the canonical-directory
+operation; `102171c` corrected their threat-model wording to record the remaining known limitation -
+the returned path is still absolute and re-walked from `/`, so a parent or ancestor swapped for an
+outside symlink after the check still needs directory-fd-relative `openat`/`unlinkat` with
+`O_NOFOLLOW` - and `godot/docs.json` was rebuilt.
 
 ## CORE-42
 
