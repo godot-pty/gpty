@@ -212,6 +212,78 @@ func test_gradient_stops_reach_the_buffer_texture():
 	assert_eq(tex.width, 1, "one column, stretched by the rect")
 	assert_eq(tex.height, 256, "256 rows of ramp at half resolution")
 
+## A stopped clock must still show a ground change: the buffer only renders on
+## request and the layer only re-blits on backdrop_frame (GUI-248).
+func test_set_ground_requests_a_frame_while_the_clock_is_stopped():
+	_seed_cache(2, 4)
+	_apply("grain", UiEffects.FULL)
+	await _mount_probe()
+	var effects = _probe._effects
+	effects.pin(true)
+	assert_true(effects._timer.is_stopped(), "the pinned clock is stopped")
+	var emits := [0]
+	effects.backdrop_frame.connect(func(): emits[0] += 1)
+	effects._buffer.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	effects.set_ground(Color(0.2, 0.1, 0.0), Color(0.05, 0.02, 0.0))
+	assert_gt(emits[0], 0, "a ground change emits the frame the host re-blits")
+	assert_eq(effects._buffer.render_target_update_mode, SubViewport.UPDATE_ONCE,
+		"and asks the buffer for one fresh frame")
+	var tex := effects._buffer_rect.texture as GradientTexture2D
+	assert_eq(tex.gradient.get_color(0), Color(0.2, 0.1, 0.0))
+	assert_eq(tex.gradient.get_color(1), Color(0.05, 0.02, 0.0))
+
+## The palette recipe: Motion Off stops the clock, then the pane's ground moves
+## in a full repaint; the stopped buffer still gets its frame request (GUI-248).
+func test_a_ground_change_under_motion_off_still_requests_a_frame():
+	_seed_cache(2, 4)
+	_apply("grain", UiEffects.FULL)
+	await _mount_probe()
+	SettingsManager.cfg_motion = UiMotion.OFF
+	SettingsManager.settings_changed.emit()
+	var effects = _probe._effects
+	assert_true(effects._timer.is_stopped(), "Motion Off stops the clock")
+	var emits := [0]
+	effects.backdrop_frame.connect(func(): emits[0] += 1)
+	effects._buffer.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_probe._ground = Color(0.12, 0.14, 0.16)
+	_probe._repaint_all()
+	assert_gt(emits[0], 0, "the repaint's set_ground emits the re-blit frame")
+	assert_eq(effects._buffer.render_target_update_mode, SubViewport.UPDATE_ONCE)
+	SettingsManager.cfg_motion = UiMotion.SUBTLE
+
+## The palette/accent path: paint() carries the live accent onto the animated
+## material, so a moved accent must also request the buffer frame (GUI-248).
+func test_an_accent_change_requests_a_frame_while_the_clock_is_stopped():
+	_seed_cache(2, 4)
+	var prior := UiPalette.mode()
+	_apply("aurora", UiEffects.FULL)
+	await _mount_probe()
+	var effects = _probe._effects
+	effects.pin(true)
+	var emits := [0]
+	var modes: Array = []
+	effects.backdrop_frame.connect(func():
+		emits[0] += 1
+		modes.append(effects._buffer.render_target_update_mode))
+	effects._buffer.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	UiPalette.use(
+		UiPalette.MODE_LIGHT if prior == UiPalette.MODE_DARK else UiPalette.MODE_DARK)
+	_probe._repaint_all()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_eq(effects._animated_material.get_shader_parameter("accent"),
+		UiPalette.active().ACCENT, "paint carries the live accent")
+	assert_gt(emits[0], 0, "the changed accent emits the re-blit frame")
+	assert_true(modes.has(SubViewport.UPDATE_ONCE),
+		"and asks the buffer for one fresh frame")
+	var before: int = int(emits[0])
+	effects._buffer.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_probe._repaint_all()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_eq(emits[0], before, "an unchanged accent asks for no frame")
+	UiPalette.use(prior)
+
 func test_flat_under_an_effect_paints_the_exact_background():
 	_seed_cache(2, 4)
 	_apply("crt", UiEffects.FULL)

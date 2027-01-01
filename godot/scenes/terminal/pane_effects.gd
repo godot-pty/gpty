@@ -69,6 +69,8 @@ var _timer: Timer = null
 var _backgrounded := false
 var _phase := 0.0
 var _pinned := false
+## The accent the animated material last rendered; a change asks for a frame.
+var _buffer_accent: Color = Color(0, 0, 0, 0)
 var _configured_key := ""
 var _cue_shape := ""
 var _cue_tone := ""
@@ -149,7 +151,8 @@ func set_backdrop_gradient(enabled: bool) -> void:
 
 ## The ground's two stops: `top` the gradient's upper stop (the scheme
 ## background itself under Flat), `bottom` the exact background. A repeated
-## call with the same pair is free; the buffer's gradient texture follows.
+## call with the same pair is free; the buffer's gradient texture follows and
+## a changed ground asks for the frame that carries it (GUI-248).
 func set_ground(top: Color, bottom: Color) -> void:
 	if top == _ground_top and bottom == _ground:
 		return
@@ -159,6 +162,7 @@ func set_ground(top: Color, bottom: Color) -> void:
 		var gradient: Gradient = _buffer_rect.texture.gradient
 		gradient.set_color(0, top)
 		gradient.set_color(1, bottom)
+		_request_buffer_frame()
 
 func set_cell_height(height: float) -> void:
 	_cell_height = height
@@ -175,7 +179,11 @@ func paint(item: CanvasItem, pane_size: Vector2) -> void:
 		_sync_buffer_size(pane_size)
 		_animated_material.set_shader_parameter("strength", _strength())
 		_animated_material.set_shader_parameter("phase", _phase)
-		_animated_material.set_shader_parameter("accent", UiEffects.accent_color())
+		var accent := UiEffects.accent_color()
+		_animated_material.set_shader_parameter("accent", accent)
+		if accent != _buffer_accent:
+			_buffer_accent = accent
+			_request_buffer_frame()
 		if _buffer != null:
 			item.draw_texture_rect(_buffer.get_texture(), Rect2(Vector2.ZERO, pane_size), false)
 		return
@@ -298,10 +306,8 @@ func pin(pinned: bool) -> void:
 	_phase = 0.0
 	if _animated_material != null:
 		_animated_material.set_shader_parameter("phase", 0.0)
-	if _buffer != null:
-		_buffer.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_sync_clock()
-	backdrop_frame.emit()
+	_request_buffer_frame()
 
 func _strength() -> float:
 	return float(UiEffects.STRENGTH.get(_intensity, 0.0))
@@ -356,15 +362,19 @@ func _on_settings_changed() -> void:
 		_phase = 0.0
 		if _animated_material != null:
 			_animated_material.set_shader_parameter("phase", 0.0)
-		if _buffer != null:
-			_buffer.render_target_update_mode = SubViewport.UPDATE_ONCE
-		backdrop_frame.emit()
+		_request_buffer_frame()
 	_sync_clock()
 
 func _tick() -> void:
 	_phase = fmod(Time.get_ticks_msec() / 1000.0 * GRAIN_RATE, 1000.0)
 	if _animated_material != null:
 		_animated_material.set_shader_parameter("phase", _phase)
+	_request_buffer_frame()
+
+## One buffer frame is wanted: ask the SubViewport for it and tell the host to
+## re-blit. The clock, pin, Motion Off and a stopped-clock ground or accent
+## change all go through this request (GUI-248).
+func _request_buffer_frame() -> void:
 	if _buffer != null:
 		_buffer.render_target_update_mode = SubViewport.UPDATE_ONCE
 	backdrop_frame.emit()
@@ -373,7 +383,8 @@ func _build_buffer(shader: Shader, hz: int) -> void:
 	var material := ShaderMaterial.new()
 	material.shader = shader
 	material.set_shader_parameter("strength", _strength())
-	material.set_shader_parameter("accent", UiEffects.accent_color())
+	_buffer_accent = UiEffects.accent_color()
+	material.set_shader_parameter("accent", _buffer_accent)
 	_animated_material = material
 	_buffer = SubViewport.new()
 	_buffer.name = "EffectBuffer"
@@ -408,6 +419,7 @@ func _clear_backdrop() -> void:
 		_buffer_rect = null
 	_animated_material = null
 	_static_material = null
+	_buffer_accent = Color(0, 0, 0, 0)
 
 ## Fire a reactive cue on a visible pane: a shape in a palette tone. One start
 ## per pane per `FLASH_MIN_INTERVAL_MS`, the WCAG ceiling of three a second; a
