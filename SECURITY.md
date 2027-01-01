@@ -370,7 +370,8 @@ Each is either accepted for the current scope or tracked as a roadmap item.
   (`$XDG_STATE_HOME/gpty` or `$HOME/.local/state/gpty`, created 0700), and only then
   `/tmp/gpty-<uid>.sock`. That last path is predictable in a world-writable directory: socket
   ownership and mode are validated before use, and an absent path is only accepted when its
-  containing directory is owned by you and inaccessible to group/other, so a missing `/tmp` socket
+  containing directory is owned by you and not writable by group or others (a `0755` user-owned
+  directory is accepted; world/group-writable and sticky `/tmp` are not), so a missing `/tmp` socket
   is refused rather than auto-spawned there (closing the window where another user could bind the
   name between validation and connect). Another user can still pre-create the path and deny
   service. It is reached only when no private directory exists or can be created.

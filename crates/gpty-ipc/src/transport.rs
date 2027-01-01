@@ -65,6 +65,22 @@ fn is_secure_runtime_dir(path: &str, uid: u32) -> bool {
     }
 }
 
+/// True when `path` is a directory owned by `uid` that group and others cannot
+/// write to.
+///
+/// Used for the parent of an absent socket: squatting the socket name means
+/// creating an entry in that directory, which only needs write permission
+/// (read and traverse bits such as the common `0755` home directory do not
+/// allow it; the sticky bit does not stop creating a new name either).
+#[cfg(unix)]
+fn is_safe_socket_parent(path: &str, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(path) {
+        Ok(m) => m.is_dir() && m.uid() == uid && m.mode() & 0o022 == 0,
+        Err(_) => false,
+    }
+}
+
 /// Returns the default IPC socket path for the current platform.
 ///
 /// Respects the `GPTY_SOCKET` environment variable if set (explicit
@@ -308,12 +324,12 @@ pub fn default_event_socket_path() -> String {
 /// gpty socket is owned by the current user and inaccessible to
 /// group/other (the server chmods it 0600).
 ///
-/// A missing file is accepted only when its containing directory is private
-/// to this user (owned by the current uid, no group/other access - the same
-/// rule as [`is_secure_runtime_dir`]): the socket may not exist yet (the
-/// daemon auto-spawns the GUI), but an absent path in a world-writable
-/// directory could be bound by another user between this check and `connect`
-/// and would receive the request (and `GPTY_SECRET`), so it is refused.
+/// A missing file is accepted only when its containing directory is owned by
+/// this user and not writable by group or others ([`is_safe_socket_parent`]):
+/// the socket may not exist yet (the daemon auto-spawns the GUI), but an
+/// absent path in a group/other-writable directory could be bound by another
+/// user between this check and `connect` and would receive the request (and
+/// `GPTY_SECRET`), so it is refused.
 pub fn validate_socket_path(path: &str) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -330,12 +346,12 @@ pub fn validate_socket_path(path: &str) -> io::Result<()> {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let dir = Path::new(path).parent().and_then(Path::to_str);
-                if dir.is_some_and(|dir| is_secure_runtime_dir(dir, uid)) {
+                if dir.is_some_and(|dir| is_safe_socket_parent(dir, uid)) {
                     return Ok(());
                 }
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "refusing to connect: missing GPTY_SOCKET in a directory that is not private to this user",
+                    "refusing to connect: missing GPTY_SOCKET in a directory that is writable by group or others",
                 ));
             }
             Err(e) => {
@@ -491,6 +507,33 @@ mod tests {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o770)).unwrap();
             let path = dir.join("val-missing.sock");
             assert!(validate_socket_path(path.to_str().unwrap()).is_err());
+        }
+
+        #[test]
+        fn missing_file_in_non_writable_public_dir_is_ok() {
+            for mode in [0o755, 0o750] {
+                let tmp = tempfile::TempDir::new().expect("temp dir");
+                let dir = tmp.path().join(format!("public-{mode:o}"));
+                std::fs::create_dir(&dir).unwrap();
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+                let path = dir.join("val-missing.sock");
+                assert!(
+                    validate_socket_path(path.to_str().unwrap()).is_ok(),
+                    "mode {mode:o} is owned and not group/other-writable, so an absent socket is safe"
+                );
+            }
+        }
+
+        #[test]
+        fn missing_file_in_sticky_world_writable_dir_rejected() {
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let dir = tmp.path().join("sticky-shared");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
+            let path = dir.join("val-missing.sock");
+            let err = validate_socket_path(path.to_str().unwrap())
+                .expect_err("the sticky bit does not stop another user creating the name");
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         }
 
         #[test]
