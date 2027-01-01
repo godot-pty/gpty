@@ -936,14 +936,22 @@ Commits: fe0cef8
 
 ## CORE-49
 
-**Wrap reresolve_links' update loop in a transaction** - `reresolve_links`
-(`crates/gpty-core/src/vault.rs:1659-1671`) executes each `UPDATE links SET resolved ...` in
-autocommit mode with no transaction; a failure or process exit mid-loop leaves some links
-re-resolved and others not, and the index pass only calls this method when `added`/`removed` moved
-(`:2030`), so the partial staleness is permanent until a note set changes again. Fix: wrap the
-update loop in a transaction so all resolutions commit together or none do. Test: force a mid-loop
-failure and assert no partial updates persist. Hosted deepseek-flash rescan 2026-12-14, verified
-2026-12-15 by code read; consequence inferred, not reproduced.
+**Wrap reresolve_links' update loop in a transaction** - `VaultStore::reresolve_links`
+(`crates/gpty-core/src/vault.rs`) now reads the vault's notes and links and applies every changed
+`UPDATE links SET resolved` in one SQLite transaction (`self.conn.unchecked_transaction()`), ordered
+by `src, seq`, committing only after the whole loop succeeds. A failure or process exit partway
+through rolls the pass back instead of leaving the vault's derived resolutions half-updated
+indefinitely (the index pass only calls re-resolution when `added`/`removed` moved). Pinned by
+`vault::tests::a_mid_loop_failure_leaves_no_partial_resolutions`: two notes both resolving to a
+newly added target, a `BEFORE UPDATE ON links` trigger aborting on the second `src = 'z.md'`, and an
+assertion that `a.md` stays unresolved after the error while the next pass resolves both rows.
+Reproduced red against the autocommit loop before the fix. Doc mirror: the wikilinks bullet in
+`docs/content/docs/agents/rust.md` states the all-or-nothing guarantee. Verification: `cargo fmt
+--all -- --check`; `cargo clippy -p gpty-core --all-targets -- -D warnings`; `cargo test -p
+gpty-core` (unit/integration/doc tests pass, including the new regression test); `python3
+scripts/docs-check`; `./scripts/build-docs --check`.
+
+Commits: a5e509d
 
 ## CORE-50
 
