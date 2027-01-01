@@ -890,21 +890,24 @@ Commits: 284b27c
 
 ## IPC-49
 
-**Validate the parent directory when the control socket file is missing** - validate_socket_path
-(crates/gpty-ipc/src/transport.rs:320-323) returns Ok(()) when metadata fails, and client.rs:117
-validates before connect at :120 with no re-check, so an absent socket file is treated as trusted.
-An attacker who knows the predictable fallback `/tmp/gpty-<uid>.sock` (transport.rs:285) can bind
-that name after validation but before connect and receive every command plus GPTY_SECRET,
-contradicting the doc comment that squatting is denial of service rather than a way in. When the
-socket file is absent, validate the containing directory instead (owned by uid, not group- or
-other-writable, i.e. the is_secure_runtime_dir rule) and refuse otherwise. Add a unit test pointing
-at a path in a world-writable directory with no socket file and assert Err, plus a stat-then-bind
-case if the harness allows.
+**Validate the parent directory when the control socket file is missing** - fixed 2026-12-31.
+`transport::validate_socket_path` returned `Ok(())` for any metadata failure, so an absent socket
+path was trusted; a world-writable parent (including the `/tmp/gpty-<uid>.sock` fallback) let
+another user bind the name between validation in `IpcClient::call` and `connect`, receiving each
+request and `GPTY_SECRET`. On `NotFound` the function now requires the containing directory to
+satisfy `is_secure_runtime_dir` (current uid owner, no group/other access) and refuses otherwise;
+other metadata errors fail closed. Existing socket owner/mode checks are unchanged. Tests in
+`transport.rs`: `missing_file_in_private_dir_is_ok`, `missing_file_in_world_writable_dir_rejected`
+(0777 dir, `PermissionDenied`), `missing_file_in_group_writable_dir_rejected` (0770),
+`missing_file_in_missing_dir_rejected`, and `stat_then_bind_in_shared_dir_stays_refused` (absent
+refused, then a socket bound there with 0666 still refused). Client test
+`client_refuses_absent_socket_in_world_writable_dir` proves `IpcClient::call` refuses before
+connect. Focused gates: `cargo test -p gpty-ipc` (60 passed), `cargo test -p gpty` (106 passed),
+`cargo clippy -p gpty-ipc --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `docs-check`,
+`build-docs --check`, `roadmap audit`. Mirrors updated in `SECURITY.md` and
+`docs/content/docs/agents/security.md`; `godot/docs.json` rebuilt.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: absent /tmp/.tmptaxn53/gpty-test.sock:
-validate_socket_path -> Ok(()) squatter received:
-"{\"method\":\"paneList\",\"gpty_secret\":\"SECRET-123\"}\n". Command: `cargo test -p gpty-ipc
---test ocr_repro_25 -- --nocapture`.
+Commits: da12d2c
 
 ## IPC-50
 
