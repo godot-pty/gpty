@@ -310,7 +310,8 @@ pub fn validate_untrusted_executable(path: &Path) -> Result<(), String> {
     // other-writable one otherwise looked safe, and so did a link whose own
     // directory another user can write, letting them repoint it between
     // validation and spawn. Resolving `/bin` -> `/usr/bin` covers the target
-    // chain too.
+    // chain too, and the hop walk below covers a link in the middle of a
+    // chain, whose directory canonicalize collapses away.
     //
     // Only the Unix ancestor walk needs the resolved target: on Windows
     // `validate_executable_file` already follows symlinks via `metadata`, and
@@ -324,35 +325,111 @@ pub fn validate_untrusted_executable(path: &Path) -> Result<(), String> {
     validate_executable_file(&resolved)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
         // The file can be replaced rather than written to: a directory above
         // it that group or others may write to lets another user swap the
         // binary, even though the binary itself is 0755. /tmp is spared only
         // by its sticky bit, so walk to the root and refuse the first
         // non-sticky writable ancestor. Both the named path's chain (whose
         // directories hold any symlinks along it) and the resolved target's
-        // chain must be clean.
-        for chain in [path.parent(), resolved.parent()] {
-            let mut dir = chain;
-            while let Some(current) = dir {
-                // A component we cannot stat cannot be shown to be unsafe, and a
-                // lazy/missing component must not turn into a false rejection.
-                let Ok(dir_meta) = std::fs::metadata(current) else {
-                    break;
-                };
-                let dir_mode = dir_meta.mode();
-                if dir_mode & 0o022 != 0 && dir_mode & 0o1000 == 0 {
-                    return Err(format!(
-                        "executable lives in a group/other-writable directory ({}): {}",
-                        current.display(),
-                        path.display()
-                    ));
-                }
-                dir = current.parent();
-            }
+        // chain must be clean, and so must the directory of every intermediate
+        // symlink hop, which neither chain contains.
+        check_unix_ancestors(path.parent(), path)?;
+        check_unix_ancestors(resolved.parent(), path)?;
+        check_symlink_hop_dirs(path, |hop_dir| check_unix_ancestors(Some(hop_dir), path))?;
+    }
+    Ok(())
+}
+
+/// Refuse the first non-sticky group/other-writable directory in `dir` and its
+/// ancestors, naming `display` as the executable path the walk judges.
+#[cfg(unix)]
+fn check_unix_ancestors(dir: Option<&Path>, display: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut dir = dir;
+    while let Some(current) = dir {
+        // A component we cannot stat cannot be shown to be unsafe, and a
+        // lazy/missing component must not turn into a false rejection.
+        let Ok(dir_meta) = std::fs::metadata(current) else {
+            break;
+        };
+        let dir_mode = dir_meta.mode();
+        if dir_mode & 0o022 != 0 && dir_mode & 0o1000 == 0 {
+            return Err(format!(
+                "executable lives in a group/other-writable directory ({}): {}",
+                current.display(),
+                display.display()
+            ));
+        }
+        dir = current.parent();
+    }
+    Ok(())
+}
+
+/// Walk `path` one component at a time and call `check_dir` on the directory
+/// holding every symlink encountered, so a symlink in the middle of a chain is
+/// judged too: `canonicalize` collapses intermediate hops, leaving the
+/// directories holding them out of both ancestor chains.
+#[cfg(unix)]
+fn check_symlink_hop_dirs<F>(path: &Path, mut check_dir: F) -> Result<(), String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+
+    // Linux's SYMLOOP_MAX; a cycle must fail instead of spinning.
+    const MAX_SYMLINK_HOPS: usize = 40;
+
+    // `path` is absolute (checked by the caller), so resolution starts at the
+    // root.
+    let mut current = std::path::PathBuf::from("/");
+    let mut pending: VecDeque<OsString> = path_components(path).collect();
+    let mut hops = 0usize;
+    while let Some(part) = pending.pop_front() {
+        if part.as_os_str() == ".." {
+            current.pop();
+            continue;
+        }
+        current.push(&part);
+        let meta = std::fs::symlink_metadata(&current)
+            .map_err(|e| format!("cannot stat executable {}: {e}", path.display()))?;
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        hops += 1;
+        if hops > MAX_SYMLINK_HOPS {
+            return Err(format!(
+                "cannot stat executable {}: too many levels of symbolic links",
+                path.display()
+            ));
+        }
+        if let Some(hop_dir) = current.parent() {
+            check_dir(hop_dir)?;
+        }
+        let target = std::fs::read_link(&current)
+            .map_err(|e| format!("cannot stat executable {}: {e}", path.display()))?;
+        current.pop();
+        if target.is_absolute() {
+            current = std::path::PathBuf::from("/");
+        }
+        let target_parts: Vec<OsString> = path_components(&target).collect();
+        for part in target_parts.into_iter().rev() {
+            pending.push_front(part);
         }
     }
     Ok(())
+}
+
+/// The relative components of a path that a symlink resolution has to walk:
+/// names and `..`, with roots, `.` and Windows prefixes handled by the caller.
+#[cfg(unix)]
+fn path_components(path: &Path) -> impl Iterator<Item = std::ffi::OsString> + '_ {
+    use std::path::Component;
+    path.components().filter_map(|component| match component {
+        Component::Normal(part) => Some(part.to_os_string()),
+        Component::ParentDir => Some(std::ffi::OsString::from("..")),
+        Component::RootDir | Component::CurDir | Component::Prefix(_) => None,
+    })
 }
 
 /// Owners an executable may have and still be spawned: this user, root, or the
@@ -1286,6 +1363,44 @@ mod tests {
             refusal.contains("group/other-writable directory")
                 && refusal.contains(&open.display().to_string()),
             "refusal must name the open directory holding the link"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_executable_refuses_a_symlink_hop_in_an_open_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let safe = tmp.path().join("safe");
+        let open = tmp.path().join("open");
+        let target_dir = tmp.path().join("target");
+        std::fs::create_dir(&safe).unwrap();
+        std::fs::create_dir(&open).unwrap();
+        std::fs::create_dir(&target_dir).unwrap();
+        std::fs::set_permissions(&safe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let target = target_dir.join("tool");
+        std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let hop = open.join("hop");
+        std::os::unix::fs::symlink(&target, &hop).unwrap();
+        let link = safe.join("tool");
+        std::os::unix::fs::symlink(&hop, &link).unwrap();
+
+        // The named path's chain and the final target's chain are both clean;
+        // only the directory holding the intermediate hop is writable, so the
+        // hop itself must be checked.
+        assert!(validate_untrusted_executable(&target).is_ok());
+        let refusal =
+            validate_untrusted_executable(&link).expect_err("hop in an open directory must fail");
+        let canonical_open = std::fs::canonicalize(&open).unwrap();
+        assert!(
+            refusal.contains("group/other-writable directory")
+                && refusal.contains(&canonical_open.display().to_string()),
+            "refusal must name the open directory holding the hop"
         );
     }
 
