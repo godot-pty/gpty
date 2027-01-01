@@ -17,7 +17,8 @@
 //!
 //! A media path is untrusted input: it can arrive from a layout, a profile or
 //! an IPC caller. [`validate_path`] is therefore applied here as well as at
-//! the GDScript edge — absolute, a regular file, no URL scheme — and the
+//! the GDScript edge — absolute, a regular file, no URL scheme, and on Windows
+//! no UNC, device or verbatim namespace — and the
 //! demuxer/codec allowlists below are checked after FFmpeg has opened the
 //! file.
 //!
@@ -151,7 +152,12 @@ pub(crate) fn ensure_ffmpeg_init() -> Result<(), MediaError> {
 ///
 /// The rule is the one the media pane and the file tree already apply:
 /// absolute, local, no scheme, and a **regular file** — a FIFO or device must
-/// never reach an open, which would block the decode thread. This is the
+/// never reach an open, which would block the decode thread. On Windows a path
+/// starting with two separators (`\\host\share`, `\\.\device`, `\\?\...`,
+/// either separator) is an UNC, device or verbatim name: `Path::is_absolute()`
+/// accepts it, but `metadata` or `File::open` on it can start an SMB connect or
+/// a device open that no deadline interrupts, so it is refused before any
+/// filesystem call. This is the
 /// cheap refusal: the descriptor that is actually read is opened and verified
 /// by `source::MediaFile`, so a name replaced after this check cannot
 /// change what a session plays. The metadata check follows symlinks, which is
@@ -167,6 +173,15 @@ pub fn validate_path(path: &str) -> Result<PathBuf, MediaError> {
     if trimmed.contains("://") || trimmed.starts_with("res:") || trimmed.starts_with("user:") {
         return Err(MediaError::bad_path("only local files are supported"));
     }
+    // Before `is_absolute()`: a device namespace such as `\\.\pipe\x` is not
+    // even absolute to std, and every two-separator spelling must get one
+    // refusal rather than falling through to the generic relative-path error.
+    #[cfg(windows)]
+    if is_windows_network_or_device_path(trimmed) {
+        return Err(MediaError::bad_path(
+            "network, device and verbatim paths are not supported",
+        ));
+    }
     let candidate = Path::new(trimmed);
     if !candidate.is_absolute() {
         return Err(MediaError::bad_path("path must be absolute"));
@@ -177,6 +192,19 @@ pub fn validate_path(path: &str) -> Result<PathBuf, MediaError> {
         return Err(MediaError::bad_path("not a regular file"));
     }
     Ok(candidate.to_path_buf())
+}
+
+/// True when `path` starts in the Windows network, device or verbatim
+/// namespace: two leading separators (`\\host\share`, `\\.\device`, `\\?\...`,
+/// also with `/`). Windows `Path::is_absolute()` accepts those, but touching
+/// one can start an SMB connect or a device open that no deadline interrupts,
+/// so the path gate refuses them before any filesystem call. Compiled for tests
+/// on every platform so the spellings stay pinned; used only on Windows.
+#[cfg(any(windows, test))]
+fn is_windows_network_or_device_path(path: &str) -> bool {
+    let is_sep = |byte: Option<u8>| matches!(byte, Some(b'\\' | b'/'));
+    let mut bytes = path.bytes();
+    is_sep(bytes.next()) && is_sep(bytes.next())
 }
 
 /// True when `name` is a video decoder this backend is allowed to run.
@@ -197,4 +225,33 @@ pub(crate) fn timestamp_to_us(ts: i64, numerator: i32, denominator: i32) -> u64 
     }
     let scaled = (ts as i128) * (numerator as i128) * 1_000_000i128 / (denominator as i128);
     scaled.clamp(0, i64::MAX as i128) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_windows_network_or_device_path;
+
+    #[test]
+    fn windows_share_device_and_verbatim_spellings_are_detected() {
+        for path in [
+            r"\\host\share\clip.mp4",
+            r"\\?\UNC\host\share\clip.mp4",
+            r"\\?\C:\media\clip.mp4",
+            r"\\.\pipe\clip.mp4",
+            "//host/share/clip.mp4",
+            r"\/host/share/clip.mp4",
+        ] {
+            assert!(is_windows_network_or_device_path(path), "{path}");
+        }
+        for path in [
+            r"C:\media\clip.mp4",
+            "C:/media/clip.mp4",
+            "/tmp/clip.mp4",
+            r"\relative\clip.mp4",
+            "clip.mp4",
+            "",
+        ] {
+            assert!(!is_windows_network_or_device_path(path), "{path}");
+        }
+    }
 }

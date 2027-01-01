@@ -307,6 +307,36 @@ fn path_gate_refuses_non_local_and_non_regular_paths() {
     assert_eq!(error.code(), MediaErrorCode::BadPath);
 }
 
+/// Windows `Path::is_absolute()` admits UNC shares, device names and verbatim
+/// paths, whose first `metadata`/`open` can start an SMB connect or a device
+/// open that no deadline interrupts. The path gate must refuse them before
+/// touching the filesystem.
+#[cfg(windows)]
+#[test]
+fn windows_network_and_device_paths_are_refused_before_any_filesystem_call() {
+    for path in [
+        r"\\host\share\clip.mp4",
+        r"\\?\UNC\host\share\clip.mp4",
+        r"\\?\C:\media\clip.mp4",
+        r"\\.\pipe\clip.mp4",
+        "//host/share/clip.mp4",
+    ] {
+        let error = gpty_media::validate_path(path).unwrap_err();
+        assert_eq!(error.code(), MediaErrorCode::BadPath, "{path}");
+        assert_eq!(
+            error.message(),
+            "network, device and verbatim paths are not supported",
+            "{path}"
+        );
+    }
+    let error = probe(r"\\host\share\clip.mp4").unwrap_err();
+    assert_eq!(error.code(), MediaErrorCode::BadPath);
+    assert_eq!(
+        error.message(),
+        "network, device and verbatim paths are not supported"
+    );
+}
+
 #[test]
 fn garbage_and_truncated_files_fail_without_panicking() {
     let tmp = tempfile::TempDir::new().expect("temp dir");

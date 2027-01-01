@@ -64,6 +64,20 @@ static func kind_for(path: String) -> String:
 static func pane_for(path: String) -> String:
 	return "media" if kind_for(path) != "" else ""
 
+## True when `path` starts in the Windows network, device or verbatim
+## namespace: `\\host\share`, `\\.\device`, `\\?\...`, with either separator.
+## Windows accepts these as absolute, but the first filesystem touch can start
+## an SMB connect or a device open with no timeout, so `check` refuses them
+## before `FileAccess.file_exists` can call one.
+static func is_windows_share_or_device_path(path: String) -> bool:
+	if path.length() < 2:
+		return false
+	var first := path.unicode_at(0)
+	var second := path.unicode_at(1)
+	var sep_first := first == 92 or first == 47  # `\` or `/`
+	var sep_second := second == 92 or second == 47
+	return sep_first and sep_second
+
 ## Why `path` cannot be played, as `{kind, error}` with `error` empty when it
 ## can. The message is written for the pane's own status text, so it names the
 ## exact reason instead of a generic refusal.
@@ -76,6 +90,14 @@ static func check(path: String) -> Dictionary:
 		return {
 			"kind": "",
 			"error": "Remote media is not supported — choose a local file.",
+		}
+	# A Windows UNC share, device or verbatim name is absolute to Godot and to
+	# Rust but its first stat/FileAccess can block in an SMB connect or driver.
+	# Refuse it before `is_real_absolute_path`/`file_exists` touch the path.
+	if OS.get_name() == "Windows" and is_windows_share_or_device_path(trimmed):
+		return {
+			"kind": "",
+			"error": "Network and device media paths are not supported — choose a local file.",
 		}
 	# A scheme (`res://`, `user://`) is absolute to Godot and virtual to the
 	# decoder, so the gate is the same real-path predicate the text panes use.

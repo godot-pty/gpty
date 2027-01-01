@@ -71,6 +71,24 @@ func test_check_refuses_relative_and_remote_paths():
 		"Media path must be absolute.")
 
 
+func test_windows_share_and_device_spellings_are_detected_and_refused():
+	for path in [
+		"\\\\host\\share\\clip.wav",
+		"\\\\?\\UNC\\host\\share\\clip.wav",
+		"\\\\?\\C:\\media\\clip.wav",
+		"\\\\.\\pipe\\clip.wav",
+		"//host/share/clip.wav",
+		"\\/host/share/clip.wav",
+	]:
+		assert_true(MediaFiles.is_windows_share_or_device_path(path), path)
+	for path in ["C:\\media\\clip.wav", "C:/media/clip.wav", "/tmp/clip.wav", "clip.wav", ""]:
+		assert_false(MediaFiles.is_windows_share_or_device_path(path), path)
+	for path in ["\\\\host\\share\\clip.wav", "\\\\?\\UNC\\host\\share\\clip.wav"]:
+		var verdict := MediaFiles.check(path)
+		assert_eq(verdict.kind, "", path)
+		assert_ne(verdict.error, "", path)
+
+
 func test_check_refuses_an_unknown_format_before_a_decoder():
 	var path := _write(_tmp.path_join("payload.gd"))
 	var verdict := MediaFiles.check(path)

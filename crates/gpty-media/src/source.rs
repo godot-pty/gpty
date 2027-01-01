@@ -12,8 +12,10 @@
 //! session plays.
 //!
 //! Windows has no FIFO, so `File::open` cannot wait for a writer there; the
-//! descriptor is still the thing verified and read, and the `\\.\` device
-//! namespace is refused by name because opening one can block in a driver.
+//! descriptor is still the thing verified and read. The UNC, device and
+//! verbatim namespaces are refused by the path gate (`crate::validate_path`)
+//! before this module opens anything, because opening one can block in an SMB
+//! connect or a driver.
 //!
 //! The interrupt closure the open deadline uses is owned here too: FFmpeg
 //! keeps the callback for the context's whole life, so it is freed when this
@@ -115,11 +117,8 @@ fn open_read_only(path: &Path) -> Result<File, MediaError> {
 #[cfg(not(unix))]
 fn open_read_only(path: &Path) -> Result<File, MediaError> {
     // Windows has no FIFO files, so a plain open cannot wait for a writer.
-    // The device namespace is the one blocking `open` there (`\\.\pipe\…`
-    // waits for a server), and no media file lives in it.
-    if path.to_string_lossy().starts_with(r"\\.\") {
-        return Err(MediaError::bad_path("device paths are not supported"));
-    }
+    // `crate::validate_path` already refused the UNC, device and verbatim
+    // namespaces before this descriptor open; only a local path reaches here.
     File::open(path).map_err(|e| MediaError::bad_path(format!("cannot open {:?}: {e}", path)))
 }
 

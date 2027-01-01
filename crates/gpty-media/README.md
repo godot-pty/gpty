@@ -32,11 +32,16 @@ are microseconds.
 ## Trust boundary
 
 A path is untrusted input (layout, profile, IPC). `validate_path` requires an
-absolute local **regular file** - no scheme, no FIFO/device - and `source.rs`
-opens that file itself (`O_NONBLOCK | O_NOFOLLOW`, `fstat`-verified), handing
-FFmpeg a custom `AVIOContext` over the descriptor: FFmpeg never opens a path,
-so a name swapped for a FIFO or device after the check can neither block the
-worker nor redirect the session. The demuxer and codec allowlists in `src/lib.rs`
+absolute local **regular file** - no scheme, no FIFO/device - and on Windows
+refuses UNC/device/verbatim namespaces (`\\host\share`, `\\.\...`, `\\?\...`,
+either separator) before any filesystem call, because `metadata`/`open` on one
+can start an SMB connect or device open no deadline interrupts. `source.rs`
+opens the validated file itself (`O_NONBLOCK | O_NOFOLLOW`, `fstat`-verified),
+handing FFmpeg a custom `AVIOContext` over the descriptor: FFmpeg never opens a
+path, so a name swapped for a FIFO or device after the check can neither block
+the worker nor redirect the session. The GDScript edge (`MediaFiles.check`)
+applies the same Windows refusal before `FileAccess.file_exists`. The demuxer
+and codec allowlists in `src/lib.rs`
 are checked after the input is open. `components.txt` is the closed component
 set compiled into the shipped FFmpeg; `tests/build_recipe.rs` checks it against
 the runtime lists in both directions.
