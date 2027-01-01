@@ -1333,25 +1333,33 @@ Commits: 6f75909
 
 ## SEC-66
 
-**Block PYTHONPATH and PYTHONHOME startup-evaluation variables** - BLOCKED_ENV_KEYS (pty.rs:61-101)
-lists PYTHONSTARTUP but not PYTHONPATH or PYTHONHOME (grep finds no PYTHONPATH handling anywhere in
-crates), yet PYTHONPATH directories are on sys.path when site runs, so a sitecustomize.py or .pth
-file there is auto-imported on any python3 invocation — the same startup-evaluation code execution
-class as the blocked PYTHONSTARTUP/NODE_OPTIONS/PERL5OPT, reachable from untrusted pane settings,
-layouts, or profiles. Add both keys to the blocklist (or strip them for untrusted panes) and record
-the rationale beside the PYTHONSTARTUP entry. Gate with a test asserting sanitize_envs drops both
-keys, plus a CLI recipe that spawns a pane with PYTHONPATH=/tmp/evil containing sitecustomize.py and
-checks no side effect occurs; the recipe has not been executed.
+**Block PYTHONPATH and PYTHONHOME startup-evaluation variables** - `BLOCKED_ENV_KEYS` in
+`crates/gpty-core/src/pty.rs` now lists `PYTHONPATH` and `PYTHONHOME` beside `PYTHONSTARTUP`, with
+the rationale recorded there: `site.py` auto-imports `sitecustomize` and processes `.pth` files from
+`PYTHONPATH`, and `PYTHONHOME` relocates the standard library, so either runs configuration-supplied
+code on any `python3` start. The sanitizer keeps its single choke point (`sanitize_envs` at
+`PtyHandle::spawn_with_cwd`; `cli_view` shares the same blocklist) and the existing Windows
+case-insensitive rule through `blocked_env_key_for` covers both new names.
+`docs/content/docs/agents/security.md` and `SECURITY.md` list the keys, and `godot/docs.json` is
+rebuilt.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: sanitize_envs kept: ["PYTHONPATH", "PYTHONHOME"]
-observed: "/tmp/.tmpa4bbPi/pwned" written by 'python3 -c pass' via PYTHONPATH auto-import
-(PYTHONSTARTUP dropped — contrast). Command: `cargo test -p gpty-core --test ocr_repro_14 --
---nocapture`.
+Reproduced before the fix: extending `sanitize_envs_drops_startup_evaluation_keys` with both keys
+failed with `left: [("PYTHONPATH", "/tmp/evil"), ("PYTHONHOME", "/tmp/evil"), ("EDITOR", "vim")]`.
+After the fix the test passes and both entries are dropped (the test now pins them).
 
-Hosted deepseek-flash rescan 2026-12-14 also flags
-GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n/GIT_CONFIG_VALUE_n, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM,
-OPENSSL_CONF and XONSHRC as further env-only code-execution vectors in the same denylist (ZDOTDIR is
-already listed).
+CLI recipe executed in a headless sandbox (pinned Godot 4.7.2, `--headless`): seeded the run's
+`settings.json` with `"shell_env": "PYTHONPATH=<tmp>/evil"` where `<tmp>/evil/sitecustomize.py`
+writes `<tmp>/pwned`; a control `PYTHONPATH=<evil> python3 -c pass` wrote the file (`rc=0
+pwned=True`), while a pane created through `gpty new-pane -t terminal` and injected with `printenv
+PYTHONPATH; python3 -c pass` reported `SEC66_PYTHONPATH=UNSET` and left `<tmp>/pwned` absent. That
+pane would carry the side effect if `PYTHONPATH` survived `sanitize_envs`.
+
+Verified with `cargo fmt --all -- --check`, `cargo clippy --workspace -- -D warnings`, `cargo test
+-p gpty-core`, `cargo test --workspace`, and `python3 scripts/docs-check`. The hosted rescan's
+further env-only vectors (GIT config variables, `OPENSSL_CONF`, `XONSHRC`) are filed separately as
+SEC-72.
+
+Commits: eb396e2
 
 ## SEC-67
 
@@ -1444,3 +1452,20 @@ lowercase variants are inert; extend the Windows-only `sanitize_envs` test with 
 startup-evaluation key and keep `ld_preload` surviving. The Windows runtime behavior was not
 executed in this round (Linux host); the platform rule is testable on every platform through
 `blocked_env_key_for`.
+
+## SEC-72
+
+**Block remaining startup-evaluation env vectors in the denylist** - SEC-66 added `PYTHONPATH` and
+`PYTHONHOME` to `BLOCKED_ENV_KEYS` (`crates/gpty-core/src/pty.rs`), but the hosted deepseek-flash
+rescan of 2026-12-14 flagged further env-only code-execution vectors still missing from the same
+table: `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` (git reads the named config, which can set
+`core.pager`, aliases, `core.fsmonitor`, `core.sshCommand` and hooks), `GIT_CONFIG_COUNT` with
+`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` (the `_n` suffix is dynamic, so the exact-name table
+needs a prefix rule in `blocked_env_key_for` alongside the count), `OPENSSL_CONF` (OpenSSL loads the
+named config, including engines/providers and included files), and `XONSHRC` (xonsh startup rc, the
+same shell-startup class as `ZDOTDIR`). They reach spawn through the same user-owned
+`shell_env`/`PaneEnvStore` overlay that SEC-19 left `sanitize_envs` as the floor for, so the fix is
+the same table plus the prefix rule, the rationale beside the existing git entries,
+`security.md`/`SECURITY.md` mirrors, and a `sanitize_envs` test covering every new key and a
+`GIT_CONFIG_KEY_0` spelling (with the Windows case-rule check). The rescan evidence is inference
+from each tool's documented env handling; none of these vectors was executed in this round.
