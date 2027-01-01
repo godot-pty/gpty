@@ -781,7 +781,6 @@ impl Drop for PtyHandle {
         if self.reaped {
             return;
         }
-        self.reaped = true;
         // Off the runtime thread: this drop runs on a tokio worker when a
         // pane's terminal task is aborted.
         if let Some(child) = self.child.take() {
