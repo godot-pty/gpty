@@ -2766,13 +2766,16 @@ mod tests {
             conditions: vec![],
             enabled: true,
             capture_mode: CaptureMode::UntilStop {
-                stop_timeout_ms: 2000,
-                stop_on_input: false,
+                stop_timeout_ms: 60_000,
+                stop_on_input: true,
             },
             destinations: vec![Action {
                 target_label: "code_viewer".into(),
             }],
         };
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let during = tmp.path().join("during");
+        let after = tmp.path().join("after");
         let engine = WorkspaceEngine::new(vec![concept]);
         let config = TerminalConfig { id: 80 };
         let spawned = engine
@@ -2781,8 +2784,15 @@ mod tests {
                 "sh",
                 &[
                     "-c",
-                    "printf 'BEGIN\\n'; sleep 0.3; printf 'DURING_WINDOW\\n'; \
-                     sleep 1.2; printf 'AFTER_WINDOW\\n'; sleep 5",
+                    &format!(
+                        "stty -echo; printf 'BEGIN\\n'; \
+                         while [ ! -f '{during}' ]; do sleep 0.02; done; \
+                         printf 'DURING_WINDOW\\n'; \
+                         while [ ! -f '{after}' ]; do sleep 0.02; done; \
+                         printf 'AFTER_WINDOW\\n'; sleep 10",
+                        during = during.display(),
+                        after = after.display(),
+                    ),
                 ],
                 &[],
                 &[],
@@ -2795,23 +2805,64 @@ mod tests {
         let capturing = wait_until(Duration::from_secs(10), || spawned.capture.is_active()).await;
         assert!(capturing, "BEGIN must start a capture");
 
-        // The window opens when the resize is applied: 750 ms from here.
+        // The window opens when the resize is applied: 750 ms from there.
         assert!(
             spawned.handle.resize_pty(20, 60),
             "the resize control message must be accepted"
         );
+        let resized = wait_until(Duration::from_secs(10), || {
+            let grid = lock(&spawned.grid);
+            grid.num_rows() == 20 && grid.num_cols() == 60
+        })
+        .await;
+        assert!(resized, "the resize must be applied to the grid");
+        // Give the task the few instructions between the grid unlock and
+        // arming the suppression deadline before gating the child's output.
+        tokio::time::sleep(Duration::from_millis(10)).await;
 
-        let finalized = wait_until(Duration::from_secs(20), || {
+        // Gate DURING_WINDOW on the resize so it cannot be printed before the
+        // window opened, and wait for the engine to consume it (the output
+        // timestamp updates before the suppression check) while the window is
+        // still active.
+        let before = lock(&spawned.grid).status.last_output_unix_ms.unwrap_or(0);
+        std::fs::write(&during, b"").expect("release during-window output");
+        let during_read = wait_until(Duration::from_secs(10), || {
+            lock(&spawned.grid)
+                .status
+                .last_output_unix_ms
+                .is_some_and(|seen| seen > before)
+        })
+        .await;
+        assert!(
+            during_read,
+            "the engine must consume the during-window output"
+        );
+        assert_eq!(
+            lock(&spawned.capture.state).bytes,
+            0,
+            "output inside the post-resize window must not be buffered"
+        );
+
+        // Wait out the suppression window before releasing the next line.
+        tokio::time::sleep(Duration::from_millis(POST_RESIZE_CONCEPT_SUPPRESS_MS + 250)).await;
+        std::fs::write(&after, b"").expect("release after-window output");
+        let after_buffered = wait_until(Duration::from_secs(10), || {
+            lock(&spawned.capture.state).bytes >= "AFTER_WINDOW\n".len()
+        })
+        .await;
+        assert!(
+            after_buffered,
+            "output after the post-resize window must be buffered by the active capture"
+        );
+
+        spawned.handle.send_line("stop");
+        let finalized = wait_until(Duration::from_secs(10), || {
             !lock(&spawned.capture_queue).is_empty()
         })
         .await;
-        assert!(finalized, "the capture deadline must finalize the capture");
+        assert!(finalized, "the typed line must finalize the capture");
         let events: Vec<_> = lock(&spawned.capture_queue).drain(..).collect();
-        assert_eq!(
-            events.len(),
-            1,
-            "the capture deadline must finalize the capture"
-        );
+        assert_eq!(events.len(), 1, "the typed line must finalize the capture");
         assert_eq!(
             events[0].lines,
             vec!["AFTER_WINDOW".to_string()],
@@ -2841,11 +2892,15 @@ mod tests {
             }],
         };
         let tmp = tempfile::TempDir::new().expect("temp dir");
+        let sent = tmp.path().join("sent");
         let go = tmp.path().join("go");
         let script = format!(
-            "stty -echo; printf 'BEGIN\\n'; sleep 0.1; printf 'WITHHELD_PART'; \
+            "stty -echo; printf 'BEGIN\\n'; \
+             while [ ! -f '{sent}' ]; do sleep 0.02; done; \
+             printf 'WITHHELD_PART'; \
              while [ ! -f '{go}' ]; do sleep 0.02; done; \
              printf '_TAIL\\n'; sleep 5",
+            sent = sent.display(),
             go = go.display(),
         );
         let engine = WorkspaceEngine::new(vec![concept]);
@@ -2864,6 +2919,10 @@ mod tests {
 
         let capturing = wait_until(Duration::from_secs(10), || spawned.capture.is_active()).await;
         assert!(capturing, "BEGIN must start a capture");
+        // Gate the second printf on the capture already being active so the
+        // two outputs cannot coalesce into one PTY read under reader lag:
+        // the trailing partial of a chunk that starts the capture is dropped.
+        std::fs::write(&sent, b"").expect("release the withheld bytes");
         // Wait until the engine has *consumed* the withheld bytes into the
         // active capture, not merely until the shell wrote them to the PTY:
         // a file the shell touches only proves the write, and the reader
