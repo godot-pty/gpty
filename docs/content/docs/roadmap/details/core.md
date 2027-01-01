@@ -955,14 +955,25 @@ Commits: a5e509d
 
 ## CORE-50
 
-**Delete notes and links rows atomically in remove_missing** - `remove_missing`
-(`crates/gpty-core/src/vault.rs:1576-1585`) deletes the `notes` row and then its `links` row in two
-separate autocommit statements (notes first); a failure or process death between them leaves
-orphaned `links` rows that can never be cleaned up later — `remove_missing` enumerates stored paths
-from `notes` (which no longer has the path) and `prune_dead_vaults` only drops whole missing vault
-ids. Fix: wrap each pair of deletes in a transaction (or delete `links` first). Test: simulate a
-failure between the statements and assert no orphaned links rows remain. Hosted deepseek-flash
-rescan 2026-12-14, verified 2026-12-15 by code read; consequence inferred, not reproduced.
+**Delete notes and links rows atomically in remove_missing** - `VaultStore::remove_missing`
+(`crates/gpty-core/src/vault.rs`) now reads the vault's stored note paths and deletes each vanished
+note's `notes` and `links` rows in one IMMEDIATE transaction (`Transaction::new_unchecked`),
+committing both or neither; a failure or process death between the deletes can no longer orphan a
+`links` row with no `notes` row, which no later pass could find (`remove_missing` enumerates `notes`
+and `prune_dead_vaults` selects distinct `vault_id` from `notes`). The same two-statement delete in
+`drop_vault_rows` (reached by `prune_dead_vaults` and `clear_vault`) is wrapped the same way,
+deleting links before notes. Pinned by
+`vault::tests::a_mid_delete_failure_leaves_no_orphaned_link_rows` and
+`vault::tests::a_mid_vault_drop_failure_leaves_no_orphaned_link_rows`: a `BEFORE DELETE ON links`
+trigger aborts the links delete and each test asserts the notes delete rolls back with it, no
+orphaned link row remains, and a retry after dropping the trigger removes both tables' rows. Both
+tests reproduced red against the autocommit statements before the fix. Doc mirror:
+`docs/content/docs/agents/rust.md`'s wikilinks bullet states the atomic delete guarantee.
+Verification: `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --all-targets -- -D
+warnings`; `cargo test -p gpty-core` (388 unit, integration and doc tests pass); `python3
+scripts/docs-check`; `./scripts/build-docs --check`.
+
+Commits: c526241
 
 ## CORE-51
 
