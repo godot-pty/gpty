@@ -683,19 +683,18 @@ Commits: 25b85b2
 
 ## AGENT-43
 
-**Accept BackendKind parse aliases when deserializing sessions** - `crates/gpty-ai/src/types.rs:8`
-`BackendKind::parse` accepts the `oh-my-pi` and `pi` aliases, but the derived serde `Deserialize`
-only accepts the `snake_case` variant names. This matters because `SessionOpenRequest` is
-deserialized from JSON at the `GptyAi::session_open` boundary
-(`serde_json::from_str::<SessionOpenRequest>`), and the Inspector's `backend` is persisted
-pane/profile state that explicitly may carry those aliases (`BackendChoice` folds them). A saved
-profile with `"backend": "oh-my-pi"` or `"pi"` fails to deserialize with `unknown variant`;
-`#[serde(default)]` on the field does not help because the value is present but invalid. Add serde
-aliases to keep the JSON vocabulary consistent with `BackendKind::parse`. Verified 2026-12-15: Lines
-5-12 derive Deserialize with rename_all snake_case and no serde(alias); parse (line 26) accepts
-"oh-my-pi"/"pi". A present-but-unknown variant string fails deserialization; #[serde(default)] (line
-36) only covers absence. Recipe: Send a session_open JSON with "backend": "oh-my-pi" and observe
-serde's "unknown variant" error instead of the Omp backend. Consequence inferred, not reproduced.
+**Accept BackendKind parse aliases when deserializing sessions** - `BackendKind::Omp` in
+`crates/gpty-ai/src/types.rs` now carries `#[serde(alias = "oh-my-pi", alias = "pi")]`, so
+`SessionOpenRequest` deserialization at `GptyAi::session_open` accepts the two aliases
+`BackendKind::parse` already folds; serialization stays canonical `omp`. Reproduced before the fix:
+a `session_open` JSON with `"backend":"oh-my-pi"` failed with serde's `unknown variant ... expected
+one of mock, omp, cli`; after the alias it deserializes as `BackendKind::Omp`. Test
+`session_open_request_accepts_backend_kind_aliases` in `crates/gpty-ai/src/types.rs` covers both
+aliases, canonical `omp` and the absent default, deserialization-only serialization, and refusal of
+an unknown variant. Mirrored in `crates/gpty-ai/README.md`, `crates/gpty-gdext/README.md` and
+`docs/content/docs/agents/inspector-reasoning-omp.md`.
+
+Commits: 5e17e1c
 
 ## AGENT-44
 
