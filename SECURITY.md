@@ -286,7 +286,9 @@ These are load-bearing guards. Reports that require removing one of them should 
 - **Media decoding**: the media backend links a pinned FFmpeg (LGPLv3, dynamically linked) built
   with `--disable-everything --disable-network`, so only the containers and codecs in
   `crates/gpty-media/components.txt` exist in the shipped libraries. A media path must be an absolute
-  local **regular file**, and the bytes FFmpeg reads come from a descriptor this process opened:
+  local **regular file**; on Windows a UNC, device or verbatim namespace (`\\host\share`, `\\.\...`,
+  `\\?\...`, either separator) is refused before any filesystem call, because an SMB connect or
+  device open has no deadline. The bytes FFmpeg reads come from a descriptor this process opened:
   `O_NONBLOCK | O_NOFOLLOW`, verified with `fstat`, and handed over through a custom AVIO context, so
   FFmpeg never opens the path itself. A name swapped for a FIFO or device between the check and the
   open therefore cannot block the session - a blocked `open(2)` cannot be interrupted - and cannot

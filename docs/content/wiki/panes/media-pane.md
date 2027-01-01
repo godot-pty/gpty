@@ -69,13 +69,13 @@ Volume, mute, loop and the file path are saved with the tile. The panel re-appli
 
 ## What it does not do
 
-It does not open remote media. A path containing `://` is refused as a remote URL, and `res://` and `user://` are refused as project schemes rather than local files. The FFmpeg build compiles no network protocols, so even a crafted stream is not a network client. It never loads a path through `ResourceLoader`, which is what would otherwise let a `.gd` or `.tscn` renamed to a media extension be loaded as code.
+It does not open remote media. A path containing `://` is refused as a remote URL, and `res://` and `user://` are refused as project schemes rather than local files. On Windows, UNC shares and device/verbatim namespaces (`\\host\share`, `\\.\...`, `\\?\...`) are refused before any filesystem call, because opening one can stall in an SMB connect. The FFmpeg build compiles no network protocols, so even a crafted stream is not a network client. It never loads a path through `ResourceLoader`, which is what would otherwise let a `.gd` or `.tscn` renamed to a media extension be loaded as code.
 
 It also does not play playlists, burn in subtitles, or provide frame stepping; the transport is the four controls above.
 
 ## Limits and edge cases
 
-The path is refused if it is empty, a `res://`/`user://` project scheme, or any URL containing `://`; otherwise it must be absolute, carry a known extension, and name a regular file, so a FIFO or device node cannot reach a decoder. The pane holds one session and one file. Long file names are ellipsized in the placeholder at 120 characters — the settings row still shows the full path. Closing the pane stops the decode; there is no background playback without a pane.
+The path is refused if it is empty, a `res://`/`user://` project scheme, any URL containing `://`, or on Windows a two-separator UNC/device/verbatim spelling; otherwise it must be absolute, carry a known extension, and name a regular file, so a FIFO or device node cannot reach a decoder. The pane holds one session and one file. Long file names are ellipsized in the placeholder at 120 characters — the settings row still shows the full path. Closing the pane stops the decode; there is no background playback without a pane.
 
 ## Related
 

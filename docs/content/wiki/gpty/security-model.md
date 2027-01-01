@@ -78,7 +78,7 @@ Plugins are arbitrary code running as you; that is the trust model, stated plain
 
 ## Untrusted files and rendered content
 
-Saved tiles are validated before they are trusted: the pane type must be known, grid geometry is clamped, arguments are capped, and viewer paths must be absolute. Media paths must be absolute local regular files — no URLs, no device nodes — and the decoder is built without network protocols. Markdown renders to escaped text: raw HTML is not interpreted, images become alt text, only `http`, `https`, and `mailto` links become metadata, and a link opens only after an explicit confirmation. Captured output handed to the Inspector is fenced so that content cannot close the fence and become instructions.
+Saved tiles are validated before they are trusted: the pane type must be known, grid geometry is clamped, arguments are capped, and viewer paths must be absolute. Media paths must be absolute local regular files — no URLs, no device nodes, and on Windows no UNC share or device/verbatim namespace (refused before any filesystem call so an SMB connect cannot stall) — and the decoder is built without network protocols. Markdown renders to escaped text: raw HTML is not interpreted, images become alt text, only `http`, `https`, and `mailto` links become metadata, and a link opens only after an explicit confirmation. Captured output handed to the Inspector is fenced so that content cannot close the fence and become instructions.
 
 ## What gPTY keeps, and who can read it
 
