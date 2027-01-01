@@ -83,6 +83,40 @@ func test_a_property_edit_reaches_the_next_preview_without_a_save():
 	assert_string_contains(_preview.caption_text(), "400 ms",
 		"the preview read the in-memory parameter, not a saved one")
 
+## GUI-249: a swap requested while the card is narrowed out (so `set_available`
+## is false) hits the unavailable early return; the rebuild must clear the swap
+## layout flag instead of leaving the stage in the two-pane swap arrangement.
+func test_swap_requested_while_unavailable_leaves_the_single_pane_layout():
+	SettingsManager.cfg_motion = UiMotion.FULL
+	SettingsManager.cfg_pane_animation = {"swap": "slide"}
+	var full_h := _preview._stage.size.y - 2.0 * SettingsPreview.SLIDE_ROOM
+	_preview.set_available(false)
+	_preview.play_motion("swap")
+	assert_false(_preview._swap_layout, "the unavailable early return clears the swap flag")
+	assert_false(_preview._sample_b.visible, "the rebuild leaves only the single sample")
+	assert_almost_eq(_sample().size.y, full_h, 0.5, "the sample fills the stage height")
+	_preview.set_available(true)
+	_preview.refresh()
+	assert_false(_preview._swap_layout, "a later refresh does not inherit a swap layout")
+	assert_false(_preview._sample_b.visible, "the stage stays single-pane after refresh")
+	assert_almost_eq(_sample().size.y, full_h, 0.5)
+
+## GUI-249: the second half of the early return (`not is_visible_in_tree()`)
+## must clear the flag the same way.
+func test_swap_requested_while_hidden_leaves_the_single_pane_layout():
+	SettingsManager.cfg_motion = UiMotion.FULL
+	SettingsManager.cfg_pane_animation = {"swap": "slide"}
+	var full_h := _preview._stage.size.y - 2.0 * SettingsPreview.SLIDE_ROOM
+	_preview.hide()
+	_preview.play_motion("swap")
+	assert_false(_preview._swap_layout, "the hidden early return clears the swap flag")
+	assert_false(_preview._sample_b.visible, "the rebuild leaves only the single sample")
+	assert_almost_eq(_sample().size.y, full_h, 0.5, "the sample fills the stage height")
+	_preview.show()
+	_preview.refresh()
+	assert_false(_preview._swap_layout, "a later refresh does not inherit a swap layout")
+	assert_false(_preview._sample_b.visible)
+
 func test_motion_off_leaves_the_sample_final():
 	SettingsManager.cfg_motion = UiMotion.OFF
 	SettingsManager.cfg_pane_animation = {"create": "pop"}

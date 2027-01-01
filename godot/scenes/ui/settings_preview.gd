@@ -427,6 +427,9 @@ func _restore_swap() -> void:
 func _rebuild_samples() -> void:
 	_finish_timer.stop()
 	_swap_playing = false
+	# A rebuild frees both samples, so no swap arrangement can survive it
+	# (GUI-249: the unavailable early return rebuilt with the flag still set).
+	_swap_layout = false
 	for sample in _samples():
 		if is_instance_valid(sample):
 			_stage.remove_child(sample)
