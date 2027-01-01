@@ -1115,8 +1115,9 @@ func _recompute_cell_metrics():
 
 ## Ask the backend for the grid the pane's current size fits. True when the
 ## grid already holds it (or now does); false when the tile cannot hold the
-## minimum grid or the backend refused (poisoned lock) — the caller keeps
-## `_resize_pending` armed so the debounce retries.
+## minimum grid or the backend refused the resize (poisoned lock or a PTY
+## resize that could not be queued) — the caller keeps `_resize_pending`
+## armed so the debounce retries.
 func _resize_to_fit() -> bool:
 	if _terminal == null:
 		return false
@@ -1179,11 +1180,11 @@ func _process(delta):
 				# Recompute from the CURRENT size so the grid applies the
 				# final stable geometry, never an intermediate cascade size.
 				# `_resize_to_fit` writes cols/rows only when the backend took
-				# the size; a refusal (poisoned grid lock) leaves the debounce
-				# armed so the pane keeps asking, and a panic in the call never
-				# returns at all — the GDScript VM aborts this function at the
-				# FFI boundary — so cols/rows can never claim a size the grid
-				# does not hold.
+				# the size; a refusal (poisoned grid lock or a dropped PTY
+				# resize) leaves the debounce armed so the pane keeps asking,
+				# and a panic in the call never returns at all — the GDScript
+				# VM aborts this function at the FFI boundary — so cols/rows
+				# can never claim a size the grid does not hold.
 				_resize_pending = false
 				if not _resize_to_fit():
 					_resize_pending = true
