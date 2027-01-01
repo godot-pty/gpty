@@ -1504,24 +1504,34 @@ impl VaultStore {
         known: &[String],
     ) -> Result<usize, rusqlite::Error> {
         let _serialized = write_guard();
-        let stored = note_paths_on(&self.conn, vault_id)?;
+        // IMMEDIATE: the note set is read before the deletes, so take the
+        // write lock up front rather than upgrading a read snapshot (see
+        // `reresolve_links`). The notes row and its links rows go together:
+        // one transaction commits both or neither, so a failure or process
+        // death cannot orphan links for a note that no longer exists.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let stored = note_paths_on(&tx, vault_id)?;
         let mut deleted = 0usize;
-        for rel_path in stored {
-            if known.contains(&rel_path) {
-                continue;
-            }
-            self.conn.execute(
-                "DELETE FROM notes WHERE vault_id = ?1 AND rel_path = ?2",
-                params![vault_id, rel_path],
-            )?;
+        {
+            let mut remove_note =
+                tx.prepare_cached("DELETE FROM notes WHERE vault_id = ?1 AND rel_path = ?2")?;
             // Its own edges go with it; the edges *to* it are cleared by the
             // pass' re-resolution, which runs because the note set moved.
-            self.conn.execute(
-                "DELETE FROM links WHERE vault_id = ?1 AND src = ?2",
-                params![vault_id, rel_path],
-            )?;
-            deleted += 1;
+            let mut remove_links =
+                tx.prepare_cached("DELETE FROM links WHERE vault_id = ?1 AND src = ?2")?;
+            for rel_path in stored {
+                if known.contains(&rel_path) {
+                    continue;
+                }
+                remove_note.execute(params![vault_id, rel_path])?;
+                remove_links.execute(params![vault_id, rel_path])?;
+                deleted += 1;
+            }
         }
+        tx.commit()?;
         Ok(deleted)
     }
 
@@ -1573,14 +1583,16 @@ impl VaultStore {
         Ok(deleted)
     }
 
-    /// Delete every row indexed for one vault (its notes and their edges),
-    /// returning how many notes went.
+    /// Delete every row indexed for one vault (its notes and their edges) in one
+    /// transaction, returning how many notes went.
     fn drop_vault_rows(&self, vault_id: &str) -> Result<usize, rusqlite::Error> {
-        let notes = self
-            .conn
-            .execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
-        self.conn
-            .execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        tx.execute("DELETE FROM links WHERE vault_id = ?1", params![vault_id])?;
+        let notes = tx.execute("DELETE FROM notes WHERE vault_id = ?1", params![vault_id])?;
+        tx.commit()?;
         Ok(notes)
     }
 
@@ -3172,6 +3184,96 @@ mod tests {
         assert_eq!(store.links_for(dead, "b.md").unwrap().backlinks.len(), 1);
         store.prune_dead_vaults().unwrap();
         assert!(store.links_for(dead, "b.md").unwrap().backlinks.is_empty());
+    }
+
+    #[test]
+    fn a_mid_delete_failure_leaves_no_orphaned_link_rows() {
+        let (_tmp_vault, vault) = temp_vault("links_remove_tx");
+        let root = root_str(&vault);
+        let (_tmp_db_remove_tx, db) = temp_db("links_remove_tx");
+        let mut store = VaultStore::open(&db).unwrap();
+        store
+            .upsert_batch(&rows(&root, &[("x.md", "# X\n[[y]]\n"), ("y.md", "# Y\n")]))
+            .unwrap();
+
+        // Abort the links delete for x.md after its notes row would have gone.
+        // Without one transaction the notes row commits first, leaving x.md's
+        // edge orphaned with no note row and no later pass able to find it.
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_links_x BEFORE DELETE ON links
+                 WHEN old.src = 'x.md'
+                 BEGIN SELECT RAISE(ABORT, 'forced mid-delete failure'); END;",
+            )
+            .unwrap();
+        assert!(store.remove_missing(&root, &["y.md".to_string()]).is_err());
+        assert_eq!(
+            store.note_count(&root).unwrap(),
+            2,
+            "the notes delete must roll back with the failed transaction"
+        );
+        assert_eq!(
+            store.links_for(&root, "y.md").unwrap().backlinks.len(),
+            1,
+            "x.md's edge stays attached to a note that still exists"
+        );
+        let orphan_links: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM links l WHERE l.vault_id = ?1
+                   AND NOT EXISTS (SELECT 1 FROM notes n
+                                   WHERE n.vault_id = l.vault_id AND n.rel_path = l.src)",
+                params![root.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan_links, 0, "no link row outlives its source note");
+
+        store
+            .conn
+            .execute_batch("DROP TRIGGER fail_links_x;")
+            .unwrap();
+        assert_eq!(
+            store.remove_missing(&root, &["y.md".to_string()]).unwrap(),
+            1
+        );
+        assert_eq!(store.note_count(&root).unwrap(), 1);
+        assert!(store.links_for(&root, "y.md").unwrap().backlinks.is_empty());
+        assert!(store.links_for(&root, "x.md").unwrap().outgoing.is_empty());
+    }
+
+    #[test]
+    fn a_mid_vault_drop_failure_leaves_no_orphaned_link_rows() {
+        let (_tmp_path, path) = temp_db("links_drop_tx");
+        let mut store = VaultStore::open(&path).unwrap();
+        let dead = "/nonexistent/vault-root-for-links-tx";
+        store
+            .upsert_batch(&rows(dead, &[("x.md", "# X\n[[y]]\n"), ("y.md", "# Y\n")]))
+            .unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_links_vault BEFORE DELETE ON links
+                 WHEN old.vault_id = '/nonexistent/vault-root-for-links-tx'
+                 BEGIN SELECT RAISE(ABORT, 'forced mid-vault failure'); END;",
+            )
+            .unwrap();
+        assert!(store.prune_dead_vaults().is_err());
+        assert_eq!(
+            store.note_count(dead).unwrap(),
+            2,
+            "a failed vault drop keeps the notes with their links, not links alone"
+        );
+        assert_eq!(store.links_for(dead, "y.md").unwrap().backlinks.len(), 1);
+
+        store
+            .conn
+            .execute_batch("DROP TRIGGER fail_links_vault;")
+            .unwrap();
+        assert_eq!(store.prune_dead_vaults().unwrap(), 2);
+        assert_eq!(store.note_count(dead).unwrap(), 0);
+        assert!(store.links_for(dead, "y.md").unwrap().backlinks.is_empty());
     }
 
     #[test]
