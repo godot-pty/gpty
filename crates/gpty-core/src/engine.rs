@@ -99,6 +99,11 @@ pub struct WorkspaceEngine {
     /// own queue dies with it, so this is the only way a capture that was
     /// still in flight when the pane closed reaches the workspace.
     orphaned_captures: Arc<Mutex<Vec<CapturedOutput>>>,
+    /// How long PTY output after a resize is withheld from concept matching
+    /// and capture buffers. [`POST_RESIZE_CONCEPT_SUPPRESS_MS`] outside tests;
+    /// the tests in this module set it directly to exercise the window
+    /// without racing its wall-clock expiry.
+    post_resize_suppress: Duration,
 }
 
 /// A handle to a spawned PTY terminal, allowing the caller to inject input.
@@ -372,6 +377,7 @@ impl WorkspaceEngine {
         Self {
             concepts: Arc::new(std::sync::RwLock::new(ConceptMatcher::new(concepts))),
             orphaned_captures: Arc::new(Mutex::new(Vec::new())),
+            post_resize_suppress: Duration::from_millis(POST_RESIZE_CONCEPT_SUPPRESS_MS),
         }
     }
 
@@ -469,6 +475,7 @@ impl WorkspaceEngine {
             Arc::clone(&self.concepts),
             session.clone(),
             Arc::clone(&notice_queue),
+            self.post_resize_suppress,
         );
 
         let task = tokio::spawn(run_terminal_task(
@@ -558,6 +565,8 @@ struct TaskContext {
     /// must not grow memory if nobody is polling.
     notices: Arc<Mutex<Vec<ConceptNotice>>>,
     suppress_pty_concept_match_until: Option<tokio::time::Instant>,
+    /// How long a resize arms [`Self::suppress_pty_concept_match_until`] for.
+    post_resize_suppress: Duration,
 }
 
 impl TaskContext {
@@ -610,6 +619,7 @@ impl TaskContext {
         concepts: Arc<std::sync::RwLock<ConceptMatcher>>,
         session: CaptureSession,
         notices: Arc<Mutex<Vec<ConceptNotice>>>,
+        post_resize_suppress: Duration,
     ) -> Self {
         Self {
             id,
@@ -617,6 +627,7 @@ impl TaskContext {
             session,
             notices,
             suppress_pty_concept_match_until: None,
+            post_resize_suppress,
         }
     }
 }
@@ -908,10 +919,8 @@ fn handle_control_input(
             {
                 locked.resize(rows as usize, cols as usize);
             }
-            ctx.suppress_pty_concept_match_until = Some(
-                tokio::time::Instant::now()
-                    + Duration::from_millis(POST_RESIZE_CONCEPT_SUPPRESS_MS),
-            );
+            ctx.suppress_pty_concept_match_until =
+                Some(tokio::time::Instant::now() + ctx.post_resize_suppress);
         }
         StdinInput::FlushCapture(id) => {
             handle_command(&StdinInput::FlushCapture(id), grid, &ctx.session);
@@ -2776,8 +2785,9 @@ mod tests {
     }
 
     /// Bytes printed inside the post-SIGWINCH window are the child's repaint,
-    /// not capture content. The window is scoped: output after it is captured
-    /// normally, so this pins both the drop and its boundary.
+    /// not capture content. The window is stretched far past the wait budget
+    /// below so the engine consuming the gated line cannot race its expiry,
+    /// whatever the child-to-reader round trip costs under a loaded suite.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn post_resize_window_is_not_buffered_into_a_capture() {
@@ -2796,8 +2806,8 @@ mod tests {
         };
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let during = tmp.path().join("during");
-        let after = tmp.path().join("after");
-        let engine = WorkspaceEngine::new(vec![concept]);
+        let mut engine = WorkspaceEngine::new(vec![concept]);
+        engine.post_resize_suppress = Duration::from_secs(60);
         let config = TerminalConfig { id: 80 };
         let spawned = engine
             .spawn_terminal_with_grid(
@@ -2808,11 +2818,8 @@ mod tests {
                     &format!(
                         "stty -echo; printf 'BEGIN\\n'; \
                          while [ ! -f '{during}' ]; do sleep 0.02; done; \
-                         printf 'DURING_WINDOW\\n'; \
-                         while [ ! -f '{after}' ]; do sleep 0.02; done; \
-                         printf 'AFTER_WINDOW\\n'; sleep 10",
+                         printf 'DURING_WINDOW\\n'; sleep 10",
                         during = during.display(),
-                        after = after.display(),
                     ),
                 ],
                 &[],
@@ -2826,7 +2833,10 @@ mod tests {
         let capturing = wait_until(Duration::from_secs(10), || spawned.capture.is_active()).await;
         assert!(capturing, "BEGIN must start a capture");
 
-        // The window opens when the resize is applied: 750 ms from there.
+        // The window opens when the resize is processed. The handler resizes
+        // the grid and arms the deadline in the same synchronous step, before
+        // it can read PTY output again, so seeing the grid resized proves the
+        // next bytes read land inside the window.
         assert!(
             spawned.handle.resize_pty(20, 60),
             "the resize control message must be accepted"
@@ -2837,15 +2847,15 @@ mod tests {
         })
         .await;
         assert!(resized, "the resize must be applied to the grid");
-        // Give the task the few instructions between the grid unlock and
-        // arming the suppression deadline before gating the child's output.
-        tokio::time::sleep(Duration::from_millis(10)).await;
 
         // Gate DURING_WINDOW on the resize so it cannot be printed before the
         // window opened, and wait for the engine to consume it (the output
-        // timestamp updates before the suppression check) while the window is
-        // still active.
+        // timestamp updates before the suppression check).
         let before = lock(&spawned.grid).status.last_output_unix_ms.unwrap_or(0);
+        // Advance past the millisecond `before` was stamped in, so the next
+        // read's timestamp strictly differs without depending on the round trip
+        // landing in a later millisecond.
+        tokio::time::sleep(Duration::from_millis(2)).await;
         std::fs::write(&during, b"").expect("release during-window output");
         let during_read = wait_until(Duration::from_secs(10), || {
             lock(&spawned.grid)
@@ -2864,8 +2874,84 @@ mod tests {
             "output inside the post-resize window must not be buffered"
         );
 
-        // Wait out the suppression window before releasing the next line.
-        tokio::time::sleep(Duration::from_millis(POST_RESIZE_CONCEPT_SUPPRESS_MS + 250)).await;
+        // The dropped bytes are gone for good: finalizing the capture must not
+        // recover them as lines.
+        spawned.handle.send_line("stop");
+        let finalized = wait_until(Duration::from_secs(10), || {
+            !lock(&spawned.capture_queue).is_empty()
+        })
+        .await;
+        assert!(finalized, "the typed line must finalize the capture");
+        let events: Vec<_> = lock(&spawned.capture_queue).drain(..).collect();
+        assert_eq!(events.len(), 1, "the typed line must finalize the capture");
+        assert!(
+            events[0].lines.is_empty(),
+            "repaint bytes inside the post-resize window must not reach the capture: {:?}",
+            events[0].lines
+        );
+    }
+
+    /// The post-SIGWINCH drop is scoped to the window: output read after it
+    /// expired is captured normally. The window is set to zero, so the
+    /// deadline is already past when the resize arms it - the state of any
+    /// output that arrives after a real window - instead of sleeping out a
+    /// wall-clock timer the suite could outrun.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn output_after_the_post_resize_window_is_captured() {
+        let concept = Concept {
+            name: "begin_marker".into(),
+            trigger_regex: Regex::new("^BEGIN$").unwrap(),
+            conditions: vec![],
+            enabled: true,
+            capture_mode: CaptureMode::UntilStop {
+                stop_timeout_ms: 60_000,
+                stop_on_input: true,
+            },
+            destinations: vec![Action {
+                target_label: "code_viewer".into(),
+            }],
+        };
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let after = tmp.path().join("after");
+        let mut engine = WorkspaceEngine::new(vec![concept]);
+        engine.post_resize_suppress = Duration::ZERO;
+        let config = TerminalConfig { id: 84 };
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                config,
+                "sh",
+                &[
+                    "-c",
+                    &format!(
+                        "stty -echo; printf 'BEGIN\\n'; \
+                         while [ ! -f '{after}' ]; do sleep 0.02; done; \
+                         printf 'AFTER_WINDOW\\n'; sleep 10",
+                        after = after.display(),
+                    ),
+                ],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("spawn");
+
+        let capturing = wait_until(Duration::from_secs(10), || spawned.capture.is_active()).await;
+        assert!(capturing, "BEGIN must start a capture");
+
+        assert!(
+            spawned.handle.resize_pty(20, 60),
+            "the resize control message must be accepted"
+        );
+        let resized = wait_until(Duration::from_secs(10), || {
+            let grid = lock(&spawned.grid);
+            grid.num_rows() == 20 && grid.num_cols() == 60
+        })
+        .await;
+        assert!(resized, "the resize must be applied to the grid");
+
         std::fs::write(&after, b"").expect("release after-window output");
         let after_buffered = wait_until(Duration::from_secs(10), || {
             lock(&spawned.capture.state).bytes >= "AFTER_WINDOW\n".len()
@@ -2887,7 +2973,7 @@ mod tests {
         assert_eq!(
             events[0].lines,
             vec!["AFTER_WINDOW".to_string()],
-            "only output printed after the post-resize window is capture content"
+            "only output read after the post-resize window is capture content"
         );
     }
 
