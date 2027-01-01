@@ -908,14 +908,31 @@ Commits: 99f85fd
 ## CORE-48
 
 **Re-check the note stamp immediately before the rename** - `write_vault_note`
-(`crates/gpty-core/src/vault.rs:592-618`) compares `expected` against metadata read once at function
-start, then writes a hidden temp file (up to `MAX_NOTE_BYTES`), sets permissions and renames with no
-re-stat; any external edit landing after the check is silently replaced, while the doc comment
-(`:574-576`) promises that a differing version is refused with `ChangedOnDisk`. The window is narrow
-but the impact is a lost external edit. Fix: re-stat immediately before `rename` (still not a true
-CAS) and document the remaining limitation explicitly. Test: race an external write between the
-metadata read and the rename and show it is not overwritten. Hosted deepseek-flash rescan
-2026-12-14, verified 2026-12-15 by code read; consequence inferred, not reproduced.
+(`crates/gpty-core/src/vault.rs`) gets the immediate pre-rename stamp recheck through the shared
+`file::atomic_replace` / `atomic_replace_with` helper (`crates/gpty-core/src/file.rs`): the writer
+checks the target's `(mtime, size)` stamp before staging and again via `regular_metadata`
+immediately before `std::fs::rename`. The pre-rename recheck landed in `f5fc53f` (CORE-61); this row
+makes the contract explicit and pins it. Reproduced deterministically with a test-only
+`file::before_restat_once` seam that lands an external edit after the temporary file is written and
+before the final recheck: the new `vault::tests::a_note_edited_during_a_save_is_not_overwritten`
+asserts `write_vault_note` answers `NoteError::ChangedOnDisk`, the external content survives
+byte-for-byte, and no `.gpty-write-*` temporary remains. The residual window is documented
+explicitly in `write_vault_note`, `file::atomic_replace`, and the agent guide mirrors: the final
+recheck and the rename are not a true CAS, so an external write landing between them is still
+replaced; closing it needs an OS-level compare-and-swap or an advisory lock shared with every
+writer.
+
+Doc mirrors: `docs/content/docs/agents/rust.md` note-editing bullet and
+`docs/content/docs/agents/kanban-board-format.md` writer paragraph state the two stamp checks and
+the residual check-then-rename window.
+
+Verification: `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --all-targets -- -D
+warnings`; `cargo test -p gpty-core` (unit tests including
+`a_note_edited_during_a_save_is_not_overwritten`, integration suites, doctests pass); `python3
+scripts/docs-check` (273 Markdown files, 1207 roadmap rows); `./scripts/build-docs` and `--check`
+(101 documents).
+
+Commits: fe0cef8
 
 ## CORE-49
 
