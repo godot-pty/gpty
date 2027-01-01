@@ -6397,22 +6397,35 @@ Commits: cc192ee
 
 ## GUI-248
 
-**Request an effect repaint when set_ground changes the gradient** - `godot/scenes/terminal/pane_effects.gd:137`
-When the animated path is live, `set_ground()` only mutates the gradient in place; the buffer's
-pixels are only re-rendered when something sets `render_target_update_mode` (i.e. `_tick`, the
-Motion-Off branch of `_on_settings_changed`) and only re-blitted when `backdrop_frame` is emitted.
-With the clock stopped — Motion Off, `_pinned`, or `_backgrounded` after
-`NOTIFICATION_APPLICATION_FOCUS_OUT` — neither happens, so the pane keeps the previous ground
-colours indefinitely while `wants_backdrop()`/`_paint_ground` believe the buffer carries the new
-stops. Same for the palette/accent change path: `paint()` writes `accent` onto `_animated_material`
-but nothing forces a buffer re-render. Set the update mode and emit `backdrop_frame` here (or on
-clock resume) so a stopped clock still shows the current ground. Verified 2026-12-15: set_ground
-(137-140) only mutates the Gradient; nothing sets _buffer.render_target_update_mode or emits
-backdrop_frame, and pin() at 207 shows the buffer renders only on demand. With the clock stopped
-(_clock_wanted 233-234, _notification 239-242) paint() at 159 blits a stale buffer. Recipe: Turn
-Motion Off (or background the app), then switch the palette so set_ground() runs: the animated pane
-keeps the previous ground colours because no buffer re-render or backdrop_frame is requested.
-Consequence inferred, not reproduced.
+**Request an effect repaint when set_ground changes the gradient** - fixed 2027-01-01.
+
+`PaneEffects` now routes every buffer-frame request through one helper, `_request_buffer_frame()`:
+it sets `_buffer.render_target_update_mode = UPDATE_ONCE` and emits `backdrop_frame`. The clock
+(`_tick`), `pin()`, the Motion-Off branch of `_on_settings_changed()`, `set_ground()` after it
+updates the gradient's two stops, and the animated branch of `paint()` after the accent moves all go
+through it. Before the fix `set_ground()` only mutated the `Gradient` stops and `paint()` only wrote
+the accent uniform onto `_animated_material`, so with the clock stopped - Motion Off, `_pinned`, or
+`_backgrounded` after `NOTIFICATION_APPLICATION_FOCUS_OUT` - the buffer kept the previous stop
+colours/accent and the pane never re-blitted, while `wants_backdrop()`/`_paint_ground()` already
+reported the new stops. `paint()` records the rendered accent in `_buffer_accent` (set in
+`_build_buffer`, reset in `_clear_backdrop`), so an unchanged accent requests no frame and a stopped
+clock gets no per-draw re-render loop while a palette switch requests exactly one fresh frame.
+
+Tests:
+`godot/tests/integration/test_pane_effects.gd::test_set_ground_requests_a_frame_while_the_clock_is_stopped`
+(pinned clock, `UPDATE_DISABLED` seed -> `backdrop_frame` emission, `UPDATE_ONCE`, both gradient
+stops updated), `test_a_ground_change_under_motion_off_still_requests_a_frame` (the row's recipe:
+Motion Off, `_ground` moves in `_repaint_all`) and
+`test_an_accent_change_requests_a_frame_while_the_clock_is_stopped` (palette switch and repaint
+carry the live accent, emit once with `UPDATE_ONCE`; a second repaint with the unchanged accent
+emits nothing). All three failed before the fix (`[0] expected to be > than [0]`).
+
+Verification: `./scripts/gut-check test_pane_effects.gd` (40 tests, 233 asserts, all passed);
+`test_ui_effects.gd` (14), `test_settings_preview.gd` (19), `test_sidebar_modes.gd` (24),
+`test_pane_motion.gd` (17) and `test_terminal_repaint.gd` (9) all passed; `python3
+scripts/docs-check`; `./scripts/build-docs --check`; `./scripts/roadmap audit`.
+
+Commits: 78b851f
 
 ## GUI-249
 
