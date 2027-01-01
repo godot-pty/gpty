@@ -770,20 +770,21 @@ Commits: dff3d7d
 
 ## CORE-42
 
-**Report failed history batch appends instead of flushing a dropped batch** - `crates/gpty-core/src/history.rs:662`
-`flush()` returning `true` is consumed as a success signal at shutdown (e.g. `history_api.rs` warns
-"Scrollback did not finish committing before exit" on `!flush()`), but in the writer thread
-`queue.flushed(rows)` is called unconditionally after `append_batch`/`enforce_cap` failures — they
-are only `log::warn`ed. So a SQLite error (disk full, locked past busy_timeout) still makes
-`flush()` report success and the failed batch's scrollback vanishes with no propagation. Consider
-tracking a failure counter in `QueueInner` (incremented on batch failure) and having
-`wait_committed` return false (or a distinct result) when rows were dropped uncommitted, so the
-shutdown check actually detects lost scrollback. Verified 2026-12-15: Lines 649-658 only `log::warn`
-on `append_batch`/`enforce_cap`/lock failures, then 662 calls `queue.flushed(rows)` unconditionally,
-so `flush()` reports success and shutdown cannot detect the dropped batch. Recipe: Make the history
-DB write fail (e.g. read-only file or locked DB), emit scrollback, then exit and observe `flush()`
-returning true despite the batch never being committed. Consequence inferred, not reproduced.
-Follow-up of closed CORE-10.
+**Report failed history batch appends instead of flushing a dropped batch** - `PaneHistory::flush()`
+no longer reports a committed queue when the writer dropped a batch. `spawn_writer` now treats a
+batch as committed only when the store lock is held and `HistoryStore::append_batch` returns `Ok`;
+on a SQLite error or a poisoned store lock the rows are recorded via `QueueInner::failed` (sticky
+for the queue's lifetime), and `LineQueue::wait_committed` returns false when `pending == 0` but
+rows failed, so the `history_api.rs` shutdown hook warns "Scrollback did not finish committing
+before exit" instead of treating lost scrollback as a clean flush. `enforce_cap` failures remain
+logged warnings because the batch itself committed. Reproduced before the fix: a store set to
+`PRAGMA query_only = ON` rejected the insert, dropped the batch, and `flush()` returned true; test
+`flush_reports_a_dropped_batch_when_the_store_rejects_it` in `crates/gpty-core/src/history.rs`
+asserts `!flush()` and an empty store, and `a_full_queue_drops_only_past_the_retention_window`
+covers the `flushed(rows, committed)` signature. Documented in
+`docs/content/docs/agents/pitfalls.md`.
+
+Commits: 8fc2011
 
 ## CORE-43
 
