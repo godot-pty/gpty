@@ -149,8 +149,11 @@ These are load-bearing guards. Reports that require removing one of them should 
   macOS), 64 KiB request cap, 8 MiB client response cap, 16 concurrent connections, optional shared secret compared in constant
   time, and `params` must be a JSON object (or absent): a positional/non-object value is answered
   with JSON-RPC `-32602` before it is dispatched or queued, because one reaching the GUI's drain
-  raised a call error that aborted the rest of the batch; clients validate the socket path and the
-  GUI binary before trusting either. The MCP server in front of it translates a tool call's
+  raised a call error that aborted the rest of the batch; numeric request fields (`timeout_ms`,
+  `paneRead`'s `lines`) must be JSON numbers (int/float) and are answered `-32602` otherwise for
+  the same reason (`int()` raises on an Array, Dictionary or null Variant). Clients validate the
+  socket path and the GUI binary before trusting either. The MCP server in front of it translates
+  a tool call's
   arguments from the ids the tool advertises to the wire names the handler reads, and answers
   `-32602` for an unknown key (naming the nearest valid one) or a value of the wrong JSON type:
   forwarding the object verbatim dropped every name that differed, so a call silently performed a

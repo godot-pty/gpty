@@ -69,6 +69,22 @@ static func request_params(raw) -> Dictionary:
 	return {"params": parsed}
 
 
+## Read one caller-supplied JSON number as an int without `int()`'s aborting
+## conversion.
+##
+## JSON numbers arrive as `int` or `float`; every other Variant is refused.
+## `int()` on an Array, Dictionary or null raises a call error, which would
+## abort the drain loop mid-batch (`request_params` covers the same class of
+## failure for the params object itself). Returns `{"value": int}` for a
+## number or `{"error": String}` for any other type; callers clamp the value
+## after this check, never before it.
+static func number_param(source: Dictionary, key: String, default_value: int) -> Dictionary:
+	var raw = source.get(key, default_value)
+	if not (raw is int or raw is float):
+		return {"error": "`%s` must be a number" % key}
+	return {"value": int(raw)}
+
+
 ## The admin actions `gpty plugin` can take that change the store a running GUI
 ## reads. Closed vocabulary: the CLI names one, anything else is refused.
 const PLUGIN_ADMIN_ACTIONS := ["uninstall", "enable", "disable"]
@@ -97,6 +113,10 @@ static func dispatch_request(ws, req: Dictionary) -> Array:
 		# client sees one contract whichever layer refused it.
 		return [_answer(id, false, bad_param(str(parsed["error"]))["error"])]
 	var params: Dictionary = parsed["params"]
+	var timeout_parsed: Dictionary = number_param(req, "timeout_ms", 0)
+	if timeout_parsed.has("error"):
+		return [_answer(id, false, bad_param(str(timeout_parsed["error"]))["error"])]
+	var req_timeout_ms: int = timeout_parsed["value"]
 	var method = str(req.get("method", ""))
 	if method == "paneWait":
 		var w_found: Dictionary = ws._resolve_pane_target(str(params.get("pane_id", "")))
@@ -108,7 +128,10 @@ static func dispatch_request(ws, req: Dictionary) -> Array:
 		var w_pattern = str(params.get("pattern", ""))
 		if w_pattern == "" or w_pattern.length() > 1024:
 			return [_answer(id, false, bad_param("Invalid wait pattern")["error"])]
-		var w_timeout = clampi(int(params.get("timeout_ms", 10000)), 100, 60000)
+		var w_timeout_parsed: Dictionary = number_param(params, "timeout_ms", 10000)
+		if w_timeout_parsed.has("error"):
+			return [_answer(id, false, bad_param(str(w_timeout_parsed["error"]))["error"])]
+		var w_timeout: int = clampi(w_timeout_parsed["value"], 100, 60000)
 		ws._ipc_bridge.pending_waits[str(id)] = {
 			"attachment_id": w_body.attachment_id,
 			"pattern": w_pattern,
@@ -174,7 +197,7 @@ static func dispatch_request(ws, req: Dictionary) -> Array:
 			return [_answer(id, false, refused(pv_error)["error"])]
 		if not pv_wants_graph:
 			return [_answer(id, true, view_answer(pv_body))]
-		var pv_remaining := int(req.get("timeout_ms", 0))
+		var pv_remaining := req_timeout_ms
 		if pv_remaining <= 0:
 			# The Rust edge's fallback already answered: nothing is listening,
 			# and starting a build nobody can be told about would only heat
@@ -186,7 +209,7 @@ static func dispatch_request(ws, req: Dictionary) -> Array:
 		ws._ipc_bridge.hold_graph_answer(int(id), pv_body, pv_remaining)
 		return []
 	if method == "pluginInstall":
-		ws._ipc_bridge.show_plugin_review(int(id), params, int(req.get("timeout_ms", 0)))
+		ws._ipc_bridge.show_plugin_review(int(id), params, req_timeout_ms)
 		return []
 	var result = ws._handle_ipc_method(method, params)
 	if result is Dictionary and result.has("error"):
@@ -538,7 +561,10 @@ static func handle(ws, method: String, params: Dictionary):
 			if pr_found.has("error"):
 				return target_refusal(pr_found)
 			var pr_body: Control = pr_found["body"]
-			var pr_lines = clampi(int(params.get("lines", 200)), 1, 2000)
+			var pr_lines_parsed: Dictionary = number_param(params, "lines", 200)
+			if pr_lines_parsed.has("error"):
+				return bad_param(str(pr_lines_parsed["error"]))
+			var pr_lines: int = clampi(pr_lines_parsed["value"], 1, 2000)
 			if pr_body is TerminalPane:
 				return {"text": str(pr_body._terminal.get_plain_text(pr_lines))}
 			if pr_body is CliViewPane:

@@ -254,6 +254,47 @@ func test_an_expired_plugin_review_opens_no_dialog():
 	})
 	assert_eq(answers, [], "an expired review has no channel left to answer")
 
+func test_a_non_numeric_timeout_costs_only_its_own_answer():
+	# `int()` on an Array/Dictionary/null raises a call error in Godot 4.7.2,
+	# which aborted `dispatch_request` and every request queued behind it in
+	# the batch: the batch-loss shape `request_params` exists to prevent.
+	var terminal := _spawn("terminal")
+	var batch := [
+		{"id": 46, "method": "paneWait", "params": JSON.stringify({
+			"pane_id": str(terminal.attachment_id), "pattern": "never", "timeout_ms": [],
+		}), "timeout_ms": 5000},
+		{"id": 47, "method": "paneStatus", "params": "{}", "timeout_ms": 5000},
+	]
+	var answers := []
+	for req in batch:
+		answers.append_array(WorkspaceIpcHandlers.dispatch_request(_ws, req))
+	assert_eq(answers.size(), 2, "a non-numeric timeout must cost one answer, never the batch")
+	if answers.size() != 2:
+		_ws._kill_now(terminal)
+		return
+	assert_eq(int(answers[0]["id"]), 46)
+	assert_false(bool(answers[0]["success"]), "an Array timeout_ms must be refused")
+	var payload: Dictionary = answers[0]["payload"]
+	assert_eq(int(payload.get("code", 0)), -32602, "a wrong JSON type is bad params")
+	assert_string_contains(str(payload.get("message", "")), "timeout_ms")
+	assert_false(_ws._pending_waits.has("46"), "a refused wait must not book a pending wait")
+	assert_eq(int(answers[1]["id"]), 47)
+	assert_true(bool(answers[1]["success"]), "the request after the bad one must still answer")
+	_ws._kill_now(terminal)
+
+func test_a_non_numeric_envelope_timeout_is_refused():
+	for bad in ["5000", [], {}, null]:
+		var answers = WorkspaceIpcHandlers.dispatch_request(_ws, {
+			"id": 48, "method": "pluginInstall", "params": "{}", "timeout_ms": bad,
+		})
+		assert_eq(answers.size(), 1, "%s must be answered in the batch" % JSON.stringify(bad))
+		if answers.size() != 1:
+			continue
+		assert_false(bool(answers[0]["success"]), "%s must not open a review" % JSON.stringify(bad))
+		var payload: Dictionary = answers[0]["payload"]
+		assert_eq(int(payload.get("code", 0)), -32602, "a wrong envelope type is bad params")
+		assert_string_contains(str(payload.get("message", "")), "timeout_ms")
+
 # ── A pane answer waits for that pane's child ──────────────────────────
 #
 # `newPane`/`paneRun` answer a `pane_id` before the pane's child exists: a
@@ -1095,7 +1136,23 @@ func test_every_refusal_arm_answers_the_code_its_kind_owns():
 		["paneRun", {"command": long_text}, -32602, "Invalid command"],
 		["paneWait", {"pane_id": "@terminal", "pattern": ""}, -32602, "Invalid wait pattern"],
 		["paneWait", {"pane_id": "@terminal", "pattern": long_text}, -32602, "Invalid wait pattern"],
+		["paneWait", {"pane_id": "@terminal", "pattern": "x", "timeout_ms": []}, -32602,
+			"`timeout_ms` must be a number"],
+		["paneWait", {"pane_id": "@terminal", "pattern": "x", "timeout_ms": {}}, -32602,
+			"`timeout_ms` must be a number"],
+		["paneWait", {"pane_id": "@terminal", "pattern": "x", "timeout_ms": "5000"}, -32602,
+			"`timeout_ms` must be a number"],
+		["paneWait", {"pane_id": "@terminal", "pattern": "x", "timeout_ms": null}, -32602,
+			"`timeout_ms` must be a number"],
 		["paneRead", {"pane_id": ""}, -32602, "Pane target required"],
+		["paneRead", {"pane_id": "@terminal", "lines": []}, -32602,
+			"`lines` must be a number"],
+		["paneRead", {"pane_id": "@terminal", "lines": {}}, -32602,
+			"`lines` must be a number"],
+		["paneRead", {"pane_id": "@terminal", "lines": "50"}, -32602,
+			"`lines` must be a number"],
+		["paneRead", {"pane_id": "@terminal", "lines": null}, -32602,
+			"`lines` must be a number"],
 		["paneView", {"pane_id": "@viewer"}, -32602, "One of `graph`, `note` or `mode` is required"],
 		["paneView", {"pane_id": "@viewer", "graph": "yes"}, -32602, "`graph` must be a boolean"],
 		["paneView", {"pane_id": "@viewer", "note": "x".repeat(513)}, -32602, "`note` is too long"],

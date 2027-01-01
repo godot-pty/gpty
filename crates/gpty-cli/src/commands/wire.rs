@@ -449,7 +449,21 @@ mod tests {
         }
     }
 
-    /// The `params.get("…")` keys a method's body reads.
+    /// The key a line reads through `params.get("…")` or the typed numeric
+    /// reader `number_param(params, "…")`.
+    fn param_key_on_line(line: &str) -> Option<String> {
+        for marker in ["params.get(\"", "number_param(params, \""] {
+            if let Some(rest) = line.split(marker).nth(1) {
+                let key = rest.split('"').next().unwrap_or("");
+                if !key.is_empty() {
+                    return Some(key.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    /// The params keys a method's body reads.
     ///
     /// The arms sit at two tabs; a block ends at the next arm. `paneWait`,
     /// `pluginInstall` and `paneView` are intercepted before the match (a
@@ -462,10 +476,7 @@ mod tests {
             return IPC_HANDLERS_SRC[at + arm.len()..]
                 .lines()
                 .take_while(|line| !line.starts_with("\t\t\"") && !line.starts_with("\t\t_:"))
-                .filter_map(|line| line.split("params.get(\"").nth(1))
-                .filter_map(|rest| rest.split('"').next())
-                .filter(|key| !key.is_empty())
-                .map(str::to_string)
+                .filter_map(param_key_on_line)
                 .collect();
         }
         let branch = format!("\tif method == \"{method}\":");
@@ -473,10 +484,7 @@ mod tests {
             return IPC_HANDLERS_SRC[at + branch.len()..]
                 .lines()
                 .take_while(|line| !line.starts_with("\tif method =="))
-                .filter_map(|line| line.split("params.get(\"").nth(1))
-                .filter_map(|rest| rest.split('"').next())
-                .filter(|key| !key.is_empty())
-                .map(str::to_string)
+                .filter_map(param_key_on_line)
                 .collect();
         }
         assert!(
