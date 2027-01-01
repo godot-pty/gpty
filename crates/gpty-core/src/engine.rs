@@ -698,7 +698,12 @@ fn finalize_state(state: &mut CaptureState) -> Option<CapturedOutput> {
     let target = state.active_target.take().unwrap_or_default();
     let raw_bytes = std::mem::take(&mut state.buffer);
     state.bytes = 0;
-    if let Some(mut bufs) = lock_or_warn(&state.buffers, "capture buffers") {
+    // A capture that buffered no bytes has nothing to flush or restore;
+    // storing an empty entry would also take a slot in the bounded store and
+    // evict a real capture's chunks.
+    if raw_bytes.iter().any(|chunk| !chunk.is_empty())
+        && let Some(mut bufs) = lock_or_warn(&state.buffers, "capture buffers")
+    {
         if bufs.len() >= MAX_BUFFERED_CAPTURES
             && let Some(oldest) = bufs.keys().min().copied()
         {
@@ -2802,6 +2807,38 @@ mod tests {
             locked.cursor_position(),
             Some((0, 0)),
             "nothing was fed, so the cursor did not move"
+        );
+    }
+
+    #[test]
+    fn test_handle_command_acknowledge_empty_capture_leaves_grid_untouched() {
+        let grid = Arc::new(Mutex::new(TermGrid::new(24, 80)));
+        let grid_opt = Some(grid.clone());
+        let (session, _, _) = test_session();
+        let now = tokio::time::Instant::now();
+        session.begin(
+            "empty_capture".into(),
+            "code_viewer".into(),
+            now + Duration::from_secs(60),
+        );
+        let event = session
+            .finalize()
+            .expect("finalize emits the capture event");
+        handle_command(
+            &StdinInput::AcknowledgeCapture(event.id),
+            &grid_opt,
+            &session,
+        );
+        let locked = grid.lock().unwrap();
+        assert_eq!(
+            visible_lines(&locked),
+            Vec::<String>::new(),
+            "an empty capture has nothing to restore"
+        );
+        assert_eq!(
+            locked.cursor_position(),
+            Some((0, 0)),
+            "an empty capture must not insert a blank line or move the cursor"
         );
     }
 

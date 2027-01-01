@@ -42,7 +42,7 @@ Two outcomes follow:
 
 | Outcome | What happens |
 |---|---|
-| Routed | The sender acknowledges the capture. The buffered bytes are discarded, except the tail after the last newline: the shell prompt was never emitted as a line, so it is replayed after a newline to put it back on the grid. |
+| Routed | The sender acknowledges the capture. The buffered bytes are discarded, except the tail after the last newline: the shell prompt was never emitted as a line, so it is replayed after a newline to put it back on the grid. A capture that buffered no bytes has no tail to restore and leaves the grid untouched. |
 | No receiver | The sender flushes the capture. Every raw byte is replayed into the grid and the parsed lines are stored to scrollback and history, exactly as if no concept had matched. A toast names the target pane type that was missing. |
 
 A capture still in flight when its pane is torn down is finalized into a workspace-level orphan queue. Routing from there works the same way, with one difference: the source grid is gone, so a miss can only be reported, not replayed.
