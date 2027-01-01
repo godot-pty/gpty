@@ -46,22 +46,53 @@ const SOCKET_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_mill
 #[cfg(any(unix, windows))]
 const ACCEPT_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Consecutive accept failures allowed before the loop gives up instead of
-/// spinning.
+/// Consecutive fatal accept failures allowed before the loop gives up instead
+/// of spinning.
 ///
 /// ~5 s at [`ACCEPT_RETRY_INTERVAL`]: long enough for a genuinely transient
 /// failure to clear, short enough that a persistently broken listener (on
 /// Windows, a pipe name owned by another process) stops the loop instead of
 /// burning a core and flooding the log. On Windows it bounds startup creates;
-/// on Unix it bounds consecutive `accept()` errors after bind.
+/// on Unix it bounds consecutive fatal `accept()` errors after bind. Resource
+/// exhaustion (`EMFILE`/`ENFILE`/`ENOMEM`/`ENOBUFS`) and per-connection
+/// errors (`ECONNABORTED`, `EINTR`, `EAGAIN`) are retried without counting:
+/// they say nothing about whether the listener itself is usable, and letting
+/// them run out the cap would close the whole GUI over a temporary fd
+/// shortage.
 #[cfg(any(unix, windows))]
 const ACCEPT_FAILURE_ATTEMPTS: u32 = 50;
 
+/// True when an `accept()` error leaves the listener itself usable.
+///
+/// Resource exhaustion and per-connection failures clear on their own; the
+/// accept loop must keep retrying those rather than propagating an error that
+/// the control surface treats as "the listener is dead". Only errors that
+/// describe the listening socket (`EBADF`, `EINVAL`, `ENOTSOCK`) count toward
+/// [`ACCEPT_FAILURE_ATTEMPTS`].
+#[cfg(unix)]
+fn accept_error_is_transient(error: &io::Error) -> bool {
+    let Some(code) = error.raw_os_error() else {
+        return false;
+    };
+    let transient = [
+        libc::EMFILE,
+        libc::ENFILE,
+        libc::ENOMEM,
+        libc::ENOBUFS,
+        libc::ECONNABORTED,
+        libc::EINTR,
+        libc::EAGAIN,
+        libc::EWOULDBLOCK,
+    ];
+    transient.contains(&code)
+}
+
 /// Consecutive-failure state for the Unix accept loop.
 ///
-/// A failed `accept()` sleeps [`ACCEPT_RETRY_INTERVAL`] before retrying and
-/// gives up once more than [`ACCEPT_FAILURE_ATTEMPTS`] failures happen in a
-/// row; a successful accept resets the count.
+/// A fatal failed `accept()` sleeps [`ACCEPT_RETRY_INTERVAL`] before retrying
+/// and gives up once more than [`ACCEPT_FAILURE_ATTEMPTS`] happen in a row; a
+/// successful accept resets the count. Transient errors retry with the same
+/// delay but never touch the count.
 #[cfg(unix)]
 struct AcceptBackoff {
     consecutive_failures: u32,
@@ -86,6 +117,12 @@ impl AcceptBackoff {
         error: io::Error,
         socket_path: &str,
     ) -> Result<std::time::Duration, io::Error> {
+        if accept_error_is_transient(&error) {
+            log::warn!(
+                "IPC accept transient error on {socket_path}: {error} (retrying in {ACCEPT_RETRY_INTERVAL:?})"
+            );
+            return Ok(ACCEPT_RETRY_INTERVAL);
+        }
         self.consecutive_failures += 1;
         if self.consecutive_failures > ACCEPT_FAILURE_ATTEMPTS {
             return Err(io::Error::new(
@@ -372,7 +409,7 @@ impl IpcServer {
                         // instance creating a free name does not fail fifty
                         // times in a row, and a window with no control surface
                         // must not look alive.
-                        if !created_any {
+                        if !created_any && !pipe_create_is_resource_exhaustion(&e) {
                             startup_failures += 1;
                             if startup_failures > ACCEPT_FAILURE_ATTEMPTS {
                                 return Err(io::Error::new(
@@ -480,6 +517,24 @@ impl IpcServer {
 #[cfg(windows)]
 fn pipe_name_is_taken(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(5)
+}
+
+/// True when a pipe create failed for lack of OS resources rather than a
+/// taken name.
+///
+/// `ERROR_TOO_MANY_OPEN_FILES` (4), `ERROR_NOT_ENOUGH_MEMORY` (8),
+/// `ERROR_OUTOFMEMORY` (14), `ERROR_NO_SYSTEM_RESOURCES` (1450),
+/// `ERROR_COMMITMENT_LIMIT` (1455) and `ERROR_NOT_ENOUGH_QUOTA` (1816) are
+/// transient like the Unix accept-loop resource errors; counting them toward
+/// the startup cap would make a resource shortage look like another gpty
+/// instance owning the pipe.
+#[cfg(windows)]
+fn pipe_create_is_resource_exhaustion(error: &io::Error) -> bool {
+    let Some(code) = error.raw_os_error() else {
+        return false;
+    };
+    let transient = [4, 8, 14, 1450, 1455, 1816];
+    transient.contains(&code)
 }
 
 /// What an existing socket path says about a server behind it.
@@ -1035,18 +1090,18 @@ mod tests {
         #[test]
         fn accept_failures_back_off_then_give_up_and_a_success_resets_the_cap() {
             let path = "/tmp/gpty-accept-backoff-test.sock";
-            let emfile = || io::Error::from_raw_os_error(libc::EMFILE);
-            let expected_kind = emfile().kind();
+            let fatal = || io::Error::from_raw_os_error(libc::EBADF);
+            let expected_kind = fatal().kind();
 
             let mut backoff = AcceptBackoff::new();
             for _ in 0..ACCEPT_FAILURE_ATTEMPTS {
                 let delay = backoff
-                    .failed(emfile(), path)
+                    .failed(fatal(), path)
                     .expect("a failure within the cap returns a retry delay");
                 assert_eq!(delay, ACCEPT_RETRY_INTERVAL);
             }
             let error = backoff
-                .failed(emfile(), path)
+                .failed(fatal(), path)
                 .expect_err("the failure past the cap must stop the accept loop");
             assert_eq!(error.kind(), expected_kind);
             assert!(
@@ -1059,16 +1114,52 @@ mod tests {
             let mut backoff = AcceptBackoff::new();
             for _ in 0..ACCEPT_FAILURE_ATTEMPTS {
                 backoff
-                    .failed(emfile(), path)
+                    .failed(fatal(), path)
                     .expect("retries below the cap are allowed");
             }
             backoff.accepted();
             assert_eq!(
                 backoff
-                    .failed(emfile(), path)
+                    .failed(fatal(), path)
                     .expect("a successful accept must reset the failure count"),
                 ACCEPT_RETRY_INTERVAL
             );
+        }
+
+        #[test]
+        fn resource_exhaustion_and_aborted_accepts_never_trip_the_cap() {
+            let path = "/tmp/gpty-accept-transient-test.sock";
+            let mut backoff = AcceptBackoff::new();
+            for code in [
+                libc::EMFILE,
+                libc::ENFILE,
+                libc::ENOMEM,
+                libc::ENOBUFS,
+                libc::ECONNABORTED,
+                libc::EINTR,
+                libc::EAGAIN,
+            ] {
+                for _ in 0..ACCEPT_FAILURE_ATTEMPTS + 5 {
+                    let delay = backoff
+                        .failed(io::Error::from_raw_os_error(code), path)
+                        .unwrap_or_else(|e| {
+                            panic!("transient accept error {code} must retry: {e}")
+                        });
+                    assert_eq!(delay, ACCEPT_RETRY_INTERVAL);
+                }
+            }
+
+            // Transient errors must not consume the fatal listener's budget.
+            let fatal = || io::Error::from_raw_os_error(libc::EBADF);
+            for _ in 0..ACCEPT_FAILURE_ATTEMPTS {
+                backoff
+                    .failed(fatal(), path)
+                    .expect("the fatal cap is still intact after transient errors");
+            }
+            let error = backoff
+                .failed(fatal(), path)
+                .expect_err("a persistently broken listener still reaches the cap");
+            assert_eq!(error.kind(), fatal().kind());
         }
 
         /// The credential path itself, not just its effect on the accept loop:
