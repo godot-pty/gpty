@@ -53,13 +53,13 @@ const ACCEPT_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_mil
 /// failure to clear, short enough that a persistently broken listener (on
 /// Windows, a pipe name owned by another process) stops the loop instead of
 /// burning a core and flooding the log. On Windows it bounds startup creates
-/// (resource exhaustion gets a 60× larger bounded budget);
-/// on Unix it bounds consecutive fatal `accept()` errors after bind. Resource
-/// exhaustion (`EMFILE`/`ENFILE`/`ENOMEM`/`ENOBUFS`) and per-connection
-/// errors (`ECONNABORTED`, `EINTR`, `EAGAIN`) are retried without counting on
-/// Unix: they say nothing about whether the already-bound listener itself is
-/// usable, and letting them run out the cap would close the whole GUI over a
-/// temporary fd shortage.
+/// and accept-loop connects (resource exhaustion gets a 60× larger bounded
+/// budget on both); on Unix it bounds consecutive fatal `accept()` errors
+/// after bind. Resource exhaustion (`EMFILE`/`ENFILE`/`ENOMEM`/`ENOBUFS`) and
+/// per-connection errors (`ECONNABORTED`, `EINTR`, `EAGAIN`) are retried
+/// without counting on Unix: they say nothing about whether the already-bound
+/// listener itself is usable, and letting them run out the cap would close the
+/// whole GUI over a temporary fd shortage.
 #[cfg(any(unix, windows))]
 const ACCEPT_FAILURE_ATTEMPTS: u32 = 50;
 
@@ -97,13 +97,19 @@ fn record_startup_failure(
 /// give-up cap.
 ///
 /// Shares [`ACCEPT_FAILURE_ATTEMPTS`] and [`ACCEPT_RETRY_INTERVAL`] with the
-/// Unix fatal accept loop and the Windows startup create path: a persistent
-/// failure of the pipe itself stops the loop instead of leaving a window with
-/// no working control surface alive forever. Errors that do not describe the
-/// pipe ([`pipe_connect_is_transient`]) never count toward this cap.
+/// Unix fatal accept loop, and the 60× resource-exhaustion budget with the
+/// Windows startup create path: a persistent failure of the pipe itself stops
+/// the loop instead of leaving a window with no working control surface alive
+/// forever. Per-connection churn ([`pipe_connect_is_transient`]) never counts
+/// toward this cap.
 #[cfg(any(windows, test))]
-fn connect_failure_exceeds_cap(failures: u32) -> bool {
-    failures > ACCEPT_FAILURE_ATTEMPTS
+fn connect_failure_exceeds_cap(failures: u32, resource_exhaustion: bool) -> bool {
+    let cap = if resource_exhaustion {
+        ACCEPT_FAILURE_ATTEMPTS * 60
+    } else {
+        ACCEPT_FAILURE_ATTEMPTS
+    };
+    failures > cap
 }
 
 /// First-failure-plus-periodic logging for a retry loop that keeps running.
@@ -199,13 +205,17 @@ fn accept_error_is_transient(error: &io::Error) -> bool {
 ///
 /// A fatal failed connect sleeps [`ACCEPT_RETRY_INTERVAL`] before retrying
 /// and gives up once more than [`ACCEPT_FAILURE_ATTEMPTS`] happen in a row; a
-/// successful connect resets the count. Transient errors retry with the same
-/// delay but never touch the count, and their log line is gated by a steady
-/// [`FailureLogGate`] so a persistent connect/close churn cannot flood the log.
+/// successful connect resets the count. Transient per-connection errors retry
+/// with the same delay but never touch the count, and their log line is gated
+/// by a steady [`FailureLogGate`] so a persistent connect/close churn cannot
+/// flood the log. Resource exhaustion counts toward a 60× larger but still
+/// bounded budget with `resource_exhaustion` latched across attempts, mirroring
+/// the Windows startup create path.
 #[cfg(any(windows, test))]
 struct ConnectBackoff {
     fatal_log: FailureLogGate,
     transient_log: FailureLogGate,
+    resource_exhaustion: bool,
 }
 
 #[cfg(any(windows, test))]
@@ -214,12 +224,14 @@ impl ConnectBackoff {
         Self {
             fatal_log: FailureLogGate::capped(),
             transient_log: FailureLogGate::new(),
+            resource_exhaustion: false,
         }
     }
 
     fn connected(&mut self) {
-        self.fatal_log.reset();
+        self.fatal_log = FailureLogGate::capped();
         self.transient_log.reset();
+        self.resource_exhaustion = false;
     }
 
     /// Record a failed connect: `Err` once the cap is passed, otherwise the
@@ -229,7 +241,11 @@ impl ConnectBackoff {
         error: io::Error,
         socket_path: &str,
     ) -> Result<std::time::Duration, io::Error> {
-        if pipe_connect_is_transient(&error) {
+        // Classify resource exhaustion by its raw Windows code before the
+        // kind-based transient check: on a non-Windows test host those raw
+        // codes collide with Unix errno values (4 is EINTR).
+        let resource_exhaustion = pipe_error_is_resource_exhaustion(&error);
+        if !resource_exhaustion && pipe_connect_is_transient(&error) {
             if self.transient_log.record() {
                 log::warn!(
                     "IPC pipe connect transient error on {socket_path}: {error} (retrying in {ACCEPT_RETRY_INTERVAL:?}; {} in a row)",
@@ -238,20 +254,31 @@ impl ConnectBackoff {
             }
             return Ok(ACCEPT_RETRY_INTERVAL);
         }
+        if resource_exhaustion && !self.resource_exhaustion {
+            // The 60x budget outlives the 50-attempt cap the capped cadence is
+            // sized for; steady reminders keep the log at ~10 s.
+            self.resource_exhaustion = true;
+            self.fatal_log.use_steady_cadence();
+        }
         if self.fatal_log.record() {
             log::error!(
                 "IPC pipe connect error: {error} ({} in a row)",
                 self.fatal_log.failures
             );
         }
-        if connect_failure_exceeds_cap(self.fatal_log.failures) {
-            return Err(io::Error::new(
-                error.kind(),
+        if connect_failure_exceeds_cap(self.fatal_log.failures, self.resource_exhaustion) {
+            let reason = if self.resource_exhaustion {
+                format!(
+                    "IPC pipe connect failed {} times in a row on {socket_path}: {error}; the system may be out of resources",
+                    self.fatal_log.failures
+                )
+            } else {
                 format!(
                     "IPC pipe connect failed {} times in a row on {socket_path}: {error}",
                     self.fatal_log.failures
-                ),
-            ));
+                )
+            };
+            return Err(io::Error::new(error.kind(), reason));
         }
         Ok(ACCEPT_RETRY_INTERVAL)
     }
@@ -265,16 +292,15 @@ impl ConnectBackoff {
 /// or aborted handshake surfaces as `Interrupted` / `ConnectionAborted`. Each
 /// of these belongs to one connection, not the listener — counting them lets
 /// 51 connect/close churns on fresh pipe instances close the whole GUI, the
-/// same hazard the Unix accept loop exempts. Resource exhaustion retries on
-/// the same transient path as well, with its much larger budget, instead of
-/// spending the ~5 s fatal connect cap.
+/// same hazard the Unix accept loop exempts. Resource exhaustion is not
+/// per-connection noise: [`ConnectBackoff`] retries it with its 60× larger
+/// bounded budget instead of the ~5 s fatal connect cap.
 #[cfg(any(windows, test))]
 fn pipe_connect_is_transient(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
     ) || matches!(error.raw_os_error(), Some(232) | Some(233))
-        || pipe_error_is_resource_exhaustion(error)
 }
 
 /// Consecutive-failure state for the Unix accept loop.
@@ -768,10 +794,10 @@ fn pipe_name_is_taken(error: &io::Error) -> bool {
 /// `ERROR_TOO_MANY_OPEN_FILES` (4), `ERROR_NOT_ENOUGH_MEMORY` (8),
 /// `ERROR_OUTOFMEMORY` (14), `ERROR_NO_SYSTEM_RESOURCES` (1450),
 /// `ERROR_COMMITMENT_LIMIT` (1455) and `ERROR_NOT_ENOUGH_QUOTA` (1816) are
-/// transient like the Unix accept-loop resource errors; on create they get a
-/// much larger startup budget and report a resource error rather than making
-/// a shortage look like another gpty instance owning the pipe, and on connect
-/// they take the transient retry path instead of spending the fatal cap.
+/// transient like the Unix accept-loop resource errors; on create and connect
+/// they get a much larger but still bounded budget (60× [`ACCEPT_FAILURE_ATTEMPTS`])
+/// and report a resource error rather than making a shortage look like another
+/// gpty instance owning the pipe or a broken listener.
 #[cfg(any(windows, test))]
 fn pipe_error_is_resource_exhaustion(error: &io::Error) -> bool {
     let Some(code) = error.raw_os_error() else {
@@ -1337,11 +1363,19 @@ mod tests {
     #[test]
     fn connect_cap_bounds_consecutive_failures_like_the_other_retry_paths() {
         for failures in 1..=ACCEPT_FAILURE_ATTEMPTS {
-            assert!(!connect_failure_exceeds_cap(failures));
+            assert!(!connect_failure_exceeds_cap(failures, false));
         }
         assert!(
-            connect_failure_exceeds_cap(ACCEPT_FAILURE_ATTEMPTS + 1),
+            connect_failure_exceeds_cap(ACCEPT_FAILURE_ATTEMPTS + 1, false),
             "a persistently failing pipe connect must stop after the shared cap"
+        );
+        let resource_cap = ACCEPT_FAILURE_ATTEMPTS * 60;
+        for failures in 1..=resource_cap {
+            assert!(!connect_failure_exceeds_cap(failures, true));
+        }
+        assert!(
+            connect_failure_exceeds_cap(resource_cap + 1, true),
+            "resource exhaustion on connect is retried longer but still bounded"
         );
     }
 
@@ -1362,9 +1396,6 @@ mod tests {
                 io::Error::new(io::ErrorKind::Interrupted, "connect interrupted"),
                 io::Error::from_raw_os_error(232),
                 io::Error::from_raw_os_error(233),
-                io::Error::from_raw_os_error(4),
-                io::Error::from_raw_os_error(1450),
-                io::Error::from_raw_os_error(1816),
             ] {
                 let delay = backoff
                     .failed(error, path)
@@ -1400,6 +1431,54 @@ mod tests {
         backoff
             .failed(fatal(), path)
             .expect("a successful connect resets the fatal count");
+    }
+
+    #[test]
+    fn resource_exhaustion_connect_errors_are_bounded_by_the_larger_budget() {
+        let path = r"\\.\pipe\gpty-connect-resource-test";
+        let mut backoff = ConnectBackoff::new();
+        let resource = |code| io::Error::from_raw_os_error(code);
+        let fatal = || io::Error::new(io::ErrorKind::PermissionDenied, "pipe listener broken");
+
+        // Every resource-exhaustion code counts toward the budget rather than
+        // the unbounded per-connection transient path.
+        for code in [4, 8, 14, 1450, 1455, 1816] {
+            for _ in 0..(ACCEPT_FAILURE_ATTEMPTS + 5).div_ceil(6) {
+                backoff
+                    .failed(resource(code), path)
+                    .unwrap_or_else(|e| panic!("resource code {code} below the cap: {e}"));
+            }
+        }
+        // A single ordinary fatal error after a resource-exhaustion run must
+        // not trip the shorter cap and discard the larger budget.
+        backoff
+            .failed(fatal(), path)
+            .expect("latched resource budget outlives the fatal cap");
+        assert!(backoff.resource_exhaustion);
+
+        let resource_cap = ACCEPT_FAILURE_ATTEMPTS * 60;
+        while backoff.fatal_log.failures < resource_cap {
+            backoff
+                .failed(resource(4), path)
+                .expect("resource exhaustion retries below its cap");
+        }
+        let error = backoff
+            .failed(resource(4), path)
+            .expect_err("a permanently resource-starved connect must still give up");
+        assert_eq!(error.kind(), resource(4).kind());
+        assert!(
+            error.to_string().contains("out of resources"),
+            "the give-up error names the resource shortage: {error}"
+        );
+
+        // A successful connect resets both the count and the latched budget.
+        backoff.connected();
+        assert!(!backoff.resource_exhaustion);
+        assert_eq!(backoff.fatal_log.failures, 0);
+        backoff
+            .failed(fatal(), path)
+            .expect("after a successful connect the ordinary cap applies again");
+        assert_eq!(backoff.fatal_log.failures, 1);
     }
 
     #[cfg(any(unix, windows))]
