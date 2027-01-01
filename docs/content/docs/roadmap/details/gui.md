@@ -6304,23 +6304,29 @@ Commits: 233d178
 
 ## GUI-245
 
-**Pass shortcut matcher flags in the right parameter order** - `godot/scenes/autoloads/shortcut_manager.gd:98`
-Both shortcut-matching call sites misuse the positional parameters of `InputEvent`, and both are
-labelled `# exact match` while actually enabling echo instead of exact matching. `is_action(action,
-allow_echo, exact_match)` vs `is_action_pressed(action, exact_match, allow_echo)` have opposite
-orders, so `event.is_action(action, true)` sets `allow_echo = true` with `exact_match = false`, and
-`event.is_action_pressed(action, false, true)` sets `exact_match = false, allow_echo = true`.
-Consequences: held-key repeats fire shortcuts, and an action bound to e.g. `Ctrl+P` also answers
-true for `Ctrl+Shift+P` / `Ctrl+Alt+P` variants; the two call sites also use inconsistent semantics,
-so the terminal gate and the dispatcher can disagree about the same key. Pass `true` as the second
-argument to `is_action_pressed` (and `false`/`true` in the correct slot for `is_action`) if exact
-matching is intended, or use named/keyword-style clarity to avoid the ordering trap. Verified
-2026-12-15: Godot signatures are `is_action(action, allow_echo, exact_match)` and
-`is_action_pressed(action, exact_match, allow_echo)`; line 98 and line 105 both pass echo=true with
-exact_match=false, so the '# exact match' comments are wrong and modifier variants (Ctrl+Shift+P for
-Ctrl+P) plus key repeats fire actions. Recipe: Bind an action to "Ctrl+P" and press Ctrl+Shift+P (or
-hold P): line 105's is_action_pressed with exact_match=false fires the action. Consequence inferred,
-not reproduced.
+**Pass shortcut matcher flags in the right parameter order** - verified 2027-01-01 on the pinned
+Godot 4.7.2: the row's premise was inverted. `ClassDB.class_get_method_list("InputEvent")` reports
+`is_action(action, exact_match)` and `is_action_pressed(action, allow_echo, exact_match)`, and a
+runtime probe with `Ctrl+P` bound returned false for `Ctrl+Shift+P` and `Ctrl+Alt+P` from
+`event.is_action(action, true)` and false for an echoed repeat and for modifier variants from
+`event.is_action_pressed(action, false, true)`. Both call sites in
+`godot/scenes/autoloads/shortcut_manager.gd` (`is_shortcut` and `_unhandled_input`) already passed
+exact-match/no-echo in the right slots, so neither claimed consequence (repeats firing, modifier
+variants matching, gate/dispatcher disagreement) reproduced.
+
+The row's remaining contract is the ordering trap. Comments at both calls now name the parameter
+slots (`is_action(action, exact_match)` with `true`; `is_action_pressed(action, allow_echo,
+exact_match)` with `false`/`true`), and `godot/tests/unit/test_shortcut_manager.gd` pins the
+behavior with a probe action bound to `Ctrl+Alt+F12`:
+`test_the_exact_chord_is_a_shortcut_and_fires_once`,
+`test_an_echoed_repeat_is_claimed_but_does_not_fire`, and
+`test_modifier_variants_neither_match_nor_fire`. Swapping either boolean or dropping exact matching
+fails those tests.
+
+Verification: `./scripts/gut-check test_shortcut_manager.gd` (8 tests, 18 asserts, all passed);
+`python3 scripts/docs-check`; `./scripts/roadmap audit`; `./scripts/build-docs --check`.
+
+Commits: b23352d
 
 ## GUI-246
 
