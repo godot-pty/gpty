@@ -250,12 +250,15 @@ func _refresh_view():
 	if _editor == null or _markdown == null or _view_toggle == null or _empty == null:
 		return
 	# A routed capture is content without a file (`receive_content` clears
-	# `file_path` on purpose), and a failed read keeps its path with no
-	# document, so "nothing to show" is an empty document; the surface still
-	# shows, naming the failure instead of "No file open".
+	# `file_path` on purpose), a failed read keeps its path with no document
+	# (`_problem` set), and a read that succeeded can still hold zero bytes
+	# (or only a torn UTF-8 tail that decoded to nothing). So the empty
+	# surface is for "no file configured" or "the read failed": a loaded
+	# empty document is still a document, shown as a blank editor.
 	var has_content := _content != ""
 	var has_file := file_path != ""
-	var empty := not has_content
+	var has_document := has_content or (has_file and _problem.is_empty())
+	var empty := not has_document
 	var can_render = _is_markdown()
 	_show_rendered = has_content and can_render and view_mode != "source"
 	# An unset pane shows its own state and no toolbar: a disabled Reload over a
@@ -268,7 +271,7 @@ func _refresh_view():
 		var problem: Dictionary = _problem if not _problem.is_empty() else no_file_problem()
 		_empty_title.text = str(problem.get("title", ""))
 		_empty_hint.text = str(problem.get("hint", ""))
-	_editor.visible = has_content and not _show_rendered
+	_editor.visible = has_document and not _show_rendered
 	_markdown.visible = has_content and _show_rendered
 	_reload_button.disabled = not has_file
 	_view_toggle.visible = has_content and can_render

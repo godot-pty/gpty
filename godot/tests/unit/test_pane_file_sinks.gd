@@ -103,6 +103,43 @@ func _activate(pane: FileTreePane, name: String) -> TreeItem:
 
 # ── Code viewer: read cap ──────────────────────────────────────────────
 
+## A file that reads successfully with zero bytes is still an open document:
+## a blank editor, not the "No file open" surface that would tell the reader to
+## open a file the pane already holds.
+func test_an_empty_file_shows_a_blank_editor_not_the_empty_state():
+	var pane := _make_viewer()
+	await get_tree().process_frame
+	var path := _write(_tmp.path_join("empty.txt"), "")
+	pane.load_file(path)
+
+	assert_eq(pane.file_path, path)
+	assert_eq(pane._content, "")
+	assert_eq(pane._problem, {}, "the read succeeded")
+	assert_false(pane._empty.visible, "an open empty file is not 'No file open'")
+	assert_true(pane._editor.visible, "the document shows as a blank editor")
+	assert_eq(pane._editor.text, "")
+	assert_true(pane._toolbar.visible)
+	assert_false(pane._reload_button.disabled, "Reload still re-reads the empty file")
+
+## A file holding only a stray UTF-8 continuation byte decodes to nothing, but
+## the read succeeded: the same blank-editor state, not a read failure.
+func test_a_file_that_decodes_to_nothing_shows_a_blank_editor():
+	var pane := _make_viewer()
+	await get_tree().process_frame
+	var path := _tmp.path_join("stray.bin")
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_buffer(PackedByteArray([0x80]))
+	f.close()
+	pane.load_file(path)
+
+	assert_eq(pane.file_path, path)
+	assert_eq(pane._content, "")
+	assert_eq(pane._problem, {}, "a dropped torn sequence is not a read failure")
+	assert_false(pane._empty.visible)
+	assert_true(pane._editor.visible)
+	assert_true(pane._toolbar.visible)
+	assert_false(pane._reload_button.disabled)
+
 func test_small_file_loads_in_full():
 	var pane := _make_viewer()
 	await get_tree().process_frame

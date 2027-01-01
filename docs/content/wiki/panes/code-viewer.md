@@ -8,7 +8,7 @@ The body is `CodeViewerPane` (`godot/scenes/panes/code_viewer.gd`). It holds two
 
 The pane is a viewer, not an editor. There is no save path and no writable state: the file's bytes are read once on open, and the only way to see a newer version is the toolbar's **Reload** button. That is a deliberate trade — the pane's scroll position, selection and rendered/source mode belong to its document, so it is stable while you read.
 
-An unset pane — opened from the CLI or API with no path — does not sit on a blank editor. It shows **No file open** and the two ways to open one (the File Tree, or the path in pane settings), and hides its toolbar until there is something to act on. A pane whose configured path cannot be read keeps that path and its toolbar (so **Reload** stays available), and its empty state names the failure and the path instead. A routed capture is content without a file, so it counts as something to show.
+An unset pane — opened from the CLI or API with no path — does not sit on a blank editor. It shows **No file open** and the two ways to open one (the File Tree, or the path in pane settings), and hides its toolbar until there is something to act on. A pane whose configured path cannot be read keeps that path and its toolbar (so **Reload** stays available), and its empty state names the failure and the path instead. A file that reads successfully but holds no text (zero bytes, or only a torn UTF-8 tail that decodes to nothing) is still an open document: the pane shows a blank editor with its toolbar, not the empty state. A routed capture is content without a file, so it counts as something to show.
 
 ## When to use it
 
