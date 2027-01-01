@@ -62,6 +62,35 @@ const ACCEPT_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_mil
 #[cfg(any(unix, windows))]
 const ACCEPT_FAILURE_ATTEMPTS: u32 = 50;
 
+/// First-failure-plus-periodic logging for a retry loop that keeps running.
+///
+/// At [`ACCEPT_RETRY_INTERVAL`] one reminder per 100 retries is a line every
+/// ~10 s: a persistent failure stays visible without flooding the log, which
+/// the capped fatal paths already avoid. Reset on success with [`Self::reset`].
+#[cfg(any(unix, windows))]
+struct FailureLogGate {
+    failures: u32,
+}
+
+#[cfg(any(unix, windows))]
+impl FailureLogGate {
+    const LOG_EVERY: u32 = 100;
+
+    fn new() -> Self {
+        Self { failures: 0 }
+    }
+
+    /// Record a failure; true when this one should be logged.
+    fn record(&mut self) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        self.failures == 1 || self.failures.is_multiple_of(Self::LOG_EVERY)
+    }
+
+    fn reset(&mut self) {
+        self.failures = 0;
+    }
+}
+
 /// True when an `accept()` error leaves the listener itself usable.
 ///
 /// Resource exhaustion and per-connection failures clear on their own; the
@@ -92,10 +121,12 @@ fn accept_error_is_transient(error: &io::Error) -> bool {
 /// A fatal failed `accept()` sleeps [`ACCEPT_RETRY_INTERVAL`] before retrying
 /// and gives up once more than [`ACCEPT_FAILURE_ATTEMPTS`] happen in a row; a
 /// successful accept resets the count. Transient errors retry with the same
-/// delay but never touch the count.
+/// delay but never touch the count, and their log line is gated by
+/// [`FailureLogGate`] so a persistent shortage cannot flood the log.
 #[cfg(unix)]
 struct AcceptBackoff {
     consecutive_failures: u32,
+    transient_log: FailureLogGate,
 }
 
 #[cfg(unix)]
@@ -103,11 +134,13 @@ impl AcceptBackoff {
     fn new() -> Self {
         Self {
             consecutive_failures: 0,
+            transient_log: FailureLogGate::new(),
         }
     }
 
     fn accepted(&mut self) {
         self.consecutive_failures = 0;
+        self.transient_log.reset();
     }
 
     /// Record a failed accept: `Err` once the cap is passed, otherwise the
@@ -118,9 +151,12 @@ impl AcceptBackoff {
         socket_path: &str,
     ) -> Result<std::time::Duration, io::Error> {
         if accept_error_is_transient(&error) {
-            log::warn!(
-                "IPC accept transient error on {socket_path}: {error} (retrying in {ACCEPT_RETRY_INTERVAL:?})"
-            );
+            if self.transient_log.record() {
+                log::warn!(
+                    "IPC accept transient error on {socket_path}: {error} (retrying in {ACCEPT_RETRY_INTERVAL:?}; {} in a row)",
+                    self.transient_log.failures
+                );
+            }
             return Ok(ACCEPT_RETRY_INTERVAL);
         }
         self.consecutive_failures += 1;
@@ -377,6 +413,8 @@ impl IpcServer {
             // these bound that case so the caller refuses instead of looping.
             let mut startup_failures: u32 = 0;
             let mut created_any = false;
+            let mut create_log = FailureLogGate::new();
+            let mut connect_log = FailureLogGate::new();
             let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
             loop {
                 // A Windows named pipe instance serves exactly one client.
@@ -422,16 +460,29 @@ impl IpcServer {
                                 ));
                             }
                         }
-                        log::error!("IPC pipe create error: {e} (raw {:?})", e.raw_os_error());
+                        if create_log.record() {
+                            log::error!(
+                                "IPC pipe create error: {e} (raw {:?}; {} in a row)",
+                                e.raw_os_error(),
+                                create_log.failures
+                            );
+                        }
                         tokio::time::sleep(ACCEPT_RETRY_INTERVAL).await;
                         continue;
                     }
                 };
                 created_any = true;
+                create_log.reset();
                 if let Err(e) = server.connect().await {
-                    log::error!("IPC pipe connect error: {e}");
+                    if connect_log.record() {
+                        log::error!(
+                            "IPC pipe connect error: {e} ({} in a row)",
+                            connect_log.failures
+                        );
+                    }
                     continue;
                 }
+                connect_log.reset();
                 if !peer_uid_matches(&server) {
                     log::warn!("IPC connection rejected: peer user mismatch");
                     drop(server);
@@ -1123,6 +1174,38 @@ mod tests {
                     .failed(fatal(), path)
                     .expect("a successful accept must reset the failure count"),
                 ACCEPT_RETRY_INTERVAL
+            );
+        }
+
+        #[test]
+        fn repeated_failures_log_first_then_periodically_and_reset_on_accept() {
+            let mut gate = FailureLogGate::new();
+            let mut logged = Vec::new();
+            for attempt in 1..=(FailureLogGate::LOG_EVERY * 2 + 1) {
+                if gate.record() {
+                    logged.push(attempt);
+                }
+            }
+            assert_eq!(
+                logged,
+                vec![1, FailureLogGate::LOG_EVERY, FailureLogGate::LOG_EVERY * 2],
+                "only the first failure and periodic reminders are logged"
+            );
+            gate.reset();
+            assert!(gate.record(), "a success resets the log cadence");
+
+            let path = "/tmp/gpty-accept-log-gate-test.sock";
+            let mut backoff = AcceptBackoff::new();
+            for _ in 0..3 {
+                backoff
+                    .failed(io::Error::from_raw_os_error(libc::EMFILE), path)
+                    .expect("transient errors retry");
+            }
+            assert_eq!(backoff.transient_log.failures, 3);
+            backoff.accepted();
+            assert_eq!(
+                backoff.transient_log.failures, 0,
+                "a successful accept resets the transient log cadence"
             );
         }
 
