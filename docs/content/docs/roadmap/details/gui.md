@@ -6456,16 +6456,29 @@ Commits: 77d5d7d
 
 ## GUI-250
 
-**Accept negative monitor coordinates when saving the window position** - `godot/scenes/ui/window_chrome.gd:338`
-The `pos.x >= 0 and pos.y >= 0` gate rejects legitimate off-screen-left/top monitors: Windows and
-X11 report negative coordinates for displays left of / above the primary, so a window saved on such
-a monitor has `cfg_window_position.x < 0` and is silently never restored (it keeps whatever default
-position the server picks). A zero/default sentinel is what should be filtered, not negative values.
-Verified 2026-12-15: Line 338 filters on `pos.x >= 0 and pos.y >= 0`, but save_position (331) stores
-raw DisplayServer coordinates, which are legitimately negative for monitors left/above the primary;
-such saved positions are silently never restored. Recipe: Move the window onto a monitor with
-negative global coordinates, close and relaunch, and observe restore_position() skipping
-window_set_position at line 338. Consequence inferred, not reproduced.
+**Accept negative monitor coordinates when saving the window position** - fixed 2027-01-01.
+
+`WindowChrome.restore_position()` (`godot/scenes/ui/window_chrome.gd:340-348`) no longer gates
+`window_set_position` on `pos.x >= 0 and pos.y >= 0`. Windows and X11 report negative global
+coordinates for displays left of or above the primary, and the old sign gate silently skipped the
+restore for any window saved there, leaving it at whatever default position the display server
+picked. Absent or malformed stores already fall back to the default pair in
+`SettingsManager._window_vec`, so there is no coordinate sentinel to filter at restore time and a
+zero position remains a legitimate top-left placement. Placement goes through the
+`_set_window_position` seam, which a headless test can observe because the display server ignores
+real window placement.
+
+Tests:
+`godot/tests/unit/test_window_chrome.gd::test_restore_position_accepts_negative_monitor_coordinates`
+(with `PositionSpy` overriding `_set_window_position`): saves `(-1920, -200)` and asserts the
+recorded position equals it. The old sign gate rejected that pair, so no position reached the seam;
+after the fix the spy receives one call with `(-1920, -200)` (measured on 4.7.2).
+
+Verification: `./scripts/gut-check --select test_window_chrome.gd` (2 scripts, 19 tests, 81 asserts,
+all passed); `python3 scripts/docs-check`; `./scripts/build-docs --check`; `./scripts/roadmap
+audit`.
+
+Commits: 370f119
 
 ## GUI-251
 
