@@ -664,18 +664,22 @@ Commits: 17e2bf2
 
 ## AGENT-42
 
-**Check the omp negotiate_protocol response before prompting** - `crates/gpty-ai/src/omp.rs:253` The
-`negotiate_protocol` response is never awaited or checked. If the child rejects the version, its
-`response` frame with `success: false` arrives later and is swallowed by the prompt loop's catch-all
-`_ => {}` (only `prompt`/`parse` failures are treated as errors), so a protocol mismatch is not
-reported at start-up and instead surfaces as an opaque prompt timeout (or hangs). Await the response
-for the command id and fail the handshake (so `describe_failure` can attach stderr) when `success`
-is not `true`. Verified 2026-12-15: handshake (253-259) only writes the negotiate frame and returns
-Ok; nothing reads the reply for that id. The prompt loop's response arm (350-361) errors only for
-command prompt/parse, so a success:false negotiate response falls into `_ => {}` (362) and the
-mismatch surfaces later as the timeout at 311. Recipe: Point GPTY_OMP at an omp build that rejects
-protocolVersion 2, open a session, and observe the handshake succeed while the first prompt fails
-only with 'omp prompt timed out'. Consequence inferred, not reproduced.
+**Check the omp negotiate_protocol response before prompting** - `crates/gpty-ai/src/omp.rs`
+`OmpProcess::handshake` now binds the `negotiate_protocol` command id, writes the frame through
+`write_bounded`, and awaits a `response` with that id inside the same `START_TIMEOUT` deadline
+(servicing `extension_ui_request` frames as `wait_for_type` does). `success: true` completes the
+handshake; anything else returns `omp protocol negotiation failed: <error>` (default `protocol
+version 2 rejected`), so `spawn` runs it through `describe_failure` and the Inspector error carries
+the child's sanitized stderr. Previously handshake returned right after the write, and the prompt
+loop's response arm only errored on `prompt`/`parse`, so a rejected protocolVersion 2 was swallowed
+and surfaced later as an opaque prompt timeout with no stderr. Test
+`omp_handshake_rejects_failed_negotiation` in `crates/gpty-ai/src/omp.rs` uses a fake omp that
+answers `success:false` and asserts the first prompt errors with the rejection, the stderr line and
+not `omp prompt timed out`; all fake-omp test scripts now answer the handshake. Verified with `cargo
+fmt --all -- --check`, `cargo clippy --workspace -- -D warnings`, `cargo test -p gpty-ai` (56
+passed).
+
+Commits: 25b85b2
 
 ## AGENT-43
 
