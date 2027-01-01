@@ -298,7 +298,13 @@ mod tests {
             std::fs::create_dir(&dir).unwrap();
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
             let path = dir.join("client-shared.sock");
-            let client = IpcClient::new(path.to_str().expect("UTF-8"), Duration::from_secs(1));
+            // The constructor reads the environment; hold the shared lock
+            // (readers serialize against writers, test_env), scoped so the
+            // guard is not held across the await.
+            let client = {
+                let _env = crate::test_env::lock();
+                IpcClient::new(path.to_str().expect("UTF-8"), Duration::from_secs(1))
+            };
             let err = client
                 .call("listPanes", None)
                 .await
