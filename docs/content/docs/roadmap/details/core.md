@@ -790,10 +790,11 @@ Commits: 8fc2011
 
 **Report a dropped PTY resize from TerminalHandle::resize** - `SpawnedTerminal::resize`
 (`crates/gpty-core/src/engine.rs`) now treats the grid and PTY half of a resize as all-or-nothing on
-both failure paths. `PtyTerminalHandle::resize_pty` returns `false` when the bounded control queue
-is full or the terminal task has ended instead of only logging at debug, and `resize` queues the PTY
-half before mutating the grid: a refusal returns `false` with the grid still at its old size, so the
-pane's existing `_resize_pending` debounce retries the same dimensions instead of hitting the
+both failure paths. `PtyTerminalHandle::resize_pty` returns `false` only when the bounded control
+queue is full; a closed queue means the terminal task has ended, which is not a refusal (`true`), so
+no PTY is left to keep in step and `resize` still applies the grid half. `resize` queues the PTY half
+before mutating the grid: a full-queue refusal returns `false` with the grid still at its old size,
+so the pane's existing `_resize_pending` debounce retries the same dimensions instead of hitting the
 equal-dimension fast path with a permanently stale PTY. Dimensions pass through one
 `clamp_terminal_dimensions` helper (`1..=u16::MAX`) shared by spawn and resize, removing the
 truncating casts and the spawn/resize clamp mismatch; spawn now creates its grid at the same clamped
