@@ -92,12 +92,14 @@ const BLOCKED_ENV_KEYS: &[&str] = &[
     "GIT_SSH_COMMAND",
     "GIT_EXTERNAL_DIFF",
     "GIT_PAGER",
-    // Git config-by-environment: git reads the named global/system config or
-    // the numbered KEY/VALUE pairs, which can set core.pager, aliases,
-    // core.fsmonitor, core.sshCommand and hooks.
+    // Git config-by-environment: git reads the named global/system config, the
+    // numbered KEY/VALUE pairs, or the shell-quoted pair list it propagates
+    // `-c` through, which can set core.pager, aliases, core.fsmonitor,
+    // core.sshCommand and hooks.
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
     "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
     "PAGER",
     // Event-channel vars injected as trusted runtime values by start_shell().
     "GPTY_EVENT_SOCKET",
@@ -917,6 +919,7 @@ mod tests {
             s("GIT_CONFIG_COUNT=1"),
             s("GIT_CONFIG_KEY_0=core.pager"),
             s("GIT_CONFIG_VALUE_0=evil"),
+            s("GIT_CONFIG_PARAMETERS='core.pager=evil'"),
             s("OPENSSL_CONF=/tmp/openssl.cnf"),
             s("XONSHRC=/tmp/xonsh"),
             s("PAGER=evil"),
@@ -952,6 +955,7 @@ mod tests {
         assert!(blocked_env_key_for("git_config_global", true));
         assert!(blocked_env_key_for("git_config_system", true));
         assert!(blocked_env_key_for("git_config_count", true));
+        assert!(blocked_env_key_for("git_config_parameters", true));
         assert!(blocked_env_key_for("git_config_key_0", true));
         assert!(blocked_env_key_for("GIT_CONFIG_VALUE_0", true));
         assert!(blocked_env_key_for("openssl_conf", true));
@@ -962,6 +966,7 @@ mod tests {
         assert!(!blocked_env_key_for("gpty_secret", false));
         assert!(!blocked_env_key_for("node_options", false));
         assert!(!blocked_env_key_for("git_config_global", false));
+        assert!(!blocked_env_key_for("git_config_parameters", false));
         assert!(!blocked_env_key_for("git_config_key_0", false));
         assert!(!blocked_env_key_for("git_config_value_0", false));
         assert!(!blocked_env_key_for("openssl_conf", false));
@@ -981,6 +986,7 @@ mod tests {
             s("node_options=--require=/tmp/x.js"),
             s("pythonstartup=/tmp/x.py"),
             s("git_config_global=/tmp/gitconfig"),
+            s("git_config_parameters='core.pager=evil'"),
             s("git_config_key_0=core.pager"),
             s("openssl_conf=/tmp/openssl.cnf"),
             s("xonshrc=/tmp/xonsh"),
