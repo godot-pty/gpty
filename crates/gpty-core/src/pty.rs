@@ -1167,6 +1167,7 @@ mod tests {
 
         // An absolute path whose file is group/other-writable is not.
         let tmp = tempfile::TempDir::new().expect("temp dir");
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = tmp.path().join("gpty-exec");
         std::fs::write(&path, b"#!/bin/sh\n").unwrap();
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
@@ -1185,6 +1186,8 @@ mod tests {
         // A safe 0755 binary is still replaceable when its *directory* is
         // writable by group or others. This is the /tmp-without-`t` case.
         let shared_tmp = tempfile::TempDir::new().expect("temp dir");
+        std::fs::set_permissions(shared_tmp.path(), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
         let shared = shared_tmp.path().join("shared");
         std::fs::create_dir(&shared).unwrap();
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
@@ -1227,10 +1230,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::TempDir::new().expect("temp dir");
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let safe = tmp.path().join("safe");
         let open = tmp.path().join("open");
         std::fs::create_dir(&safe).unwrap();
         std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&safe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let target = open.join("tool");
         std::fs::write(&target, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1259,10 +1264,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::TempDir::new().expect("temp dir");
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let open = tmp.path().join("open");
         let safe = tmp.path().join("safe");
         std::fs::create_dir(&open).unwrap();
         std::fs::create_dir(&safe).unwrap();
+        std::fs::set_permissions(&safe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let target = safe.join("tool");
         std::fs::write(&target, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1290,11 +1297,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let base_tmp = tempfile::TempDir::new().expect("temp dir");
+        std::fs::set_permissions(base_tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let base = base_tmp.path().to_path_buf();
         let safe_dir = base.join("safe");
         let open_dir = base.join("open");
         std::fs::create_dir_all(&safe_dir).unwrap();
         std::fs::create_dir_all(&open_dir).unwrap();
+        std::fs::set_permissions(&safe_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         for dir in [&safe_dir, &open_dir] {
             let tool = dir.join("probe-tool");
             std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
@@ -1359,6 +1368,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let open_tmp = tempfile::TempDir::new().expect("temp dir");
+        std::fs::set_permissions(open_tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let open_dir = open_tmp.path().join("open");
         std::fs::create_dir(&open_dir).unwrap();
         let tool = open_dir.join("probe-tool");
