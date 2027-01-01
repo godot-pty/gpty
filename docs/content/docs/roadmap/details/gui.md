@@ -6429,20 +6429,30 @@ Commits: 78b851f
 
 ## GUI-249
 
-**Clear _swap_layout before the hidden early return** - `godot/scenes/ui/settings_preview.gd:149`
-This early-return path leaves `_swap_layout` set to `kind == "swap"` while `_rebuild_samples()`
-never clears it (`_rebuild_samples()` only resets `_swap_playing`). So a `play_motion("swap")`
-issued while the preview is unavailable/hidden (narrow card, card not in tree — reachable from the
-animation pickers) leaves `_swap_layout == true`, and every later `_layout_stage()` — including the
-one inside `_rebuild_samples()` just below and the next `refresh()` — lays the stage out in the
-two-pane swap arrangement (A at half height, `_sample_b.visible = true`) even though no swap ever
-played. Clear `_swap_layout` on this path (or inside `_rebuild_samples()`). Verified 2026-12-15:
-Line 134 sets `_swap_layout = kind == "swap"`, and the early return at 149-153 calls
-`_rebuild_samples()` (411-422) which clears only `_swap_playing` (413); only `_restore_swap` (408)
-clears `_swap_layout`, so the flag leaks into later `_layout_stage()` calls. Recipe: Hide or narrow
-the preview card, pick the swap animation so play_motion("swap") hits the 149 early return, then
-refresh the preview and observe the two-pane swap layout with no swap played. Consequence inferred,
-not reproduced.
+**Clear _swap_layout before the hidden early return** - fixed 2027-01-01.
+
+`SettingsPreview._rebuild_samples()` now clears `_swap_layout` alongside `_swap_playing`
+(`godot/scenes/ui/settings_preview.gd:428-432`). `play_motion()` sets `_swap_layout = kind ==
+"swap"` before the unavailable/hidden early return, which calls `_rebuild_samples()`; before the fix
+that rebuild reset only `_swap_playing`, so the flag stayed true and the rebuild's own
+`_layout_stage()` plus every later `refresh()` laid the stage out in the two-pane swap arrangement
+(`_sample_a` at half height, `_sample_b.visible = true`) with no swap played. Clearing it in the
+rebuild covers both early-return conditions (`not _available`, `not is_visible_in_tree()`) and every
+other rebuild call (close finish, deferred create fallback): a rebuild frees both samples, so no
+swap arrangement can survive it.
+
+Tests:
+`godot/tests/unit/test_settings_preview.gd::test_swap_requested_while_unavailable_leaves_the_single_pane_layout`
+(narrowed card, `play_motion("swap")`, then restore + `refresh()`) and
+`test_swap_requested_while_hidden_leaves_the_single_pane_layout` (hidden card, same sequence). Both
+failed before the fix: `_swap_layout` true, `_sample_b.visible` true, `_sample_a.size.y` 70.0
+against the full 146.0 stage content height (measured on 4.7.2); both pass after.
+
+Verification: `./scripts/gut-check test_settings_preview.gd` (21 tests, 110 asserts, all passed);
+`test_settings_panel.gd` (91 tests, all passed); `python3 scripts/docs-check`; `./scripts/build-docs
+--check`; `./scripts/roadmap audit`.
+
+Commits: 77d5d7d
 
 ## GUI-250
 
