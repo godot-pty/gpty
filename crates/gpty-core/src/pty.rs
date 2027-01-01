@@ -305,10 +305,12 @@ pub fn validate_untrusted_executable(path: &Path) -> Result<(), String> {
     }
     // Resolve symlinks before either check: the file rule follows them, and
     // the ancestor walk must judge the directory holding the file the kernel
-    // actually runs, not the link's parent. A symlink in a safe directory
-    // pointing into a group/other-writable one otherwise looked safe. This
-    // also resolves `/bin` -> `/usr/bin`, so the walk need not trust the
-    // system symlink's own parent.
+    // actually runs. Walk both the resolved target's ancestors and the
+    // original path's: a link in a safe directory pointing into a group or
+    // other-writable one otherwise looked safe, and so did a link whose own
+    // directory another user can write, letting them repoint it between
+    // validation and spawn. Resolving `/bin` -> `/usr/bin` covers the target
+    // chain too.
     //
     // Only the Unix ancestor walk needs the resolved target: on Windows
     // `validate_executable_file` already follows symlinks via `metadata`, and
@@ -327,23 +329,27 @@ pub fn validate_untrusted_executable(path: &Path) -> Result<(), String> {
         // it that group or others may write to lets another user swap the
         // binary, even though the binary itself is 0755. /tmp is spared only
         // by its sticky bit, so walk to the root and refuse the first
-        // non-sticky writable ancestor.
-        let mut dir = resolved.parent();
-        while let Some(current) = dir {
-            // A component we cannot stat cannot be shown to be unsafe, and a
-            // lazy/missing component must not turn into a false rejection.
-            let Ok(dir_meta) = std::fs::metadata(current) else {
-                break;
-            };
-            let dir_mode = dir_meta.mode();
-            if dir_mode & 0o022 != 0 && dir_mode & 0o1000 == 0 {
-                return Err(format!(
-                    "executable lives in a group/other-writable directory ({}): {}",
-                    current.display(),
-                    path.display()
-                ));
+        // non-sticky writable ancestor. Both the named path's chain (whose
+        // directories hold any symlinks along it) and the resolved target's
+        // chain must be clean.
+        for chain in [path.parent(), resolved.parent()] {
+            let mut dir = chain;
+            while let Some(current) = dir {
+                // A component we cannot stat cannot be shown to be unsafe, and a
+                // lazy/missing component must not turn into a false rejection.
+                let Ok(dir_meta) = std::fs::metadata(current) else {
+                    break;
+                };
+                let dir_mode = dir_meta.mode();
+                if dir_mode & 0o022 != 0 && dir_mode & 0o1000 == 0 {
+                    return Err(format!(
+                        "executable lives in a group/other-writable directory ({}): {}",
+                        current.display(),
+                        path.display()
+                    ));
+                }
+                dir = current.parent();
             }
-            dir = current.parent();
         }
     }
     Ok(())
@@ -1233,7 +1239,8 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         // The direct target is refused, and so must be the symlink: the
-        // check has to walk the resolved target's ancestors, not the link's.
+        // check has to walk the resolved target's ancestors too, not only the
+        // link's.
         let direct = validate_untrusted_executable(&target);
         let via_link = validate_untrusted_executable(&link);
         assert!(direct.is_err(), "0755 target in a 0777 directory must fail");
@@ -1243,6 +1250,35 @@ mod tests {
             refusal.contains("group/other-writable directory")
                 && refusal.contains(&canonical_open.display().to_string()),
             "refusal must name the open target directory"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_executable_refuses_a_symlink_held_in_an_open_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let open = tmp.path().join("open");
+        let safe = tmp.path().join("safe");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::create_dir(&safe).unwrap();
+        let target = safe.join("tool");
+        std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let link = open.join("tool");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        // The target's own chain is safe, but the directory holding the link
+        // lets another user repoint it, so the link path must still fail.
+        assert!(validate_untrusted_executable(&target).is_ok());
+        let refusal =
+            validate_untrusted_executable(&link).expect_err("link in an open directory must fail");
+        assert!(
+            refusal.contains("group/other-writable directory")
+                && refusal.contains(&open.display().to_string()),
+            "refusal must name the open directory holding the link"
         );
     }
 

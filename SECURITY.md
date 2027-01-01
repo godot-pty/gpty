@@ -173,9 +173,10 @@ These are load-bearing guards. Reports that require removing one of them should 
   `GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_COUNT`,
   `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `PAGER`) are refused from
   configuration. Absolute programs restored from files must be regular files that are not
-  group/other-writable, with no group/other-writable directory above the resolved target (the path is
-  canonicalized first, so a symlink into a writable directory is refused; a sticky directory such
-  as `/tmp` is allowed), and must be owned by you or by root - or, inside a user namespace that
+  group/other-writable, with no group/other-writable directory above either the path as named or its
+  resolved target (the path is canonicalized first, so a symlink into or out of a writable directory
+  is refused; a sticky directory such as `/tmp` is allowed), and must be owned by you or by root -
+  or, inside a user namespace that
   leaves host root unmapped (rootless containers, `--userns=keep-id`, Flatpak), by the kernel's
   overflow UID, which is accepted only while that UID is outside the process's own UID map. The same
   owner rule gates the `GPTY_GUI` and `GPTY_OMP` overrides, which name your own paths and so skip the
