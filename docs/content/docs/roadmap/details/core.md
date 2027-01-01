@@ -836,15 +836,28 @@ Commits: a1fb369
 
 ## CORE-45
 
-**Do not silently drop capture flush and acknowledge commands** - `flush_capture` and
-`acknowledge_capture` (`crates/gpty-core/src/engine.rs:104-126`) send on the bounded stdin queue
-with `try_send` and only log at debug when it fails; while a stalled write stays pending
-(CORE-36) it does not poll `stdin_rx`, so the 256-entry queue can fill and these
-control commands are discarded with no retry from GDScript — chunks are never flushed and the pane's
-trailing prompt is never restored. Fix: a separate control channel (unbounded or reserved capacity),
-or have the caller observe the failure and retry. Test: fill the stdin queue, issue a
-flush/acknowledge, and assert it is not dropped. Hosted deepseek-flash rescan 2026-12-14, verified
-2026-12-15 by code read; consequence inferred, not reproduced.
+**Do not silently drop capture flush and acknowledge commands** - `PtyTerminalHandle` now splits the
+control path in `crates/gpty-core/src/engine.rs`: `Resize` keeps its bounded `resize_tx`/`resize_rx`
+queue and the existing full-vs-closed `resize_pty` contract (CORE-43), while `FlushCapture` and
+`AcknowledgeCapture` travel on an unbounded fixed-size `capture_tx`/`capture_rx` channel serviced by
+`run_terminal_task` as its own select arm. A full resize queue or a stalled stdin write can no
+longer discard them; the send only fails once the terminal task has ended, when no grid remains to
+update. Reproduced before the fix: the new current-thread test
+`engine::tests::capture_commands_are_not_dropped_when_input_and_resize_queues_are_full` filled both
+bounded queues, finalized a flush capture (`flushed output\r\n`) and an acknowledge capture
+(`consumed by receiver\r\n$ trailing prompt`), issued `flush_capture`/`acknowledge_capture`, and
+observed neither reach the grid (10.06 s timeout failure). After the fix it passes in 0.09 s
+alongside the existing full-resize-queue refusal test. Verified with `cargo fmt --all -- --check`,
+`cargo clippy -p gpty-core --all-targets -- -D warnings`, `cargo test -p gpty-core`, and `python3
+scripts/docs-check` (273 markdown files, 1207 roadmap rows). Doc mirrors:
+`docs/content/docs/agents/concept-capture.md` names the resize/capture channel split and the
+guaranteed capture commands; `docs/content/docs/agents/pitfalls.md` records that control commands
+are not input backpressure and why the capture command channel is unbounded (fixed-size capture ids,
+live captures bounded by `MAX_BUFFERED_CAPTURES`); `crates/gpty-gdext/src/lib.rs` and
+`crates/gpty-gdext/README.md` say "bounded PTY resize queue"; `godot/docs.json` was rebuilt via
+`scripts/build-docs`.
+
+Commits: 314740a
 
 ## CORE-46
 
