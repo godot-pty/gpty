@@ -79,6 +79,18 @@ fn startup_failure_exceeds_cap(failures: u32, resource_exhaustion: bool) -> bool
     failures > cap
 }
 
+/// Whether consecutive failed Windows pipe connects have reached the give-up
+/// cap.
+///
+/// Shares [`ACCEPT_FAILURE_ATTEMPTS`] and [`ACCEPT_RETRY_INTERVAL`] with the
+/// Unix fatal accept loop and the Windows startup create path: a transient
+/// connect failure has ~5 s to clear, and a persistent one stops the loop
+/// instead of leaving a window with no working control surface alive forever.
+#[cfg(any(windows, test))]
+fn connect_failure_exceeds_cap(failures: u32) -> bool {
+    failures > ACCEPT_FAILURE_ATTEMPTS
+}
+
 /// First-failure-plus-periodic logging for a retry loop that keeps running.
 ///
 /// At [`ACCEPT_RETRY_INTERVAL`] one reminder per 100 retries is a line every
@@ -513,6 +525,16 @@ impl IpcServer {
                             connect_log.failures
                         );
                     }
+                    if connect_failure_exceeds_cap(connect_log.failures) {
+                        return Err(io::Error::new(
+                            e.kind(),
+                            format!(
+                                "IPC pipe connect failed {} times in a row on {}: {e}",
+                                connect_log.failures, self.socket_path
+                            ),
+                        ));
+                    }
+                    tokio::time::sleep(ACCEPT_RETRY_INTERVAL).await;
                     continue;
                 }
                 connect_log.reset();
@@ -1140,6 +1162,17 @@ mod tests {
         assert!(
             startup_failure_exceeds_cap(resource_cap + 1, true),
             "resource exhaustion is retried longer but still bounded"
+        );
+    }
+
+    #[test]
+    fn connect_cap_bounds_consecutive_failures_like_the_other_retry_paths() {
+        for failures in 1..=ACCEPT_FAILURE_ATTEMPTS {
+            assert!(!connect_failure_exceeds_cap(failures));
+        }
+        assert!(
+            connect_failure_exceeds_cap(ACCEPT_FAILURE_ATTEMPTS + 1),
+            "a persistently failing pipe connect must stop after the shared cap"
         );
     }
 
