@@ -352,9 +352,10 @@ Each is either accepted for the current scope or tracked as a roadmap item.
   but that ACL is inherited rather than verified - the explicit check is what makes it a gate.
   Remaining Unix targets (AIX, Haiku, QNX) have no peer-credential API wired up and still fail
   *open*, so file permissions are the only gate there. Windows environment keys are
-  case-insensitive (and the PTY layer normalises them), so the env blocklist matches the `GPTY_*`
-  credential and marker namespace case-insensitively there (SEC-65). On Windows the check is
-  compile-verified locally and
+  case-insensitive (and the PTY layer normalises them), so the env blocklist matches every entry
+  except the Unix-only dynamic loaders (`LD_*`, `DYLD_*`) case-insensitively there (SEC-65,
+  SEC-71), covering the `GPTY_*` credential/marker namespace and the startup-evaluation names. On
+  Windows the check is compile-verified locally and
   exercised by the `windows` CI job (a same-user client must be accepted); the rejection case
   needs a second user account and is not covered.
 - **Shared-`/tmp` fallback.** The control socket's directory is chosen in order: `$XDG_RUNTIME_DIR`,

@@ -47,10 +47,10 @@ pub const WRITER_QUEUE_CHUNKS: usize = 16;
 /// sets one gets code execution without ever naming a command. Both classes are
 /// dropped here for *every* source — pane settings, layouts, and profiles — so
 /// this table is the single gate; users can still set them manually inside a
-/// shell, where the value comes from the user rather than from a file. The
-/// `GPTY_*` entries are gpty's own namespace and are also matched
-/// case-insensitively on Windows, where environment names are case-insensitive
-/// (see [`blocked_env_key`]).
+/// shell, where the value comes from the user rather than from a file. On
+/// Windows, where environment names are case-insensitive, every entry except
+/// the Unix-only dynamic-loader names (`LD_*`, `DYLD_*`) is matched
+/// case-insensitively (see [`blocked_env_key`]).
 const BLOCKED_ENV_KEYS: &[&str] = &[
     // Dynamic-loader injection.
     "LD_PRELOAD",
@@ -133,15 +133,17 @@ fn blocked_env_key(key: &str) -> bool {
 /// [`blocked_env_key`] with the platform's case rule as an argument, so the
 /// Windows behavior is testable on every platform.
 ///
-/// Windows environment names compare case-insensitively, so the `GPTY_*`
-/// namespace (control credentials, event channel, pane markers) must too: a
-/// pane-env entry spelled `gpty_secret` would otherwise reach a child as
-/// `GPTY_SECRET` and re-inject the credential the inherited-env strip removed.
-/// The dynamic-loader and startup-evaluation names stay exact-case — their
-/// lowercase variants are inert.
+/// Windows environment names compare case-insensitively, so every blocked key
+/// must match that way too: a pane-env entry spelled `gpty_secret` would
+/// otherwise reach a child as `GPTY_SECRET` and re-inject the credential the
+/// inherited-env strip removed, and one spelled `node_options` would be read
+/// as `NODE_OPTIONS` by a native Windows child. Only the Unix-only
+/// dynamic-loader names (`LD_*`, `DYLD_*`) stay exact-case — their lowercase
+/// variants are inert on Windows.
 fn blocked_env_key_for(key: &str, windows: bool) -> bool {
     BLOCKED_ENV_KEYS.iter().any(|blocked| {
-        if windows && blocked.starts_with("GPTY_") {
+        let unix_only_loader = blocked.starts_with("LD_") || blocked.starts_with("DYLD_");
+        if windows && !unix_only_loader {
             blocked.eq_ignore_ascii_case(key)
         } else {
             *blocked == key
@@ -153,8 +155,8 @@ fn blocked_env_key_for(key: &str, windows: bool) -> bool {
 ///
 /// Drops entries without `=`, with an empty or malformed key (must match
 /// `[A-Za-z_][A-Za-z0-9_]*`), and keys in [`BLOCKED_ENV_KEYS`] (exact case on
-/// Unix; `GPTY_*` keys match case-insensitively on Windows, where env names
-/// are case-insensitive).
+/// Unix; on Windows every key except the Unix-only `LD_*`/`DYLD_*` loader
+/// names matches case-insensitively, where env names are case-insensitive).
 pub fn sanitize_envs(envs: &[String]) -> Vec<(String, String)> {
     let mut out = Vec::with_capacity(envs.len());
     for e in envs {
@@ -891,26 +893,42 @@ mod tests {
     }
 
     #[test]
-    fn blocklist_matches_gpty_keys_case_insensitively_on_windows_only() {
+    fn blocklist_case_rule_on_windows_only() {
         // Windows env lookups are case-insensitive: a pane-env entry spelled
-        // `gpty_secret` would be the child's `GPTY_SECRET`.
+        // `gpty_secret` would be the child's `GPTY_SECRET`, and
+        // `node_options` would be its `NODE_OPTIONS`.
         assert!(blocked_env_key_for("gpty_secret", true));
         assert!(blocked_env_key_for("gpty_socket", true));
         assert!(blocked_env_key_for("Gpty_Pane_Id", true));
+        assert!(blocked_env_key_for("node_options", true));
+        assert!(blocked_env_key_for("PythonStartup", true));
+        assert!(blocked_env_key_for("GIT_SSH_COMMAND", true));
         assert!(blocked_env_key_for("GPTY_SECRET", false));
         assert!(!blocked_env_key_for("gpty_secret", false));
-        // Loader and startup-evaluation names stay exact-case.
+        assert!(!blocked_env_key_for("node_options", false));
+        // The Unix-only dynamic loaders stay exact-case.
         assert!(blocked_env_key_for("LD_PRELOAD", true));
         assert!(!blocked_env_key_for("ld_preload", true));
+        assert!(!blocked_env_key_for("dyld_insert_libraries", true));
     }
 
     #[cfg(windows)]
     #[test]
-    fn sanitize_envs_drops_gpty_keys_case_insensitively_on_windows() {
-        let envs = vec![s("gpty_secret=x"), s("gpty_socket=y"), s("HOME=C:\\")];
+    fn sanitize_envs_case_matches_on_windows() {
+        let envs = vec![
+            s("gpty_secret=x"),
+            s("gpty_socket=y"),
+            s("node_options=--require=/tmp/x.js"),
+            s("pythonstartup=/tmp/x.py"),
+            s("ld_preload=/x.so"),
+            s("HOME=C:\\"),
+        ];
         assert_eq!(
             sanitize_envs(&envs),
-            vec![("HOME".to_string(), "C:\\".to_string())]
+            vec![
+                ("ld_preload".to_string(), "/x.so".to_string()),
+                ("HOME".to_string(), "C:\\".to_string()),
+            ]
         );
     }
 
