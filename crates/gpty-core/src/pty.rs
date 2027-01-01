@@ -309,8 +309,16 @@ pub fn validate_untrusted_executable(path: &Path) -> Result<(), String> {
     // pointing into a group/other-writable one otherwise looked safe. This
     // also resolves `/bin` -> `/usr/bin`, so the walk need not trust the
     // system symlink's own parent.
+    //
+    // Only the Unix ancestor walk needs the resolved target: on Windows
+    // `validate_executable_file` already follows symlinks via `metadata`, and
+    // `canonicalize` would only replace the reported path with a `\\?\`-prefixed
+    // (verbatim) one in user-facing refusal strings.
+    #[cfg(unix)]
     let resolved = std::fs::canonicalize(path)
         .map_err(|e| format!("cannot stat executable {}: {e}", path.display()))?;
+    #[cfg(not(unix))]
+    let resolved = path.to_path_buf();
     validate_executable_file(&resolved)?;
     #[cfg(unix)]
     {
