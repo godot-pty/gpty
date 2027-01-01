@@ -620,7 +620,13 @@ pub fn delete_vault_note(root: &str, rel_path: &str) -> Result<(), NoteError> {
             "{rel_path}: its directory does not exist"
         )));
     };
-    let dir = file::ensure_directory_inside(root, dir, rel_path)?;
+    // A valid note path whose parent is missing (or not a directory) names an
+    // entry that is already absent: unlike create/rename, delete reports
+    // NotFound rather than BadPath.
+    let dir = file::ensure_directory_inside(root, dir, rel_path).map_err(|error| match error {
+        file::FsError::BadPath(_) => NoteError::NotFound,
+        error => error.into(),
+    })?;
     let Some(name) = path.file_name() else {
         return Err(NoteError::BadPath(format!(
             "{rel_path}: its directory does not exist"
@@ -3427,6 +3433,17 @@ mod tests {
             delete_vault_note(&root, "dir.md").unwrap_err(),
             NoteError::NotFound,
             "a directory is not a note to delete"
+        );
+        assert_eq!(
+            delete_vault_note(&root, "gone/note.md").unwrap_err(),
+            NoteError::NotFound,
+            "a vanished parent directory means the entry is already absent"
+        );
+        fs::write(vault.join("plain.md"), "not a directory").unwrap();
+        assert_eq!(
+            delete_vault_note(&root, "plain.md/note.md").unwrap_err(),
+            NoteError::NotFound,
+            "a parent that is not a directory contains no note"
         );
         for rel in [".hidden.md", "../escape.md", "/x.md", "x.txt"] {
             assert_eq!(
