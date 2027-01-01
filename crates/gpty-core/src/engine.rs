@@ -2829,13 +2829,11 @@ mod tests {
             }],
         };
         let tmp = tempfile::TempDir::new().expect("temp dir");
-        let ready = tmp.path().join("ready");
         let go = tmp.path().join("go");
         let script = format!(
             "stty -echo; printf 'BEGIN\\n'; sleep 0.1; printf 'WITHHELD_PART'; \
-             touch '{ready}'; while [ ! -f '{go}' ]; do sleep 0.02; done; \
+             while [ ! -f '{go}' ]; do sleep 0.02; done; \
              printf '_TAIL\\n'; sleep 5",
-            ready = ready.display(),
             go = go.display(),
         );
         let engine = WorkspaceEngine::new(vec![concept]);
@@ -2854,10 +2852,20 @@ mod tests {
 
         let capturing = wait_until(Duration::from_secs(10), || spawned.capture.is_active()).await;
         assert!(capturing, "BEGIN must start a capture");
-        let partial_printed = wait_until(Duration::from_secs(10), || ready.exists()).await;
+        // Wait until the engine has *consumed* the withheld bytes into the
+        // active capture, not merely until the shell wrote them to the PTY:
+        // a file the shell touches only proves the write, and the reader
+        // thread can lag far behind it under a loaded suite. Stopping the
+        // capture before the bytes were buffered would route them through
+        // the normal branch and merge them with the tail regardless of the
+        // parser-withholding fix.
+        let partial_buffered = wait_until(Duration::from_secs(10), || {
+            lock(&spawned.capture.state).bytes >= "WITHHELD_PART".len()
+        })
+        .await;
         assert!(
-            partial_printed,
-            "the partial line must be printed inside the capture"
+            partial_buffered,
+            "the withheld bytes must be buffered by the active capture"
         );
 
         // End the capture before the shell completes the line: typing stops an
