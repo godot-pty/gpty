@@ -277,7 +277,11 @@ fn create_board_impl(root: &str, rel_path: &str) -> Result<LoadedBoard, BoardErr
     let Some(parent) = path.parent() else {
         return Err(BoardError::BadPath(rel_path.to_string()));
     };
-    file::ensure_directory_inside(root, parent, rel_path)?;
+    let parent = file::ensure_directory_inside(root, parent, rel_path)?;
+    let Some(name) = path.file_name() else {
+        return Err(BoardError::BadPath(rel_path.to_string()));
+    };
+    let path = parent.join(name);
     file::create_new(&path, STARTER_BOARD.as_bytes())?;
     load_one(root, rel_path)
 }

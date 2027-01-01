@@ -80,13 +80,16 @@ pub(crate) fn resolve_inside(root: &str, path: &Path) -> Result<PathBuf, FsError
     Ok(real)
 }
 
-/// Require an already-existing creation/rename parent to canonicalize inside
-/// the root. This never creates a directory.
+/// Require an already-existing creation/rename/delete parent to canonicalize
+/// inside the root, and return that canonical directory. Callers act on the
+/// returned path joined with the validated file name, never on the lexical
+/// path, so a parent swapped for an outside symlink after the check cannot
+/// redirect the operation out of the root. This never creates a directory.
 pub(crate) fn ensure_directory_inside(
     root: &str,
     directory: &Path,
     rel_path: &str,
-) -> Result<(), FsError> {
+) -> Result<PathBuf, FsError> {
     let root_real = std::fs::canonicalize(root).map_err(|_| FsError::BadRoot(root.to_string()))?;
     let directory_real = std::fs::canonicalize(directory)
         .map_err(|_| FsError::BadPath(format!("{rel_path}: its directory does not exist")))?;
@@ -98,7 +101,7 @@ pub(crate) fn ensure_directory_inside(
     if !directory_real.starts_with(&root_real) {
         return Err(FsError::Outside);
     }
-    Ok(())
+    Ok(directory_real)
 }
 
 pub(crate) fn regular_metadata(path: &Path) -> Result<Metadata, FsError> {
@@ -322,4 +325,22 @@ fn check_fault(stage: WriteFault) -> Result<(), FsError> {
 #[cfg(not(test))]
 fn check_fault(_stage: WriteFault) -> Result<(), FsError> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_directory_inside_returns_the_canonical_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, root.path().join("link")).unwrap();
+        let root_str = root.path().to_str().unwrap();
+        let resolved =
+            ensure_directory_inside(root_str, &root.path().join("link"), "link/a.md").unwrap();
+        assert_eq!(resolved, real.canonicalize().unwrap());
+    }
 }

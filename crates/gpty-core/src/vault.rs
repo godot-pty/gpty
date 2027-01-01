@@ -591,7 +591,13 @@ pub fn create_vault_note(
             "{rel_path}: its directory does not exist"
         )));
     };
-    file::ensure_directory_inside(root, dir, rel_path)?;
+    let dir = file::ensure_directory_inside(root, dir, rel_path)?;
+    let Some(name) = path.file_name() else {
+        return Err(NoteError::BadPath(format!(
+            "{rel_path}: its directory does not exist"
+        )));
+    };
+    let path = dir.join(name);
     file::create_new(&path, content.as_bytes())?;
     let meta =
         std::fs::metadata(&path).map_err(|e| NoteError::Io(format!("stamping the note: {e}")))?;
@@ -614,7 +620,13 @@ pub fn delete_vault_note(root: &str, rel_path: &str) -> Result<(), NoteError> {
             "{rel_path}: its directory does not exist"
         )));
     };
-    file::ensure_directory_inside(root, dir, rel_path)?;
+    let dir = file::ensure_directory_inside(root, dir, rel_path)?;
+    let Some(name) = path.file_name() else {
+        return Err(NoteError::BadPath(format!(
+            "{rel_path}: its directory does not exist"
+        )));
+    };
+    let path = dir.join(name);
     let meta = std::fs::metadata(&path).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
         return Err(NoteError::NotFound);
@@ -648,7 +660,13 @@ pub fn rename_vault_note(root: &str, rel_path: &str, new_rel_path: &str) -> Resu
             "{new_rel_path}: its directory does not exist"
         )));
     };
-    file::ensure_directory_inside(root, dir, new_rel_path)?;
+    let dir = file::ensure_directory_inside(root, dir, new_rel_path)?;
+    let Some(name) = dest.file_name() else {
+        return Err(NoteError::BadPath(format!(
+            "{new_rel_path}: its directory does not exist"
+        )));
+    };
+    let dest = dir.join(name);
     file::create_new(&dest, &[])?;
     if let Err(e) = std::fs::rename(&path, &dest) {
         let _ = std::fs::remove_file(&dest);
