@@ -332,11 +332,18 @@ func save_position():
 		SettingsManager.cfg_window_size = DisplayServer.window_get_size()
 
 
+## Test seam: a headless display server ignores real window placement.
+func _set_window_position(pos: Vector2i) -> void:
+	DisplayServer.window_set_position(pos)
+
+
 func restore_position():
 	var pos = SettingsManager.cfg_window_position
 	var sz = SettingsManager.cfg_window_size
-	if pos.x >= 0 and pos.y >= 0:
-		DisplayServer.window_set_position(pos)
+	# Negative coordinates are legitimate: a monitor left of or above the
+	# primary reports them. An absent or malformed store already falls back in
+	# SettingsManager._window_vec, so there is no coordinate sentinel to filter.
+	_set_window_position(pos)
 	if sz.x >= MIN_WINDOW_W and sz.y >= MIN_WINDOW_H:
 		DisplayServer.window_set_size(sz)
 

@@ -24,6 +24,13 @@ class MouseSpy extends WindowChrome:
 		toggles += 1
 
 
+class PositionSpy extends WindowChrome:
+	var positions: Array[Vector2i] = []
+
+	func _set_window_position(pos: Vector2i) -> void:
+		positions.append(pos)
+
+
 func before_each():
 	UiPalette.use(UiPalette.MODE_DARK)
 	_host = Control.new()
@@ -155,6 +162,23 @@ func test_the_second_press_of_a_double_click_toggles_without_dragging():
 	spy._on_titlebar_gui_input(second)
 	assert_eq(spy.toggles, 1, "the double-click press toggles fullscreen")
 	assert_eq(spy.drags, 1, "the double-click press must not start another drag")
+
+
+## GUI-250: a monitor left of or above the primary reports negative global
+## coordinates; the restore must apply them instead of letting the server pick
+## a default.
+func test_restore_position_accepts_negative_monitor_coordinates():
+	var spy := PositionSpy.new()
+	var saved_pos := SettingsManager.cfg_window_position
+	var saved_size := SettingsManager.cfg_window_size
+	SettingsManager.cfg_window_position = Vector2i(-1920, -200)
+	SettingsManager.cfg_window_size = Vector2i(1200, 800)
+	spy.restore_position()
+	SettingsManager.cfg_window_position = saved_pos
+	SettingsManager.cfg_window_size = saved_size
+	assert_eq(spy.positions.size(), 1, "the saved position reaches the display server")
+	assert_eq(spy.positions[0], Vector2i(-1920, -200),
+		"a window on a negative-coordinate monitor restores there")
 
 
 func test_the_bar_adds_no_focus_stop():
