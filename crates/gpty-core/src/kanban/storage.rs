@@ -8,6 +8,7 @@ use crate::file;
 use super::{BoardDoc, Card, Column, DetailEdit, IsoDate, MAX_BOARD_BYTES, Status, parse_board};
 
 const STARTER_BOARD: &str = "---\nboard_version: 1\n---\n## Backlog\n";
+const BOARD_EXTENSIONS: &[&str] = &["board", "md"];
 
 /// Nanosecond mtime and byte length of the loaded file. Unlike the vault's
 /// JSON-facing microsecond stamp, this native API keeps full filesystem precision.
@@ -238,7 +239,7 @@ fn load_one(root: &str, rel_path: &str) -> Result<LoadedBoard, BoardError> {
 
 fn board_path(root: &str, rel_path: &str) -> Result<PathBuf, BoardError> {
     let root = file::root_path(root)?;
-    let rel = file::relative_path(rel_path, &["board", "md"])?;
+    let rel = file::relative_path(rel_path, BOARD_EXTENSIONS)?;
     Ok(root.join(rel))
 }
 
@@ -273,14 +274,9 @@ pub fn create_board_with_index(
 }
 
 fn create_board_impl(root: &str, rel_path: &str) -> Result<LoadedBoard, BoardError> {
-    let path = board_path(root, rel_path)?;
-    let Some(parent) = path.parent() else {
-        return Err(BoardError::BadPath(rel_path.to_string()));
-    };
-    let parent = file::ensure_directory_inside(root, parent, rel_path)?;
-    let Some(name) = path.file_name() else {
-        return Err(BoardError::BadPath(rel_path.to_string()));
-    };
+    let root_path = file::root_path(root)?;
+    let (dir, name) = file::relative_parts(rel_path, BOARD_EXTENSIONS)?;
+    let parent = file::ensure_directory_inside(root, &root_path.join(dir), rel_path)?;
     let path = parent.join(name);
     file::create_new(&path, STARTER_BOARD.as_bytes())?;
     load_one(root, rel_path)

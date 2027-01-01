@@ -3,6 +3,7 @@
 //! Vault notes and Kanban boards use these helpers so their path security,
 //! exclusive creation, mode preservation, and conflict checks cannot drift.
 
+use std::ffi::OsString;
 use std::fs::{Metadata, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -32,16 +33,23 @@ pub(crate) fn root_path(root: &str) -> Result<PathBuf, FsError> {
     Ok(path.to_path_buf())
 }
 
-/// Validate the shared root-relative vocabulary. Extensions are ASCII
-/// case-insensitive, matching the vault walk. Hidden and non-normal components
-/// are rejected before any filesystem lookup.
-pub(crate) fn relative_path(rel_path: &str, extensions: &[&str]) -> Result<PathBuf, FsError> {
+/// Validate the shared root-relative vocabulary and split the accepted path
+/// into its original form, its parent directory (empty for a top-level entry),
+/// and its final ordinary file name. Extensions are ASCII case-insensitive,
+/// matching the vault walk. Hidden and non-normal components are rejected
+/// before any filesystem lookup; requiring at least one normal component means
+/// the parent and name always exist without an unreachable absent-part branch.
+fn validate_relative(
+    rel_path: &str,
+    extensions: &[&str],
+) -> Result<(PathBuf, PathBuf, OsString), FsError> {
     if rel_path.is_empty() || rel_path.len() > MAX_REL_PATH_BYTES || rel_path.contains(['\\', ':'])
     {
         return Err(FsError::BadPath(rel_path.to_string()));
     }
     let rel = Path::new(rel_path);
-    let mut last = None;
+    let mut parent = PathBuf::new();
+    let mut last: Option<String> = None;
     for component in rel.components() {
         let Component::Normal(name) = component else {
             return Err(FsError::BadPath(rel_path.to_string()));
@@ -50,7 +58,9 @@ pub(crate) fn relative_path(rel_path: &str, extensions: &[&str]) -> Result<PathB
         if name.starts_with('.') {
             return Err(FsError::BadPath(rel_path.to_string()));
         }
-        last = Some(name.into_owned());
+        if let Some(previous) = last.replace(name.into_owned()) {
+            parent.push(previous);
+        }
     }
     let Some(last) = last else {
         return Err(FsError::BadPath(rel_path.to_string()));
@@ -63,7 +73,25 @@ pub(crate) fn relative_path(rel_path: &str, extensions: &[&str]) -> Result<PathB
     if !allowed {
         return Err(FsError::BadPath(rel_path.to_string()));
     }
-    Ok(rel.to_path_buf())
+    Ok((rel.to_path_buf(), parent, last.into()))
+}
+
+/// Validate the shared root-relative vocabulary. Extensions are ASCII
+/// case-insensitive, matching the vault walk. Hidden and non-normal components
+/// are rejected before any filesystem lookup.
+pub(crate) fn relative_path(rel_path: &str, extensions: &[&str]) -> Result<PathBuf, FsError> {
+    Ok(validate_relative(rel_path, extensions)?.0)
+}
+
+/// Validate one root-relative path and return its parent directory (empty for
+/// a top-level entry) and final ordinary file name. Both are derived while
+/// validating, so callers never probe a validated path for optional parts.
+pub(crate) fn relative_parts(
+    rel_path: &str,
+    extensions: &[&str],
+) -> Result<(PathBuf, OsString), FsError> {
+    let (_, parent, name) = validate_relative(rel_path, extensions)?;
+    Ok((parent, name))
 }
 
 /// Resolve one existing path, following symlinks, and require canonical

@@ -492,13 +492,18 @@ impl std::fmt::Display for NoteError {
     }
 }
 
-/// Resolve `rel_path` under `root`, enforcing the walk's own vocabulary: a
-/// relative path of ordinary components, none of them hidden, whose last one
-/// is `.md`. The shared helper makes `..` unrepresentable.
-fn note_path(root: &str, rel_path: &str) -> Result<std::path::PathBuf, NoteError> {
+/// Resolve the parent directory and file name of `rel_path` under `root`,
+/// enforcing the walk's own vocabulary: a relative path of ordinary
+/// components, none of them hidden, whose last one is `.md`. The shared helper
+/// makes `..` unrepresentable and derives the parent and name while
+/// validating, so neither part is an optional lookup.
+fn note_parent_and_name(
+    root: &str,
+    rel_path: &str,
+) -> Result<(std::path::PathBuf, std::ffi::OsString), NoteError> {
     let root = file::root_path(root)?;
-    let rel = file::relative_path(rel_path, &["md"])?;
-    Ok(root.join(rel))
+    let (dir, name) = file::relative_parts(rel_path, &["md"])?;
+    Ok((root.join(dir), name))
 }
 
 /// Load one note of a vault for the editor: the text at the display path's
@@ -511,7 +516,8 @@ fn note_path(root: &str, rel_path: &str) -> Result<std::path::PathBuf, NoteError
 /// regular file, though — a FIFO planted in a vault must not reach
 /// `File::open`, which would block the GUI thread the FFI runs on.
 pub fn read_vault_note(root: &str, rel_path: &str) -> Result<NoteContent, NoteError> {
-    let path = note_path(root, rel_path)?;
+    let (dir, name) = note_parent_and_name(root, rel_path)?;
+    let path = dir.join(name);
     let real = file::resolve_inside(root, &path)?;
     let meta = std::fs::metadata(&real).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
@@ -550,7 +556,8 @@ pub fn write_vault_note(
     if content.len() as u64 > MAX_NOTE_BYTES {
         return Err(NoteError::TooLarge(content.len()));
     }
-    let path = note_path(root, rel_path)?;
+    let (dir, name) = note_parent_and_name(root, rel_path)?;
+    let path = dir.join(name);
     let real = file::resolve_inside(root, &path)?;
     let meta = std::fs::metadata(&real).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
@@ -586,18 +593,8 @@ pub fn create_vault_note(
     if content.len() as u64 > MAX_NOTE_BYTES {
         return Err(NoteError::TooLarge(content.len()));
     }
-    let path = note_path(root, rel_path)?;
-    let Some(dir) = path.parent() else {
-        return Err(NoteError::BadPath(format!(
-            "{rel_path}: its directory does not exist"
-        )));
-    };
-    let dir = file::ensure_directory_inside(root, dir, rel_path)?;
-    let Some(name) = path.file_name() else {
-        return Err(NoteError::BadPath(format!(
-            "{rel_path}: its directory does not exist"
-        )));
-    };
+    let (dir, name) = note_parent_and_name(root, rel_path)?;
+    let dir = file::ensure_directory_inside(root, &dir, rel_path)?;
     let path = dir.join(name);
     file::create_new(&path, content.as_bytes())?;
     let meta =
@@ -616,24 +613,14 @@ pub fn create_vault_note(
 /// check is not closed by the absolute-path operation. The entry must be a
 /// note (a symlink is followed only to tell one from a directory or device).
 pub fn delete_vault_note(root: &str, rel_path: &str) -> Result<(), NoteError> {
-    let path = note_path(root, rel_path)?;
-    let Some(dir) = path.parent() else {
-        return Err(NoteError::BadPath(format!(
-            "{rel_path}: its directory does not exist"
-        )));
-    };
+    let (dir, name) = note_parent_and_name(root, rel_path)?;
     // A valid note path whose parent is missing (or not a directory) names an
     // entry that is already absent: unlike create/rename, delete reports
     // NotFound rather than BadPath.
-    let dir = file::ensure_directory_inside(root, dir, rel_path).map_err(|error| match error {
+    let dir = file::ensure_directory_inside(root, &dir, rel_path).map_err(|error| match error {
         file::FsError::BadPath(_) => NoteError::NotFound,
         error => error.into(),
     })?;
-    let Some(name) = path.file_name() else {
-        return Err(NoteError::BadPath(format!(
-            "{rel_path}: its directory does not exist"
-        )));
-    };
     let path = dir.join(name);
     let meta = std::fs::metadata(&path).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
@@ -660,41 +647,21 @@ pub fn delete_vault_note(root: &str, rel_path: &str) -> Result<(), NoteError> {
 /// existing note is [`NoteError::Exists`], never overwritten; the claim is
 /// the only file a failed rename can leave behind, and it is removed then.
 pub fn rename_vault_note(root: &str, rel_path: &str, new_rel_path: &str) -> Result<(), NoteError> {
-    let path = note_path(root, rel_path)?;
-    let dest = note_path(root, new_rel_path)?;
-    let Some(src_dir) = path.parent() else {
-        return Err(NoteError::BadPath(format!(
-            "{rel_path}: its directory does not exist"
-        )));
-    };
+    let (src_dir, src_name) = note_parent_and_name(root, rel_path)?;
     // A source whose parent is missing or not a directory names an entry that
     // is not there: keep the NotFound the metadata check used to report.
     let src_dir =
-        file::ensure_directory_inside(root, src_dir, rel_path).map_err(|error| match error {
+        file::ensure_directory_inside(root, &src_dir, rel_path).map_err(|error| match error {
             file::FsError::BadPath(_) => NoteError::NotFound,
             error => error.into(),
         })?;
-    let Some(src_name) = path.file_name() else {
-        return Err(NoteError::BadPath(format!(
-            "{rel_path}: its directory does not exist"
-        )));
-    };
     let path = src_dir.join(src_name);
     let meta = std::fs::metadata(&path).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
         return Err(NoteError::NotFound);
     }
-    let Some(dir) = dest.parent() else {
-        return Err(NoteError::BadPath(format!(
-            "{new_rel_path}: its directory does not exist"
-        )));
-    };
-    let dir = file::ensure_directory_inside(root, dir, new_rel_path)?;
-    let Some(name) = dest.file_name() else {
-        return Err(NoteError::BadPath(format!(
-            "{new_rel_path}: its directory does not exist"
-        )));
-    };
+    let (dir, name) = note_parent_and_name(root, new_rel_path)?;
+    let dir = file::ensure_directory_inside(root, &dir, new_rel_path)?;
     let dest = dir.join(name);
     file::create_new(&dest, &[])?;
     if let Err(e) = std::fs::rename(&path, &dest) {
@@ -816,8 +783,8 @@ fn rewrite_links(
         return Err(NoteError::BadVault(root.to_string()));
     }
     // The vocabulary of both names, though only the new one exists.
-    let _ = note_path(root, old_rel_path)?;
-    let _ = note_path(root, new_rel_path)?;
+    let _ = note_parent_and_name(root, old_rel_path)?;
+    let _ = note_parent_and_name(root, new_rel_path)?;
     if links::retarget("note", new_rel_path).is_none() {
         return Err(NoteError::BadPath(format!(
             "{new_rel_path}: its name cannot be written as a [[link]] target"
@@ -1077,7 +1044,7 @@ fn scratch_location(
     // The walk's own vocabulary, so a copy can only belong to a note the walk
     // could have listed; the resolved path itself is unused, because nothing
     // here reads or writes the vault.
-    note_path(root, rel_path)?;
+    note_parent_and_name(root, rel_path)?;
     let root_real =
         std::fs::canonicalize(root).map_err(|_| NoteError::BadVault(root.to_string()))?;
     let root_key = root_real.to_string_lossy().into_owned();
