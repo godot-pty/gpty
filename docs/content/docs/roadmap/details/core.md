@@ -887,17 +887,23 @@ Commits: c6a2c4a
 
 ## CORE-47
 
-**Reap the child after kill instead of a single non-blocking try_wait** - `Drop for PtyHandle`
-(`crates/gpty-core/src/pty.rs:480-490`) signals the process group, calls `self._child.kill()` and
-then one `self._child.try_wait()` (WNOHANG); immediately after SIGKILL the child may not have
-exited, `try_wait` returns `None`, the handle drops, and `portable_pty::Child` has no `Drop` doing a
-wait, so the exited child stays a zombie for the lifetime of the GUI process (the comment at
-`:485-487` says it is reaped only when the process exits). The two `spawn_with_cwd` thread-spawn
-error paths also only `child.kill()` + `try_wait()` and skip the process group. Distinct from
-CORE-37 (signalling a recycled PID after a reap). Fix: a blocking `wait()` bounded by SIGKILL
-delivery, or take the child out and reap it on a detached thread. Test: spawn, kill and drop a child
-while it has not yet exited, and assert it is reaped. Hosted deepseek-flash rescan 2026-12-14,
-verified 2026-12-15 by code read; consequence inferred, not reproduced.
+**Reap the child after kill instead of a single non-blocking try_wait** - `crates/gpty-core/src/pty.rs`
+now exposes one `kill_and_reap_child` helper: it signals the child's process group on Unix, calls
+`child.kill()`, and then polls `try_wait` in a bounded loop (`REAP_ATTEMPTS` 20 × `REAP_INTERVAL` 5
+ms, the same post-SIGKILL window `CliProcess` already used, now shared from `pty.rs`) so a child
+whose SIGKILL has not been delivered at the first probe is still collected. `Drop for PtyHandle`
+uses the helper (and sets `reaped = true`) instead of a single non-blocking `try_wait`, and both
+`spawn_with_cwd` reader/writer thread-spawn error arms use it too, so they also take the process
+group and reap their child. Reproduced before the fix: the deterministic
+`dropping_a_live_pane_reaps_its_child` test wraps a real spawned `sleep 30` in a `Child` whose first
+post-kill `try_wait` returns `None`; with the old single probe it panicked `the child <pid> was left
+a zombie after drop`, and with the bounded reap it passes, with `waitpid` reporting `ECHILD`.
+`crates/gpty-core/src/cli.rs` keeps its bounded reap loop but imports the shared constants. Verified
+with `cargo fmt --all -- --check`, `cargo clippy -p gpty-core --all-targets -- -D warnings`, and
+`cargo test -p gpty-core` (all unit/integration binaries and doctests pass). No user-facing doc
+mirror changed; `docs/content/docs/agents/rust.md` already states the teardown contract.
+
+Commits: 99f85fd
 
 ## CORE-48
 
