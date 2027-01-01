@@ -111,8 +111,9 @@ fn connect_failure_exceeds_cap(failures: u32) -> bool {
 /// ~10 s: a persistent failure stays visible without flooding the log, which
 /// the capped fatal paths already avoid. A loop bounded at
 /// [`ACCEPT_FAILURE_ATTEMPTS`] uses the capped cadence, which falls below
-/// that cap so failures 2..=50 are not silent. Reset on success with
-/// [`Self::reset`].
+/// that cap so failures 2..=50 are not silent; a loop that starts bounded
+/// that way and then keeps running switches with
+/// [`Self::use_steady_cadence`]. Reset on success with [`Self::reset`].
 #[cfg(any(unix, windows))]
 struct FailureLogGate {
     failures: u32,
@@ -136,6 +137,17 @@ impl FailureLogGate {
     #[cfg(any(windows, test))]
     fn capped() -> Self {
         Self::with_cadence(Self::CAPPED_LOG_EVERY)
+    }
+
+    /// Use the steady ~10 s cadence for a loop that is no longer bounded at
+    /// [`ACCEPT_FAILURE_ATTEMPTS`].
+    ///
+    /// The capped cadence only fits a run that gives up at that cap (~5 s): a
+    /// loop that keeps retrying, or that has a much larger budget, would
+    /// otherwise log one line per second for its whole life.
+    #[cfg(any(windows, test))]
+    fn use_steady_cadence(&mut self) {
+        self.log_every = Self::LOG_EVERY;
     }
 
     fn with_cadence(log_every: u32) -> Self {
@@ -480,6 +492,9 @@ impl IpcServer {
             let mut startup_failures: u32 = 0;
             let mut startup_resource_exhaustion = false;
             let mut created_any = false;
+            // Capped for the bounded startup run (`!created_any`): the create
+            // path switches to the steady cadence once that bound no longer
+            // applies.
             let mut create_log = FailureLogGate::capped();
             let mut connect_log = FailureLogGate::capped();
             let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
@@ -521,6 +536,12 @@ impl IpcServer {
                                 &mut startup_resource_exhaustion,
                                 pipe_create_is_resource_exhaustion(&e),
                             );
+                            if startup_resource_exhaustion {
+                                // The 60x budget outlives the 50-attempt cap
+                                // the capped cadence is sized for; steady
+                                // reminders keep the log at ~10 s.
+                                create_log.use_steady_cadence();
+                            }
                             if startup_failure_exceeds_cap(
                                 startup_failures,
                                 startup_resource_exhaustion,
@@ -561,6 +582,9 @@ impl IpcServer {
                     }
                 };
                 created_any = true;
+                // A create failure past the first success retries forever (no
+                // startup cap), so the steady ~10 s cadence applies from here.
+                create_log.use_steady_cadence();
                 create_log.reset();
                 if let Err(e) = server.connect().await {
                     if connect_log.record() {
@@ -1270,6 +1294,26 @@ mod tests {
             logged,
             vec![1, every, every * 2, every * 3, every * 4, every * 5],
             "a capped run must log reminders before it gives up"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn steady_cadence_applies_past_the_capped_startup_run() {
+        let mut gate = FailureLogGate::capped();
+        assert!(gate.record(), "the first failure always logs");
+        gate.use_steady_cadence();
+        gate.reset();
+        let mut logged = Vec::new();
+        for attempt in 1..=(FailureLogGate::LOG_EVERY + 1) {
+            if gate.record() {
+                logged.push(attempt);
+            }
+        }
+        assert_eq!(
+            logged,
+            vec![1, FailureLogGate::LOG_EVERY],
+            "a loop that keeps retrying past the cap logs ~10 s apart, not every 10 retries"
         );
     }
 
