@@ -59,7 +59,7 @@ One private Inspector session. There is no process-global subscriber bus.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `session_open(request_json: String)` | `String` | Open a mock/omp session. JSON: `{backend, system_prompt, cwd, model}` |
+| `session_open(request_json: String)` | `String` | Open a mock/omp session. JSON: `{backend, system_prompt, cwd, model}`; `backend` accepts `mock`, `omp`, `cli` and the `oh-my-pi`/`pi` aliases for `omp` |
 | `session_prompt(request_json: String)` | `String` | Submit one turn. JSON: `{session_id, capture, concept_name, source_pane}` |
 | `session_poll(request_json: String)` | `String` | Drain correlated envelopes. JSON: `{session_id, max_events}` |
 | `session_cancel(request_json: String)` | `String` | Cancel the active turn. JSON: `{session_id}` |

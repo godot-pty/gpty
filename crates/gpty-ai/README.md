@@ -103,6 +103,10 @@ process-global subscriber bus. The JSON-string FFI is:
 - `session_close(control_json)`
 - `list_backends()`
 
+The `backend` field of `session_open` accepts the canonical kinds `mock`, `omp`
+and `cli` plus the `oh-my-pi` and `pi` aliases for `omp` (deserialization only;
+serialization emits the canonical kind).
+
 Polled events carry `session_id`, `turn_id`, `run_id`, `sequence`, `channel`,
 and a tagged `event` payload. OMP keeps one tool-free RPC process alive
 across sequential prompts.

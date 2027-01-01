@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum BackendKind {
     #[default]
     Mock,
+    #[serde(alias = "oh-my-pi", alias = "pi")]
     Omp,
     Cli,
 }
@@ -187,5 +188,32 @@ mod tests {
             .collect();
         assert!(removals.contains(&"GPTY_SECRET".to_string()));
         assert!(removals.contains(&"GPTY_SOCKET".to_string()));
+    }
+
+    #[test]
+    fn session_open_request_accepts_backend_kind_aliases() {
+        for alias in ["oh-my-pi", "pi"] {
+            let json = format!(r#"{{"backend":"{alias}"}}"#);
+            let request: SessionOpenRequest = serde_json::from_str(&json)
+                .unwrap_or_else(|error| panic!("{alias} must deserialize: {error}"));
+            assert_eq!(request.backend, BackendKind::Omp, "{alias} folds to omp");
+        }
+        let canonical: SessionOpenRequest = serde_json::from_str(r#"{"backend":"omp"}"#).unwrap();
+        assert_eq!(canonical.backend, BackendKind::Omp);
+        let absent: SessionOpenRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            absent.backend,
+            BackendKind::Mock,
+            "an absent backend keeps its default"
+        );
+        assert_eq!(
+            serde_json::to_string(&BackendKind::Omp).unwrap(),
+            r#""omp""#,
+            "aliases are deserialization-only"
+        );
+        assert!(
+            serde_json::from_str::<SessionOpenRequest>(r#"{"backend":"gpt-5"}"#).is_err(),
+            "an unknown variant still refuses"
+        );
     }
 }
