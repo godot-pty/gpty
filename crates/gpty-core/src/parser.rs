@@ -63,6 +63,43 @@ impl LineParser {
     /// budget the guard closes the sequence with a BEL, which vte handles as a
     /// string terminator, and parsing continues normally.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.advance(bytes);
+        std::mem::take(&mut self.handler.completed_lines)
+    }
+
+    /// Feed raw PTY bytes and return each completed line together with the
+    /// byte offset in `bytes` just past the byte that completed it.
+    ///
+    /// Splits the stream after every byte that can complete a line — LF, and
+    /// the CSI cursor-advance finals `H`/`f`/`B`/`E` — feeding the pieces
+    /// through the same parser state. Splitting a byte stream into `advance`
+    /// slices is semantics-preserving, and it makes each line's end offset
+    /// exact when several lines share one read (the engine needs the trigger
+    /// line's boundary to route the rest of the read into the capture).
+    pub fn feed_with_ends(&mut self, bytes: &[u8]) -> (Vec<String>, Vec<usize>) {
+        let mut ends = Vec::new();
+        let mut start = 0;
+        for (index, &byte) in bytes.iter().enumerate() {
+            if matches!(byte, b'\n' | b'H' | b'f' | b'B' | b'E') {
+                let before = self.handler.completed_lines.len();
+                self.advance(&bytes[start..=index]);
+                let completed = self.handler.completed_lines.len() - before;
+                ends.extend(std::iter::repeat_n(index + 1, completed));
+                start = index + 1;
+            }
+        }
+        if start < bytes.len() {
+            let before = self.handler.completed_lines.len();
+            self.advance(&bytes[start..]);
+            let completed = self.handler.completed_lines.len() - before;
+            ends.extend(std::iter::repeat_n(bytes.len(), completed));
+        }
+        debug_assert_eq!(ends.len(), self.handler.completed_lines.len());
+        (std::mem::take(&mut self.handler.completed_lines), ends)
+    }
+
+    /// Advance the guard and parser over one slice, preserving their state.
+    fn advance(&mut self, bytes: &[u8]) {
         let Self {
             parser,
             handler,
@@ -71,7 +108,6 @@ impl LineParser {
         strings.feed(bytes, MAX_ESCAPE_STRING_BYTES, |slice| {
             parser.advance(handler, slice)
         });
-        std::mem::take(&mut handler.completed_lines)
     }
 
     /// Consume the Tier 2 agent-state declaration seen in the bytes fed
@@ -390,6 +426,24 @@ mod tests {
         let mut p = LineParser::new();
         let lines = p.feed(b"C:\\>echo SMOKE\r\nSMOKE\r\x1b[2;1HC:\\>");
         assert_eq!(lines, vec!["C:\\>echo SMOKE", "SMOKE"]);
+    }
+
+    #[test]
+    fn feed_with_ends_reports_the_end_of_each_completed_line() {
+        let mut p = LineParser::new();
+        let (lines, ends) = p.feed_with_ends(b"BEGIN\nDATA\n");
+        assert_eq!(lines, vec!["BEGIN", "DATA"]);
+        assert_eq!(ends, vec![6, 11]);
+
+        // Offsets are relative to the current chunk even when a line spans
+        // chunks, and a CSI cursor advance anchors its own line end.
+        let mut p = LineParser::new();
+        let (lines, ends) = p.feed_with_ends(b"BEG");
+        assert!(lines.is_empty());
+        assert!(ends.is_empty());
+        let (lines, ends) = p.feed_with_ends(b"IN\nDATA\x1b[2;1Htail\n");
+        assert_eq!(lines, vec!["BEGIN", "DATA", "tail"]);
+        assert_eq!(ends, vec![3, 13, 18]);
     }
 
     #[test]

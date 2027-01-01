@@ -1115,7 +1115,7 @@ async fn run_terminal_task(
                 } else {
                     // Normal mode: match concepts against output lines. A
                     // match starts a capture — nothing is ever injected.
-                    let lines = line_parser.feed(&bytes);
+                    let (lines, line_ends) = line_parser.feed_with_ends(&bytes);
                     // Tier 2 OSC declaration — spoofable by design, display
                     // state only. Consumed only here; a batch that starts a
                     // capture discards the trailing declaration below, so
@@ -1132,6 +1132,7 @@ async fn run_terminal_task(
                         .and_then(|g| lock_or_warn(g, "pane grid"))
                         .is_some_and(|g| g.is_alt_screen());
                     let mut keep_lines = lines.len();
+                    let mut capture_tail_start = None;
                     if !alt_screen && !ctx.pty_concept_match_suppressed(now) {
                         // One read lock for the batch rather than one per line:
                         // the matcher is pure, so the lock only has to keep a
@@ -1148,15 +1149,23 @@ async fn run_terminal_task(
                             }
                             let matched = matcher.as_ref().and_then(|m| m.match_line(line));
                             if let Some(deadline) = ctx.apply_match(matched) {
-                                // A capture started mid-chunk: bytes after the
-                                // triggering line were already fed to the
-                                // parser, so reset its pending text and
-                                // in-flight sequence state and stop treating
-                                // the rest of this batch as normal output
-                                // (parse/history/state/match).
+                                // A capture started mid-chunk: the parser
+                                // already consumed the whole chunk, so reset
+                                // its pending text and in-flight sequence
+                                // state and stop treating the rest of this
+                                // batch as normal output (parse/history/state/
+                                // match). The bytes after the trigger line are
+                                // buffered by the capture instead of reaching
+                                // the grid or history.
                                 line_parser.discard_partial();
                                 declared = None;
                                 keep_lines = index + 1;
+                                capture_tail_start = Some(
+                                    line_ends
+                                        .get(index)
+                                        .copied()
+                                        .unwrap_or(bytes.len()),
+                                );
                                 timeout_sleep.as_mut().reset(deadline);
                                 break;
                             }
@@ -1211,9 +1220,20 @@ async fn run_terminal_task(
                             );
                         }
                     }
-                    feed_grid(&grid, &bytes);
+                    let grid_end = capture_tail_start.unwrap_or(bytes.len());
+                    feed_grid(&grid, &bytes[..grid_end]);
                     for line in &lines[..keep_lines] {
                         store_line(&grid, line);
+                    }
+                    if let Some(tail_start) = capture_tail_start {
+                        let tail = &bytes[tail_start..];
+                        if !tail.is_empty()
+                            && ctx.session.feed_output(tail.to_vec(), now)
+                        {
+                            timeout_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + INACTIVE_DURATION);
+                        }
                     }
                 }
             }
@@ -2981,10 +3001,10 @@ mod tests {
     }
 
     /// When the trigger line and a trailing partial line arrive in the same
-    /// PTY chunk, the capture starts only after `LineParser::feed` has parsed
-    /// the whole chunk. The pending partial (here ending mid-CSI) is capture
-    /// content and must be discarded, not completed by the first line printed
-    /// after the capture or allowed to swallow it as escape payload.
+    /// PTY chunk, the trailing raw bytes are capture content and the parser's
+    /// pending state (here ending mid-CSI) must be discarded so the partial
+    /// cannot complete with, or swallow, the first line printed after the
+    /// capture ends.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn capture_trigger_chunk_discards_trailing_partial_line() {
@@ -3026,6 +3046,21 @@ mod tests {
         let capturing = wait_until(Duration::from_secs(10), || spawned.capture.is_active()).await;
         assert!(capturing, "BEGIN must start a capture");
 
+        // Gate the stop on the trailing bytes having been consumed into the
+        // capture: the trigger chunk can arrive split across reads under
+        // reader lag, and stopping before they are buffered sends them down
+        // the normal branch where they merge with `_TAIL` regardless of the
+        // parser reset.
+        let withheld = b"WITHHELD_PART\x1b[3";
+        let buffered = wait_until(Duration::from_secs(10), || {
+            lock(&spawned.capture.state).bytes >= withheld.len()
+        })
+        .await;
+        assert!(
+            buffered,
+            "the same-chunk trailing partial must be buffered by the active capture"
+        );
+
         spawned.handle.send_line("stop");
         let finalized = wait_until(Duration::from_secs(10), || {
             !lock(&spawned.capture_queue).is_empty()
@@ -3060,6 +3095,81 @@ mod tests {
         assert!(
             !lines.iter().any(|line| line.contains("WITHHELD_PART")),
             "history must not contain the withheld same-chunk partial: {lines:?}"
+        );
+    }
+
+    /// Lines printed after the trigger line in the same PTY read are capture
+    /// content, not history and not only grid paint: the trigger line still
+    /// reaches history while the trailing complete line is buffered for the
+    /// capture and withheld from the grid/history.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn capture_trigger_chunk_buffers_trailing_complete_lines() {
+        let concept = Concept {
+            name: "begin_marker".into(),
+            trigger_regex: Regex::new("^BEGIN$").unwrap(),
+            conditions: vec![],
+            enabled: true,
+            capture_mode: CaptureMode::UntilStop {
+                stop_timeout_ms: 60_000,
+                stop_on_input: true,
+            },
+            destinations: vec![Action {
+                target_label: "code_viewer".into(),
+            }],
+        };
+        let engine = WorkspaceEngine::new(vec![concept]);
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                TerminalConfig { id: 83 },
+                "sh",
+                &["-c", "stty -echo; printf 'BEGIN\\nDATA\\n'; sleep 5"],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("spawn");
+
+        let buffered = wait_until(Duration::from_secs(10), || {
+            lock(&spawned.capture.state).bytes >= "DATA\n".len()
+        })
+        .await;
+        assert!(
+            buffered,
+            "the trailing complete line must be buffered by the active capture"
+        );
+
+        spawned.handle.send_line("stop");
+        let finalized = wait_until(Duration::from_secs(10), || {
+            !lock(&spawned.capture_queue).is_empty()
+        })
+        .await;
+        assert!(finalized, "the typed line must finalize the capture");
+        let events: Vec<_> = lock(&spawned.capture_queue).drain(..).collect();
+        assert_eq!(events.len(), 1, "the typed line must finalize the capture");
+        assert_eq!(
+            events[0].lines,
+            vec!["DATA".to_string()],
+            "the trailing same-chunk line must be capture content"
+        );
+
+        let lines: Vec<String> = spawned
+            .grid
+            .lock()
+            .expect("grid")
+            .recent_lines
+            .iter()
+            .cloned()
+            .collect();
+        assert!(
+            lines.iter().any(|line| line == "BEGIN"),
+            "the trigger line must still reach history: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line == "DATA"),
+            "the trailing capture line must not be stored as history: {lines:?}"
         );
     }
 
