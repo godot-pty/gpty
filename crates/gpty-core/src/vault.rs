@@ -603,10 +603,18 @@ pub fn create_vault_note(
 /// The path obeys the walk's vocabulary, and the operation acts on the
 /// **entry**, never through it: a symlinked note is unlinked and its target
 /// stays where it is, because deleting must not reach a file the vault does
-/// not contain. The entry must be a note (a symlink is followed only to tell
-/// one from a directory or device).
+/// not contain. The parent directory must resolve inside the vault (same rule
+/// as a create or rename destination), so a directory symlinked out of the
+/// vault cannot make the unlink reach an outside file. The entry must be a
+/// note (a symlink is followed only to tell one from a directory or device).
 pub fn delete_vault_note(root: &str, rel_path: &str) -> Result<(), NoteError> {
     let path = note_path(root, rel_path)?;
+    let Some(dir) = path.parent() else {
+        return Err(NoteError::BadPath(format!(
+            "{rel_path}: its directory does not exist"
+        )));
+    };
+    file::ensure_directory_inside(root, dir, rel_path)?;
     let meta = std::fs::metadata(&path).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
         return Err(NoteError::NotFound);
@@ -3710,6 +3718,26 @@ mod tests {
         assert_eq!(
             fs::read_to_string(outside.join("secret.md")).unwrap(),
             "outside"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_refuses_a_directory_symlinked_out_of_the_vault() {
+        let (_tmp_vault, vault) = temp_vault("note_delete_dir_escape");
+        let (_tmp_outside, outside) = temp_vault("note_delete_dir_escape_target");
+        fs::write(outside.join("secret.md"), "outside").unwrap();
+        std::os::unix::fs::symlink(&outside, vault.join("out")).unwrap();
+        let root = root_str(&vault);
+
+        assert_eq!(
+            delete_vault_note(&root, "out/secret.md").unwrap_err(),
+            NoteError::Outside
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.md")).unwrap(),
+            "outside",
+            "a delete must not reach through a directory symlink out of the vault"
         );
     }
 
