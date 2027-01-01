@@ -779,9 +779,10 @@ mod tests {
         assert!(guard.is_some(), "the write lock must be healthy");
         let done = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&done);
-        // The barrier proves the writer is past spawn and about to call
-        // append_batch before we assert on the held guard, rather than
-        // relying on a fixed wall-clock sleep.
+        // The barrier proves the writer is past spawn; the bounded poll gives
+        // it time to reach `write_guard()` and actually attempt the commit. A
+        // single check right after the barrier would race the writer's
+        // startup and pass even if `append_batch` ignored the guard.
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let writer = {
             let barrier = Arc::clone(&barrier);
@@ -792,10 +793,14 @@ mod tests {
             })
         };
         barrier.wait();
-        assert!(
-            !done.load(Ordering::SeqCst),
-            "a commit must wait for the write guard while another holds it"
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while std::time::Instant::now() < deadline {
+            assert!(
+                !done.load(Ordering::SeqCst),
+                "a commit must wait for the write guard while another holds it"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         drop(guard);
         writer.join().unwrap();
         assert!(

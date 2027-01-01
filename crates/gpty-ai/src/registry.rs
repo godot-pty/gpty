@@ -482,9 +482,10 @@ mod tests {
         let runtime = test_runtime();
         let session = AiSession::open(runtime.handle(), SessionOpenRequest::default()).unwrap();
         let guard = session.active.lock().unwrap();
-        // The barrier proves the closer is past spawn and about to enter
-        // close() before we assert on the held lock, rather than racing a
-        // fixed wall-clock sleep.
+        // The barrier proves the closer is past spawn; the bounded poll gives
+        // it time to enter `close()` and attempt the lock. A single check right
+        // after the barrier would race the closer's startup and pass even if
+        // `close()` set `closed` before taking the active lock.
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let closer = {
             let session = Arc::clone(&session);
@@ -495,10 +496,14 @@ mod tests {
             })
         };
         barrier.wait();
-        assert!(
-            !session.closed.load(Ordering::Acquire),
-            "close() must set closed while holding the active lock, not before"
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while std::time::Instant::now() < deadline {
+            assert!(
+                !session.closed.load(Ordering::Acquire),
+                "close() must set closed while holding the active lock, not before"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         drop(guard);
         closer.join().unwrap();
         assert!(session.closed.load(Ordering::Acquire));
