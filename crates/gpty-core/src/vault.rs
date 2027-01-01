@@ -546,7 +546,12 @@ pub fn read_vault_note(root: &str, rel_path: &str) -> Result<NoteContent, NoteEr
 ///
 /// The replacement is a hidden sibling temp file — random name, so a
 /// concurrent walk never lists it — renamed over the target, which keeps the
-/// note's own mode and cannot truncate a file it fails to rewrite.
+/// note's own mode and cannot truncate a file it fails to rewrite. The stamp
+/// is checked before staging and again immediately before the rename (through
+/// [`file::atomic_replace`]), so an external edit landing while the temporary
+/// is written is refused; the final recheck and the rename are not a CAS, so
+/// an edit landing between them is still replaced (closing that needs an
+/// OS-level compare-and-swap or an advisory lock shared with every writer).
 pub fn write_vault_note(
     root: &str,
     rel_path: &str,
@@ -3216,6 +3221,32 @@ mod tests {
 
         let stamp = write_vault_note(&root, "note.md", "mine", None).unwrap();
         assert_eq!(read_vault_note(&root, "note.md").unwrap().stamp, stamp);
+    }
+
+    #[test]
+    fn a_note_edited_during_a_save_is_not_overwritten() {
+        let (_tmp_vault, vault) = temp_vault("note_race");
+        write_note(&vault, "note.md", "first");
+        let root = root_str(&vault);
+        let loaded = read_vault_note(&root, "note.md").unwrap();
+        let path = vault.join("note.md");
+        let external = path.clone();
+        file::before_restat_once(move || {
+            fs::write(&external, "external edit, longer").unwrap();
+        });
+        let error = write_vault_note(&root, "note.md", "mine", Some(loaded.stamp)).unwrap_err();
+        assert_eq!(error, NoteError::ChangedOnDisk);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "external edit, longer",
+            "an external edit landing before the final recheck must survive"
+        );
+        let temporary: Vec<_> = fs::read_dir(&vault)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".gpty-write-"))
+            .collect();
+        assert!(temporary.is_empty(), "{temporary:?}");
     }
 
     #[test]

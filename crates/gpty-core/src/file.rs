@@ -203,8 +203,13 @@ pub(crate) fn create_new(path: &Path, content: &[u8]) -> Result<(), FsError> {
 }
 
 /// Replace one existing regular file through a hidden sibling temporary and a
-/// single rename. `stamp_matches` runs before staging and again before rename;
-/// the original mode is copied without imposing owner-only store permissions.
+/// single rename. `stamp_matches` runs before staging and again immediately
+/// before rename; the original mode is copied without imposing owner-only store
+/// permissions.
+///
+/// The checks are not a CAS: an external writer that lands between the final
+/// recheck and `rename` is still replaced. Closing that window needs an
+/// OS-level compare-and-swap or an advisory lock shared with every writer.
 pub(crate) fn atomic_replace<F>(
     real: &Path,
     content: &[u8],
@@ -262,6 +267,8 @@ where
             temporary.display()
         ))
     })?;
+    #[cfg(test)]
+    run_before_restat();
     let current = regular_metadata(real)?;
     if !stamp_matches(&current) {
         return Err(FsError::Conflict);
@@ -336,6 +343,28 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn fail_next_write(fault: WriteFault) {
     NEXT_WRITE_FAULT.with(|next| next.set(Some(fault)));
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_RESTAT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `hook` once at the next [`atomic_replace_with`]'s final stamp recheck.
+/// Test-only seam so a race test can land an external write deterministically
+/// after staging and before the recheck.
+#[cfg(test)]
+pub(crate) fn before_restat_once(hook: impl FnOnce() + 'static) {
+    BEFORE_RESTAT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn run_before_restat() {
+    let hook = BEFORE_RESTAT.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 #[cfg(test)]
