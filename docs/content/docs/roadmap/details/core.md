@@ -766,6 +766,8 @@ the returned path is still absolute and re-walked from `/`, so a parent or ances
 outside symlink after the check still needs directory-fd-relative `openat`/`unlinkat` with
 `O_NOFOLLOW` - and `godot/docs.json` was rebuilt.
 
+Commits: dff3d7d
+
 ## CORE-42
 
 **Report failed history batch appends instead of flushing a dropped batch** - `crates/gpty-core/src/history.rs:662`
