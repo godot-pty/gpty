@@ -627,7 +627,8 @@ pub struct PtyHandle {
     /// [`PtyHandle::send`].
     writer_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
-    _child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// The child process. `None` once `Drop` has taken it to kill and reap.
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     /// Set once `try_wait` has reaped the child. The kernel is then free to
     /// reuse the pid, so Drop must not signal it again.
     reaped: bool,
@@ -638,7 +639,7 @@ pub struct PtyHandle {
 impl PtyHandle {
     /// OS process id of the child shell, when the platform exposes one.
     pub fn process_id(&self) -> Option<u32> {
-        self._child.process_id()
+        self.child.as_ref()?.process_id()
     }
 
     /// Non-blocking exit reaping. `None` while the child is still running.
@@ -651,12 +652,15 @@ impl PtyHandle {
         // pid and lose the group if the child exited between the two syscalls.
         #[cfg(unix)]
         if !self.reaped
-            && let Some(pid) = self._child.process_id()
+            && let Some(pid) = self.child.as_ref().and_then(|c| c.process_id())
             && !kill_process_group_if_exited(pid)
         {
             return None;
         }
-        let status = self._child.try_wait().ok().flatten();
+        let status = self
+            .child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten());
         if status.is_some() {
             self.reaped = true;
         }
@@ -681,7 +685,7 @@ impl PtyHandle {
     #[cfg(unix)]
     pub fn foreground_job(&self) -> Option<bool> {
         let foreground = self.master.process_group_leader()?;
-        let shell = self._child.process_id()? as libc::pid_t;
+        let shell = self.child.as_ref()?.process_id()? as libc::pid_t;
         Some(foreground != shell)
     }
 
@@ -701,6 +705,28 @@ pub(crate) const REAP_ATTEMPTS: u32 = 20;
 /// Sleep between [`REAP_ATTEMPTS`] polls of a killed child.
 pub(crate) const REAP_INTERVAL: Duration = Duration::from_millis(5);
 
+/// Hand a killed child's bounded reap off the current thread while a tokio
+/// runtime is current, and reap inline otherwise.
+///
+/// `PtyHandle` is owned by the terminal task, and closing a pane aborts that
+/// task (`SpawnedTerminal::drop`), so `PtyHandle::drop` runs on a tokio
+/// worker — one of `TOKIO_WORKERS` threads shared by every pane. The bounded
+/// reap sleeps in [`REAP_INTERVAL`] steps up to [`REAP_ATTEMPTS`] times, so
+/// running it there stalls every other pane task scheduled on that worker.
+/// The blocking pool takes the wait instead. Outside a runtime (plain
+/// threads, tests) the reap runs inline so the child is gone when the caller
+/// returns.
+fn reap_child(mut child: Box<dyn portable_pty::Child + Send + Sync>) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            // Dropping the JoinHandle detaches the task; the blocking pool
+            // still runs it to completion.
+            drop(handle.spawn_blocking(move || kill_and_reap_child(&mut *child)));
+        }
+        Err(_) => kill_and_reap_child(&mut *child),
+    }
+}
+
 /// Kill a child and its process group, then reap it within the bounded window.
 ///
 /// The child is a session leader (portable-pty calls `setsid` before the exec),
@@ -713,6 +739,9 @@ pub(crate) const REAP_INTERVAL: Duration = Duration::from_millis(5);
 /// Reaping must not stop at one non-blocking `try_wait`: SIGKILL delivery is
 /// asynchronous, so a `try_wait` immediately after the kill can return `None`,
 /// and portable-pty's `Child` has no `Drop` impl to collect the zombie later.
+///
+/// The bounded sleep blocks the calling thread, so a caller inside a tokio
+/// runtime must hand the child to [`reap_child`] instead of calling this.
 fn kill_and_reap_child(child: &mut (dyn portable_pty::Child + Send + Sync)) {
     #[cfg(unix)]
     if let Some(pid) = child.process_id() {
@@ -743,8 +772,12 @@ impl Drop for PtyHandle {
         if self.reaped {
             return;
         }
-        kill_and_reap_child(&mut *self._child);
         self.reaped = true;
+        // Off the runtime thread: this drop runs on a tokio worker when a
+        // pane's terminal task is aborted.
+        if let Some(child) = self.child.take() {
+            reap_child(child);
+        }
     }
 }
 
@@ -851,7 +884,7 @@ impl PtyHandle {
         let mut reader = pty_pair.master.try_clone_reader()?;
         let writer = pty_pair.master.take_writer()?;
 
-        let mut child = pty_pair.slave.spawn_command(cmd)?;
+        let child = pty_pair.slave.spawn_command(cmd)?;
         let master = pty_pair.master;
 
         // The reader thread is the last fallible step after the shell exists,
@@ -884,7 +917,7 @@ impl PtyHandle {
             }) {
             Ok(handle) => handle,
             Err(e) => {
-                kill_and_reap_child(&mut *child);
+                reap_child(child);
                 return Err(e.into());
             }
         };
@@ -925,7 +958,7 @@ impl PtyHandle {
                 }) {
                 Ok(handle) => handle,
                 Err(e) => {
-                    kill_and_reap_child(&mut *child);
+                    reap_child(child);
                     return Err(e.into());
                 }
             }
@@ -934,7 +967,7 @@ impl PtyHandle {
             id,
             writer_tx,
             master,
-            _child: child,
+            child: Some(child),
             reaped: false,
             _read_thread: read_thread,
             _write_thread: write_thread,
@@ -1767,10 +1800,10 @@ mod tests {
             id: 9700,
             writer_tx,
             master: pair.master,
-            _child: Box::new(MockChild {
+            child: Some(Box::new(MockChild {
                 pid: Some(pid),
                 kills: Arc::clone(&kills),
-            }),
+            })),
             reaped: true,
             _read_thread: thread::spawn(|| {}),
             _write_thread: thread::spawn(|| {}),
@@ -1953,7 +1986,7 @@ mod tests {
             id: 9200,
             writer_tx,
             master: pair.master,
-            _child: Box::new(NotYetExited { child, polls: 0 }),
+            child: Some(Box::new(NotYetExited { child, polls: 0 })),
             reaped: false,
             _read_thread: thread::spawn(|| {}),
             _write_thread: thread::spawn(|| {}),
@@ -1984,6 +2017,107 @@ mod tests {
                 "the child {pid} was not reaped after drop"
             );
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Dropping a live handle on a tokio runtime must not hold the runtime
+    /// thread in the bounded reap sleep.
+    ///
+    /// A pane's terminal task owns the handle, and closing the pane aborts
+    /// that task, so `PtyHandle::drop` runs on a runtime worker — one of
+    /// `TOKIO_WORKERS` shared by every pane. The mock child answers `None` on
+    /// its first probe so the bounded loop sleeps once; its probes record the
+    /// thread they ran on. Drop must hand the reap to the blocking pool, and
+    /// the reap must still finish and observe the child's exit.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn dropping_a_live_pane_reaps_off_the_runtime_thread() {
+        use portable_pty::{Child, ChildKiller, ExitStatus};
+
+        #[derive(Debug)]
+        struct NoopKiller;
+        impl ChildKiller for NoopKiller {
+            fn kill(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+                Box::new(NoopKiller)
+            }
+        }
+
+        #[derive(Debug)]
+        struct RecordingChild {
+            polls: u32,
+            probes: tokio::sync::mpsc::UnboundedSender<(u32, std::thread::ThreadId)>,
+        }
+        impl ChildKiller for RecordingChild {
+            fn kill(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+                Box::new(NoopKiller)
+            }
+        }
+        impl Child for RecordingChild {
+            fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+                self.polls += 1;
+                let _ = self.probes.send((self.polls, std::thread::current().id()));
+                if self.polls == 1 {
+                    Ok(None)
+                } else {
+                    Ok(Some(ExitStatus::with_exit_code(0)))
+                }
+            }
+            fn wait(&mut self) -> std::io::Result<ExitStatus> {
+                Ok(ExitStatus::with_exit_code(0))
+            }
+            fn process_id(&self) -> Option<u32> {
+                // No pid keeps the group signal out of this mock test.
+                None
+            }
+            #[cfg(windows)]
+            fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+                None
+            }
+        }
+
+        let (probes, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let caller = std::thread::current().id();
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("open pty");
+        let (writer_tx, _writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let handle = PtyHandle {
+            id: 9800,
+            writer_tx,
+            master: pair.master,
+            child: Some(Box::new(RecordingChild { polls: 0, probes })),
+            reaped: false,
+            _read_thread: thread::spawn(|| {}),
+            _write_thread: thread::spawn(|| {}),
+        };
+
+        drop(handle);
+
+        let mut probe_threads = Vec::new();
+        for _ in 0..2 {
+            let (poll, thread) = tokio::time::timeout(Duration::from_secs(5), observed.recv())
+                .await
+                .expect("the offloaded reap must finish")
+                .expect("the probe channel stays open");
+            assert_eq!(poll, probe_threads.len() as u32 + 1);
+            probe_threads.push(thread);
+        }
+        for thread in probe_threads {
+            assert_ne!(
+                thread, caller,
+                "the bounded reap must not run on the dropping runtime thread"
+            );
         }
     }
 
