@@ -308,20 +308,28 @@ Commits: b763382
 
 ## MEDIA-19
 
-**Reject UNC and share paths in the media path gate** - The media path gate
-(crates/gpty-media/src/lib.rs:170-173) accepts any is_absolute() path, which on Windows includes UNC
-names such as `\\host\share\clip.mp4`, and source::open_read_only refuses only the `\\.\` device
-namespace (source.rs:120). std::fs::metadata and File::open then perform an SMB connect that can
-block for tens of seconds or longer; OPEN_TIMEOUT_MS only caps wait_ready's recv (session.rs:379)
-and the FFmpeg interrupt_callback does not cover open/stat, so a decode worker and the drop-time
-joiner can be pinned indefinitely. Reject UNC/share and device prefixes explicitly in the path gate
-instead of relying on is_absolute(). Add a Windows-gated test asserting UNC and `\\?\UNC\` inputs
-are refused before any filesystem call.
+**Reject UNC and share paths in the media path gate** - `validate_path` now refuses any Windows path
+whose first two bytes are separators (`\\host\share`, `\\?\UNC\...`, `\\?\C:\...`, `\\.\pipe\...`,
+forward and mixed slash spellings) before `std::fs::metadata`/`File::open`, returning `bad_path:
+network, device and verbatim paths are not supported`; before the fix `Path::is_absolute()` accepted
+those namespaces and the first stat/open could start an SMB connect or device open that
+`OPEN_TIMEOUT_MS` (only `wait_ready`'s receive) and FFmpeg's interrupt callback cannot interrupt.
+`source.rs` drops its narrow `\\.\` duplicate check (the path gate owns every namespace before
+`open_regular`), and the GDScript edge `MediaFiles.check` refuses the same two-separator spellings
+on Windows before `FileAccess.file_exists`, so the GUI thread cannot stall first. Normal drive
+(`C:\`, `C:/`) and POSIX paths stay accepted. Tests:
+`windows_share_device_and_verbatim_spellings_are_detected` in `crates/gpty-media/src/lib.rs` (runs
+on every platform) and `windows_network_and_device_paths_are_refused_before_any_filesystem_call` in
+`crates/gpty-media/tests/session.rs` (`#[cfg(windows)]`, asserts the refusal message so no stat
+ran); `test_windows_share_and_device_spellings_are_detected_and_refused` in
+`godot/tests/unit/test_media_files.gd`. Verified on Linux: `cargo fmt --all -- --check`, `cargo
+clippy -p gpty-media --all-targets -- -D warnings`, `cargo test -p gpty-media` (34 tests),
+cross-target `cargo check -p gpty-media --tests --target x86_64-pc-windows-msvc` with
+`RUSTFLAGS=-Dwarnings`, and GUT `test_media_files.gd` (11 tests). Windows runtime behaviour was not
+reproduced on this Linux host (std semantics and cross-target cfg compilation only), as the row
+recorded.
 
-Repro attempt 2026-12-15: harness-needed (Windows). On Linux the UNC spelling is refused as a
-relative path (`cargo test -p gpty-media --test ocr_repro_26`); Windows Path::is_absolute()
-accepting a UNC path is inferred from std semantics, not reproduced on this host. Consequence
-inferred, not reproduced.
+Commits: f13ca03
 
 ## MEDIA-20
 
