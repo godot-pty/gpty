@@ -6330,21 +6330,31 @@ Commits: b23352d
 
 ## GUI-246
 
-**Preserve the code viewer's scroll position on settings refreshes** - `godot/scenes/panes/code_viewer.gd:197`
-`_refresh_view()` unconditionally resets the rendered view's scroll. Because `apply_settings()`
-routes an unrelated debounced edit (pane name, language, view radio) through `_refresh_view()`
-whenever `file_path` is unchanged, a reader who has scrolled a long `.md` document and then edits
-the pane name is thrown back to the top — even though `_content`/`_source` did not change and the
-body was not rebuilt. This also defeats the guard `MarkdownView._apply_pending()` deliberately
-implements (`godot/scenes/ui/markdown_view.gd:262`: an identical render is skipped "and a
-replacement resets the scroll, so the editor's settled render … used to undo a fragment scroll").
-The reset should only happen when the document actually changed: track the source the rendered view
-last showed and scroll to 0 only on that change (or move the call into
-`load_file`/`receive_content`). Verified 2026-12-15: Line 197 resets scroll unconditionally, and
-apply_settings calls _refresh_view() at line 261 whenever file_path is unchanged (comment lines
-251-254), so any debounced name/font edit throws the reader to line 0. Recipe: Open a long .md in
-rendered view, scroll down, then edit the pane name in settings; the rendered view jumps back to
-line 0. Consequence inferred, not reproduced. Follow-up of closed GUI-99.
+**Preserve the code viewer's scroll position on settings refreshes** - fixed 2027-01-01.
+
+`CodeViewerPane._refresh_view()` called `MarkdownView.scroll_to_line(0)` on every run, and the pane
+settings panel re-applies its whole gathered dictionary on each debounced edit, so a rename, font
+size or language edit with an unchanged `file_path` routed through `_refresh_view()` and threw a
+reader back to line 0 of a rendered Markdown document even though `_source`/`_content` had not
+changed and `MarkdownView._apply_pending()` skipped the identical render. The pane now records
+`_rendered_source` - the source the rendered view last displayed - and resets the scroll only when
+that source changes; a moved `file_path`, a routed capture or a cleared document still starts the
+rendered view at the top.
+
+Test
+`godot/tests/integration/test_pane_settings.gd::test_a_name_edit_keeps_the_rendered_views_scroll`
+loads a 200-paragraph rendered Markdown file in an 800x600 viewer, scrolls its v scroll bar to 500,
+applies `pane_name` with the same `file_path` and asserts the scroll holds, then moves `file_path`
+to a second document and asserts it resets to 0. Before the fix it failed `[0.0] expected to equal
+[500.0]`.
+
+Verification: `./scripts/gut-check -s test_pane_settings.gd` (25 tests, 205 asserts, passed);
+`./scripts/gut-check test_code_viewer_markdown.gd` (5 tests, passed); `./scripts/gut-check
+test_markdown_view.gd`, `test_code_viewer_empty_state.gd`, `test_view_toolbar_keyboard.gd` and
+`test_scroll_hints.gd` all passed; `python3 scripts/docs-check`; `./scripts/roadmap audit`;
+`./scripts/build-docs --check`.
+
+Commits: 90068b7
 
 ## GUI-247
 
