@@ -309,6 +309,42 @@ func test_a_name_edit_keeps_the_rendered_views_scroll():
 	DirAccess.remove_absolute(first)
 	DirAccess.remove_absolute(second)
 
+## A new document can carry the same text as the last render: routing the same
+## capture twice, or reopening a document after a failed load cleared the pane.
+## Both views go back to the top then; only a settings refresh keeps its place.
+func test_a_new_document_with_identical_text_starts_the_rendered_view_at_the_top():
+	var probe := TestPaths.user_path("code_viewer_rendered_same_text.md")
+	var lines := PackedStringArray()
+	for i in 200:
+		lines.append("paragraph %d of the rendered probe" % i)
+	var text := "\n".join(lines)
+	_write_probe(probe, text)
+
+	var body = _tm.create_body("code_viewer")
+	_scene.add_child(body)
+	body.size = Vector2(800, 600)
+	body.language = "md"
+	body.receive_content(text)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var bar: VScrollBar = body._markdown.get_v_scroll_bar()
+	assert_gt(bar.max_value, bar.page,
+		"the probe needs a scrollable rendered document to prove anything")
+	bar.value = 500
+	assert_gt(bar.value, 0.0, "the probe needs a scrolled rendered view")
+
+	body.receive_content(text)
+	await get_tree().process_frame
+	assert_eq(bar.value, 0.0, "the same capture routed again starts at the top")
+
+	bar.value = 500
+	body.load_file("not/absolute.md")
+	body.load_file(probe)
+	await get_tree().process_frame
+	assert_eq(bar.value, 0.0, "reopening a cleared document starts at the top")
+
+	DirAccess.remove_absolute(probe)
+
 func _write_probe(path: String, text: String):
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	file.store_string(text)

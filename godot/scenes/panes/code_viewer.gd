@@ -25,7 +25,9 @@ var _content := ""
 var _source := ""
 ## The source the rendered view last displayed. A settings refresh (rename,
 ## font size, language) re-enters `_refresh_view` with the same source, and
-## only a new document should send the rendered view back to line 0.
+## only a new document should send the rendered view back to line 0 — so every
+## document replacement (`load_file`, `receive_content`, `_clear_content`)
+## clears this: equal text alone cannot tell a new document from a refresh.
 var _rendered_source := ""
 var _notice := ""
 var _show_rendered := false
@@ -117,6 +119,7 @@ func load_file(path: String):
 		return
 	file_path = path
 	_source = r.text
+	_rendered_source = ""
 	_notice = (
 		TextRead.truncation_notice(TextRead.DEFAULT_MAX_BYTES, r.size) if r.truncated else ""
 	)
@@ -167,6 +170,7 @@ func _clear_content():
 	file_path = ""
 	_content = ""
 	_source = ""
+	_rendered_source = ""
 	_notice = ""
 	if _editor != null:
 		_editor.text = ""
@@ -227,6 +231,7 @@ func receive_content(text: String, _event: Dictionary = {}) -> bool:
 	# it — so the only cut a reader can be missing is the renderer's own, which
 	# the view reports from its answer.
 	_source = text
+	_rendered_source = ""
 	_notice = ""
 	# The pane now shows the capture, not a file. Keeping `file_path` would
 	# make a later "open this file" focus a viewer that no longer shows it,
