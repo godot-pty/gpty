@@ -273,10 +273,11 @@ impl OmpProcess {
                 .await
                 .map_err(|error| error.to_string())?;
         }
+        let command_id = next_id();
         match self
             .write_bounded(
                 json!({
-                    "id": next_id(),
+                    "id": &command_id,
                     "type": "negotiate_protocol",
                     "protocolVersion": 2
                 }),
@@ -285,9 +286,39 @@ impl OmpProcess {
             )
             .await
         {
-            WriteOutcome::Done(result) => result.map_err(|error| error.to_string()),
+            WriteOutcome::Done(result) => result.map_err(|error| error.to_string())?,
             WriteOutcome::Cancelled | WriteOutcome::TimedOut => {
-                Err("timeout negotiating protocol with omp".to_string())
+                return Err("timeout negotiating protocol with omp".to_string());
+            }
+        }
+        loop {
+            let frame = tokio::time::timeout_at(deadline, self.next_frame())
+                .await
+                .map_err(|_| "timeout negotiating protocol with omp".to_string())?
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "omp stdout closed before negotiating protocol".to_string())?;
+            match self
+                .handle_extension_ui(&frame, deadline, None)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                ExtensionUi::NotRequest => {}
+                ExtensionUi::Handled => continue,
+                ExtensionUi::Cancelled | ExtensionUi::TimedOut => {
+                    return Err("timeout negotiating protocol with omp".to_string());
+                }
+            }
+            if frame.get("type").and_then(Value::as_str) == Some("response")
+                && frame.get("id").and_then(Value::as_str) == Some(command_id.as_str())
+            {
+                if frame.get("success").and_then(Value::as_bool) == Some(true) {
+                    return Ok(());
+                }
+                let detail = frame
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("protocol version 2 rejected");
+                return Err(format!("omp protocol negotiation failed: {detail}"));
             }
         }
     }
@@ -956,7 +987,7 @@ mod tests {
         use crate::types::{SessionOpenRequest, SessionPromptRequest};
         use std::os::unix::fs::PermissionsExt;
 
-        // A fake omp: greets, ignores the handshake, answers one prompt, exits.
+        // A fake omp: greets, answers the handshake, answers one prompt, exits.
         // The guard removes the script and its directory on drop, including if
         // an assertion panics.
         let script = TempScript::write(
@@ -965,6 +996,10 @@ mod tests {
               echo '{\"type\":\"ready\"}'\n\
               while IFS= read -r line; do\n\
                 case \"$line\" in\n\
+                  *'\"negotiate_protocol\"'*)\n\
+                    id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    printf '{\"type\":\"response\",\"id\":\"%s\",\"command\":\"negotiate_protocol\",\"success\":true}\\n' \"$id\"\n\
+                    ;;\n\
                   *'\"prompt\"'*) echo '{\"type\":\"agent_end\"}'; exit 0 ;;\n\
                 esac\n\
               done\n",
@@ -1036,6 +1071,10 @@ mod tests {
               echo '{\"type\":\"ready\"}'\n\
               while IFS= read -r line; do\n\
                 case \"$line\" in\n\
+                  *'\"negotiate_protocol\"'*)\n\
+                    id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    printf '{\"type\":\"response\",\"id\":\"%s\",\"command\":\"negotiate_protocol\",\"success\":true}\\n' \"$id\"\n\
+                    ;;\n\
                   *'\"prompt\"'*)\n\
                     if [ ! -e \"$0.answered\" ]; then\n\
                       : > \"$0.answered\"\n\
@@ -1097,6 +1136,10 @@ mod tests {
               echo '{\"type\":\"ready\"}'\n\
               while IFS= read -r line; do\n\
                 case \"$line\" in\n\
+                  *'\"negotiate_protocol\"'*)\n\
+                    id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    printf '{\"type\":\"response\",\"id\":\"%s\",\"command\":\"negotiate_protocol\",\"success\":true}\\n' \"$id\"\n\
+                    ;;\n\
                   *'\"prompt\"'*)\n\
                     if [ ! -e \"$0.bad_json\" ]; then\n\
                       : > \"$0.bad_json\"\n\
@@ -1189,6 +1232,10 @@ mod tests {
               echo '{\"type\":\"ready\"}'\n\
               while IFS= read -r line; do\n\
                 case \"$line\" in\n\
+                  *'\"negotiate_protocol\"'*)\n\
+                    id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    printf '{\"type\":\"response\",\"id\":\"%s\",\"command\":\"negotiate_protocol\",\"success\":true}\\n' \"$id\"\n\
+                    ;;\n\
                   *'\"prompt\"'*)\n\
                     if [ ! -e \"$0.answered\" ]; then\n\
                       : > \"$0.answered\"\n\
@@ -1305,6 +1352,78 @@ mod tests {
         session.close();
     }
 
+    /// A child that rejects protocolVersion 2 answers the handshake with a
+    /// `response` carrying `success: false`. That rejection must fail start-up
+    /// (with the child's stderr attached) instead of being swallowed by the
+    /// prompt loop and surfacing later as an opaque timeout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn omp_handshake_rejects_failed_negotiation() {
+        let _guard = OMP_ENV_LOCK.lock().await;
+        use crate::registry::AiSession;
+        use crate::types::{SessionOpenRequest, SessionPromptRequest};
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = TempScript::write(
+            "omp_reject_protocol.sh",
+            b"#!/bin/sh\n\
+              echo '{\"type\":\"ready\"}'\n\
+              while IFS= read -r line; do\n\
+                case \"$line\" in\n\
+                  *'\"negotiate_protocol\"'*)\n\
+                    id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    echo 'omp: protocolVersion 2 unsupported' >&2\n\
+                    printf '{\"type\":\"response\",\"id\":\"%s\",\"command\":\"negotiate_protocol\",\"success\":false,\"error\":\"unsupported protocolVersion 2\"}\\n' \"$id\"\n\
+                    ;;\n\
+                esac\n\
+              done\n",
+        );
+        std::fs::set_permissions(script.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: OMP_ENV_LOCK serializes every test that reads this override.
+        unsafe { std::env::set_var("GPTY_OMP", script.path()) };
+
+        let session = AiSession::open(
+            &tokio::runtime::Handle::current(),
+            SessionOpenRequest {
+                backend: BackendKind::Omp,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        session
+            .prompt(SessionPromptRequest {
+                capture: "x".into(),
+                concept_name: "test".into(),
+                source_pane: "T1".into(),
+            })
+            .unwrap();
+        let events = drain_turn(&session).await;
+        // SAFETY: the paired set_var above ran under OMP_ENV_LOCK, which this
+        // test still holds; the environment is not read by another thread.
+        unsafe { std::env::remove_var("GPTY_OMP") };
+
+        let message = events
+            .iter()
+            .find_map(|e| match &e.event {
+                AiEvent::Error { message } => Some(message.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a rejected handshake must error: {events:?}"));
+        assert!(
+            message.contains("omp protocol negotiation failed: unsupported protocolVersion 2"),
+            "the child's rejection must fail the handshake: {message}"
+        );
+        assert!(
+            message.contains("omp: protocolVersion 2 unsupported"),
+            "the child's own account must ride the handshake failure: {message}"
+        );
+        assert!(
+            !message.contains("omp prompt timed out"),
+            "a protocol mismatch must not wait for the prompt timeout: {message}"
+        );
+        session.close();
+    }
+
     /// A child that stops draining stdin fills the pipe buffer: the prompt
     /// write must be cancellable and promptly kill the child (a partial JSON
     /// line would corrupt the next turn), leaving the session able to serve
@@ -1317,8 +1436,9 @@ mod tests {
         use crate::types::{SessionOpenRequest, SessionPromptRequest};
         use std::os::unix::fs::PermissionsExt;
 
-        // First invocation never reads stdin, so a prompt larger than the
-        // pipe buffer blocks the write; the second answers normally.
+        // First invocation stops reading stdin after the handshake, so a
+        // prompt larger than the pipe buffer blocks the write; the second
+        // answers normally.
         let script = TempScript::write(
             "omp_blocks_stdin.sh",
             b"#!/bin/sh\n\
@@ -1326,11 +1446,24 @@ mod tests {
               if [ -e \"$0.blocked\" ]; then\n\
                 while IFS= read -r line; do\n\
                   case \"$line\" in\n\
+                    *'\"negotiate_protocol\"'*)\n\
+                      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                      printf '{\"type\":\"response\",\"id\":\"%s\",\"command\":\"negotiate_protocol\",\"success\":true}\\n' \"$id\"\n\
+                      ;;\n\
                     *'\"prompt\"'*) echo '{\"type\":\"agent_end\"}'; exit 0 ;;\n\
                   esac\n\
                 done\n\
               fi\n\
               : > \"$0.blocked\"\n\
+              while IFS= read -r line; do\n\
+                case \"$line\" in\n\
+                  *'\"negotiate_protocol\"'*)\n\
+                    id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    printf '{\"type\":\"response\",\"id\":\"%s\",\"command\":\"negotiate_protocol\",\"success\":true}\\n' \"$id\"\n\
+                    ;;\n\
+                esac\n\
+                break\n\
+              done\n\
               exec sleep 30\n",
         );
         std::fs::set_permissions(script.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1460,6 +1593,10 @@ mod tests {
               echo '{\"type\":\"ready\"}'\n\
               while IFS= read -r line; do\n\
                 case \"$line\" in\n\
+                  *'\"negotiate_protocol\"'*)\n\
+                    id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    printf '{\"type\":\"response\",\"id\":\"%s\",\"command\":\"negotiate_protocol\",\"success\":true}\\n' \"$id\"\n\
+                    ;;\n\
                   *'\"prompt\"'*)\n\
                     echo '{\"type\":\"agent_end\"}'\n\
                     exec 0<&- 1>&-\n\
