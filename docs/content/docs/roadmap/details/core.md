@@ -788,17 +788,32 @@ Commits: 8fc2011
 
 ## CORE-43
 
-**Report a dropped PTY resize from TerminalHandle::resize** - `resize`
-(`crates/gpty-core/src/engine.rs:264-283`) resizes the grid and calls `self.handle.resize_pty(rows
-as u16, cols as u16)`, but `resize_pty` only logs at debug when
-`stdin_tx.try_send(StdinInput::Resize { rows, cols })` fails because the queue is full or the task
-is gone (`engine.rs:95-105`); `resize` returns `true` regardless, and the equal-dimension fast path
-(`:267-269`) short-circuits any later retry for the same size, so the grid and the PTY stay
-permanently out of sync and the child keeps rendering at the old size. The casts also truncate
-dimensions above `u16::MAX` while the spawn path clamps. Fix: propagate the enqueue failure (or
-remember the desired PTY size and re-send even when the grid matches) and clamp consistently; test
-with a full stdin queue asserting a failed resize is reported or retried. Hosted deepseek-flash
-rescan 2026-12-14, verified 2026-12-15 by code read; consequence inferred, not reproduced.
+**Report a dropped PTY resize from TerminalHandle::resize** - `SpawnedTerminal::resize`
+(`crates/gpty-core/src/engine.rs`) now treats the grid and PTY half of a resize as all-or-nothing on
+both failure paths. `PtyTerminalHandle::resize_pty` returns `false` when the bounded control queue
+is full or the terminal task has ended instead of only logging at debug, and `resize` queues the PTY
+half before mutating the grid: a refusal returns `false` with the grid still at its old size, so the
+pane's existing `_resize_pending` debounce retries the same dimensions instead of hitting the
+equal-dimension fast path with a permanently stale PTY. Dimensions pass through one
+`clamp_terminal_dimensions` helper (`1..=u16::MAX`) shared by spawn and resize, removing the
+truncating casts and the spawn/resize clamp mismatch; spawn now creates its grid at the same clamped
+size it hands the PTY. Tests:
+`a_full_control_queue_reports_a_dropped_resize_and_the_retry_reaches_the_child` fills the 256-slot
+control queue with resize messages, asserts the next `resize` returns `false` and leaves the grid at
+24×80, waits for the FIFO sentinel to drain, then asserts the retry returns `true`, moves the grid
+to 30×90 and the child's `stty size` reports `30 90`;
+`terminal_dimensions_clamp_to_the_pty_window_range` pins the `1..=u16::MAX` clamp. Existing
+`control_commands_are_serviced_while_a_stdin_write_is_stalled` now asserts the resize is accepted
+while stdin is saturated, and `a_resize_reaches_the_grid_and_the_child` /
+`a_refused_resize_leaves_the_child_where_it_was` continue to pin the happy path and the
+poisoned-grid refusal.
+
+Doc mirrors: `crates/gpty-gdext/README.md`'s `resize_grid` row and `crates/gpty-gdext/src/lib.rs`'s
+`resize_grid` doc now name the full/closed control queue and the ended task alongside the poisoned
+grid lock as `false` reasons. Verified with `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, and `cargo test -p gpty-core`.
+
+Commits: 5d31f10
 
 ## CORE-44
 
