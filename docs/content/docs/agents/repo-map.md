@@ -146,7 +146,7 @@ gpty/
 │   │   └── src/
 │   │       ├── lib.rs          # Module map: schema (caps) + store (plugins.json, content/runtime dirs)
 │   │       ├── schema.rs       # Caps the manifest validator and the store both enforce
-│   │       └── store.rs        # plugins.json + per-plugin content/runtime dirs; atomic writes, additive keys ignored, a shape mismatch names the version skew, the read is bounded by MAX_STORE_BYTES
+│   │       └── store.rs        # plugins.json + per-plugin content/runtime dirs; atomic writes under a cross-process lock, additive keys ignored, a shape mismatch names the version skew, the read is bounded by MAX_STORE_BYTES
 │   └── gpty-gdext/             # GDExtension cdylib: GptyTerminal + GptyAi + GptyCliView + GptyMarkdown
 │       └── src/
 │           ├── lib.rs          # GptyTerminal GodotClass: session lifecycle, input, grid access helpers

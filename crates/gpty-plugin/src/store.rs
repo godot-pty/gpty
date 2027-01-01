@@ -18,6 +18,16 @@
 //! the entire store, and a fixed temp name would let another local writer
 //! point the rename at a file of its choosing.
 //!
+//! Atomic rename alone still loses updates when two processes do the same
+//! read-modify-write on one store: both read the same base and the second
+//! rename discards the first writer's change. Every mutating operation
+//! (`upsert`, `remove`, `set_enabled`) takes an exclusive advisory lock on
+//! the sibling `<path>.lock` across the full read-modify-write, through
+//! `std::fs::File::lock` (`flock` on Unix, `LockFileEx` on Windows). The lock
+//! file stays in place — unlinking it would let a third process create and
+//! lock a fresh inode — and readers stay lock-free because they only ever see
+//! the old or the new complete file across the atomic rename.
+//!
 //! Reads refuse what they depend on and ignore what they do not. A store that
 //! does not parse, holds an entry outside the caps, or fails a required-field,
 //! type or shape check is an error that names the file, never a silent drop —
@@ -173,6 +183,54 @@ pub fn read_store_text(path: &Path) -> StoreResult<Option<String>> {
         .map_err(|e| StoreError(format!("{}: {e}", path.display())))
 }
 
+/// The lock file that serializes writers of the store at `path`: the store
+/// path with `.lock` appended to its name (a sibling in the same private
+/// directory). Kept rather than deleted: unlinking a lock file another
+/// process has open lets a third process create and lock a fresh inode.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// One exclusive transaction lock on the store.
+///
+/// Held for the whole read-modify-write so two processes cannot both read one
+/// base and overwrite each other's record. It is advisory — every store
+/// writer goes through this guard — and released by dropping the file handle
+/// (closing it unlocks). The lock file is never removed.
+struct StoreLock {
+    _file: std::fs::File,
+}
+
+impl StoreLock {
+    fn acquire(store_path: &Path) -> StoreResult<Self> {
+        let path = lock_path(store_path);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| StoreError(format!("{}: {e}", dir.display())))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(&path)
+            .map_err(|e| StoreError(format!("{}: {e}", path.display())))?;
+        loop {
+            match file.lock() {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(StoreError(format!("{}: {e}", path.display()))),
+            }
+        }
+        Ok(Self { _file: file })
+    }
+}
+
 /// The on-disk record store.
 pub struct PluginStore {
     path: PathBuf,
@@ -198,6 +256,13 @@ impl PluginStore {
     /// `MAX_STORE_BYTES`, one that does not parse, or an entry outside the
     /// caps is an error naming the file.
     pub fn records(&self) -> StoreResult<Vec<PluginRecord>> {
+        self.records_unlocked()
+    }
+
+    /// The read half of a write transaction: mutating callers hold
+    /// [`StoreLock`] before calling this, so the base they mutate cannot be
+    /// replaced by another writer before their rename.
+    fn records_unlocked(&self) -> StoreResult<Vec<PluginRecord>> {
         let Some(text) = read_store_text(&self.path)? else {
             return Ok(Vec::new());
         };
@@ -244,7 +309,8 @@ impl PluginStore {
         validate_revision(revision)?;
         validate_profiles(profiles)?;
         validate_concepts(concepts)?;
-        let mut records = self.records()?;
+        let _lock = StoreLock::acquire(&self.path)?;
+        let mut records = self.records_unlocked()?;
         if let Some(slot) = records.iter_mut().find(|record| record.id == id) {
             // A re-install keeps the existing enabled flag — a plugin the
             // user disabled stays disabled across an upgrade.
@@ -277,7 +343,8 @@ impl PluginStore {
     /// Remove `id`'s record. Returns whether a record existed.
     pub fn remove(&self, id: &str) -> StoreResult<bool> {
         validate_id(id)?;
-        let mut records = self.records()?;
+        let _lock = StoreLock::acquire(&self.path)?;
+        let mut records = self.records_unlocked()?;
         let before = records.len();
         records.retain(|record| record.id != id);
         if records.len() == before {
@@ -290,7 +357,8 @@ impl PluginStore {
     /// Flip `id`'s enabled flag. `None` when the id is not installed.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> StoreResult<Option<PluginRecord>> {
         validate_id(id)?;
-        let mut records = self.records()?;
+        let _lock = StoreLock::acquire(&self.path)?;
+        let mut records = self.records_unlocked()?;
         let Some(slot) = records.iter_mut().find(|record| record.id == id) else {
             return Ok(None);
         };
@@ -301,7 +369,8 @@ impl PluginStore {
 
     /// Atomic replace: random sibling temp name, 0600, rename over the
     /// target. The name is the protection (64 random bits cannot be
-    /// pre-planted), exactly like the GDScript store writer.
+    /// pre-planted), exactly like the GDScript store writer. Callers hold the
+    /// store lock across the read-modify-write that produced `records`.
     fn write_records(&self, records: &[PluginRecord]) -> StoreResult<()> {
         let dir = self.path.parent().ok_or_else(|| {
             StoreError(format!("{} has no parent directory", self.path.display()))
@@ -949,8 +1018,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (_tmp, store) = make_store("mode");
         store.upsert("owner/x", "aaaaaaa", &[], &[]).unwrap();
-        let mode = std::fs::metadata(store.path).unwrap().permissions().mode();
+        let mode = std::fs::metadata(&store.path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "the store holds install records");
+        let lock_mode = std::fs::metadata(lock_path(&store.path))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(lock_mode & 0o777, 0o600, "the store lock is owner-only");
     }
 
     #[test]
