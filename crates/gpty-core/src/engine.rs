@@ -105,10 +105,16 @@ pub struct WorkspaceEngine {
 pub struct PtyTerminalHandle {
     pub id: u32,
     stdin_tx: mpsc::Sender<StdinInput>,
-    /// Control commands (resize, capture flush/acknowledge) travel on their
-    /// own channel so a backed-up write cannot hold them behind the stdin
-    /// backpressure gate.
-    control_tx: mpsc::Sender<StdinInput>,
+    /// Resize commands travel on their own bounded channel so a backed-up
+    /// write cannot hold them behind the stdin backpressure gate; a full queue
+    /// is reported by `resize_pty` so the caller keeps the grid and retries.
+    resize_tx: mpsc::Sender<StdinInput>,
+    /// Capture flush/acknowledge commands are mandatory: one is due per
+    /// finalized capture (at most `MAX_BUFFERED_CAPTURES` live) and a drop
+    /// loses the pane's replayed bytes or trailing prompt, with no retry from
+    /// GDScript. Fixed-size commands, never user data, so the channel is
+    /// unbounded and only fails once the terminal task has ended.
+    capture_tx: mpsc::UnboundedSender<StdinInput>,
 }
 
 impl PtyTerminalHandle {
@@ -130,16 +136,16 @@ impl PtyTerminalHandle {
             .is_ok()
     }
 
-    /// Queue a PTY resize. `false` means the bounded control queue is full, so
+    /// Queue a PTY resize. `false` means the bounded resize queue is full, so
     /// nothing was sent and the caller must keep the grid at its old size for a
     /// later retry. A closed queue means the terminal task has ended: no PTY is
     /// left to keep in step, which is not a refusal — the caller may apply the
     /// grid half.
     pub fn resize_pty(&self, rows: u16, cols: u16) -> bool {
-        match self.control_tx.try_send(StdinInput::Resize { rows, cols }) {
+        match self.resize_tx.try_send(StdinInput::Resize { rows, cols }) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
-                log::debug!("[Pane {}] resize dropped: control queue full", self.id);
+                log::debug!("[Pane {}] resize dropped: resize queue full", self.id);
                 false
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
@@ -150,28 +156,30 @@ impl PtyTerminalHandle {
     }
 
     /// Tell the terminal task to flush a captured buffer to the grid.
+    ///
+    /// Never dropped while the task is alive: the command channel is
+    /// unbounded, so a full resize queue cannot discard it.
     pub fn flush_capture(&self, id: u64) {
-        if self
-            .control_tx
-            .try_send(StdinInput::FlushCapture(id))
-            .is_err()
-        {
+        if self.capture_tx.send(StdinInput::FlushCapture(id)).is_err() {
             log::debug!(
-                "[Pane {}] capture flush dropped: input not accepted",
+                "[Pane {}] capture flush skipped: terminal task ended",
                 self.id
             );
         }
     }
 
     /// Tell the terminal task to discard a captured buffer.
+    ///
+    /// Never dropped while the task is alive: the command channel is
+    /// unbounded, so a full resize queue cannot discard it.
     pub fn acknowledge_capture(&self, id: u64) {
         if self
-            .control_tx
-            .try_send(StdinInput::AcknowledgeCapture(id))
+            .capture_tx
+            .send(StdinInput::AcknowledgeCapture(id))
             .is_err()
         {
             log::debug!(
-                "[Pane {}] capture acknowledge dropped: input not accepted",
+                "[Pane {}] capture acknowledge skipped: terminal task ended",
                 self.id
             );
         }
@@ -303,7 +311,7 @@ impl SpawnedTerminal {
     /// applied (or already held the size), which is what the caller records: a
     /// resize that did not happen must not be remembered as one. A poisoned
     /// grid lock (a panic that died holding the guard) or a full PTY resize
-    /// control queue skips **both** halves — the child would otherwise reflow
+    /// queue skips **both** halves — the child would otherwise reflow
     /// and take a SIGWINCH at a width the emulator never applied (or the grid
     /// would advance while the child kept its old size), and the
     /// equal-dimension fast path would never re-send the lost resize, leaving
@@ -322,7 +330,7 @@ impl SpawnedTerminal {
         if grid.num_rows() == rows && grid.num_cols() == cols {
             return true;
         }
-        // Queue the PTY half before touching the grid: if the control queue
+        // Queue the PTY half before touching the grid: if the resize queue
         // is full, the grid stays at the old size and the caller's retry does
         // not hit the equal-dimension fast path with a stale PTY. A closed
         // queue (task ended) reports success: there is no PTY left to move.
@@ -438,7 +446,8 @@ impl WorkspaceEngine {
             pty_tx,
         )?;
         let (stdin_tx, stdin_rx) = mpsc::channel::<StdinInput>(STDIN_QUEUE_CAP);
-        let (control_tx, control_rx) = mpsc::channel::<StdinInput>(STDIN_QUEUE_CAP);
+        let (resize_tx, resize_rx) = mpsc::channel::<StdinInput>(STDIN_QUEUE_CAP);
+        let (capture_tx, capture_rx) = mpsc::unbounded_channel::<StdinInput>();
 
         let mut grid = TermGrid::new(rows, cols);
         // The child exists from the spawn above, whether or not the task has
@@ -467,7 +476,8 @@ impl WorkspaceEngine {
             pty_handle,
             pty_rx,
             stdin_rx,
-            control_rx,
+            resize_rx,
+            capture_rx,
             Some(grid_clone),
         ));
 
@@ -475,7 +485,8 @@ impl WorkspaceEngine {
             handle: PtyTerminalHandle {
                 id: config.id,
                 stdin_tx,
-                control_tx,
+                resize_tx,
+                capture_tx,
             },
             grid,
             capture_queue,
@@ -879,7 +890,8 @@ fn handle_command(
 }
 
 /// Service a control command that never touches the PTY writer queue:
-/// resize (SIGWINCH ioctl) and capture flush/acknowledge (grid-only work).
+/// resize (SIGWINCH ioctl, bounded channel) and capture flush/acknowledge
+/// (grid-only work, guaranteed delivery on the unbounded capture channel).
 fn handle_control_input(
     input: StdinInput,
     pty_handle: &mut crate::pty::PtyHandle,
@@ -971,7 +983,8 @@ async fn run_terminal_task(
     mut pty_handle: crate::pty::PtyHandle,
     mut pty_rx: mpsc::Receiver<Vec<u8>>,
     mut stdin_rx: mpsc::Receiver<StdinInput>,
-    mut control_rx: mpsc::Receiver<StdinInput>,
+    mut resize_rx: mpsc::Receiver<StdinInput>,
+    mut capture_rx: mpsc::UnboundedReceiver<StdinInput>,
     grid: Option<Arc<Mutex<TermGrid>>>,
 ) {
     // Initialize status primitives: pid and start time are known at spawn.
@@ -1004,7 +1017,8 @@ async fn run_terminal_task(
     // `ingress_open` only disables this select branch once the close has been
     // drained to `None`; the read side keeps running to the exit code.
     let mut ingress_open = true;
-    let mut control_open = true;
+    let mut resize_open = true;
+    let mut capture_open = true;
     let mut writer_alive = true;
     // PTY writes that answered `WouldBlock` wait here instead of stalling a
     // select arm: the loop keeps running while the writer queue is full.
@@ -1186,9 +1200,16 @@ async fn run_terminal_task(
                     }
                 }
             }
-            msg = control_rx.recv(), if control_open => {
+            msg = resize_rx.recv(), if resize_open => {
                 let Some(input) = msg else {
-                    control_open = false;
+                    resize_open = false;
+                    continue;
+                };
+                handle_control_input(input, &mut pty_handle, &grid, &mut ctx);
+            }
+            msg = capture_rx.recv(), if capture_open => {
+                let Some(input) = msg else {
+                    capture_open = false;
                     continue;
                 };
                 handle_control_input(input, &mut pty_handle, &grid, &mut ctx);
@@ -1240,7 +1261,8 @@ async fn run_terminal_task(
                             pending_writes.push_back(PendingWrite::Raw(data));
                         }
                     }
-                    // Control commands arrive on `control_rx`.
+                    // Resize and capture commands arrive on their own
+                    // channels (`resize_rx`, `capture_rx`).
                     StdinInput::Resize { .. }
                     | StdinInput::FlushCapture(_)
                     | StdinInput::AcknowledgeCapture(_) => {}
@@ -1387,7 +1409,7 @@ mod tests {
 
         assert!(
             spawned.handle.resize_pty(50, 100),
-            "the control queue must accept the resize"
+            "the resize queue must accept the resize"
         );
 
         let resized = wait_until(Duration::from_secs(10), || {
@@ -1465,7 +1487,7 @@ mod tests {
         );
     }
 
-    /// A full control queue must report a refused resize instead of moving only
+    /// A full resize queue must report a refused resize instead of moving only
     /// the grid; once the queue drains, the same call must succeed and reach
     /// the child. The default current-thread test runtime keeps the task from
     /// draining the channel between the synchronous sends below.
@@ -1481,7 +1503,7 @@ mod tests {
         for queued in 0..(super::STDIN_QUEUE_CAP - 1) {
             assert!(
                 spawned.handle.resize_pty(20, 60),
-                "the control queue must accept up to its cap (queued {queued})"
+                "the resize queue must accept up to its cap (queued {queued})"
             );
         }
         // FIFO sentinel: when the task applies this last queued message the
@@ -1518,7 +1540,7 @@ mod tests {
 
         assert!(
             spawned.resize(30, 90),
-            "a retry after the control queue drains must succeed"
+            "a retry after the resize queue drains must succeed"
         );
         assert_eq!(
             spawned
@@ -2179,11 +2201,13 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_write_error_closes_the_input_gate() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
-        let (control_tx, _control_rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
+        let (resize_tx, _resize_rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
+        let (capture_tx, _capture_rx) = tokio::sync::mpsc::unbounded_channel::<StdinInput>();
         let handle = PtyTerminalHandle {
             id: 7,
             stdin_tx: tx,
-            control_tx,
+            resize_tx,
+            capture_tx,
         };
         assert!(handle.send_text("queued before the error"));
 
@@ -2216,11 +2240,13 @@ mod tests {
     #[tokio::test]
     async fn a_wouldblock_write_is_retried_and_keeps_the_input_gate_open() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
-        let (control_tx, _control_rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
+        let (resize_tx, _resize_rx) = tokio::sync::mpsc::channel::<StdinInput>(4);
+        let (capture_tx, _capture_rx) = tokio::sync::mpsc::unbounded_channel::<StdinInput>();
         let handle = PtyTerminalHandle {
             id: 8,
             stdin_tx: tx,
-            control_tx,
+            resize_tx,
+            capture_tx,
         };
         let mut pending = VecDeque::from([PendingWrite::Raw(b"retry me".to_vec())]);
         let mut attempts = 0;
@@ -2481,6 +2507,105 @@ mod tests {
         assert!(
             resized,
             "a control command must be serviced while a write is stalled"
+        );
+    }
+
+    /// Capture flush and acknowledge are mandatory: dropping one loses the
+    /// pane's replayed bytes or its trailing prompt, and GDScript has no retry
+    /// path. Neither a full stdin data queue nor a full resize control queue
+    /// may discard them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_commands_are_not_dropped_when_input_and_resize_queues_are_full() {
+        let engine = WorkspaceEngine::new(vec![]);
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                TerminalConfig { id: 58 },
+                "sh",
+                &["-c", "stty -echo; echo READY; sleep 60"],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("spawn");
+
+        // Disable echo first so the burst written to fill the stdin queue
+        // does not land on the grid and blur the prompt assertion.
+        let ready = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| visible_lines(&grid).iter().any(|line| line == "READY"))
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(ready, "the child must disable echo before the burst");
+
+        // No await inside either fill loop: the current-thread runtime cannot
+        // poll the task between calls, so the queue caps are what refuse.
+        let mut stdin_full = false;
+        for _ in 0..(super::STDIN_QUEUE_CAP + 32) {
+            if !spawned.handle.send_text("x") {
+                stdin_full = true;
+                break;
+            }
+        }
+        assert!(stdin_full, "the stdin queue must fill");
+
+        let mut resize_full = false;
+        for _ in 0..(super::STDIN_QUEUE_CAP + 32) {
+            if !spawned.handle.resize_pty(24, 80) {
+                resize_full = true;
+                break;
+            }
+        }
+        assert!(resize_full, "the resize queue must fill");
+
+        let now = tokio::time::Instant::now();
+        let deadline = now + Duration::from_secs(60);
+        spawned
+            .capture
+            .begin("flush_me".into(), "code_viewer".into(), deadline);
+        spawned
+            .capture
+            .feed_output(b"flushed output\r\n".to_vec(), now);
+        let flushed = spawned
+            .capture
+            .finalize()
+            .expect("the flush capture must finalize");
+
+        spawned
+            .capture
+            .begin("ack_me".into(), "code_viewer".into(), deadline);
+        spawned
+            .capture
+            .feed_output(b"consumed by receiver\r\n$ trailing prompt".to_vec(), now);
+        let acknowledged = spawned
+            .capture
+            .finalize()
+            .expect("the acknowledge capture must finalize");
+
+        spawned.handle.flush_capture(flushed.id);
+        spawned.handle.acknowledge_capture(acknowledged.id);
+
+        let delivered = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| {
+                    let lines = visible_lines(&grid);
+                    lines.iter().any(|line| line == "flushed output")
+                        && lines.iter().any(|line| line == "$ trailing prompt")
+                })
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(
+            delivered,
+            "capture flush and acknowledge must survive full input and resize queues (grid: {:?})",
+            spawned.grid.lock().map(|grid| visible_lines(&grid))
         );
     }
 

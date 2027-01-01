@@ -456,7 +456,7 @@ impl GptyTerminal {
     /// Returns whether the grid holds the new size, so the caller can record
     /// the dimensions only when they were applied. `false` means the resize was
     /// refused (the grid lock is poisoned by a panic that died holding it, or
-    /// the bounded PTY resize control queue is full) and **nothing** moved, the
+    /// the bounded PTY resize queue is full) and **nothing** moved, the
     /// PTY included; the caller retries with the same dimensions. A pane with
     /// no shell has no grid to refuse, and a pane whose terminal task has ended
     /// (its child exited, so no PTY is left to keep in step) resizes its grid
