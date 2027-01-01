@@ -4,7 +4,7 @@ Capture is the state machine that runs between a concept's trigger and the pane 
 
 ## Starting a capture
 
-A concept triggers on a line. That line has already been consumed by the emulator, so it reaches the grid normally — you still see the command you typed. From the next chunk of output onward the terminal enters capture mode and stops feeding bytes to the grid.
+A concept triggers on a line. That line has already been consumed by the emulator, so it reaches the grid normally — you still see the command you typed. From the next chunk of output onward the terminal enters capture mode and stops feeding bytes to the grid. The line parser that feeds history and concept matching is withheld for the same span: a partial line printed during a capture cannot merge with the first line completed after it ends, and replayed capture bytes cannot declare agent state.
 
 That is why the terminal appears to freeze on the trigger line for the duration of a capture: the output is being held, not lost. A capture is not a filter that copies output; it withholds it.
 

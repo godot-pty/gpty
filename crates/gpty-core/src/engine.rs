@@ -1086,15 +1086,13 @@ async fn run_terminal_task(
                 {
                     locked.status.last_output_unix_ms = Some(unix_ms());
                 }
-                let lines = line_parser.feed(&bytes);
-                // Tier 2 OSC declaration — spoofable by design, display
-                // state only. Consumed here so the capture branch below
-                // never sees stale declarations (capture-replay
-                // suppression) and replayed bytes cannot re-declare state.
-                let declared = line_parser.take_declared_state();
-
                 if ctx.session.is_active() {
                     // In capture mode: buffer raw bytes, don't feed grid.
+                    // The line parser is withheld with the grid too: it keeps
+                    // `current_line`/`cr_stash` across feeds, so feeding it
+                    // withheld bytes would let a partial captured line merge
+                    // into the first line parsed after the capture ends,
+                    // contaminating stored history and concept matching.
                     // feed_output finalizes on byte cap or deadline.
                     let now = tokio::time::Instant::now();
                     if ctx.pty_concept_match_suppressed(now) {
@@ -1117,6 +1115,12 @@ async fn run_terminal_task(
                 } else {
                     // Normal mode: match concepts against output lines. A
                     // match starts a capture — nothing is ever injected.
+                    let lines = line_parser.feed(&bytes);
+                    // Tier 2 OSC declaration — spoofable by design, display
+                    // state only. Consumed only here; capture bytes never
+                    // reach this parser, so replayed capture bytes cannot
+                    // re-declare state and no stale declaration carries over.
+                    let declared = line_parser.take_declared_state();
                     let now = tokio::time::Instant::now();
                     // Full-screen applications repaint themselves; their redraw
                     // lines are presentation, not shell output (e.g. an OMP TUI
@@ -2800,6 +2804,99 @@ mod tests {
             events[0].lines,
             vec!["AFTER_WINDOW".to_string()],
             "only output printed after the post-resize window is capture content"
+        );
+    }
+
+    /// Bytes held by an active capture must not stay in the live line parser
+    /// and merge with the first line completed after the capture ends. The
+    /// parser keeps `current_line`/`cr_stash` across feeds, so feeding it
+    /// during capture left a partial withheld line to contaminate
+    /// `store_line` history (and concept matching) once output resumed.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn capture_withheld_bytes_do_not_merge_into_history_after_capture_ends() {
+        let concept = Concept {
+            name: "begin_marker".into(),
+            trigger_regex: Regex::new("^BEGIN$").unwrap(),
+            conditions: vec![],
+            enabled: true,
+            capture_mode: CaptureMode::UntilStop {
+                stop_timeout_ms: 60_000,
+                stop_on_input: true,
+            },
+            destinations: vec![Action {
+                target_label: "code_viewer".into(),
+            }],
+        };
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let ready = tmp.path().join("ready");
+        let go = tmp.path().join("go");
+        let script = format!(
+            "stty -echo; printf 'BEGIN\\n'; sleep 0.1; printf 'WITHHELD_PART'; \
+             touch '{ready}'; while [ ! -f '{go}' ]; do sleep 0.02; done; \
+             printf '_TAIL\\n'; sleep 5",
+            ready = ready.display(),
+            go = go.display(),
+        );
+        let engine = WorkspaceEngine::new(vec![concept]);
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                TerminalConfig { id: 81 },
+                "sh",
+                &["-c", &script],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("spawn");
+
+        let capturing = wait_until(Duration::from_secs(10), || spawned.capture.is_active()).await;
+        assert!(capturing, "BEGIN must start a capture");
+        let partial_printed = wait_until(Duration::from_secs(10), || ready.exists()).await;
+        assert!(
+            partial_printed,
+            "the partial line must be printed inside the capture"
+        );
+
+        // End the capture before the shell completes the line: typing stops an
+        // UntilStop capture (`stop_on_input`), and echo is off so the keystroke
+        // itself produces no output.
+        spawned.handle.send_line("stop");
+        let finalized = wait_until(Duration::from_secs(10), || {
+            !lock(&spawned.capture_queue).is_empty()
+        })
+        .await;
+        assert!(finalized, "the typed line must finalize the capture");
+
+        std::fs::write(&go, b"").expect("release the tail");
+        let tail_stored = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| grid.recent_lines.iter().any(|line| line.contains("_TAIL")))
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(tail_stored, "the post-capture tail must reach history");
+
+        let lines: Vec<String> = spawned
+            .grid
+            .lock()
+            .expect("grid")
+            .recent_lines
+            .iter()
+            .cloned()
+            .collect();
+        assert!(
+            lines.iter().any(|line| line == "_TAIL"),
+            "the tail must stand alone after the capture, not carry withheld \
+             bytes: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("WITHHELD_PART")),
+            "history must not contain withheld capture bytes: {lines:?}"
         );
     }
 
