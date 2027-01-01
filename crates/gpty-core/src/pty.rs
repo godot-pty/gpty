@@ -300,7 +300,18 @@ pub fn validate_executable_file(path: &Path) -> Result<(), String> {
 /// own `GPTY_GUI`/`GPTY_OMP` and `/Applications` — a normal home for the macOS
 /// bundle — is group-writable.
 pub fn validate_untrusted_executable(path: &Path) -> Result<(), String> {
-    validate_executable_file(path)?;
+    if !path.is_absolute() {
+        return Err(format!("relative executable path: {}", path.display()));
+    }
+    // Resolve symlinks before either check: the file rule follows them, and
+    // the ancestor walk must judge the directory holding the file the kernel
+    // actually runs, not the link's parent. A symlink in a safe directory
+    // pointing into a group/other-writable one otherwise looked safe. This
+    // also resolves `/bin` -> `/usr/bin`, so the walk need not trust the
+    // system symlink's own parent.
+    let resolved = std::fs::canonicalize(path)
+        .map_err(|e| format!("cannot stat executable {}: {e}", path.display()))?;
+    validate_executable_file(&resolved)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -309,7 +320,7 @@ pub fn validate_untrusted_executable(path: &Path) -> Result<(), String> {
         // binary, even though the binary itself is 0755. /tmp is spared only
         // by its sticky bit, so walk to the root and refuse the first
         // non-sticky writable ancestor.
-        let mut dir = path.parent();
+        let mut dir = resolved.parent();
         while let Some(current) = dir {
             // A component we cannot stat cannot be shown to be unsafe, and a
             // lazy/missing component must not turn into a false rejection.
@@ -1194,6 +1205,37 @@ mod tests {
         // Not a regular file, and not absolute.
         assert!(validate_executable("/tmp").is_err());
         assert!(validate_executable("./relative").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_executable_refuses_a_symlink_into_an_open_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let safe = tmp.path().join("safe");
+        let open = tmp.path().join("open");
+        std::fs::create_dir(&safe).unwrap();
+        std::fs::create_dir(&open).unwrap();
+        let target = open.join("tool");
+        std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let link = safe.join("tool");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        // The direct target is refused, and so must be the symlink: the
+        // check has to walk the resolved target's ancestors, not the link's.
+        let direct = validate_untrusted_executable(&target);
+        let via_link = validate_untrusted_executable(&link);
+        assert!(direct.is_err(), "0755 target in a 0777 directory must fail");
+        let refusal = via_link.expect_err("symlink to an open-directory target must fail");
+        let canonical_open = std::fs::canonicalize(&open).unwrap();
+        assert!(
+            refusal.contains("group/other-writable directory")
+                && refusal.contains(&canonical_open.display().to_string()),
+            "refusal must name the open target directory"
+        );
     }
 
     /// A bare name is judged by the file it resolves to, and only against
