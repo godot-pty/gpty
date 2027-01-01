@@ -419,6 +419,11 @@ struct QueueInner {
     /// Pushed but not yet committed. Decremented for dropped lines too, so a
     /// [`PaneHistory::flush`] wait cannot hang on a line nobody will write.
     pending: usize,
+    /// Rows the writer took but could not commit (SQLite rejected the batch,
+    /// or the store lock was poisoned). Sticky: lost scrollback must not be
+    /// forgotten by a later successful batch, or shutdown would see a clean
+    /// flush after dropping rows.
+    failed: usize,
     closed: bool,
 }
 
@@ -429,6 +434,7 @@ impl LineQueue {
                 lines: VecDeque::new(),
                 bytes: 0,
                 pending: 0,
+                failed: 0,
                 closed: false,
             }),
             window_rows,
@@ -475,9 +481,12 @@ impl LineQueue {
         inner.lines.drain(..).collect()
     }
 
-    fn flushed(&self, rows: usize) {
+    fn flushed(&self, rows: usize, committed: bool) {
         if let Some(mut inner) = lock_or_warn(&self.inner, "history queue") {
             inner.pending = inner.pending.saturating_sub(rows);
+            if !committed {
+                inner.failed += rows;
+            }
         }
         self.wake.notify_all();
     }
@@ -515,7 +524,9 @@ impl LineQueue {
             .unwrap_or(0)
     }
 
-    /// Block until every pushed line has been committed (or `timeout`).
+    /// Block until every pushed line has been accounted for (or `timeout`).
+    /// `true` only when every pushed line was committed: a batch the store
+    /// rejected was dropped, so the flush did not preserve the scrollback.
     fn wait_committed(&self) -> bool {
         let Some(inner) = lock_or_warn(&self.inner, "history queue") else {
             return false;
@@ -526,7 +537,7 @@ impl LineQueue {
         else {
             return false;
         };
-        inner.pending == 0
+        inner.pending == 0 && inner.failed == 0
     }
 }
 
@@ -644,22 +655,32 @@ fn spawn_writer(
                     continue;
                 }
                 let rows = batch.len();
-                match store.lock() {
+                let committed = match store.lock() {
                     Ok(mut store) => {
-                        if let Err(e) = store.append_batch(&batch) {
-                            log::warn!("history append failed ({rows} rows): {e}");
-                        }
+                        let committed = match store.append_batch(&batch) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                log::warn!("history append failed ({rows} rows): {e}");
+                                false
+                            }
+                        };
                         // One trim per commit: the byte check scans the
-                        // pane's retained rows.
+                        // pane's retained rows. A trim failure leaves the
+                        // committed batch intact, so it is not a lost write.
                         if let Err(e) = store.enforce_cap() {
                             log::warn!("history retention failed: {e}");
                         }
+                        committed
                     }
-                    Err(e) => log::warn!("history store lock poisoned: {e}"),
-                }
+                    Err(e) => {
+                        log::warn!("history store lock poisoned: {e}");
+                        false
+                    }
+                };
                 // The rows are accounted for whether they were written or not:
-                // a failed batch must not leave `flush` waiting.
-                queue.flushed(rows);
+                // a failed batch must not leave `flush` waiting, and must make
+                // it report the dropped scrollback instead of success.
+                queue.flushed(rows, committed);
                 batch.clear();
             }
         });
@@ -1206,7 +1227,7 @@ mod tests {
             vec![7, 8, 9, 10],
             "the newest window survives; older lines are what enforce_cap deletes"
         );
-        queue.flushed(taken.len());
+        queue.flushed(taken.len(), true);
         assert!(
             queue.wait_committed(),
             "dropped lines must not hold a flush open"
@@ -1251,6 +1272,27 @@ mod tests {
             51,
             "a closing writer must commit what it still holds"
         );
+    }
+
+    /// A batch the store rejects must not read as a clean flush: the rows
+    /// never reached SQLite, so shutdown has to see the dropped scrollback.
+    #[test]
+    fn flush_reports_a_dropped_batch_when_the_store_rejects_it() {
+        let history = PaneHistory::open(":memory:", "pane-a", 100).unwrap();
+        let store = Arc::clone(history.store());
+        store
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch("PRAGMA query_only = ON")
+            .unwrap();
+        history.push(1, "line that cannot commit");
+
+        assert!(
+            !history.flush(),
+            "a failed append must not read as a clean flush"
+        );
+        assert_eq!(store.lock().unwrap().line_count().unwrap(), 0);
     }
 
     /// The writer commits on its own, without a flush call.
