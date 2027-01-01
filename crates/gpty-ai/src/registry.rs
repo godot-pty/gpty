@@ -482,11 +482,19 @@ mod tests {
         let runtime = test_runtime();
         let session = AiSession::open(runtime.handle(), SessionOpenRequest::default()).unwrap();
         let guard = session.active.lock().unwrap();
+        // The barrier proves the closer is past spawn and about to enter
+        // close() before we assert on the held lock, rather than racing a
+        // fixed wall-clock sleep.
+        let barrier = Arc::new(std::sync::Barrier::new(2));
         let closer = {
             let session = Arc::clone(&session);
-            std::thread::spawn(move || session.close())
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                session.close()
+            })
         };
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        barrier.wait();
         assert!(
             !session.closed.load(Ordering::Acquire),
             "close() must set closed while holding the active lock, not before"

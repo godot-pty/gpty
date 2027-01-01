@@ -779,11 +779,19 @@ mod tests {
         assert!(guard.is_some(), "the write lock must be healthy");
         let done = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&done);
-        let writer = std::thread::spawn(move || {
-            held_store.append_batch(&[(2, "held".to_string())]).unwrap();
-            flag.store(true, Ordering::SeqCst);
-        });
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // The barrier proves the writer is past spawn and about to call
+        // append_batch before we assert on the held guard, rather than
+        // relying on a fixed wall-clock sleep.
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let writer = {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                held_store.append_batch(&[(2, "held".to_string())]).unwrap();
+                flag.store(true, Ordering::SeqCst);
+            })
+        };
+        barrier.wait();
         assert!(
             !done.load(Ordering::SeqCst),
             "a commit must wait for the write guard while another holds it"
