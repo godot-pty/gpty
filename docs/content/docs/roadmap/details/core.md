@@ -683,19 +683,30 @@ Commits: bfa94df
 
 ## CORE-39
 
-**Canonicalize the parent directory before deleting a vault note** - delete_vault_note
-(crates/gpty-core/src/vault.rs:678-680) performs only the lexical note_path check and then calls
-std::fs::metadata plus std::fs::remove_file on the joined path; unlike read (resolve_inside at
-:551/:590), save (:647) and rename's destination (:713) it calls neither resolve_inside nor
-ensure_directory_inside. With `root/out` symlinked outside the vault, the recipe is
-delete_vault_note(root, `out/secret.md`), which is expected to fail but instead removes a file
-outside the vault, breaking the containment rule the rest of the module enforces. Canonicalize
-`path.parent()` and require it to resolve inside root before unlinking; the entry itself may still
-be removed as a link. Add a unit test with a symlinked intermediate directory asserting Err and that
-the outside file survives, and run it in the vault security test gate.
+**Canonicalize the parent directory before deleting a vault note** - `vault::delete_vault_note`
+checked only the lexical `note_path` vocabulary and called `metadata` then `remove_file` on the
+joined path, unlike `create_vault_note` and `rename_vault_note`'s destination. A vault directory
+symlinked outside (`root/out` -> outside) made `delete_vault_note(root, "out/secret.md")` unlink a
+file outside the vault. It now canonicalizes `path.parent()` through
+`file::ensure_directory_inside(root, dir, rel_path)` before `metadata` and the unlink, so an
+intermediate directory resolving outside the vault answers `NoteError::Outside`; an entry symlinked
+out of the vault still unlinks as a link with its target untouched.
 
-Reconfirmed 2026-12-15 on docs/ocr-triage-repro: `cargo test -p gpty-core --test ocr_repro_18`
-returns hi\u{FFFD} for a complete 3-byte tail at EOF (same result as the 2026-12-14 verifier batch).
+Reproduced before the fix on `45724bc743`: the new test `delete_vault_note(&root,
+"out/secret.md").unwrap_err()` panicked with `called Result::unwrap_err() on an Ok value: ()`.
+
+Doc mirror: `docs/content/docs/agents/security.md` vault containment bullet now names the
+create/rename-destination/delete directory check and the new test.
+
+Tests: `vault::tests::delete_refuses_a_directory_symlinked_out_of_the_vault` (unix; asserts
+`NoteError::Outside` and the outside file survives), plus
+`vault::tests::delete_and_rename_move_the_entry_not_a_symlinked_target` for the in-vault link rule.
+
+Verification: `cargo test -p gpty-core --lib vault::tests` (67 passed); `cargo test -p gpty-core`
+(367 lib + integration suites passed); `cargo fmt --all -- --check`; `cargo clippy -p gpty-core --
+-D warnings`; `python3 scripts/docs-check`; `./scripts/build-docs`.
+
+Commits: af01017
 
 ## CORE-40
 
