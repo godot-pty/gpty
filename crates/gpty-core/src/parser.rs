@@ -80,6 +80,16 @@ impl LineParser {
     pub fn take_declared_state(&mut self) -> Option<crate::agent_state::AgentState> {
         self.handler.declared_state.take()
     }
+
+    /// Discard the pending partial line (`current_line` and `cr_stash`)
+    /// without disturbing the parser's escape-sequence state. Used when a
+    /// capture starts mid-chunk: bytes after the triggering line were already
+    /// fed here, and their partial tail must not merge with the first line
+    /// completed after the capture ends.
+    pub fn discard_partial(&mut self) {
+        self.handler.current_line.clear();
+        self.handler.cr_stash = None;
+    }
 }
 
 /// Maximum bytes buffered for a single output line before the parser stops
@@ -377,6 +387,17 @@ mod tests {
         let mut p = LineParser::new();
         let lines = p.feed(b"C:\\>echo SMOKE\r\nSMOKE\r\x1b[2;1HC:\\>");
         assert_eq!(lines, vec!["C:\\>echo SMOKE", "SMOKE"]);
+    }
+
+    #[test]
+    fn discard_partial_clears_pending_line_and_cr_stash() {
+        let mut p = LineParser::new();
+        assert!(p.feed(b"partial").is_empty());
+        p.discard_partial();
+        assert_eq!(p.feed(b"_TAIL\n"), vec!["_TAIL"]);
+        assert!(p.feed(b"stashed\r").is_empty());
+        p.discard_partial();
+        assert_eq!(p.feed(b"\n"), vec![""]);
     }
 
     #[test]

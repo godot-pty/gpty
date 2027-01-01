@@ -1117,10 +1117,11 @@ async fn run_terminal_task(
                     // match starts a capture — nothing is ever injected.
                     let lines = line_parser.feed(&bytes);
                     // Tier 2 OSC declaration — spoofable by design, display
-                    // state only. Consumed only here; capture bytes never
-                    // reach this parser, so replayed capture bytes cannot
-                    // re-declare state and no stale declaration carries over.
-                    let declared = line_parser.take_declared_state();
+                    // state only. Consumed only here; a batch that starts a
+                    // capture discards the trailing declaration below, so
+                    // replayed capture bytes cannot re-declare state and no
+                    // stale declaration carries over.
+                    let mut declared = line_parser.take_declared_state();
                     let now = tokio::time::Instant::now();
                     // Full-screen applications repaint themselves; their redraw
                     // lines are presentation, not shell output (e.g. an OMP TUI
@@ -1130,6 +1131,7 @@ async fn run_terminal_task(
                         .as_ref()
                         .and_then(|g| lock_or_warn(g, "pane grid"))
                         .is_some_and(|g| g.is_alt_screen());
+                    let mut keep_lines = lines.len();
                     if !alt_screen && !ctx.pty_concept_match_suppressed(now) {
                         // One read lock for the batch rather than one per line:
                         // the matcher is pure, so the lock only has to keep a
@@ -1138,7 +1140,7 @@ async fn run_terminal_task(
                         // `apply_match` can still take it mutably.
                         let concepts = Arc::clone(&ctx.concepts);
                         let matcher = read_or_warn(&concepts, "concepts");
-                        for line in &lines {
+                        for (index, line) in lines.iter().enumerate() {
                             if line.len() > crate::parser::MAX_LINE_LEN {
                                 // Oversized line — skip concept matching to bound
                                 // regex cost. Grid and history still get it.
@@ -1146,9 +1148,19 @@ async fn run_terminal_task(
                             }
                             let matched = matcher.as_ref().and_then(|m| m.match_line(line));
                             if let Some(deadline) = ctx.apply_match(matched) {
+                                // A capture started mid-chunk: bytes after the
+                                // triggering line were already fed to the
+                                // parser, so drop its pending partial line and
+                                // stop treating the rest of this batch as
+                                // normal output (parse/history/state/match).
+                                line_parser.discard_partial();
+                                declared = None;
+                                keep_lines = index + 1;
                                 timeout_sleep.as_mut().reset(deadline);
+                                break;
                             }
                         }
+                        let lines = &lines[..keep_lines];
                         // Tier 2: OSC `gpty_state=<value>` declarations.
                         // Rate-limited — a prompt that reprints the
                         // declaration (or pasted text) must not churn the
@@ -1177,7 +1189,7 @@ async fn run_terminal_task(
                         if let Some(g) = &grid
                             && let Some(mut locked) = lock_or_warn(g, "pane grid")
                         {
-                            for line in &lines {
+                            for line in lines {
                                 if line.len() > crate::parser::MAX_LINE_LEN {
                                     continue;
                                 }
@@ -1199,7 +1211,7 @@ async fn run_terminal_task(
                         }
                     }
                     feed_grid(&grid, &bytes);
-                    for line in &lines {
+                    for line in &lines[..keep_lines] {
                         store_line(&grid, line);
                     }
                 }
@@ -2905,6 +2917,88 @@ mod tests {
         assert!(
             !lines.iter().any(|line| line.contains("WITHHELD_PART")),
             "history must not contain withheld capture bytes: {lines:?}"
+        );
+    }
+
+    /// When the trigger line and a trailing partial line arrive in the same
+    /// PTY chunk, the capture starts only after `LineParser::feed` has parsed
+    /// the whole chunk. The pending partial is capture content and must be
+    /// discarded, not completed by the first line printed after the capture.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn capture_trigger_chunk_discards_trailing_partial_line() {
+        let concept = Concept {
+            name: "begin_marker".into(),
+            trigger_regex: Regex::new("^BEGIN$").unwrap(),
+            conditions: vec![],
+            enabled: true,
+            capture_mode: CaptureMode::UntilStop {
+                stop_timeout_ms: 60_000,
+                stop_on_input: true,
+            },
+            destinations: vec![Action {
+                target_label: "code_viewer".into(),
+            }],
+        };
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let go = tmp.path().join("go");
+        let script = format!(
+            "stty -echo; printf 'BEGIN\\nWITHHELD_PART'; \
+             while [ ! -f '{go}' ]; do sleep 0.02; done; \
+             printf '_TAIL\\n'; sleep 5",
+            go = go.display(),
+        );
+        let engine = WorkspaceEngine::new(vec![concept]);
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                TerminalConfig { id: 82 },
+                "sh",
+                &["-c", &script],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("spawn");
+
+        let capturing = wait_until(Duration::from_secs(10), || spawned.capture.is_active()).await;
+        assert!(capturing, "BEGIN must start a capture");
+
+        spawned.handle.send_line("stop");
+        let finalized = wait_until(Duration::from_secs(10), || {
+            !lock(&spawned.capture_queue).is_empty()
+        })
+        .await;
+        assert!(finalized, "the typed line must finalize the capture");
+
+        std::fs::write(&go, b"").expect("release the tail");
+        let tail_stored = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| grid.recent_lines.iter().any(|line| line.contains("_TAIL")))
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(tail_stored, "the post-capture tail must reach history");
+
+        let lines: Vec<String> = spawned
+            .grid
+            .lock()
+            .expect("grid")
+            .recent_lines
+            .iter()
+            .cloned()
+            .collect();
+        assert!(
+            lines.iter().any(|line| line == "_TAIL"),
+            "the tail must stand alone after the capture, not carry the \
+             same-chunk partial: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("WITHHELD_PART")),
+            "history must not contain the withheld same-chunk partial: {lines:?}"
         );
     }
 
