@@ -95,24 +95,47 @@ fn connect_failure_exceeds_cap(failures: u32) -> bool {
 ///
 /// At [`ACCEPT_RETRY_INTERVAL`] one reminder per 100 retries is a line every
 /// ~10 s: a persistent failure stays visible without flooding the log, which
-/// the capped fatal paths already avoid. Reset on success with [`Self::reset`].
+/// the capped fatal paths already avoid. A loop bounded at
+/// [`ACCEPT_FAILURE_ATTEMPTS`] uses the capped cadence, which falls below
+/// that cap so failures 2..=50 are not silent. Reset on success with
+/// [`Self::reset`].
 #[cfg(any(unix, windows))]
 struct FailureLogGate {
     failures: u32,
+    log_every: u32,
 }
 
 #[cfg(any(unix, windows))]
 impl FailureLogGate {
+    /// Cadence for a retry loop that keeps running indefinitely.
     const LOG_EVERY: u32 = 100;
+    /// Cadence for a loop bounded at [`ACCEPT_FAILURE_ATTEMPTS`]: the first
+    /// failure and every tenth retry, so a 50-attempt run still logs reminders
+    /// before it gives up.
+    #[cfg(any(windows, test))]
+    const CAPPED_LOG_EVERY: u32 = 10;
 
     fn new() -> Self {
-        Self { failures: 0 }
+        Self::with_cadence(Self::LOG_EVERY)
+    }
+
+    #[cfg(any(windows, test))]
+    fn capped() -> Self {
+        Self::with_cadence(Self::CAPPED_LOG_EVERY)
+    }
+
+    fn with_cadence(log_every: u32) -> Self {
+        debug_assert!(log_every > 0);
+        Self {
+            failures: 0,
+            log_every,
+        }
     }
 
     /// Record a failure; true when this one should be logged.
     fn record(&mut self) -> bool {
         self.failures = self.failures.saturating_add(1);
-        self.failures == 1 || self.failures.is_multiple_of(Self::LOG_EVERY)
+        self.failures == 1 || self.failures.is_multiple_of(self.log_every)
     }
 
     fn reset(&mut self) {
@@ -442,8 +465,8 @@ impl IpcServer {
             // these bound that case so the caller refuses instead of looping.
             let mut startup_failures: u32 = 0;
             let mut created_any = false;
-            let mut create_log = FailureLogGate::new();
-            let mut connect_log = FailureLogGate::new();
+            let mut create_log = FailureLogGate::capped();
+            let mut connect_log = FailureLogGate::capped();
             let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
             loop {
                 // A Windows named pipe instance serves exactly one client.
@@ -1173,6 +1196,28 @@ mod tests {
         assert!(
             connect_failure_exceeds_cap(ACCEPT_FAILURE_ATTEMPTS + 1),
             "a persistently failing pipe connect must stop after the shared cap"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn capped_log_gate_reminds_before_the_retry_cap() {
+        assert!(
+            FailureLogGate::CAPPED_LOG_EVERY < ACCEPT_FAILURE_ATTEMPTS,
+            "the capped cadence must fall below the cap"
+        );
+        let mut gate = FailureLogGate::capped();
+        let mut logged = Vec::new();
+        for attempt in 1..=ACCEPT_FAILURE_ATTEMPTS {
+            if gate.record() {
+                logged.push(attempt);
+            }
+        }
+        let every = FailureLogGate::CAPPED_LOG_EVERY;
+        assert_eq!(
+            logged,
+            vec![1, every, every * 2, every * 3, every * 4, every * 5],
+            "a capped run must log reminders before it gives up"
         );
     }
 
