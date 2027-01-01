@@ -68,7 +68,9 @@ const ACCEPT_FAILURE_ATTEMPTS: u32 = 50;
 /// Resource exhaustion is retried far longer than other failures (about five
 /// minutes at [`ACCEPT_RETRY_INTERVAL`] versus about five seconds), but it is
 /// still bounded: a permanently resource-starved start must not keep a
-/// listener-less window alive forever.
+/// listener-less window alive forever. `resource_exhaustion` is latched across
+/// attempts by [`record_startup_failure`], so one later unrelated error cannot
+/// trip the shorter cap and discard the longer budget.
 #[cfg(any(windows, test))]
 fn startup_failure_exceeds_cap(failures: u32, resource_exhaustion: bool) -> bool {
     let cap = if resource_exhaustion {
@@ -77,6 +79,18 @@ fn startup_failure_exceeds_cap(failures: u32, resource_exhaustion: bool) -> bool
         ACCEPT_FAILURE_ATTEMPTS
     };
     failures > cap
+}
+
+/// Record one failed Windows startup create, latching resource exhaustion once
+/// any attempt has been classified as such.
+#[cfg(any(windows, test))]
+fn record_startup_failure(
+    failures: &mut u32,
+    resource_exhaustion: &mut bool,
+    this_is_resource_exhaustion: bool,
+) {
+    *failures = failures.saturating_add(1);
+    *resource_exhaustion |= this_is_resource_exhaustion;
 }
 
 /// Whether consecutive failed Windows pipe connects have reached the give-up
@@ -464,6 +478,7 @@ impl IpcServer {
             // A pipe name owned by another process makes every create fail;
             // these bound that case so the caller refuses instead of looping.
             let mut startup_failures: u32 = 0;
+            let mut startup_resource_exhaustion = false;
             let mut created_any = false;
             let mut create_log = FailureLogGate::capped();
             let mut connect_log = FailureLogGate::capped();
@@ -501,10 +516,16 @@ impl IpcServer {
                         // must not look alive. Resource exhaustion gets a
                         // longer (~5 min) but still bounded budget.
                         if !created_any {
-                            startup_failures += 1;
-                            let resource_exhaustion = pipe_create_is_resource_exhaustion(&e);
-                            if startup_failure_exceeds_cap(startup_failures, resource_exhaustion) {
-                                let (kind, reason) = if resource_exhaustion {
+                            record_startup_failure(
+                                &mut startup_failures,
+                                &mut startup_resource_exhaustion,
+                                pipe_create_is_resource_exhaustion(&e),
+                            );
+                            if startup_failure_exceeds_cap(
+                                startup_failures,
+                                startup_resource_exhaustion,
+                            ) {
+                                let (kind, reason) = if startup_resource_exhaustion {
                                     (
                                         e.kind(),
                                         format!(
@@ -1167,6 +1188,37 @@ mod tests {
         assert!(!constant_time_eq(b"s3cre", b"s3cret"));
         assert!(!constant_time_eq(b"", b"s3cret"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn startup_cap_latches_resource_exhaustion_across_mixed_failures() {
+        let mut failures = 0;
+        let mut resource_exhaustion = false;
+        for _ in 0..ACCEPT_FAILURE_ATTEMPTS + 5 {
+            record_startup_failure(&mut failures, &mut resource_exhaustion, true);
+        }
+        // A single non-resource error after a resource-exhaustion run must not
+        // trip the shorter cap and blame another instance.
+        record_startup_failure(&mut failures, &mut resource_exhaustion, false);
+        assert!(resource_exhaustion);
+        assert!(!startup_failure_exceeds_cap(failures, resource_exhaustion));
+
+        let resource_cap = ACCEPT_FAILURE_ATTEMPTS * 60;
+        while failures < resource_cap {
+            record_startup_failure(&mut failures, &mut resource_exhaustion, false);
+            assert!(!startup_failure_exceeds_cap(failures, resource_exhaustion));
+        }
+        record_startup_failure(&mut failures, &mut resource_exhaustion, false);
+        assert!(startup_failure_exceeds_cap(failures, resource_exhaustion));
+
+        // A run with no resource exhaustion keeps the shorter cap.
+        let mut failures = 0;
+        let mut resource_exhaustion = false;
+        for _ in 0..=ACCEPT_FAILURE_ATTEMPTS {
+            record_startup_failure(&mut failures, &mut resource_exhaustion, false);
+        }
+        assert!(!resource_exhaustion);
+        assert!(startup_failure_exceeds_cap(failures, resource_exhaustion));
     }
 
     #[test]
