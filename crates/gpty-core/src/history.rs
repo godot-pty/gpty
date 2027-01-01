@@ -596,6 +596,11 @@ impl PaneHistory {
 
     /// Commit everything pushed so far and return whether the queue drained.
     ///
+    /// `true` only when every pushed line was committed: a batch the store
+    /// rejected (or a poisoned store lock) was dropped, and `false` stays for
+    /// the rest of the queue's lifetime even after the queue drains. Also
+    /// `false` if the wait timed out with lines still pending.
+    ///
     /// Called on shutdown (a process exit does not run the writer thread to
     /// completion) and by tests, so a restart sees the output printed just
     /// before the app closed.
