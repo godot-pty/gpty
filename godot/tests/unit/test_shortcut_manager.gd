@@ -49,3 +49,58 @@ func test_a_registered_action_is_a_workspace_shortcut_and_is_not_after_erasing()
 	ShortcutManager._survives_overlay.erase(action)
 	InputMap.erase_action(action)
 	assert_false(ShortcutManager.is_shortcut(ev), "and none once it is gone")
+
+
+# ── Matcher flags: exact modifiers, no echo ────────────────────────────
+#
+# `InputEvent.is_action(action, exact_match)` and
+# `InputEvent.is_action_pressed(action, allow_echo, exact_match)` take their
+# booleans in different slots; a swap silently turns exact matching off and
+# echo on. These tests pin both call sites: modifier variants are not a chord,
+# and an echoed repeat does not fire the callback.
+
+const _PROBE_ACTION := "test:matcher_probe"
+var _fired := 0
+
+func after_each():
+	ShortcutManager._actions.erase(_PROBE_ACTION)
+	ShortcutManager._survives_overlay.erase(_PROBE_ACTION)
+	if InputMap.has_action(_PROBE_ACTION):
+		InputMap.erase_action(_PROBE_ACTION)
+
+func _register_probe():
+	_fired = 0
+	ShortcutManager.register(_PROBE_ACTION, "Ctrl+Alt+F12", func(): _fired += 1)
+
+func _probe_event() -> InputEventKey:
+	var ev := ShortcutManager._parse_bind("Ctrl+Alt+F12")
+	ev.pressed = true
+	return ev
+
+func test_the_exact_chord_is_a_shortcut_and_fires_once():
+	_register_probe()
+	var ev := _probe_event()
+	assert_true(ShortcutManager.is_shortcut(ev), "the exact chord belongs to the workspace")
+	ShortcutManager._unhandled_input(ev)
+	assert_eq(_fired, 1, "the exact chord fires its callback")
+
+func test_an_echoed_repeat_is_claimed_but_does_not_fire():
+	_register_probe()
+	var ev := _probe_event()
+	ev.echo = true
+	assert_true(ShortcutManager.is_shortcut(ev), "a held chord is still withheld from panes")
+	ShortcutManager._unhandled_input(ev)
+	assert_eq(_fired, 0, "a key repeat must not fire the shortcut again")
+
+func test_modifier_variants_neither_match_nor_fire():
+	_register_probe()
+	var extra := _probe_event()
+	extra.shift_pressed = true
+	assert_false(ShortcutManager.is_shortcut(extra),
+		"Ctrl+Shift+Alt+F12 is not the Ctrl+Alt+F12 chord")
+	ShortcutManager._unhandled_input(extra)
+	var missing := _probe_event()
+	missing.alt_pressed = false
+	assert_false(ShortcutManager.is_shortcut(missing), "Ctrl+F12 is not the Ctrl+Alt+F12 chord")
+	ShortcutManager._unhandled_input(missing)
+	assert_eq(_fired, 0, "no modifier variant may fire the action")

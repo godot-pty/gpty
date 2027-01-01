@@ -92,17 +92,22 @@ func _parse_bind(bind_str: String) -> InputEventKey:
 ## Whether `event` is a chord a **callback** action owns. A declared action
 ## (`declare`) is deliberately not a shortcut here: it belongs to the pane that
 ## reads it, so the terminal is offered the key before the workspace refuses it.
+## Exact modifiers only; echoed repeats and releases are still claimed here so a
+## held chord is withheld from panes while `_unhandled_input` ignores repeats.
 func is_shortcut(event: InputEvent) -> bool:
 	if not event is InputEventKey: return false
 	for action in _actions.keys():
-		if event.is_action(action, true): # true = exact match
+		# is_action(action, exact_match): true keeps modifier variants out.
+		if event.is_action(action, true):
 			return true
 	return false
 
 func _unhandled_input(event):
 	if not event is InputEventKey or not event.pressed: return
 	for action in _actions.keys():
-		if event.is_action_pressed(action, false, true): # exact match
+		# is_action_pressed(action, allow_echo, exact_match): no repeats, exact
+		# modifiers only.
+		if event.is_action_pressed(action, false, true):
 			if not bool(_survives_overlay.get(action, false)) and _overlay_owns_keyboard():
 				# Refused on purpose, and consumed: a chord typed into an open
 				# panel must not land behind it as an action or as a keystroke.
