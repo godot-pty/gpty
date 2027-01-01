@@ -818,15 +818,21 @@ Commits: 5d31f10
 
 ## CORE-44
 
-**Skip the CRLF restore for a capture with zero buffered chunks** - `finalize_state`
-(`crates/gpty-core/src/engine.rs:640-644`) inserts `raw_bytes` into `buffers` unconditionally, so a
-capture finalized with zero buffered chunks stores an empty `Vec`; `take_chunks` (`:759`) returns
-`Some(vec![])` and the `AcknowledgeCapture` arm (`:801-810`) then sees empty `all_bytes`, finds no
-`\n`, and feeds `\r\n` through the no-newline branch — inserting a spurious blank line and moving
-the cursor for a capture with nothing to restore. Fix: skip storing empty buffers in
-`finalize_state`, or guard the empty case in the acknowledge arm. Test: finalize an empty capture,
-acknowledge it, and assert the grid is untouched. Hosted deepseek-flash rescan 2026-12-14, verified
-2026-12-15 by code read; consequence inferred, not reproduced.
+**Skip the CRLF restore for a capture with zero buffered chunks** - `finalize_state` in
+`crates/gpty-core/src/engine.rs` now inserts a capture's raw chunks into `buffers` only when at
+least one chunk carries bytes, so a capture finalized with zero buffered chunks leaves no entry and
+`take_chunks` returns `None` for both `AcknowledgeCapture` and `FlushCapture`. Acknowledging an
+empty capture no longer reaches the no-newline branch that fed `\r\n`, so the grid keeps its cursor
+and gains no blank line; skipping the entry also stops empty captures occupying a
+`MAX_BUFFERED_CAPTURES` slot and evicting a real capture's chunks. Reproduced before the fix:
+`test_handle_command_acknowledge_empty_capture_leaves_grid_untouched` begins a capture, finalizes it
+with no output, acknowledges it through `handle_command`, and saw cursor `(1, 0)` instead of `(0,
+0)`; it now passes alongside the 373-test `gpty-core` suite (`engine::tests`: 40 passed). Doc
+mirrors: `docs/content/docs/agents/concept-capture.md` and `docs/content/wiki/gpty/capture.md` note
+that a zero-byte capture leaves the grid untouched. Verified with `cargo fmt --all -- --check`,
+`cargo clippy -p gpty-core --all-targets -- -D warnings`, and `cargo test -p gpty-core`.
+
+Commits: a1fb369
 
 ## CORE-45
 
