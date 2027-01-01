@@ -181,6 +181,42 @@ func test_cli_adapter_path_another_user_controls_is_refused():
 	DirAccess.remove_absolute(path)
 	DirAccess.remove_absolute(dir)
 
+func test_cli_adapter_bare_name_path_another_user_controls_is_refused():
+	# A bare adapter name is resolved through PATH before it runs, so the file
+	# PATH actually selects must pass the same ownership/permission check as an
+	# absolute adapter path. Validating only path-like values waved it through.
+	if not _ai_ready():
+		return
+	if OS.get_name() == "Windows":
+		pending("world-writable directories are a Unix notion")
+		return
+	var old_path := OS.get_environment("PATH")
+	var dir := OS.get_temp_dir().path_join("gpty_inspector_path_probe_%d" % OS.get_process_id())
+	DirAccess.make_dir_recursive_absolute(dir)
+	var tool := dir.path_join("gpty-adapter-probe")
+	var f := FileAccess.open(tool, FileAccess.WRITE)
+	assert_true(f != null, "must write the probe adapter")
+	f.store_string("#!/bin/sh\n")
+	f.close()
+	OS.execute("chmod", ["0755", tool])
+	OS.execute("chmod", ["0777", dir])
+	OS.set_environment("PATH", dir + ":" + old_path)
+	_pane.backend = "cli"
+	_pane.command = ["gpty-adapter-probe"]
+	var opened: bool = _pane._ensure_session()
+	OS.set_environment("PATH", old_path)
+	if opened:
+		_pane._close_session()
+	assert_false(
+		opened,
+		"a bare adapter resolving into a world-writable PATH directory must not open"
+	)
+	assert_string_contains(_pane._status.text, "rejected")
+
+	DirAccess.remove_absolute(tool)
+	OS.execute("chmod", ["0700", dir])
+	DirAccess.remove_absolute(dir)
+
 func test_command_field_only_reparses_when_edited():
 	# The Command field joins argv with spaces, so it cannot show an argument
 	# containing a space. Gathering settings while that field is untouched --

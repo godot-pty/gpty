@@ -47,11 +47,13 @@ impl GptyAi {
             .collect();
         // The adapter command comes from pane settings, which a saved profile
         // or workspace can supply, and it is executed as argv. Hold it to the
-        // same standard as a terminal's command: an absolute path must not
-        // name a file another user could have written.
+        // same standard as a terminal's command: a bare name is resolved
+        // through the PATH the child inherits, and the resolved file must not
+        // be one another user could have written.
         if config.backend == BackendKind::Cli
             && let Some(program) = config.command.first()
-            && let Err(error) = gpty_core::pty::validate_executable(program)
+            && let Err(error) =
+                gpty_core::pty::validate_program(program, std::env::var("PATH").ok().as_deref())
         {
             return json_error(format!("adapter command rejected: {error}"));
         }

@@ -179,7 +179,9 @@ These are load-bearing guards. Reports that require removing one of them should 
   refused; a sticky directory such as `/tmp` is allowed), and must be owned by you or by root -
   or, inside a user namespace that
   leaves host root unmapped (rootless containers, `--userns=keep-id`, Flatpak), by the kernel's
-  overflow UID, which is accepted only while that UID is outside the process's own UID map. The same
+  overflow UID, which is accepted only while that UID is outside the process's own UID map. A bare
+  program name is resolved through the `PATH` the child will inherit and then held to that same
+  check - terminal tiles, `cli_view`, and the Inspector's CLI adapter command (SEC-69). The same
   owner rule gates the `GPTY_GUI` and `GPTY_OMP` overrides, which name your own paths and so skip the
   parent-directory walk.
 - **The GUI's and the CLI's own environment**: both harden themselves at startup
