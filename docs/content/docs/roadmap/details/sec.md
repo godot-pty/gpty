@@ -1438,20 +1438,32 @@ Consequence inferred, not reproduced.
 
 ## SEC-71
 
-**Match startup-evaluation env keys case-insensitively on Windows** - SEC-65 made the `GPTY_*`
-entries in `BLOCKED_ENV_KEYS` match case-insensitively on Windows, but the startup-evaluation
-entries (`PROMPT_COMMAND`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `ZDOTDIR`, `PERL5OPT`, `PERL5LIB`,
-`PYTHONSTARTUP`, `NODE_OPTIONS`, `RUBYOPT`, `LESSOPEN`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`,
-`GIT_PAGER`, `PAGER`) still compare exact-case in `crates/gpty-core/src/pty.rs`
-(`blocked_env_key_for`). Windows environment names are case-insensitive, so an entry spelled
-`node_options` or `pythonstartup` survives `sanitize_envs` and a native Windows child (Node, Python,
-Ruby and git read the Win32 environment case-insensitively) sees the uppercase variable - the same
-startup-evaluation code-execution path the blocklist closes on Unix. Match every blocked key
-case-insensitively on Windows except the Unix-only dynamic-loader names (`LD_*`, `DYLD_*`), whose
-lowercase variants are inert; extend the Windows-only `sanitize_envs` test with a lowercase
-startup-evaluation key and keep `ld_preload` surviving. The Windows runtime behavior was not
-executed in this round (Linux host); the platform rule is testable on every platform through
+**Match startup-evaluation env keys case-insensitively on Windows** - `blocked_env_key_for` in
+`crates/gpty-core/src/pty.rs` now compares every `BLOCKED_ENV_KEYS` entry case-insensitively on
+Windows except the Unix-only dynamic-loader names (`LD_*`, `DYLD_*`), whose lowercase variants are
+inert and stay exact-case; Unix keeps exact-case matching for all keys. The dynamic
+`BLOCKED_ENV_PREFIXES` follow the same rule on Windows, and the later `GIT_CONFIG_GLOBAL`,
+`GIT_CONFIG_SYSTEM`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `OPENSSL_CONF`, `XONSHRC`,
+`PYTHONPATH` and `PYTHONHOME` entries inherit the rule automatically. `sanitize_envs` remains the
+single spawn choke point (`PtyHandle::spawn_with_cwd`; `cli_view` shares the blocklist) and there is
+no second copy of the case rule.
+
+`blocklist_case_rule_on_windows_only` (`crates/gpty-core/src/pty.rs`) pins the platform rule on
+every host: `node_options`, `PythonStartup`, `GIT_SSH_COMMAND`, the git config names and prefixes,
+the `GPTY_*` namespace and `OPENSSL_CONF`/`XONSHRC` match on Windows; their lowercase forms survive
+on Unix; `LD_PRELOAD` matches on Windows while `ld_preload` and `dyld_insert_libraries` survive. The
+Windows-only `sanitize_envs_case_matches_on_windows` test drops lowercase startup-evaluation and
+control keys and keeps `ld_preload` and `HOME`. The Windows runtime behavior was not executed on
+this Linux host, as with SEC-65; the platform rule is tested cross-platform through
 `blocked_env_key_for`.
+
+`docs/content/docs/agents/security.md`, `SECURITY.md` and the rebuilt `godot/docs.json` describe the
+case rule and the blocklist. Verified in this round with `cargo test -p gpty-core --lib
+pty::tests::` (24 passed, including `blocklist_case_rule_on_windows_only`,
+`sanitize_envs_drops_startup_evaluation_keys` and `sanitize_envs_blocklist_is_case_sensitive`),
+`python3 scripts/docs-check` and `./scripts/build-docs --check`. Fix commit: 4d1e7d1.
+
+Commits: 4d1e7d1
 
 ## SEC-72
 
