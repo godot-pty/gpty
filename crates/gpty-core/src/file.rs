@@ -82,9 +82,13 @@ pub(crate) fn resolve_inside(root: &str, path: &Path) -> Result<PathBuf, FsError
 
 /// Require an already-existing creation/rename/delete parent to canonicalize
 /// inside the root, and return that canonical directory. Callers act on the
-/// returned path joined with the validated file name, never on the lexical
-/// path, so a parent swapped for an outside symlink after the check cannot
-/// redirect the operation out of the root. This never creates a directory.
+/// returned path joined with the validated file name rather than on the
+/// lexical path, so a parent that is already a symlink out of the root at
+/// check time is refused. `std::fs::canonicalize` returns an absolute path
+/// that later operations re-walk from `/`, so a parent or ancestor swapped
+/// for an outside symlink after the check can still redirect them; closing
+/// that race needs directory-fd-relative `openat`/`unlinkat` with
+/// `O_NOFOLLOW`. This never creates a directory.
 pub(crate) fn ensure_directory_inside(
     root: &str,
     directory: &Path,

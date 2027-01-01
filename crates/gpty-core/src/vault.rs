@@ -573,10 +573,11 @@ pub fn write_vault_note(
 ///
 /// The vault-relative path obeys the walk's vocabulary, and its directory
 /// must already exist **inside** the vault — creating through a directory
-/// symlinked out of the vault would write outside it, so that is refused
-/// rather than followed. The file is claimed with `create_new`, so an
-/// existing note, symlink or directory at the path is [`NoteError::Exists`]
-/// and no race can turn a create into an overwrite.
+/// already symlinked out of the vault would write outside it, so that is
+/// refused rather than followed (a parent swapped after the check is not
+/// closed by the absolute-path operation). The file is claimed with
+/// `create_new`, so an existing note, symlink or directory at the path is
+/// [`NoteError::Exists`] and no race can turn a create into an overwrite.
 pub fn create_vault_note(
     root: &str,
     rel_path: &str,
@@ -610,8 +611,9 @@ pub fn create_vault_note(
 /// **entry**, never through it: a symlinked note is unlinked and its target
 /// stays where it is, because deleting must not reach a file the vault does
 /// not contain. The parent directory must resolve inside the vault (same rule
-/// as a create or rename destination), so a directory symlinked out of the
-/// vault cannot make the unlink reach an outside file. The entry must be a
+/// as a create or rename destination), so a directory already symlinked out
+/// of the vault is refused rather than followed; a parent swapped after the
+/// check is not closed by the absolute-path operation. The entry must be a
 /// note (a symlink is followed only to tell one from a directory or device).
 pub fn delete_vault_note(root: &str, rel_path: &str) -> Result<(), NoteError> {
     let path = note_path(root, rel_path)?;
@@ -650,10 +652,11 @@ pub fn delete_vault_note(root: &str, rel_path: &str) -> Result<(), NoteError> {
 ///
 /// Both paths obey the walk's vocabulary, and the source and destination
 /// directories must resolve inside the vault (same rule as a create or
-/// delete), so a directory symlinked out of the vault can neither move an
-/// outside note in nor claim a destination outside. The source **entry**
-/// moves — a symlinked note moves as a link, its target untouched — and the
-/// destination is claimed with `create_new` before the rename, so an
+/// delete), so a directory already symlinked out of the vault can neither
+/// move an outside note in nor claim a destination outside (a parent swapped
+/// after the check is not closed by the absolute-path operation). The source
+/// **entry** moves — a symlinked note moves as a link, its target untouched —
+/// and the destination is claimed with `create_new` before the rename, so an
 /// existing note is [`NoteError::Exists`], never overwritten; the claim is
 /// the only file a failed rename can leave behind, and it is removed then.
 pub fn rename_vault_note(root: &str, rel_path: &str, new_rel_path: &str) -> Result<(), NoteError> {
