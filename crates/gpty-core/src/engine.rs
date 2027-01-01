@@ -37,6 +37,17 @@ use crate::types::{CaptureMode, CapturedOutput, Concept, ConceptNotice, Terminal
 /// output queue's 256 chunks.
 const STDIN_QUEUE_CAP: usize = 256;
 
+/// Clamp a pane dimension to what the grid and the PTY can both represent:
+/// at least one cell and at most `u16::MAX` (the width of `StdinInput::Resize`
+/// and `PtySize`). Spawn and resize share this so the grid and the child's
+/// window size can never disagree at the edges.
+fn clamp_terminal_dimensions(rows: usize, cols: usize) -> (usize, usize) {
+    (
+        rows.clamp(1, u16::MAX as usize),
+        cols.clamp(1, u16::MAX as usize),
+    )
+}
+
 /// Commands sent to a PTY from the outside (keyboard or IPC injection).
 enum StdinInput {
     Line(String),
@@ -119,17 +130,22 @@ impl PtyTerminalHandle {
             .is_ok()
     }
 
-    /// Resize the PTY. A full or closed input path drops this attempt (the
-    /// layout will ask again on the next settle); it is internal plumbing, not
-    /// user input, so it has no caller to refuse.
-    pub fn resize_pty(&self, rows: u16, cols: u16) {
+    /// Queue a PTY resize. `false` means the bounded control queue is full or
+    /// the terminal task has ended, so nothing was sent and the caller must
+    /// keep the grid at its old size for a later retry.
+    pub fn resize_pty(&self, rows: u16, cols: u16) -> bool {
         if self
             .control_tx
             .try_send(StdinInput::Resize { rows, cols })
             .is_err()
         {
-            log::debug!("[Pane {}] resize dropped: input not accepted", self.id);
+            log::debug!(
+                "[Pane {}] resize dropped: control queue not accepted",
+                self.id
+            );
+            return false;
         }
+        true
     }
 
     /// Tell the terminal task to flush a captured buffer to the grid.
@@ -281,30 +297,35 @@ impl SpawnedTerminal {
 
     /// Apply `rows × cols` to the grid and to the PTY — all-or-nothing.
     ///
-    /// Returns whether the grid holds the new size, which is what the caller
-    /// records: a resize that did not happen must not be remembered as one.
-    /// A poisoned grid lock (a panic that died holding the guard) skips
-    /// **both** halves instead of resizing the PTY alone — the child would
-    /// reflow and take a SIGWINCH at a width the emulator never applied, and
-    /// nothing re-sends a size the shell is already at, so the pane would
-    /// render garbage until the user happened to resize it again.
+    /// Dimensions are clamped to the `1..=u16::MAX` range the PTY window size
+    /// can carry, the same range spawn uses. Returns whether both halves moved
+    /// (or already held the size), which is what the caller records: a resize
+    /// that did not happen must not be remembered as one. A poisoned grid lock
+    /// (a panic that died holding the guard) or a PTY resize that could not be
+    /// queued on the control channel skips **both** halves — the child would
+    /// otherwise reflow and take a SIGWINCH at a width the emulator never
+    /// applied (or the grid would advance while the child kept its old size),
+    /// and the equal-dimension fast path would never re-send the lost resize,
+    /// leaving the pane permanently out of sync.
     ///
     /// Unchanged dimensions are a success that touches nothing: re-sending
     /// SIGWINCH makes the shell redraw (and re-echo its input line) for
     /// nothing, which is exactly what a split's resize cascade produces.
     pub fn resize(&self, rows: usize, cols: usize) -> bool {
+        let (rows, cols) = clamp_terminal_dimensions(rows, cols);
         let Some(mut grid) = lock_or_warn(&self.grid, "pane grid") else {
             return false;
         };
         if grid.num_rows() == rows && grid.num_cols() == cols {
             return true;
         }
+        // Queue the PTY half before touching the grid: if the control queue
+        // refuses it, the grid stays at the old size and the caller's retry
+        // does not hit the equal-dimension fast path with a stale PTY.
+        if !self.handle.resize_pty(rows as u16, cols as u16) {
+            return false;
+        }
         grid.resize(rows, cols);
-        // Release before touching the PTY: the guard is what the UI renders
-        // under, and the task's own `StdinInput::Resize` arm re-applies the
-        // same size to its grid copy as a no-op.
-        drop(grid);
-        self.handle.resize_pty(rows as u16, cols as u16);
         true
     }
 }
@@ -398,8 +419,9 @@ impl WorkspaceEngine {
         // this is the size the child's first window-size read answers. Sizing
         // it afterwards (portable-pty's 24x80 default, then a resize) is what
         // left a TUI that snapshots its size at startup at 80x24.
-        let pty_rows = rows.clamp(1, u16::MAX as usize) as u16;
-        let pty_cols = cols.clamp(1, u16::MAX as usize) as u16;
+        let (rows, cols) = clamp_terminal_dimensions(rows, cols);
+        let pty_rows = rows as u16;
+        let pty_cols = cols as u16;
         let pty_handle = crate::pty::PtyHandle::spawn_with_cwd(
             config.id,
             command,
@@ -1354,7 +1376,10 @@ mod tests {
             .await
             .expect("Failed to spawn terminal");
 
-        spawned.handle.resize_pty(50, 100);
+        assert!(
+            spawned.handle.resize_pty(50, 100),
+            "the control queue must accept the resize"
+        );
 
         let resized = wait_until(Duration::from_secs(10), || {
             spawned
@@ -1428,6 +1453,100 @@ mod tests {
         assert!(
             moved,
             "the child must see the new window size, not just the grid"
+        );
+    }
+
+    /// A full control queue must report a refused resize instead of moving only
+    /// the grid; once the queue drains, the same call must succeed and reach
+    /// the child. The default current-thread test runtime keeps the task from
+    /// draining the channel between the synchronous sends below.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_full_control_queue_reports_a_dropped_resize_and_the_retry_reaches_the_child() {
+        let engine = WorkspaceEngine::new(vec![]);
+        let spawned = engine
+            .spawn_terminal_with_grid(TerminalConfig { id: 13 }, "sh", &[], &[], &[], 24, 80)
+            .await
+            .expect("spawn");
+
+        for queued in 0..(super::STDIN_QUEUE_CAP - 1) {
+            assert!(
+                spawned.handle.resize_pty(20, 60),
+                "the control queue must accept up to its cap (queued {queued})"
+            );
+        }
+        // FIFO sentinel: when the task applies this last queued message the
+        // whole backlog has drained.
+        assert!(
+            spawned.handle.resize_pty(25, 65),
+            "the last queue slot must be usable"
+        );
+
+        assert!(
+            !spawned.resize(30, 90),
+            "a resize whose PTY enqueue is refused must report the refusal"
+        );
+        assert_eq!(
+            spawned
+                .grid
+                .lock()
+                .ok()
+                .map(|g| (g.num_rows(), g.num_cols())),
+            Some((24, 80)),
+            "a refused resize must not advance the grid alone"
+        );
+
+        let drained = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .ok()
+                .map(|g| (g.num_rows(), g.num_cols()))
+                == Some((25, 65))
+        })
+        .await;
+        assert!(drained, "the terminal task must drain the queued resizes");
+
+        assert!(
+            spawned.resize(30, 90),
+            "a retry after the control queue drains must succeed"
+        );
+        assert_eq!(
+            spawned
+                .grid
+                .lock()
+                .ok()
+                .map(|g| (g.num_rows(), g.num_cols())),
+            Some((30, 90)),
+            "the retried resize must move the grid"
+        );
+
+        spawned.handle.send_line("stty size");
+        let moved = wait_until(Duration::from_secs(10), || {
+            spawned
+                .grid
+                .lock()
+                .map(|grid| {
+                    grid.plain_text(2000)
+                        .iter()
+                        .any(|line| line.trim() == "30 90")
+                })
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(
+            moved,
+            "the retried resize must reach the child's window size"
+        );
+    }
+
+    #[test]
+    fn terminal_dimensions_clamp_to_the_pty_window_range() {
+        assert_eq!(clamp_terminal_dimensions(0, 0), (1, 1));
+        assert_eq!(clamp_terminal_dimensions(30, 90), (30, 90));
+        assert_eq!(
+            clamp_terminal_dimensions(u16::MAX as usize + 5, u16::MAX as usize + 5),
+            (u16::MAX as usize, u16::MAX as usize)
         );
     }
 
@@ -2285,7 +2404,10 @@ mod tests {
             "a child that never reads must eventually refuse input"
         );
 
-        spawned.handle.resize_pty(12, 40);
+        assert!(
+            spawned.handle.resize_pty(12, 40),
+            "control commands must still be accepted while stdin is stalled"
+        );
         let resized = wait_until(Duration::from_secs(5), || {
             spawned
                 .grid
@@ -2411,7 +2533,10 @@ mod tests {
         // Resize while the capture is live must not finalize it. The settle
         // window stays far shorter than the capture's own timeout so a late
         // finalize cannot be mistaken for the resize's doing.
-        spawned.handle.resize_pty(20, 60);
+        assert!(
+            spawned.handle.resize_pty(20, 60),
+            "the resize control message must be accepted"
+        );
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(
             lock(&spawned.capture_queue).is_empty(),
@@ -2468,7 +2593,10 @@ mod tests {
         assert!(capturing, "BEGIN must start a capture");
 
         // The window opens when the resize is applied: 750 ms from here.
-        spawned.handle.resize_pty(20, 60);
+        assert!(
+            spawned.handle.resize_pty(20, 60),
+            "the resize control message must be accepted"
+        );
 
         let finalized = wait_until(Duration::from_secs(20), || {
             !lock(&spawned.capture_queue).is_empty()
