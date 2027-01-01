@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::thread;
+use std::time::Duration;
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc::Sender;
@@ -689,6 +690,49 @@ impl PtyHandle {
         None
     }
 }
+/// How long teardown waits for a killed child to be reaped.
+///
+/// SIGKILL takes effect within microseconds, so the first `try_wait` after the
+/// kill normally already sees the child. The bounded loop exists so the reaped
+/// status is deterministic — a child left a zombie is a pid that never comes
+/// back — without hanging a teardown on a child stuck in an uninterruptible
+/// syscall, where no signal helps and `wait` would block forever.
+pub(crate) const REAP_ATTEMPTS: u32 = 20;
+/// Sleep between [`REAP_ATTEMPTS`] polls of a killed child.
+pub(crate) const REAP_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Kill a child and its process group, then reap it within the bounded window.
+///
+/// The child is a session leader (portable-pty calls `setsid` before the exec),
+/// so its pgid is its pid and a negative pid signals exactly its descendants —
+/// a `sleep`, a build, a `yes` — which otherwise outlive the shell until their
+/// own writes fail (measured: a `yes` lingered ~3 s after its pane closed with
+/// 64 KiB queued to it). Killing the group before the child stops the shell
+/// spawning more on its way out.
+///
+/// Reaping must not stop at one non-blocking `try_wait`: SIGKILL delivery is
+/// asynchronous, so a `try_wait` immediately after the kill can return `None`,
+/// and portable-pty's `Child` has no `Drop` impl to collect the zombie later.
+fn kill_and_reap_child(child: &mut (dyn portable_pty::Child + Send + Sync)) {
+    #[cfg(unix)]
+    if let Some(pid) = child.process_id() {
+        // SAFETY: `kill(2)` with a negative pid signals the group led by that
+        // pid. It is our own child's pid, and `setsid()` put it in a group
+        // this process is not part of, so the signal cannot reach us.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    for _ in 0..REAP_ATTEMPTS {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(REAP_INTERVAL),
+            Err(_) => return,
+        }
+    }
+}
+
 impl Drop for PtyHandle {
     fn drop(&mut self) {
         // Once the child has been reaped the pid belongs to the kernel again
@@ -699,27 +743,8 @@ impl Drop for PtyHandle {
         if self.reaped {
             return;
         }
-        // Take the whole process group, not just the shell. The child is a
-        // session leader (portable-pty calls `setsid` before the exec), so its
-        // pgid is its pid and a negative pid signals exactly its descendants —
-        // a `sleep`, a build, a `yes` — which otherwise outlive the shell
-        // until their own writes fail (measured: a `yes` lingered ~3 s after
-        // its pane closed with 64 KiB queued to it). Killed before the child
-        // so the shell cannot spawn more on its way out.
-        #[cfg(unix)]
-        if let Some(pid) = self._child.process_id() {
-            // SAFETY: `kill(2)` with a negative pid signals the group led by
-            // that pid. It is our own child's pid, and `setsid()` put it in a
-            // group this process is not part of, so the signal cannot reach us.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-        }
-        let _ = self._child.kill();
-        // Non-blocking reap: try_wait returns immediately.
-        // If the child hasn't exited yet (brief race after kill),
-        // the zombie is reaped when the process eventually exits.
-        let _ = self._child.try_wait();
+        kill_and_reap_child(&mut *self._child);
+        self.reaped = true;
     }
 }
 
@@ -859,8 +884,7 @@ impl PtyHandle {
             }) {
             Ok(handle) => handle,
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.try_wait();
+                kill_and_reap_child(&mut *child);
                 return Err(e.into());
             }
         };
@@ -901,8 +925,7 @@ impl PtyHandle {
                 }) {
                 Ok(handle) => handle,
                 Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.try_wait();
+                    kill_and_reap_child(&mut *child);
                     return Err(e.into());
                 }
             }
@@ -1845,6 +1868,123 @@ mod tests {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         assert!(gone, "reaping the shell must kill its background child too");
+    }
+
+    /// Dropping a handle must reap the child itself, not just signal it.
+    ///
+    /// When SIGKILL has not been delivered yet, the first `try_wait` after
+    /// the kill returns `None`. `portable-pty`'s `Child` has no `Drop` impl,
+    /// so stopping there leaves the killed child a zombie for the life of the
+    /// GUI process. The mock reports `None` on its first probe and delegates
+    /// later probes to a real spawned child, making the race deterministic;
+    /// a reaped pid answers `waitpid` with ECHILD, a zombie with its own pid.
+    #[test]
+    #[cfg(unix)]
+    fn dropping_a_live_pane_reaps_its_child() {
+        use portable_pty::{Child, ChildKiller, ExitStatus};
+        use std::os::unix::process::CommandExt;
+
+        #[derive(Debug)]
+        struct PidKiller(Option<u32>);
+        impl ChildKiller for PidKiller {
+            fn kill(&mut self) -> std::io::Result<()> {
+                if let Some(pid) = self.0 {
+                    // SAFETY: positive pid of the child this test spawned.
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                    }
+                }
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+                Box::new(PidKiller(self.0))
+            }
+        }
+
+        #[derive(Debug)]
+        struct NotYetExited {
+            child: std::process::Child,
+            polls: u32,
+        }
+        impl ChildKiller for NotYetExited {
+            fn kill(&mut self) -> std::io::Result<()> {
+                self.child.kill()
+            }
+            fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+                Box::new(PidKiller(Some(self.child.id())))
+            }
+        }
+        impl Child for NotYetExited {
+            fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+                self.polls += 1;
+                if self.polls == 1 {
+                    return Ok(None);
+                }
+                Ok(self.child.try_wait()?.map(Into::into))
+            }
+            fn wait(&mut self) -> std::io::Result<ExitStatus> {
+                Ok(self.child.wait()?.into())
+            }
+            fn process_id(&self) -> Option<u32> {
+                Some(self.child.id())
+            }
+            #[cfg(windows)]
+            fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+                None
+            }
+        }
+
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("spawn victim");
+        let pid = child.id();
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("open pty");
+        let (writer_tx, _writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let handle = PtyHandle {
+            id: 9200,
+            writer_tx,
+            master: pair.master,
+            _child: Box::new(NotYetExited { child, polls: 0 }),
+            reaped: false,
+            _read_thread: thread::spawn(|| {}),
+            _write_thread: thread::spawn(|| {}),
+        };
+
+        drop(handle);
+
+        // If Drop stopped after one probe the child is a zombie here; this
+        // waitpid observes and collects it so the test leaves nothing behind.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut status = 0;
+            // SAFETY: non-blocking check on the child this test spawned.
+            let rc = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
+            if rc == -1 {
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::ECHILD),
+                    "waitpid must report the child {pid} gone"
+                );
+                break;
+            }
+            if rc == pid as libc::pid_t {
+                panic!("the child {pid} was left a zombie after drop");
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child {pid} was not reaped after drop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// A pane that goes away takes its grandchildren with it.

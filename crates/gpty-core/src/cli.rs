@@ -22,9 +22,9 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
 
 use crate::lock::lock_or_warn;
+use crate::pty::{REAP_ATTEMPTS, REAP_INTERVAL};
 
 /// Complete lines the pane may leave undrained before the readers block.
 ///
@@ -47,18 +47,6 @@ pub const MAX_LINE_BYTES: usize = 16 * 1024;
 
 /// Bytes read from one pipe per syscall.
 const READ_BUF_SIZE: usize = 4096;
-
-/// How long [`CliProcess::stop`] waits for the reaped exit status.
-///
-/// SIGKILL takes effect within microseconds, so the first `try_wait` after the
-/// kill normally already sees the child. The bounded loop exists so the reaped
-/// status is deterministic — a child left a zombie is a pid that never comes
-/// back, and a `cli_view` restarted from pane settings replaces children
-/// repeatedly — without hanging a teardown on a child stuck in an
-/// uninterruptible syscall, where no signal helps and `wait` would block
-/// forever.
-const REAP_ATTEMPTS: u32 = 20;
-const REAP_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Reason recorded when this side ended the child.
 const KILLED: &str = "killed";
@@ -285,6 +273,11 @@ impl CliProcess {
     }
 
     /// Bounded reap after the kill, so the exit status is deterministic.
+    ///
+    /// The attempt count and interval are the shared post-SIGKILL window in
+    /// [`crate::pty`], so a `cli_view` restarted from pane settings replaces
+    /// children repeatedly without leaking a zombie or hanging teardown on a
+    /// child stuck in an uninterruptible syscall.
     fn reap(&mut self) {
         for _ in 0..REAP_ATTEMPTS {
             match self.child.try_wait() {
@@ -557,7 +550,7 @@ mod line_tests {
 mod process_tests {
     use super::*;
     use serde_json::Value;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     /// Spawn `/bin/sh -c <script>`, which is present wherever these tests run.
     fn shell(script: &str) -> CliProcess {
