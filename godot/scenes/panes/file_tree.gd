@@ -125,8 +125,11 @@ const OPEN_SCHEME := "file://"
 
 ## `path` as a `file://` URI with every path segment percent-encoded, so a
 ## desktop handler parses the URI to the same file the confirm dialog shows:
-## `#`, `?`, `%` and spaces in a name are data, not URI syntax. The scheme
-## prefix is still only ever handed an absolute real path.
+## `#`, `?`, `%` and spaces in a name are data, not URI syntax. Per RFC 8089
+## the authority slot is empty for a local path (`file:///...`, a Windows drive
+## after the third slash) and holds the server of a UNC share
+## (`file://server/...`). The scheme prefix is still only ever handed an
+## absolute real path.
 static func file_uri(path: String) -> String:
 	var drive := ""
 	var rest := path
@@ -137,12 +140,27 @@ static func file_uri(path: String) -> String:
 			rest = rest.substr(2)
 	# A Windows drive letter or UNC share keeps the backslashes it may have;
 	# a Unix path can legally contain `\`, so only those shapes are converted.
-	if drive != "" or rest.begins_with("\\\\"):
+	var unc := rest.begins_with("\\\\")
+	if drive != "" or unc:
 		rest = rest.replace("\\", "/")
+	var authority := ""
+	if unc:
+		var cut := rest.find("/", 2)
+		if cut == -1:
+			authority = rest.substr(2)
+			rest = ""
+		else:
+			authority = rest.substr(2, cut - 2)
+			rest = rest.substr(cut)
 	var encoded := PackedStringArray()
 	for segment in rest.split("/", true):
 		encoded.append(segment.uri_encode())
-	return OPEN_SCHEME + drive + "/".join(encoded)
+	var tail := "/".join(encoded)
+	if authority != "":
+		return OPEN_SCHEME + authority + tail
+	if drive != "":
+		return OPEN_SCHEME + "/" + drive + tail
+	return OPEN_SCHEME + tail
 
 func _confirm_open(path: String) -> void:
 	if not BasePersistenceManager.is_real_absolute_path(path):

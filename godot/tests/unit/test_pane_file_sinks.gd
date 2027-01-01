@@ -315,9 +315,12 @@ func test_file_uri_percent_encodes_each_segment_and_keeps_the_drive():
 	assert_eq(FileTreePane.file_uri("/a/notes#draft?.txt"),
 		"file:///a/notes%23draft%3F.txt", "# and ? are data in the last segment")
 	assert_eq(FileTreePane.file_uri("C:/Users/me/50% off.txt"),
-		"file://C:/Users/me/50%25%20off.txt", "the drive colon stays raw")
+		"file:///C:/Users/me/50%25%20off.txt",
+		"the drive colon stays raw in the path, after the third slash")
 	assert_eq(FileTreePane.file_uri("C:\\Users\\me\\50% off.txt"),
-		"file://C:/Users/me/50%25%20off.txt", "Windows backslashes become URI slashes")
+		"file:///C:/Users/me/50%25%20off.txt", "Windows backslashes become URI slashes")
+	assert_eq(FileTreePane.file_uri("\\\\srv\\share\\50% off.txt"),
+		"file://srv/share/50%25%20off.txt", "a UNC server is the authority, not a double slash")
 
 ## The per-tree setting can keep every file on the system path, including the
 ## types the viewer supports.
