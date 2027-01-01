@@ -93,13 +93,14 @@ fn record_startup_failure(
     *resource_exhaustion |= this_is_resource_exhaustion;
 }
 
-/// Whether consecutive failed Windows pipe connects have reached the give-up
-/// cap.
+/// Whether consecutive fatal Windows pipe connect failures have reached the
+/// give-up cap.
 ///
 /// Shares [`ACCEPT_FAILURE_ATTEMPTS`] and [`ACCEPT_RETRY_INTERVAL`] with the
-/// Unix fatal accept loop and the Windows startup create path: a transient
-/// connect failure has ~5 s to clear, and a persistent one stops the loop
-/// instead of leaving a window with no working control surface alive forever.
+/// Unix fatal accept loop and the Windows startup create path: a persistent
+/// failure of the pipe itself stops the loop instead of leaving a window with
+/// no working control surface alive forever. Errors that do not describe the
+/// pipe ([`pipe_connect_is_transient`]) never count toward this cap.
 #[cfg(any(windows, test))]
 fn connect_failure_exceeds_cap(failures: u32) -> bool {
     failures > ACCEPT_FAILURE_ATTEMPTS
@@ -192,6 +193,88 @@ fn accept_error_is_transient(error: &io::Error) -> bool {
         libc::EWOULDBLOCK,
     ];
     transient.contains(&code)
+}
+
+/// Consecutive-failure state for the Windows pipe connect loop.
+///
+/// A fatal failed connect sleeps [`ACCEPT_RETRY_INTERVAL`] before retrying
+/// and gives up once more than [`ACCEPT_FAILURE_ATTEMPTS`] happen in a row; a
+/// successful connect resets the count. Transient errors retry with the same
+/// delay but never touch the count, and their log line is gated by a steady
+/// [`FailureLogGate`] so a persistent connect/close churn cannot flood the log.
+#[cfg(any(windows, test))]
+struct ConnectBackoff {
+    fatal_log: FailureLogGate,
+    transient_log: FailureLogGate,
+}
+
+#[cfg(any(windows, test))]
+impl ConnectBackoff {
+    fn new() -> Self {
+        Self {
+            fatal_log: FailureLogGate::capped(),
+            transient_log: FailureLogGate::new(),
+        }
+    }
+
+    fn connected(&mut self) {
+        self.fatal_log.reset();
+        self.transient_log.reset();
+    }
+
+    /// Record a failed connect: `Err` once the cap is passed, otherwise the
+    /// delay the loop must sleep before retrying.
+    fn failed(
+        &mut self,
+        error: io::Error,
+        socket_path: &str,
+    ) -> Result<std::time::Duration, io::Error> {
+        if pipe_connect_is_transient(&error) {
+            if self.transient_log.record() {
+                log::warn!(
+                    "IPC pipe connect transient error on {socket_path}: {error} (retrying in {ACCEPT_RETRY_INTERVAL:?}; {} in a row)",
+                    self.transient_log.failures
+                );
+            }
+            return Ok(ACCEPT_RETRY_INTERVAL);
+        }
+        if self.fatal_log.record() {
+            log::error!(
+                "IPC pipe connect error: {error} ({} in a row)",
+                self.fatal_log.failures
+            );
+        }
+        if connect_failure_exceeds_cap(self.fatal_log.failures) {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "IPC pipe connect failed {} times in a row on {socket_path}: {error}",
+                    self.fatal_log.failures
+                ),
+            ));
+        }
+        Ok(ACCEPT_RETRY_INTERVAL)
+    }
+}
+
+/// True when a Windows pipe connect failed for a reason that does not say the
+/// listener is unusable.
+///
+/// A client that connects and closes before `ConnectNamedPipe` completes
+/// yields `ERROR_NO_DATA` (232), which std maps to `BrokenPipe`; a cancelled
+/// or aborted handshake surfaces as `Interrupted` / `ConnectionAborted`. Each
+/// of these belongs to one connection, not the listener — counting them lets
+/// 51 connect/close churns on fresh pipe instances close the whole GUI, the
+/// same hazard the Unix accept loop exempts. Resource exhaustion retries on
+/// the same transient path as well, with its much larger budget, instead of
+/// spending the ~5 s fatal connect cap.
+#[cfg(any(windows, test))]
+fn pipe_connect_is_transient(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
+    ) || matches!(error.raw_os_error(), Some(232) | Some(233))
+        || pipe_error_is_resource_exhaustion(error)
 }
 
 /// Consecutive-failure state for the Unix accept loop.
@@ -496,7 +579,7 @@ impl IpcServer {
             // path switches to the steady cadence once that bound no longer
             // applies.
             let mut create_log = FailureLogGate::capped();
-            let mut connect_log = FailureLogGate::capped();
+            let mut connect_backoff = ConnectBackoff::new();
             let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
             loop {
                 // A Windows named pipe instance serves exactly one client.
@@ -534,7 +617,7 @@ impl IpcServer {
                             record_startup_failure(
                                 &mut startup_failures,
                                 &mut startup_resource_exhaustion,
-                                pipe_create_is_resource_exhaustion(&e),
+                                pipe_error_is_resource_exhaustion(&e),
                             );
                             if startup_resource_exhaustion {
                                 // The 60x budget outlives the 50-attempt cap
@@ -587,25 +670,11 @@ impl IpcServer {
                 create_log.use_steady_cadence();
                 create_log.reset();
                 if let Err(e) = server.connect().await {
-                    if connect_log.record() {
-                        log::error!(
-                            "IPC pipe connect error: {e} ({} in a row)",
-                            connect_log.failures
-                        );
-                    }
-                    if connect_failure_exceeds_cap(connect_log.failures) {
-                        return Err(io::Error::new(
-                            e.kind(),
-                            format!(
-                                "IPC pipe connect failed {} times in a row on {}: {e}",
-                                connect_log.failures, self.socket_path
-                            ),
-                        ));
-                    }
-                    tokio::time::sleep(ACCEPT_RETRY_INTERVAL).await;
+                    let delay = connect_backoff.failed(e, &self.socket_path)?;
+                    tokio::time::sleep(delay).await;
                     continue;
                 }
-                connect_log.reset();
+                connect_backoff.connected();
                 if !peer_uid_matches(&server) {
                     log::warn!("IPC connection rejected: peer user mismatch");
                     drop(server);
@@ -693,17 +762,18 @@ fn pipe_name_is_taken(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(5)
 }
 
-/// True when a pipe create failed for lack of OS resources rather than a
-/// taken name.
+/// True when a pipe create or connect failed for lack of OS resources rather
+/// than a taken name or a dead listener.
 ///
 /// `ERROR_TOO_MANY_OPEN_FILES` (4), `ERROR_NOT_ENOUGH_MEMORY` (8),
 /// `ERROR_OUTOFMEMORY` (14), `ERROR_NO_SYSTEM_RESOURCES` (1450),
 /// `ERROR_COMMITMENT_LIMIT` (1455) and `ERROR_NOT_ENOUGH_QUOTA` (1816) are
-/// transient like the Unix accept-loop resource errors; they get a much larger
-/// startup budget and report a resource error rather than making a shortage
-/// look like another gpty instance owning the pipe.
-#[cfg(windows)]
-fn pipe_create_is_resource_exhaustion(error: &io::Error) -> bool {
+/// transient like the Unix accept-loop resource errors; on create they get a
+/// much larger startup budget and report a resource error rather than making
+/// a shortage look like another gpty instance owning the pipe, and on connect
+/// they take the transient retry path instead of spending the fatal cap.
+#[cfg(any(windows, test))]
+fn pipe_error_is_resource_exhaustion(error: &io::Error) -> bool {
     let Some(code) = error.raw_os_error() else {
         return false;
     };
@@ -1273,6 +1343,63 @@ mod tests {
             connect_failure_exceeds_cap(ACCEPT_FAILURE_ATTEMPTS + 1),
             "a persistently failing pipe connect must stop after the shared cap"
         );
+    }
+
+    #[test]
+    fn transient_pipe_connect_errors_never_trip_the_cap() {
+        let path = r"\\.\pipe\gpty-connect-test";
+        let mut backoff = ConnectBackoff::new();
+
+        // Client connect/close churn: ERROR_NO_DATA maps to BrokenPipe, and
+        // the raw Windows code still classifies on a non-Windows test host.
+        for _ in 0..ACCEPT_FAILURE_ATTEMPTS + 10 {
+            for error in [
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "client closed before ConnectNamedPipe completed",
+                ),
+                io::Error::new(io::ErrorKind::ConnectionAborted, "handshake aborted"),
+                io::Error::new(io::ErrorKind::Interrupted, "connect interrupted"),
+                io::Error::from_raw_os_error(232),
+                io::Error::from_raw_os_error(233),
+                io::Error::from_raw_os_error(4),
+                io::Error::from_raw_os_error(1450),
+                io::Error::from_raw_os_error(1816),
+            ] {
+                let delay = backoff
+                    .failed(error, path)
+                    .expect("a per-connection connect error must never trip the cap");
+                assert_eq!(delay, ACCEPT_RETRY_INTERVAL);
+            }
+        }
+        assert_eq!(backoff.fatal_log.failures, 0);
+        assert!(backoff.transient_log.failures > 0);
+
+        // Transient noise does not reset or advance the fatal count either.
+        let fatal = || io::Error::new(io::ErrorKind::PermissionDenied, "pipe listener broken");
+        for _ in 0..ACCEPT_FAILURE_ATTEMPTS {
+            backoff
+                .failed(fatal(), path)
+                .expect("retries below the cap are allowed");
+        }
+        backoff
+            .failed(
+                io::Error::new(io::ErrorKind::BrokenPipe, "connect/close churn"),
+                path,
+            )
+            .expect("transient churn past the fatal count stays transient");
+        assert_eq!(backoff.fatal_log.failures, ACCEPT_FAILURE_ATTEMPTS);
+        let error = backoff
+            .failed(fatal(), path)
+            .expect_err("the fatal failure past the cap must stop the connect loop");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+        backoff.connected();
+        assert_eq!(backoff.fatal_log.failures, 0);
+        assert_eq!(backoff.transient_log.failures, 0);
+        backoff
+            .failed(fatal(), path)
+            .expect("a successful connect resets the fatal count");
     }
 
     #[cfg(any(unix, windows))]
