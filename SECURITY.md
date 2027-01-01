@@ -146,7 +146,7 @@ drive every other pane" under Known limitations).
 These are load-bearing guards. Reports that require removing one of them should say so explicitly.
 
 - **Control socket**: per-user path, `0600`, cross-UID peers rejected (fail-closed on Linux and
-  macOS), 64 KiB request cap, 16 concurrent connections, optional shared secret compared in constant
+  macOS), 64 KiB request cap, 8 MiB client response cap, 16 concurrent connections, optional shared secret compared in constant
   time, and `params` must be a JSON object (or absent): a positional/non-object value is answered
   with JSON-RPC `-32602` before it is dispatched or queued, because one reaching the GUI's drain
   raised a call error that aborted the rest of the batch; clients validate the socket path and the

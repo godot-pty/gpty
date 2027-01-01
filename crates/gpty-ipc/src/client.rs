@@ -6,10 +6,19 @@
 use std::io;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::protocol::{JsonRpcError, Request, Response};
 use crate::transport;
+
+/// Maximum response line length in bytes, newline excluded.
+///
+/// A peer named by `GPTY_SOCKET` is only pre-validated, and `read_line` grows
+/// its string until a newline arrives, so the response is read through the
+/// same `take` bound as the server's `MAX_REQUEST_LEN`. 8 MiB covers the
+/// largest legitimate answer (a 1 MiB vault note JSON-escaped, a 2000-row
+/// pane read) and matches the Inspector's assembled-answer cap.
+const MAX_RESPONSE_LEN: usize = 8 * 1024 * 1024;
 
 /// Errors returned by `IpcClient::call()`.
 #[derive(Debug, thiserror::Error)]
@@ -133,15 +142,22 @@ impl IpcClient {
         .map_err(|_| ClientError::Timeout(self.timeout))?
         .map_err(ClientError::Connection)?;
 
-        // Read response.
+        // Read response, bounded to MAX_RESPONSE_LEN bytes so a peer that
+        // streams without a newline cannot grow `line` past the bound.
         let (reader, _writer) = tokio::io::split(stream);
         let mut buf_reader = BufReader::new(reader);
         let mut line = String::new();
 
-        tokio::time::timeout(self.timeout, buf_reader.read_line(&mut line))
+        let mut limited = (&mut buf_reader).take(MAX_RESPONSE_LEN as u64 + 1);
+        tokio::time::timeout(self.timeout, limited.read_line(&mut line))
             .await
             .map_err(|_| ClientError::Timeout(self.timeout))?
             .map_err(ClientError::Connection)?;
+        if !line.ends_with('\n') && line.len() == MAX_RESPONSE_LEN + 1 {
+            return Err(ClientError::InvalidResponse(format!(
+                "response exceeds {MAX_RESPONSE_LEN} bytes"
+            )));
+        }
 
         let line = line.trim().to_string();
         if line.is_empty() {
@@ -188,8 +204,43 @@ mod tests {
 
     #[cfg(unix)]
     mod unix {
+        use std::os::unix::fs::PermissionsExt;
+
         use super::*;
         use crate::server::IpcServer;
+
+        /// Bind a one-shot Unix server that writes `reply` as soon as a client
+        /// connects, and return its validated socket path.
+        fn reply_server(tmp: &tempfile::TempDir, name: &str, reply: Vec<u8>) -> String {
+            let socket_path = tmp.path().join(name).to_str().expect("UTF-8").to_string();
+            let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");
+            std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
+                .expect("socket mode");
+            tokio::spawn(async move {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let _ = stream.write_all(&reply).await;
+            });
+            socket_path
+        }
+
+        /// A valid response line whose JSON is space-padded to `content_len`
+        /// bytes (the newline follows outside the cap).
+        fn response_padded_to(content_len: usize) -> Vec<u8> {
+            let mut reply = br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#.to_vec();
+            assert!(reply.len() <= content_len);
+            reply.resize(content_len, b' ');
+            reply.push(b'\n');
+            reply
+        }
+
+        fn test_client(socket_path: &str) -> IpcClient {
+            // The constructor reads the environment; hold the shared lock so
+            // the read cannot race a concurrent set/remove (test_env module docs).
+            let _env = crate::test_env::lock();
+            IpcClient::new(socket_path.to_string(), Duration::from_secs(5))
+        }
 
         #[tokio::test]
         async fn client_server_round_trip() {
@@ -335,6 +386,89 @@ mod tests {
             };
             let result = client.call("version", None).await;
             assert!(result.is_err());
+        }
+
+        #[tokio::test]
+        async fn client_refuses_endless_response_without_newline() {
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let socket_path = tmp
+                .path()
+                .join("client-endless.sock")
+                .to_str()
+                .expect("UTF-8")
+                .to_string();
+            let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");
+            std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
+                .expect("socket mode");
+            tokio::spawn(async move {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let chunk = vec![b'x'; 64 * 1024];
+                loop {
+                    if stream.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let client = test_client(&socket_path);
+            let err = client
+                .call("version", None)
+                .await
+                .expect_err("an endless response line must be refused");
+            match err {
+                ClientError::InvalidResponse(msg) => {
+                    assert!(msg.contains("exceeds"), "error must name the cap: {msg}");
+                    assert!(
+                        msg.contains(&MAX_RESPONSE_LEN.to_string()),
+                        "error must name the limit: {msg}"
+                    );
+                }
+                other => panic!("expected the response cap to refuse the line, got {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn client_refuses_response_over_the_cap() {
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let socket_path = reply_server(
+                &tmp,
+                "client-over-cap.sock",
+                response_padded_to(MAX_RESPONSE_LEN + 1),
+            );
+            let client = test_client(&socket_path);
+            let err = client
+                .call("version", None)
+                .await
+                .expect_err("a response over the cap must be refused");
+            match err {
+                ClientError::InvalidResponse(msg) => {
+                    assert!(msg.contains("exceeds"), "error must name the cap: {msg}");
+                    assert!(
+                        msg.contains(&MAX_RESPONSE_LEN.to_string()),
+                        "error must name the limit: {msg}"
+                    );
+                }
+                other => panic!("expected the response cap refusal, got {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn client_accepts_response_at_the_cap() {
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let socket_path = reply_server(
+                &tmp,
+                "client-at-cap.sock",
+                response_padded_to(MAX_RESPONSE_LEN),
+            );
+            let client = test_client(&socket_path);
+            let resp = client
+                .call("version", None)
+                .await
+                .expect("a response line at the cap is valid");
+            assert!(resp.error.is_none());
+            assert_eq!(resp.result, Some(serde_json::json!({"ok": true})));
         }
     }
 }
