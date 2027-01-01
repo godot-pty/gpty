@@ -911,16 +911,34 @@ Commits: da12d2c
 
 ## IPC-50
 
-**Cap the IPC client's response line length** - `crates/gpty-ipc/src/client.rs:141` Unbounded
-response read: `read_line` grows the `String` without any length cap. Since the endpoint may come
-from the `GPTY_SOCKET` env var (which is only *pre*-validated), a malicious/compromised peer can
-stream unbounded data with no newline and force the client to allocate arbitrarily large memory.
-Bound the read to a sane max frame size and reject larger responses, e.g.
-`buf_reader.take(MAX_FRAME).read_line(&mut line)` plus a check that the limit was not hit. Verified
-2026-12-15: gpty-ipc/src/client.rs:141 buf_reader.read_line(&mut line) inside a timeout only bounds
-time, not bytes; a peer that streams bytes without a newline grows `line` without a cap. Recipe:
-Point an IpcClient at a server socket that writes endless bytes with no newline; client memory grows
-until timeout. Consequence inferred, not reproduced.
+**Cap the IPC client's response line length** - implemented in `24071fa` (`fix(ipc): cap the IPC
+client's response line length`, `Cause: unbounded`): `crates/gpty-ipc/src/client.rs` adds
+`MAX_RESPONSE_LEN` (8 MiB) and `IpcClient::call` reads its single response line through `(&mut
+buf_reader).take(MAX_RESPONSE_LEN as u64 + 1)` under the existing request timeout. A line that
+reaches the bound without its terminating newline is refused with
+`ClientError::InvalidResponse("response exceeds 8388608 bytes")` before parsing, instead of
+`read_line` growing the `String` for the whole timeout; a line of exactly `MAX_RESPONSE_LEN` bytes
+plus the newline is still accepted, mirroring the server's `MAX_REQUEST_LEN` boundary. 8 MiB covers
+the largest legitimate answers (a 1 MiB vault note JSON-escaped, a 2000-row `paneRead`) and matches
+the Inspector's assembled-answer cap. Sibling sweep in the same commit: the server request frame
+(`MAX_REQUEST_LEN`, 64 KiB) and the MCP stdio request (`MAX_MESSAGE_LEN`, 64 KiB) were already
+bounded; `IpcClient` is the only production client response reader.
+
+Tests in `crates/gpty-ipc/src/client.rs` (`tests::unix`, TempDir-guarded fake Unix servers chmod
+0600): `client_refuses_endless_response_without_newline` (a peer streaming endless non-newline
+chunks is refused with `InvalidResponse` naming the limit rather than timing out),
+`client_refuses_response_over_the_cap` (valid JSON padded to `MAX_RESPONSE_LEN + 1` + newline
+refused) and `client_accepts_response_at_the_cap` (valid JSON padded to exactly `MAX_RESPONSE_LEN` +
+newline parsed). Verification: `cargo test -p gpty-ipc` (63 unit + 2 integration passed), `cargo
+clippy -p gpty-ipc --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `python3
+scripts/docs-check`, `./scripts/build-docs --check`, `./scripts/roadmap audit`.
+
+Doc mirrors: `SECURITY.md` control-socket bullet (8 MiB client response cap),
+`docs/content/docs/agents/security.md` IPC framing paragraph (the client read bound and the three
+tests), `docs/content/docs/agents/defect-classes.md` `unbounded` mechanical-control row, and
+`godot/docs.json` rebuilt.
+
+Commits: 24071fa
 
 ## IPC-51
 
