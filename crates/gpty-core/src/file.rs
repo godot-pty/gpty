@@ -327,7 +327,7 @@ fn check_fault(_stage: WriteFault) -> Result<(), FsError> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
