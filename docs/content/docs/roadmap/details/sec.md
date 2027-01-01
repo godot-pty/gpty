@@ -1363,19 +1363,23 @@ Commits: eb396e2
 
 ## SEC-67
 
-**Canonicalize before walking ancestor permissions** - validate_executable_file deliberately follows
-symlinks via std::fs::metadata (pty.rs:184-188), but validate_untrusted_executable's ancestor walk
-starts at path.parent() of the unresolved link path (pty.rs:242-243) and canonicalize appears only
-in a test, so ~/bin/tool -> /tmp/evil/tool passes: the file check sees the user-owned 0755 target
-while /tmp/evil is never inspected, letting another user swap the target. Canonicalize the path
-first and walk the resolved target's ancestors, which also resolves the /bin -> /usr/bin case. Add a
-test that creates a non-sticky world-writable directory holding an executable plus a symlink to it
-and expects Err; recipe only, not run.
+**Canonicalize before walking ancestor permissions** - `validate_untrusted_executable` in
+`crates/gpty-core/src/pty.rs` now rejects a relative path, canonicalizes it with
+`std::fs::canonicalize` (preserving the `cannot stat executable` refusal for a missing target), runs
+`validate_executable_file` on the resolved path, and walks that resolved target's ancestors for a
+non-sticky group/other-writable directory. A symlink in a safe directory pointing at a 0755
+executable inside a world-writable directory is refused with the open target directory named, and
+system symlinks such as `/bin` -> `/usr/bin` resolve before the walk while `/bin/sh` still passes.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: direct target ".../evil/tool": Err("executable lives
-in a group/other-writable directory (.../evil)") via symlink ".../safe/tool" -> ".../evil/tool":
-accepted (link ancestors walked, target dir never inspected). Command: `cargo test -p gpty-core
---test ocr_repro_15 -- --nocapture`.
+`validate_executable_refuses_a_symlink_into_an_open_directory` reproduces the SEC-67 failure before
+the fix (symlink accepted, target directory never inspected) and passes after it alongside the
+existing `validate_executable_refuses_paths_another_user_controls` (0755 in a 0777 directory
+refused, sticky 1777 accepted, `/bin/sh` accepted). `docs/content/docs/agents/security.md`,
+`SECURITY.md` and the rebuilt `godot/docs.json` describe canonicalization before the ancestor walk.
+Verified with `cargo fmt --all`, `cargo clippy --workspace -- -D warnings`, `cargo test -p
+gpty-core` and `python3 scripts/docs-check`. Fix commit: 0aed742.
+
+Commits: 0aed742
 
 ## SEC-68
 
