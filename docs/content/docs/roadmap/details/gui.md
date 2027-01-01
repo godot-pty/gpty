@@ -6358,22 +6358,42 @@ Commits: 90068b7
 
 ## GUI-247
 
-**Keep the loaded path on a code viewer read failure** - `godot/scenes/panes/code_viewer.gd:111`
-Every read failure (non-absolute path, missing file, directory, FIFO, failed open — see
-`TextRead.read_prefix`, `godot/scenes/panes/text_read.gd:29`) funnels into `_clear_content()`, which
-also blanks `file_path`. Two consequences: 1. The reader gets no reason: the pane renders the
-generic "No file open" surface, indistinguishable from a pane that was never given a path, and
-nothing is logged (the path itself is allowed at debug level). 2. On the `reload()` path this is
-destructive: the configured path is dropped from `file_path`, which `_get_layout_state()` then
-persists as `""`, and `_refresh_view()` hides the toolbar and disables Reload — so a transient
-failure (file briefly unmounted, permission flap) removes both the path and the affordance to retry,
-leaving only the settings field. Suggest keeping the path for retry (clear only
-`_content`/`_source`/`_notice`) and surfacing the failure reason in the empty-state hint instead of
-the generic wording. Verified 2026-12-15: On read failure load_file calls _clear_content() (line
-112), which blanks file_path (line 163); _get_layout_state then persists "" (line 247) and
-_refresh_view hides the toolbar/disables Reload (lines 187-191), removing the retry affordance.
-Recipe: Point a code viewer at a file, make the read fail transiently, press Reload; the configured
-path is cleared and the Reload button disappears. Consequence inferred, not reproduced.
+**Keep the loaded path on a code viewer read failure** - fixed 2027-01-01.
+
+`CodeViewerPane.load_file()` sent every failed read through `_clear_content()`, which also blanked
+`file_path`: the pane fell back to the generic "No file open" surface with no reason logged, a
+reload failure dropped the configured path from `_get_layout_state()` as `""`, and `_refresh_view()`
+hid the toolbar and disabled Reload, removing the retry affordance for a transient failure. The pane
+now keeps the attempted path (the layout and Pane Settings still show it) and clears only
+`_content`/`_source`/`_rendered_source`/`_notice`, while `TextRead.read_prefix` returns a `reason`
+(`FAILURE_EMPTY`, `FAILURE_NOT_ABSOLUTE`, `FAILURE_DIRECTORY`, `FAILURE_MISSING` for an absent or
+non-regular file, `FAILURE_BAD_SIZE`, `FAILURE_OPEN`) that `CodeViewerPane.read_problem()` maps to
+the empty state's title and hint: "Cannot read file" (or "Not a file" for a folder) with the failing
+path and the fix, instead of "No file open". A pane holding a path keeps its toolbar and an enabled
+Reload even when the read failed; a debug build prints `[CodeViewerPane] cannot read <path>
+(<reason>)` (path and reason only, never the file's bytes). Only a routed capture or an emptied path
+clears `file_path`.
+
+Tests: `godot/tests/unit/test_pane_file_sinks.gd::test_non_regular_path_is_refused` (directory path
+kept, "Not a file" hint names it, Reload live),
+`test_a_missing_file_explains_the_failure_and_keeps_the_path` (missing path kept in layout state,
+hint names path and Reload, recreation re-reads),
+`test_a_transient_reload_failure_keeps_the_path_and_the_retry_affordance` (the row's recipe: delete
+between reads, Reload clears stale text but keeps path/toolbar/Reload, restore re-reads), and
+`test_a_relative_path_names_the_absolute_path_requirement`; `godot/tests/unit/test_text_read.gd`
+asserts each refusal reason and the empty reason on success;
+`godot/tests/unit/test_code_viewer_markdown.gd::test_invalid_path_clears_previous_content` asserts
+the failed path survives. Before the fix the new file-sink tests failed with `[""] expected to equal
+["/tmp/.../later.txt"]`.
+
+Verification: `./scripts/gut-check test_text_read.gd` (11 passed), `test_code_viewer_markdown.gd`
+(5), `test_pane_file_sinks.gd` (21), `test_code_viewer_empty_state.gd` (7), `test_pane_settings.gd`
+(26), `test_view_toolbar_keyboard.gd` (5), `test_scroll_hints.gd` (15); `python3
+scripts/build-wiki`; `./scripts/build-docs`; `python3 scripts/docs-check`;
+`./scripts/check-test-guards`; `./scripts/check-theme-tokens`; `./scripts/roadmap audit`;
+`./scripts/build-docs --check`.
+
+Commits: cc192ee
 
 ## GUI-248
 
