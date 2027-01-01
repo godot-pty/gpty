@@ -1352,6 +1352,19 @@ fn canonical_vault_id(vault_id: &str) -> Option<String> {
         .and_then(|path| path.into_os_string().into_string().ok())
 }
 
+/// Every note path one vault's index holds, in index order.
+///
+/// The one definition of the note set a vault resolves links against:
+/// `resolve_target`, `reresolve_links`, `upsert_batch` and `remove_missing`
+/// all read it here, so a filter or normalisation added later reaches every
+/// caller together. It takes a `&Connection` so a transaction can call it
+/// directly and keep its snapshot.
+fn note_paths_on(conn: &Connection, vault_id: &str) -> Result<Vec<String>, rusqlite::Error> {
+    let mut stmt = conn.prepare_cached("SELECT rel_path FROM notes WHERE vault_id = ?1")?;
+    stmt.query_map(params![vault_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()
+}
+
 /// The vault index.
 pub struct VaultStore {
     conn: Connection,
@@ -1440,12 +1453,7 @@ impl VaultStore {
         vaults.sort_unstable();
         vaults.dedup();
         for vault_id in vaults {
-            let notes: Vec<String> = {
-                let mut stmt =
-                    tx.prepare_cached("SELECT rel_path FROM notes WHERE vault_id = ?1")?;
-                stmt.query_map(params![vault_id], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?
-            };
+            let notes = note_paths_on(&tx, vault_id)?;
             let refs: Vec<&str> = notes.iter().map(String::as_str).collect();
             let index = links::NoteIndex::new(&refs);
             let mut clear =
@@ -1496,12 +1504,7 @@ impl VaultStore {
         known: &[String],
     ) -> Result<usize, rusqlite::Error> {
         let _serialized = write_guard();
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT rel_path FROM notes WHERE vault_id = ?1")?;
-        let stored: Vec<String> = stmt
-            .query_map(params![vault_id], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
+        let stored = note_paths_on(&self.conn, vault_id)?;
         let mut deleted = 0usize;
         for rel_path in stored {
             if known.contains(&rel_path) {
@@ -1618,11 +1621,7 @@ impl VaultStore {
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let notes: Vec<String> = {
-            let mut stmt = tx.prepare_cached("SELECT rel_path FROM notes WHERE vault_id = ?1")?;
-            stmt.query_map(params![vault_id], |row| row.get(0))?
-                .collect::<Result<_, _>>()?
-        };
+        let notes = note_paths_on(&tx, vault_id)?;
         let refs: Vec<&str> = notes.iter().map(String::as_str).collect();
         let index = links::NoteIndex::new(&refs);
         let rows: Vec<(String, i64, String, Option<String>)> = {
@@ -1671,11 +1670,7 @@ impl VaultStore {
 
     /// Every note path this vault's index holds, in index order.
     fn note_paths(&self, vault_id: &str) -> Result<Vec<String>, rusqlite::Error> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT rel_path FROM notes WHERE vault_id = ?1")?;
-        stmt.query_map(params![vault_id], |row| row.get(0))?
-            .collect::<Result<_, _>>()
+        note_paths_on(&self.conn, vault_id)
     }
 
     /// Every link of one note: what it points at, what points back at it, and
