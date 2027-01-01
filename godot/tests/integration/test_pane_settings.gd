@@ -271,6 +271,44 @@ func test_a_name_edit_keeps_the_viewers_scroll():
 	DirAccess.remove_absolute(first)
 	DirAccess.remove_absolute(second)
 
+## The same debounced refresh reaches the rendered Markdown view: a name or
+## font edit re-runs `_refresh_view()` with an unchanged source, and that used
+## to reset the rendered label to line 0 for a document that had not changed.
+func test_a_name_edit_keeps_the_rendered_views_scroll():
+	var first := TestPaths.user_path("code_viewer_rendered_scroll_a.md")
+	var second := TestPaths.user_path("code_viewer_rendered_scroll_b.md")
+	var lines := PackedStringArray()
+	for i in 200:
+		lines.append("paragraph %d of the rendered probe" % i)
+	_write_probe(first, "\n".join(lines))
+	_write_probe(second, "\n".join(lines).replace("rendered probe", "second probe"))
+
+	var body = _tm.create_body("code_viewer")
+	_scene.add_child(body)
+	body.size = Vector2(800, 600)
+	body.language = "md"
+	body.load_file(first)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var bar: VScrollBar = body._markdown.get_v_scroll_bar()
+	assert_gt(bar.max_value, bar.page,
+		"the probe needs a scrollable rendered document to prove anything")
+	bar.value = 500
+	var scrolled: float = bar.value
+	assert_gt(scrolled, 0.0, "the probe needs a scrolled rendered view")
+
+	body.apply_settings({"pane_name": "Renamed", "file_path": first})
+	await get_tree().process_frame
+	assert_eq(bar.value, scrolled,
+		"an unrelated edit must not reset the rendered reader's place")
+
+	body.apply_settings({"file_path": second})
+	await get_tree().process_frame
+	assert_eq(bar.value, 0.0, "a document change starts at the top")
+
+	DirAccess.remove_absolute(first)
+	DirAccess.remove_absolute(second)
+
 func _write_probe(path: String, text: String):
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	file.store_string(text)

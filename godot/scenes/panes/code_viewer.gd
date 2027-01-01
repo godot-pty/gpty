@@ -23,6 +23,10 @@ var _content := ""
 ## source at the renderer's cap is exactly where an appended notice would be
 ## cut — and the notice it shows above the body instead.
 var _source := ""
+## The source the rendered view last displayed. A settings refresh (rename,
+## font size, language) re-enters `_refresh_view` with the same source, and
+## only a new document should send the rendered view back to line 0.
+var _rendered_source := ""
 var _notice := ""
 var _show_rendered := false
 ## The two scroll chevrons over the body, rebound to whichever view is shown.
@@ -194,7 +198,9 @@ func _refresh_view():
 	if _show_rendered:
 		_markdown.set_source_notice(_notice)
 		_markdown.render_now(_source)
-	_markdown.scroll_to_line(0)
+		if _source != _rendered_source:
+			_rendered_source = _source
+			_markdown.scroll_to_line(0)
 	# The ring names only the buttons on screen: the view toggle is hidden for
 	# anything that is not Markdown, and a one-member ring is a stop with no wrap.
 	KeyboardFocus.ring(KeyboardFocus.reachable_children(_toolbar))
