@@ -1427,3 +1427,20 @@ in range is rewritten to mention_bbcode(&mentions[N]) instead of staying text as
 promises. Recipe: Render a note containing a real [[target]] plus a literal
 \u{1e}\u{1f}0\u{1f}\u{1e} inside a fenced code block; the fence contains a clickable gpty-note link.
 Consequence inferred, not reproduced.
+
+## SEC-71
+
+**Match startup-evaluation env keys case-insensitively on Windows** - SEC-65 made the `GPTY_*`
+entries in `BLOCKED_ENV_KEYS` match case-insensitively on Windows, but the startup-evaluation
+entries (`PROMPT_COMMAND`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `ZDOTDIR`, `PERL5OPT`, `PERL5LIB`,
+`PYTHONSTARTUP`, `NODE_OPTIONS`, `RUBYOPT`, `LESSOPEN`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`,
+`GIT_PAGER`, `PAGER`) still compare exact-case in `crates/gpty-core/src/pty.rs`
+(`blocked_env_key_for`). Windows environment names are case-insensitive, so an entry spelled
+`node_options` or `pythonstartup` survives `sanitize_envs` and a native Windows child (Node, Python,
+Ruby and git read the Win32 environment case-insensitively) sees the uppercase variable - the same
+startup-evaluation code-execution path the blocklist closes on Unix. Match every blocked key
+case-insensitively on Windows except the Unix-only dynamic-loader names (`LD_*`, `DYLD_*`), whose
+lowercase variants are inert; extend the Windows-only `sanitize_envs` test with a lowercase
+startup-evaluation key and keep `ld_preload` surviving. The Windows runtime behavior was not
+executed in this round (Linux host); the platform rule is testable on every platform through
+`blocked_env_key_for`.
