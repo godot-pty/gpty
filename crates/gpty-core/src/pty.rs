@@ -50,7 +50,8 @@ pub const WRITER_QUEUE_CHUNKS: usize = 16;
 /// shell, where the value comes from the user rather than from a file. On
 /// Windows, where environment names are case-insensitive, every entry except
 /// the Unix-only dynamic-loader names (`LD_*`, `DYLD_*`) is matched
-/// case-insensitively (see [`blocked_env_key`]).
+/// case-insensitively, as are the dynamic [`BLOCKED_ENV_PREFIXES`] (see
+/// [`blocked_env_key`]).
 const BLOCKED_ENV_KEYS: &[&str] = &[
     // Dynamic-loader injection.
     "LD_PRELOAD",
@@ -69,6 +70,8 @@ const BLOCKED_ENV_KEYS: &[&str] = &[
     "SHELLOPTS",
     "PS4",
     "ZDOTDIR",
+    // Xonsh startup rc - the same shell-startup class as ZDOTDIR.
+    "XONSHRC",
     // Interpreter/tool startup evaluation: evaluated by the next program the
     // pane launches.
     "PERL5OPT",
@@ -81,11 +84,20 @@ const BLOCKED_ENV_KEYS: &[&str] = &[
     "PYTHONPATH",
     "PYTHONHOME",
     "NODE_OPTIONS",
+    // OpenSSL config: a named config can load engines and providers, so any
+    // program linking OpenSSL runs what it names.
+    "OPENSSL_CONF",
     "RUBYOPT",
     "LESSOPEN",
     "GIT_SSH_COMMAND",
     "GIT_EXTERNAL_DIFF",
     "GIT_PAGER",
+    // Git config-by-environment: git reads the named global/system config or
+    // the numbered KEY/VALUE pairs, which can set core.pager, aliases,
+    // core.fsmonitor, core.sshCommand and hooks.
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_COUNT",
     "PAGER",
     // Event-channel vars injected as trusted runtime values by start_shell().
     "GPTY_EVENT_SOCKET",
@@ -109,6 +121,13 @@ const BLOCKED_ENV_KEYS: &[&str] = &[
     // has no use for it, and file-supplied env must not set it.
     "GPTY_TEST_USER_DIR",
 ];
+
+/// Environment names blocked by prefix because their suffix is caller-chosen.
+///
+/// Git config-by-environment accepts numbered `GIT_CONFIG_KEY_<n>` and
+/// `GIT_CONFIG_VALUE_<n>` pairs; blocking `GIT_CONFIG_COUNT` alone does not
+/// stop them.
+const BLOCKED_ENV_PREFIXES: &[&str] = &["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
 
 /// Environment keys removed from every child process gpty spawns — terminal
 /// shells here, and (through `SessionOpenRequest::strip_env`) the Inspector's
@@ -145,24 +164,36 @@ fn blocked_env_key(key: &str) -> bool {
 /// inherited-env strip removed, and one spelled `node_options` would be read
 /// as `NODE_OPTIONS` by a native Windows child. Only the Unix-only
 /// dynamic-loader names (`LD_*`, `DYLD_*`) stay exact-case — their lowercase
-/// variants are inert on Windows.
+/// variants are inert on Windows. The dynamic [`BLOCKED_ENV_PREFIXES`] follow
+/// the same rule: exact-case on Unix, case-insensitive on Windows.
 fn blocked_env_key_for(key: &str, windows: bool) -> bool {
-    BLOCKED_ENV_KEYS.iter().any(|blocked| {
+    let exact = BLOCKED_ENV_KEYS.iter().any(|blocked| {
         let unix_only_loader = blocked.starts_with("LD_") || blocked.starts_with("DYLD_");
         if windows && !unix_only_loader {
             blocked.eq_ignore_ascii_case(key)
         } else {
             *blocked == key
         }
-    })
+    });
+    exact
+        || BLOCKED_ENV_PREFIXES.iter().any(|prefix| {
+            if windows {
+                key.as_bytes()
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+            } else {
+                key.starts_with(prefix)
+            }
+        })
 }
 
 /// Filter `KEY=VALUE` environment entries from settings/layouts/profiles.
 ///
 /// Drops entries without `=`, with an empty or malformed key (must match
-/// `[A-Za-z_][A-Za-z0-9_]*`), and keys in [`BLOCKED_ENV_KEYS`] (exact case on
-/// Unix; on Windows every key except the Unix-only `LD_*`/`DYLD_*` loader
-/// names matches case-insensitively, where env names are case-insensitive).
+/// `[A-Za-z_][A-Za-z0-9_]*`), keys in [`BLOCKED_ENV_KEYS`], and keys matching
+/// [`BLOCKED_ENV_PREFIXES`] (exact case on Unix; on Windows every key except
+/// the Unix-only `LD_*`/`DYLD_*` loader names matches case-insensitively,
+/// where env names are case-insensitive).
 pub fn sanitize_envs(envs: &[String]) -> Vec<(String, String)> {
     let mut out = Vec::with_capacity(envs.len());
     for e in envs {
@@ -881,6 +912,13 @@ mod tests {
             s("GIT_SSH_COMMAND=evil"),
             s("GIT_EXTERNAL_DIFF=evil"),
             s("GIT_PAGER=evil"),
+            s("GIT_CONFIG_GLOBAL=/tmp/gitconfig"),
+            s("GIT_CONFIG_SYSTEM=/tmp/gitconfig"),
+            s("GIT_CONFIG_COUNT=1"),
+            s("GIT_CONFIG_KEY_0=core.pager"),
+            s("GIT_CONFIG_VALUE_0=evil"),
+            s("OPENSSL_CONF=/tmp/openssl.cnf"),
+            s("XONSHRC=/tmp/xonsh"),
             s("PAGER=evil"),
             s("EDITOR=vim"),
         ];
@@ -911,9 +949,23 @@ mod tests {
         assert!(blocked_env_key_for("node_options", true));
         assert!(blocked_env_key_for("PythonStartup", true));
         assert!(blocked_env_key_for("GIT_SSH_COMMAND", true));
+        assert!(blocked_env_key_for("git_config_global", true));
+        assert!(blocked_env_key_for("git_config_system", true));
+        assert!(blocked_env_key_for("git_config_count", true));
+        assert!(blocked_env_key_for("git_config_key_0", true));
+        assert!(blocked_env_key_for("GIT_CONFIG_VALUE_0", true));
+        assert!(blocked_env_key_for("openssl_conf", true));
+        assert!(blocked_env_key_for("xonshrc", true));
+        assert!(blocked_env_key_for("GIT_CONFIG_KEY_0", false));
+        assert!(blocked_env_key_for("GIT_CONFIG_GLOBAL", false));
         assert!(blocked_env_key_for("GPTY_SECRET", false));
         assert!(!blocked_env_key_for("gpty_secret", false));
         assert!(!blocked_env_key_for("node_options", false));
+        assert!(!blocked_env_key_for("git_config_global", false));
+        assert!(!blocked_env_key_for("git_config_key_0", false));
+        assert!(!blocked_env_key_for("git_config_value_0", false));
+        assert!(!blocked_env_key_for("openssl_conf", false));
+        assert!(!blocked_env_key_for("xonshrc", false));
         // The Unix-only dynamic loaders stay exact-case.
         assert!(blocked_env_key_for("LD_PRELOAD", true));
         assert!(!blocked_env_key_for("ld_preload", true));
@@ -928,6 +980,10 @@ mod tests {
             s("gpty_socket=y"),
             s("node_options=--require=/tmp/x.js"),
             s("pythonstartup=/tmp/x.py"),
+            s("git_config_global=/tmp/gitconfig"),
+            s("git_config_key_0=core.pager"),
+            s("openssl_conf=/tmp/openssl.cnf"),
+            s("xonshrc=/tmp/xonsh"),
             s("ld_preload=/x.so"),
             s("HOME=C:\\"),
         ];
