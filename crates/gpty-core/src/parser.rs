@@ -81,14 +81,17 @@ impl LineParser {
         self.handler.declared_state.take()
     }
 
-    /// Discard the pending partial line (`current_line` and `cr_stash`)
-    /// without disturbing the parser's escape-sequence state. Used when a
-    /// capture starts mid-chunk: bytes after the triggering line were already
-    /// fed here, and their partial tail must not merge with the first line
-    /// completed after the capture ends.
+    /// Reset all parser state to the ground state: the pending partial line
+    /// (`current_line` and `cr_stash`), any in-flight escape sequence (vte's
+    /// partial CSI/UTF-8 state and the escape-string guard's open OSC or
+    /// pending ESC), and the tracked cursor row. Used when a capture starts
+    /// mid-chunk: bytes after the triggering line were already fed here, and
+    /// neither their partial text nor their unfinished sequence state may
+    /// swallow or merge with the first line completed after the capture ends.
     pub fn discard_partial(&mut self) {
-        self.handler.current_line.clear();
-        self.handler.cr_stash = None;
+        self.parser = Parser::new();
+        self.strings = EscapeStringGuard::new();
+        self.handler = Handler::default();
     }
 }
 
@@ -398,6 +401,32 @@ mod tests {
         assert!(p.feed(b"stashed\r").is_empty());
         p.discard_partial();
         assert_eq!(p.feed(b"\n"), vec![""]);
+    }
+
+    #[test]
+    fn discard_partial_resets_escape_sequence_state() {
+        // A capture can start on a chunk whose trailing bytes end mid-CSI or
+        // mid-OSC. Those withheld bytes must not leave the parser inside the
+        // sequence, swallowing the first post-capture line as payload.
+        let mut p = LineParser::new();
+        assert!(p.feed(b"partial\x1b[3").is_empty());
+        p.discard_partial();
+        assert_eq!(p.feed(b"\n_TAIL\n"), vec!["", "_TAIL"]);
+
+        assert!(p.feed(b"partial\x1b]0;tit").is_empty());
+        p.discard_partial();
+        assert_eq!(p.feed(b"le\x07rest\n"), vec!["lerest"]);
+    }
+
+    #[test]
+    fn discard_partial_resets_cursor_row() {
+        // A withheld tail that moved the cursor must not make a following
+        // CUP to that same row look like a same-row repositioning (which
+        // would withhold a real line break).
+        let mut p = LineParser::new();
+        assert!(p.feed(b"\x1b[5;1H").is_empty());
+        p.discard_partial();
+        assert_eq!(p.feed(b"abc\x1b[5;1H"), vec!["abc"]);
     }
 
     #[test]

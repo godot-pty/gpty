@@ -1150,9 +1150,10 @@ async fn run_terminal_task(
                             if let Some(deadline) = ctx.apply_match(matched) {
                                 // A capture started mid-chunk: bytes after the
                                 // triggering line were already fed to the
-                                // parser, so drop its pending partial line and
-                                // stop treating the rest of this batch as
-                                // normal output (parse/history/state/match).
+                                // parser, so reset its pending text and
+                                // in-flight sequence state and stop treating
+                                // the rest of this batch as normal output
+                                // (parse/history/state/match).
                                 line_parser.discard_partial();
                                 declared = None;
                                 keep_lines = index + 1;
@@ -2981,8 +2982,9 @@ mod tests {
 
     /// When the trigger line and a trailing partial line arrive in the same
     /// PTY chunk, the capture starts only after `LineParser::feed` has parsed
-    /// the whole chunk. The pending partial is capture content and must be
-    /// discarded, not completed by the first line printed after the capture.
+    /// the whole chunk. The pending partial (here ending mid-CSI) is capture
+    /// content and must be discarded, not completed by the first line printed
+    /// after the capture or allowed to swallow it as escape payload.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn capture_trigger_chunk_discards_trailing_partial_line() {
@@ -3002,7 +3004,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let go = tmp.path().join("go");
         let script = format!(
-            "stty -echo; printf 'BEGIN\\nWITHHELD_PART'; \
+            "stty -echo; printf 'BEGIN\\nWITHHELD_PART\\033[3'; \
              while [ ! -f '{go}' ]; do sleep 0.02; done; \
              printf '_TAIL\\n'; sleep 5",
             go = go.display(),
