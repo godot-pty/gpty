@@ -42,6 +42,68 @@ pub const DEFAULT_DISPATCH_TIMEOUT: std::time::Duration = std::time::Duration::f
 #[cfg(unix)]
 const SOCKET_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// Retry interval for a failed accept in either platform's accept loop.
+#[cfg(any(unix, windows))]
+const ACCEPT_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Consecutive accept failures allowed before the loop gives up instead of
+/// spinning.
+///
+/// ~5 s at [`ACCEPT_RETRY_INTERVAL`]: long enough for a genuinely transient
+/// failure to clear, short enough that a persistently broken listener (on
+/// Windows, a pipe name owned by another process) stops the loop instead of
+/// burning a core and flooding the log. On Windows it bounds startup creates;
+/// on Unix it bounds consecutive `accept()` errors after bind.
+#[cfg(any(unix, windows))]
+const ACCEPT_FAILURE_ATTEMPTS: u32 = 50;
+
+/// Consecutive-failure state for the Unix accept loop.
+///
+/// A failed `accept()` sleeps [`ACCEPT_RETRY_INTERVAL`] before retrying and
+/// gives up once more than [`ACCEPT_FAILURE_ATTEMPTS`] failures happen in a
+/// row; a successful accept resets the count.
+#[cfg(unix)]
+struct AcceptBackoff {
+    consecutive_failures: u32,
+}
+
+#[cfg(unix)]
+impl AcceptBackoff {
+    fn new() -> Self {
+        Self {
+            consecutive_failures: 0,
+        }
+    }
+
+    fn accepted(&mut self) {
+        self.consecutive_failures = 0;
+    }
+
+    /// Record a failed accept: `Err` once the cap is passed, otherwise the
+    /// delay the loop must sleep before retrying.
+    fn failed(
+        &mut self,
+        error: io::Error,
+        socket_path: &str,
+    ) -> Result<std::time::Duration, io::Error> {
+        self.consecutive_failures += 1;
+        if self.consecutive_failures > ACCEPT_FAILURE_ATTEMPTS {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "IPC accept failed {} times in a row on {socket_path}: {error}",
+                    self.consecutive_failures
+                ),
+            ));
+        }
+        log::error!(
+            "IPC accept error on {socket_path}: {error} (consecutive failure {}/{ACCEPT_FAILURE_ATTEMPTS})",
+            self.consecutive_failures
+        );
+        Ok(ACCEPT_RETRY_INTERVAL)
+    }
+}
+
 /// A boxed, cloneable async handler function.
 ///
 /// Receives the parsed `params` value (or `Value::Null` when absent)
@@ -230,9 +292,11 @@ impl IpcServer {
             log::info!("IPC server listening on {}", self.socket_path);
 
             let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+            let mut backoff = AcceptBackoff::new();
             loop {
                 match listener.accept().await {
                     Ok((stream, _addr)) => {
+                        backoff.accepted();
                         if !peer_uid_matches(&stream) {
                             log::warn!("IPC connection rejected: peer UID mismatch");
                             drop(stream);
@@ -261,7 +325,8 @@ impl IpcServer {
                         });
                     }
                     Err(e) => {
-                        log::error!("IPC accept error: {e}");
+                        let delay = backoff.failed(e, &self.socket_path)?;
+                        tokio::time::sleep(delay).await;
                     }
                 }
             }
@@ -309,7 +374,7 @@ impl IpcServer {
                         // must not look alive.
                         if !created_any {
                             startup_failures += 1;
-                            if startup_failures > PIPE_STARTUP_ATTEMPTS {
+                            if startup_failures > ACCEPT_FAILURE_ATTEMPTS {
                                 return Err(io::Error::new(
                                     io::ErrorKind::AlreadyExists,
                                     format!(
@@ -321,7 +386,7 @@ impl IpcServer {
                             }
                         }
                         log::error!("IPC pipe create error: {e} (raw {:?})", e.raw_os_error());
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        tokio::time::sleep(ACCEPT_RETRY_INTERVAL).await;
                         continue;
                     }
                 };
@@ -405,14 +470,6 @@ impl IpcServer {
         })
     }
 }
-
-/// Startup creates to allow before calling a pipe name unusable.
-///
-/// ~5 s at the 100 ms retry interval: long enough for a genuinely transient
-/// failure to clear, short enough that a name owned by another instance makes
-/// this one quit instead of running without a control surface.
-#[cfg(windows)]
-const PIPE_STARTUP_ATTEMPTS: u32 = 50;
 
 /// True when a named-pipe create failed because another process owns the name.
 ///
@@ -973,6 +1030,45 @@ mod tests {
             let path = dir.path().join(format!("{name}.sock"));
             let path = path.to_str().expect("the temp path is UTF-8").to_string();
             (dir, path)
+        }
+
+        #[test]
+        fn accept_failures_back_off_then_give_up_and_a_success_resets_the_cap() {
+            let path = "/tmp/gpty-accept-backoff-test.sock";
+            let emfile = || io::Error::from_raw_os_error(libc::EMFILE);
+            let expected_kind = emfile().kind();
+
+            let mut backoff = AcceptBackoff::new();
+            for _ in 0..ACCEPT_FAILURE_ATTEMPTS {
+                let delay = backoff
+                    .failed(emfile(), path)
+                    .expect("a failure within the cap returns a retry delay");
+                assert_eq!(delay, ACCEPT_RETRY_INTERVAL);
+            }
+            let error = backoff
+                .failed(emfile(), path)
+                .expect_err("the failure past the cap must stop the accept loop");
+            assert_eq!(error.kind(), expected_kind);
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("{} times in a row", ACCEPT_FAILURE_ATTEMPTS + 1)),
+                "the error names the consecutive failure count: {error}"
+            );
+
+            let mut backoff = AcceptBackoff::new();
+            for _ in 0..ACCEPT_FAILURE_ATTEMPTS {
+                backoff
+                    .failed(emfile(), path)
+                    .expect("retries below the cap are allowed");
+            }
+            backoff.accepted();
+            assert_eq!(
+                backoff
+                    .failed(emfile(), path)
+                    .expect("a successful accept must reset the failure count"),
+                ACCEPT_RETRY_INTERVAL
+            );
         }
 
         /// The credential path itself, not just its effect on the accept loop:

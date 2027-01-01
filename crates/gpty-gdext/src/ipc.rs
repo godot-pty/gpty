@@ -388,11 +388,11 @@ pub async fn start_ipc_server_inner(socket_path: &str) {
         server.serve().await
     };
     if let Err(e) = served {
-        // The server never started, so this instance cannot serve the pane
-        // API. Quitting is the correct outcome — a second window whose socket
-        // was refused is a workspace nothing can reach — and the reason is
-        // recorded for the GUI to show as it goes. `serve()` returns only
-        // before the accept loop, so any error here is fatal to the API.
+        // The server failed to bind or gave up on a persistently failing
+        // accept loop, so this instance cannot serve the pane API. Quitting
+        // is the correct outcome — a second window whose socket was refused,
+        // or a window whose listener stopped, is a workspace nothing can
+        // reach — and the reason is recorded for the GUI to show as it goes.
         log::error!("IPC server error: {e}");
         // One short line for the toast (the log above carries the path and the
         // reason): a toast is read at a glance, and `OS.alert` is not an option
@@ -402,7 +402,7 @@ pub async fn start_ipc_server_inner(socket_path: &str) {
         let reason = if e.kind() == std::io::ErrorKind::AlreadyExists {
             "Another gPTY window is already running — this one will close.".to_string()
         } else {
-            "gPTY could not start its control socket — this window will close.".to_string()
+            "gPTY's control socket is unavailable — this window will close.".to_string()
         };
         if let Some(mut slot) = gpty_core::lock::lock_or_warn(&STARTUP_FAILURE, "startup failure") {
             *slot = Some(reason);
