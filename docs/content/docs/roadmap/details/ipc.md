@@ -942,17 +942,34 @@ Commits: 24071fa
 
 ## IPC-51
 
-**Back off and cap the Unix IPC accept loop** - `crates/gpty-ipc/src/server.rs:263` The Unix accept
-loop logs the error and immediately retries with no delay. Unlike the Windows branch (which caps
-retries and sleeps 100 ms between attempts), a persistent accept failure — `EMFILE`/`ENFILE` (fd
-exhaustion), or a listener in a bad state — turns this into a hot spin loop that burns a core and
-floods the log at full speed. Add a small backoff/sleep on the error path (ideally with a bounded
-number of consecutive failures before giving up, mirroring `PIPE_STARTUP_ATTEMPTS`). Verified
-2026-12-15: The Unix arm (263-265) only logs and falls through to the loop tail (267), with no
-backoff or failure cap, while the Windows branch explicitly bounds retries (276-298); a persistent
-accept failure (EMFILE) spins and floods the log. Recipe: Drive the process to fd exhaustion (or
-otherwise make accept() fail persistently) and watch the Unix accept loop spin, burning a core and
-logging at full rate. Consequence inferred, not reproduced.
+**Back off and cap the Unix IPC accept loop** - implemented in `267a9d8` (`fix(ipc): back off and
+cap the Unix IPC accept loop`, `Cause: platform-parity`): `crates/gpty-ipc/src/server.rs` now shares
+`ACCEPT_RETRY_INTERVAL` (100 ms) and `ACCEPT_FAILURE_ATTEMPTS` (50) across both platform accept
+loops. The Unix arm keeps an `AcceptBackoff` state: each failed `accept()` increments the
+consecutive count, logs `(consecutive failure N/50)` and sleeps 100 ms before retrying; more than 50
+consecutive failures return an `io::Error` naming the count and socket path (about 5 s of backoff
+before giving up), and any successful accept resets the count. The Windows pipe-create loop keeps
+its existing pre-`created_any` cap and now uses the same two constants. Reproduced before the fix:
+with `RLIMIT_NOFILE` lowered below the next free descriptor and one connection queued on a
+`UnixListener`, the old immediate-retry arm produced 100,000 `EMFILE` accept failures in 125 ms; the
+error path no longer spins or floods the log. Sibling sweep in the same commit:
+`crates/gpty-gdext/src/ipc.rs` updates the stale comment and toast string that assumed `serve()`
+only fails before the accept loop.
+
+Test in `crates/gpty-ipc/src/server.rs`:
+`accept_failures_back_off_then_give_up_and_a_success_resets_the_cap` covers the 100 ms retry delay
+for the first 50 failures, the cap error's kind and consecutive-count message on the 51st, and the
+reset after `accepted()`; the existing Unix accept tests (`round_trip`,
+`connection_limit_drops_excess_connections`, socket probe/refuse) still pass. Verification: `cargo
+test -p gpty-ipc` (64 unit + 2 integration passed), `cargo clippy -p gpty-ipc --all-targets -- -D
+warnings`, `cargo fmt --all -- --check`, `cargo check -p gpty-gdext --lib`, `cargo check -p gpty-ipc
+--tests --target x86_64-unknown-freebsd`, `python3 scripts/docs-check`, `./scripts/build-docs
+--check`, `./scripts/roadmap audit`.
+
+Doc mirrors: `docs/content/docs/agents/security.md` IPC framing paragraph (the backoff/cap and its
+test), `godot/docs.json` rebuilt.
+
+Commits: 267a9d8
 
 ## IPC-52
 
