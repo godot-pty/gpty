@@ -648,15 +648,35 @@ pub fn delete_vault_note(root: &str, rel_path: &str) -> Result<(), NoteError> {
 
 /// Rename one note within the vault, refusing to replace anything.
 ///
-/// Both paths obey the walk's vocabulary and the destination's directory
-/// must resolve inside the vault (same rule as a create). The source
-/// **entry** moves — a symlinked note moves as a link, its target untouched —
-/// and the destination is claimed with `create_new` before the rename, so an
+/// Both paths obey the walk's vocabulary, and the source and destination
+/// directories must resolve inside the vault (same rule as a create or
+/// delete), so a directory symlinked out of the vault can neither move an
+/// outside note in nor claim a destination outside. The source **entry**
+/// moves — a symlinked note moves as a link, its target untouched — and the
+/// destination is claimed with `create_new` before the rename, so an
 /// existing note is [`NoteError::Exists`], never overwritten; the claim is
 /// the only file a failed rename can leave behind, and it is removed then.
 pub fn rename_vault_note(root: &str, rel_path: &str, new_rel_path: &str) -> Result<(), NoteError> {
     let path = note_path(root, rel_path)?;
     let dest = note_path(root, new_rel_path)?;
+    let Some(src_dir) = path.parent() else {
+        return Err(NoteError::BadPath(format!(
+            "{rel_path}: its directory does not exist"
+        )));
+    };
+    // A source whose parent is missing or not a directory names an entry that
+    // is not there: keep the NotFound the metadata check used to report.
+    let src_dir =
+        file::ensure_directory_inside(root, src_dir, rel_path).map_err(|error| match error {
+            file::FsError::BadPath(_) => NoteError::NotFound,
+            error => error.into(),
+        })?;
+    let Some(src_name) = path.file_name() else {
+        return Err(NoteError::BadPath(format!(
+            "{rel_path}: its directory does not exist"
+        )));
+    };
+    let path = src_dir.join(src_name);
     let meta = std::fs::metadata(&path).map_err(|_| NoteError::NotFound)?;
     if !meta.is_file() {
         return Err(NoteError::NotFound);
@@ -3484,6 +3504,17 @@ mod tests {
             rename_vault_note(&root, "missing.md", "x.md").unwrap_err(),
             NoteError::NotFound
         );
+        assert_eq!(
+            rename_vault_note(&root, "gone/note.md", "x.md").unwrap_err(),
+            NoteError::NotFound,
+            "a vanished source parent means the note is already absent"
+        );
+        fs::write(vault.join("plain.md"), "not a directory").unwrap();
+        assert_eq!(
+            rename_vault_note(&root, "plain.md/note.md", "x.md").unwrap_err(),
+            NoteError::NotFound,
+            "a source parent that is not a directory contains no note"
+        );
         assert!(
             !vault.join("x.md").exists(),
             "a refused rename leaves no claim behind"
@@ -3718,6 +3749,22 @@ mod tests {
         );
         assert!(vault.join("note.md").exists());
         assert!(!outside.join("x.md").exists());
+
+        fs::write(outside.join("a.md"), "outside").unwrap();
+        std::os::unix::fs::symlink(&outside, vault.join("src")).unwrap();
+        assert_eq!(
+            rename_vault_note(&root, "src/a.md", "moved.md").unwrap_err(),
+            NoteError::Outside
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("a.md")).unwrap(),
+            "outside",
+            "a rename must not move an outside note into the vault"
+        );
+        assert!(
+            !vault.join("moved.md").exists(),
+            "a refused rename leaves no destination claim behind"
+        );
     }
 
     #[cfg(unix)]
