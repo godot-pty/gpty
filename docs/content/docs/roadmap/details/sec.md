@@ -1383,19 +1383,21 @@ Commits: 0aed742
 
 ## SEC-68
 
-**Percent-encode file paths before building file URIs** - _fill stores path.path_join(file_name)
-verbatim (godot/scenes/panes/file_tree.gd:193) and the open handler builds OPEN_SCHEME + path with
-no encoding (:128), while is_real_absolute_path only checks absoluteness and absence of res://
-(base_persistence_manager.gd:55-56). A name containing #, ?, % or a space makes the URI parser
-resolve a different target than the raw path printed in the confirm dialog (:130), so the user
-confirms one path while OS.shell_open receives another. Percent-encode each segment with
-String.uri_encode() before concatenation so the confirmed path and the opened URI cannot diverge.
-Add a test that opens files named "notes#draft.txt" and "50% off.txt" and asserts the emitted URI
-round-trips to the exact path.
+**Percent-encode file paths before building file URIs** - `FileTreePane.file_uri`
+(`godot/scenes/panes/file_tree.gd`) now splits a path on `/` and percent-encodes every segment with
+`String.uri_encode()` before `OPEN_SCHEME` is prepended (a Windows drive colon stays raw; drive/UNC
+backslashes are normalized to `/`), and `_confirm_open` uses it instead of `OPEN_SCHEME + path`. A
+file named `notes#draft.txt` or `50% off.txt` now produces `file:///.../notes%23draft.txt` and
+`file:///.../50%25%20off.txt`, so the URI parser resolves the exact raw path the confirmation dialog
+shows instead of truncating at `#` or mis-parsing `% `.
+`test_file_tree_system_open_percent_encodes_reserved_characters` opens both files through the tree's
+system path and asserts the emitted URI round-trips to the exact path;
+`test_file_uri_percent_encodes_each_segment_and_keeps_the_drive` pins `?`/`#`/`%`/space and the
+Windows drive shape. Docs: `agents/gdscript.md`, `agents/pitfalls.md`, `agents/security.md`;
+`godot/docs.json` rebuilt. Verified with GUT on the pinned 4.7.2 (`test_pane_file_sinks.gd` 18/18,
+`test_file_tree.gd` 10/10), `python3 scripts/docs-check` and `./scripts/build-docs`.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: res://tests/unit/test_ocr_repro_33.gd *
-test_reserved_characters_reach_shell_open_unencoded 1/1 passed.. Command:
-`GODOT=/tmp/godot-4.7.2/godot ./scripts/gut-check test_ocr_repro_33.gd`.
+Commits: 5dfda33
 
 ## SEC-69
 
