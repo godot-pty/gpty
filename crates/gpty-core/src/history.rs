@@ -594,12 +594,13 @@ impl PaneHistory {
         self.queue.pending()
     }
 
-    /// Commit everything pushed so far and return whether the queue drained.
+    /// Commit everything queued so far and return whether it reached the store.
     ///
-    /// `true` only when every pushed line was committed: a batch the store
-    /// rejected (or a poisoned store lock) was dropped, and `false` stays for
-    /// the rest of the queue's lifetime even after the queue drains. Also
-    /// `false` if the wait timed out with lines still pending.
+    /// `false` if a batch the store rejected (or a poisoned store lock) was
+    /// dropped, or if the wait timed out with lines still pending. Once a
+    /// batch is lost, `false` stays for the rest of the queue's lifetime even
+    /// after the queue drains. Lines evicted past the retention window or
+    /// pushed after the queue closed are not counted as failures.
     ///
     /// Called on shutdown (a process exit does not run the writer thread to
     /// completion) and by tests, so a restart sees the output printed just
