@@ -369,9 +369,11 @@ Each is either accepted for the current scope or tracked as a roadmap item.
   `/run/user/<uid>` (Linux) or `$TMPDIR` (macOS), then a private state directory of your own
   (`$XDG_STATE_HOME/gpty` or `$HOME/.local/state/gpty`, created 0700), and only then
   `/tmp/gpty-<uid>.sock`. That last path is predictable in a world-writable directory: socket
-  ownership and mode are validated before use, so nobody can read or spoof traffic, but another user
-  can pre-create the path and deny service. It is reached only when no private directory exists or
-  can be created.
+  ownership and mode are validated before use, and an absent path is only accepted when its
+  containing directory is owned by you and inaccessible to group/other, so a missing `/tmp` socket
+  is refused rather than auto-spawned there (closing the window where another user could bind the
+  name between validation and connect). Another user can still pre-create the path and deny
+  service. It is reached only when no private directory exists or can be created.
 - **A program in a pane can read and drive every other pane.** Every pane's shell is a child of the
   GUI and runs as you, so it passes the control socket's one gate (same user). The PTY layer strips
   `GPTY_SOCKET` and `GPTY_SECRET` from a pane's environment, but the default socket path is derived

@@ -291,6 +291,27 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn client_refuses_absent_socket_in_world_writable_dir() {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let dir = tmp.path().join("shared");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let path = dir.join("client-shared.sock");
+            let client = IpcClient::new(path.to_str().expect("UTF-8"), Duration::from_secs(1));
+            let err = client
+                .call("listPanes", None)
+                .await
+                .expect_err("absent socket in a shared directory must be refused");
+            match err {
+                ClientError::Connection(e) => {
+                    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+                }
+                other => panic!("expected a connection refusal, got {other:?}"),
+            }
+        }
+
+        #[tokio::test]
         async fn client_timeout() {
             let tmp = tempfile::TempDir::new().expect("temp dir");
             let socket_path = tmp

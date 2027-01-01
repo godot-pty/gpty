@@ -75,8 +75,10 @@ fn is_secure_runtime_dir(path: &str, uid: u32) -> bool {
 /// it is user-owned and inaccessible to group/other. Then a private state
 /// directory of our own ([`private_state_dir`]). Only then the session temp
 /// directory: `/tmp/gpty-<uid>.sock` is predictable in a world-writable place,
-/// so another user can hold the path and deny the control surface (owner and
-/// mode are validated, so it is denial of service and not a spoof). Windows:
+/// so another user can hold the path and deny the control surface (an absent
+/// path in a world-writable directory is refused by the client, and an
+/// existing socket's owner and mode are validated, so it is denial of service
+/// and not a spoof). Windows:
 /// `\\.\pipe\gpty`, whose namespace the creating user's ACL covers.
 pub fn default_socket_path() -> String {
     if let Ok(val) = std::env::var("GPTY_SOCKET")
@@ -273,9 +275,10 @@ fn local_app_dir(base: &str) -> Option<std::path::PathBuf> {
 /// A private state directory when one can be had ([`private_state_dir`]),
 /// otherwise the uid-suffixed path in the session temp directory. That last
 /// resort is squattable — predictable in a world-writable place — so anything
-/// above it is tried first; the socket itself is still validated (owner, mode)
-/// before either side uses it, which makes squatting a denial of service rather
-/// than a way in.
+/// above it is tried first; the client validates an existing socket's owner
+/// and mode before use and refuses an absent path whose containing directory
+/// is not private, so squatting can deny the control surface but never become
+/// a way in.
 #[cfg(unix)]
 fn fallback_socket_path(uid: u32) -> String {
     match private_state_dir(uid) {
@@ -305,8 +308,12 @@ pub fn default_event_socket_path() -> String {
 /// gpty socket is owned by the current user and inaccessible to
 /// group/other (the server chmods it 0600).
 ///
-/// A missing file is NOT an error — the socket may not exist yet (the
-/// daemon auto-spawns the GUI); `connect` fails naturally in that case.
+/// A missing file is accepted only when its containing directory is private
+/// to this user (owned by the current uid, no group/other access - the same
+/// rule as [`is_secure_runtime_dir`]): the socket may not exist yet (the
+/// daemon auto-spawns the GUI), but an absent path in a world-writable
+/// directory could be bound by another user between this check and `connect`
+/// and would receive the request (and `GPTY_SECRET`), so it is refused.
 pub fn validate_socket_path(path: &str) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -317,9 +324,26 @@ pub fn validate_socket_path(path: &str) -> io::Result<()> {
                 "refusing relative GPTY_SOCKET path",
             ));
         }
+        // SAFETY: `geteuid` has no preconditions, cannot fail, and touches no memory.
+        let uid = unsafe { libc::geteuid() };
         let meta = match std::fs::metadata(path) {
-            Err(_) => return Ok(()),
             Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let dir = Path::new(path).parent().and_then(Path::to_str);
+                if dir.is_some_and(|dir| is_secure_runtime_dir(dir, uid)) {
+                    return Ok(());
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "refusing to connect: missing GPTY_SOCKET in a directory that is not private to this user",
+                ));
+            }
+            Err(e) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing to connect: cannot inspect GPTY_SOCKET: {e}"),
+                ));
+            }
         };
         if !meta.file_type().is_socket() {
             return Err(io::Error::new(
@@ -327,8 +351,6 @@ pub fn validate_socket_path(path: &str) -> io::Result<()> {
                 "refusing to connect: GPTY_SOCKET is not a socket",
             ));
         }
-        // SAFETY: `geteuid` has no preconditions, cannot fail, and touches no memory.
-        let uid = unsafe { libc::geteuid() };
         if meta.uid() != uid {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -442,10 +464,57 @@ mod tests {
         }
 
         #[test]
-        fn missing_file_is_ok() {
+        fn missing_file_in_private_dir_is_ok() {
             let tmp = tempfile::TempDir::new().expect("temp dir");
+            // `TempDir` is created 0700 and owned by this test's uid.
             let path = tmp.path().join("val-missing.sock");
             assert!(validate_socket_path(path.to_str().unwrap()).is_ok());
+        }
+
+        #[test]
+        fn missing_file_in_world_writable_dir_rejected() {
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let dir = tmp.path().join("shared");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let path = dir.join("val-missing.sock");
+            let err = validate_socket_path(path.to_str().unwrap())
+                .expect_err("absent socket in a world-writable directory must be refused");
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+
+        #[test]
+        fn missing_file_in_group_writable_dir_rejected() {
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let dir = tmp.path().join("group");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o770)).unwrap();
+            let path = dir.join("val-missing.sock");
+            assert!(validate_socket_path(path.to_str().unwrap()).is_err());
+        }
+
+        #[test]
+        fn missing_file_in_missing_dir_rejected() {
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let path = tmp.path().join("gone").join("val-missing.sock");
+            assert!(validate_socket_path(path.to_str().unwrap()).is_err());
+        }
+
+        /// Stat-then-bind: an absent socket in a shared directory is refused
+        /// before `connect`, and a socket bound there afterwards still fails
+        /// the mode gate.
+        #[test]
+        fn stat_then_bind_in_shared_dir_stays_refused() {
+            let tmp = tempfile::TempDir::new().expect("temp dir");
+            let dir = tmp.path().join("shared");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let path = dir.join("val-race.sock");
+            assert!(validate_socket_path(path.to_str().unwrap()).is_err());
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(validate_socket_path(path.to_str().unwrap()).is_err());
+            drop(listener);
         }
 
         #[test]
