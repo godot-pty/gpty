@@ -1401,23 +1401,32 @@ Commits: 5dfda33
 
 ## SEC-69
 
-**Resolve and validate bare adapter commands like pane programs** - `crates/gpty-gdext/src/ai.rs:52`
-The comment claims the adapter command is held "to the same standard as a terminal's command", but
-`validate_executable` deliberately lets bare program names through — it only validates path-like
-values and expects the *caller* to resolve a bare name through the child's `PATH` (see
-`gpty_core::pty::validate_executable`'s doc, which points at `validate_program`). For
-`BackendKind::Cli` no such caller-side validation exists: `AiSession` hands `config.command[0]`
-straight to `tokio::process::Command::new` (crates/gpty-ai/src/cli.rs `spawn_child`). So a
-pane-settings/profile value like `"command": ["gpty-adapter"]` is executed with PATH resolution but
-without the ownership/permission checks this block is supposed to guarantee. Resolve and validate
-the bare name here (e.g. `gpty_core::pty::validate_program(program, std::env::var_ok("PATH"))`) or
-reject non-absolute adapter programs outright. Verified 2026-12-15: gpty-gdext/src/ai.rs:52-56 calls
-validate_executable(program) which returns Ok for bare names (pty.rs:164); the proper gate for a
-program string is validate_program (pty.rs:388) which resolves bare names through PATH and validates
-the target with validate_untrusted_executable. A bare command[0] from settings is spawned by PATH
-lookup with no ownership/ancestor check. Recipe: Open a Cli session with command[0]="gpty-adapter"
-and a PATH dir containing a user-writable binary; AiSession spawns it without
-validate_untrusted_executable. Consequence inferred, not reproduced.
+**Resolve and validate bare adapter commands like pane programs** - `GptyAi::session_open`
+(`crates/gpty-gdext/src/ai.rs`) now validates a `BackendKind::Cli` adapter program with
+`gpty_core::pty::validate_program(program, std::env::var("PATH").ok().as_deref())` instead of
+path-only `validate_executable`. The adapter child inherits the GUI process's `PATH` (apart from the
+stripped workspace credentials), so a bare name such as `gpty-adapter` is resolved to the file the
+child would actually run and that resolved target must pass `validate_untrusted_executable` (regular
+file, not group/other-writable, owned by this user or root with no group/other-writable ancestor),
+while a path-like command keeps the path checks. This matches the gate terminal tiles
+(`PtyHandle::spawn_with_cwd`) and `cli_view` (`CliProcess::spawn`) already use.
+
+Reproduced 2027-01-01 pre-fix with the new GUT test
+`test_cli_adapter_bare_name_path_another_user_controls_is_refused` in
+`godot/tests/unit/test_inspector_pane.gd`: a bare `gpty-adapter-probe` resolving into a 0777
+directory prepended to `PATH` opened a CLI session (`_ensure_session()` true, status unchanged);
+after the fix the session is refused and the pane status contains `rejected`. The Rust-side
+resolution rules remain pinned by `pty::tests::a_bare_name_is_validated_after_path_resolution` in
+`crates/gpty-core/src/pty.rs`.
+
+Docs: `SECURITY.md` (Child processes hardening bullet) and `docs/content/docs/agents/security.md`
+(Inspector/adapter children bullet) now state the adapter program is resolved through `PATH` and
+held to the same check; `godot/docs.json` rebuilt. Verified with `cargo fmt --all -- --check`,
+`cargo clippy --workspace -- -D warnings`, `cargo test -p gpty-gdext` (91 passed), `cargo test -p
+gpty-core --lib pty::tests::` (27 passed), pinned Godot 4.7.2 GUT `test_inspector_pane.gd` (16/16),
+`python3 scripts/docs-check` and `./scripts/build-docs --check`. Fix commit: ed6f283b02.
+
+Commits: ed6f283
 
 ## SEC-70
 
