@@ -8,7 +8,7 @@ The body is `CodeViewerPane` (`godot/scenes/panes/code_viewer.gd`). It holds two
 
 The pane is a viewer, not an editor. There is no save path and no writable state: the file's bytes are read once on open, and the only way to see a newer version is the toolbar's **Reload** button. That is a deliberate trade — the pane's scroll position, selection and rendered/source mode belong to its document, so it is stable while you read.
 
-With nothing to show — a pane opened from the CLI or API, or one whose path no longer reads — the pane does not sit on a blank editor. It shows **No file open** and the two ways to open one (the File Tree, or the path in pane settings), and hides its toolbar until there is something to act on. A routed capture is content without a file, so it counts as something to show.
+An unset pane — opened from the CLI or API with no path — does not sit on a blank editor. It shows **No file open** and the two ways to open one (the File Tree, or the path in pane settings), and hides its toolbar until there is something to act on. A pane whose configured path cannot be read keeps that path and its toolbar (so **Reload** stays available), and its empty state names the failure and the path instead. A routed capture is content without a file, so it counts as something to show.
 
 ## When to use it
 
@@ -34,7 +34,7 @@ Panes do not spawn panes directly: the file tree emits a request and the workspa
 
 ## What it shows and how it is driven
 
-The file is read through one shared gate: the path must be absolute, must be a regular file (Godot's regular-file check rejects directories, devices and FIFOs before the GUI thread blocks on an open), and at most 1 MiB is read. A read that hits the cap still displays, with a truncation notice — appended to the text in source view, and shown as a banner above the body in rendered view.
+The file is read through one shared gate: the path must be absolute, must be a regular file (Godot's regular-file check rejects directories, devices and FIFOs before the GUI thread blocks on an open), and at most 1 MiB is read. A read that hits the cap still displays, with a truncation notice — appended to the text in source view, and shown as a banner above the body in rendered view. A path the gate refuses keeps its configured value and explains the refusal (missing or non-regular file, folder, relative path, unreadable file) in the pane's empty state rather than clearing the path.
 
 Syntax colouring is deliberately shallow: comment delimiters are registered for `gd`/`py` (`#`) and `rs`/`c`/`cpp`/`h`/`hpp` (`//`), so those files edit and read with sensible comments highlighted; the pane does not ship a full grammar per language.
 
@@ -64,7 +64,7 @@ When a concept delivers a capture, `receive_content` replaces the pane's text an
 
 ## What it does not do
 
-It does not edit or save files. It does not open arbitrary binaries: from the file tree, only extensions in the closed `ViewableFiles` table (source, config/data, docs/prose extensions plus a handful of extensionless names such as `Makefile` and `Dockerfile`) are routed here, and anything else keeps the confirm-then-system-handler path. It does not watch the file for changes — Reload is explicit, which also means a file that was moved or replaced by a directory clears the pane instead of showing stale text as if it were current. It does not render images or play media; that is the [[media-pane|Media Pane]].
+It does not edit or save files. It does not open arbitrary binaries: from the file tree, only extensions in the closed `ViewableFiles` table (source, config/data, docs/prose extensions plus a handful of extensionless names such as `Makefile` and `Dockerfile`) are routed here, and anything else keeps the confirm-then-system-handler path. It does not watch the file for changes — Reload is explicit, which also means a file that was moved or replaced by a directory clears the displayed text and says why instead of showing stale text as if it were current; the path stays configured, so Reload retries it once the file is back. It does not render images or play media; that is the [[media-pane|Media Pane]].
 
 ## Limits and edge cases
 

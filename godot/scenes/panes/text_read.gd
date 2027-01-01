@@ -18,25 +18,41 @@ extends RefCounted
 ## Largest read any pane performs. `code_viewer` and the wiki pane share it.
 const DEFAULT_MAX_BYTES := 1 << 20
 
+## Why [method read_prefix] refused a path; `reason` is `""` on success.
+## `file_exists` is the regular-file gate, so a FIFO, device or socket reports
+## [constant FAILURE_MISSING] beside an absent file; a directory is told apart
+## before that check.
+const FAILURE_EMPTY := "empty"
+const FAILURE_NOT_ABSOLUTE := "not-absolute"
+const FAILURE_DIRECTORY := "directory"
+const FAILURE_MISSING := "missing"
+const FAILURE_BAD_SIZE := "bad-size"
+const FAILURE_OPEN := "open-failed"
+
 ## Read at most `cap` bytes of `path`.
 ##
-## Returns `{"ok": bool, "text": String, "truncated": bool, "size": int}`.
-## `ok` is false — with no read attempted — for a non-absolute path, a
-## non-regular file, a bad size, or a failed open. `text` decodes a torn UTF-8
+## Returns `{"ok": bool, "text": String, "truncated": bool, "size": int,
+## "reason": String}`. `ok` is false — with no read attempted — for a
+## non-absolute path, a non-regular file, a bad size, or a failed open, and
+## `reason` then names which `FAILURE_*` it was. `text` decodes a torn UTF-8
 ## tail by hand when the cap landed inside a sequence. The buffer read is always
 ## bounded to `cap + 1` bytes, eliminating uncapped reads on dynamic files or
 ## concurrent writes.
 static func read_prefix(path: String, cap: int = DEFAULT_MAX_BYTES) -> Dictionary:
-	if path == "" or not BasePersistenceManager.is_real_absolute_path(path):
-		return {"ok": false, "text": "", "truncated": false, "size": 0}
+	if path == "":
+		return _failure(FAILURE_EMPTY)
+	if not BasePersistenceManager.is_real_absolute_path(path):
+		return _failure(FAILURE_NOT_ABSOLUTE)
 	if not FileAccess.file_exists(path):
-		return {"ok": false, "text": "", "truncated": false, "size": 0}
+		if DirAccess.dir_exists_absolute(path):
+			return _failure(FAILURE_DIRECTORY)
+		return _failure(FAILURE_MISSING)
 	var size := FileAccess.get_size(path)
 	if size < 0:
-		return {"ok": false, "text": "", "truncated": false, "size": 0}
+		return _failure(FAILURE_BAD_SIZE)
 	var f := FileAccess.open(path, FileAccess.READ)
 	if not f:
-		return {"ok": false, "text": "", "truncated": false, "size": 0}
+		return _failure(FAILURE_OPEN)
 	var safe_cap := maxi(0, cap)
 	var raw := f.get_buffer(safe_cap + 1)
 	f.close()
@@ -44,7 +60,11 @@ static func read_prefix(path: String, cap: int = DEFAULT_MAX_BYTES) -> Dictionar
 	var bytes := raw.slice(0, safe_cap) if truncated else raw
 	var text := _decode_utf8_prefix(bytes)
 	var reported_size := maxi(size, raw.size())
-	return {"ok": true, "text": text, "truncated": truncated, "size": reported_size}
+	return {"ok": true, "text": text, "truncated": truncated, "size": reported_size,
+		"reason": ""}
+
+static func _failure(reason: String) -> Dictionary:
+	return {"ok": false, "text": "", "truncated": false, "size": 0, "reason": reason}
 
 ## Decode at most `cap` bytes, cutting a UTF-8 sequence the cap landed inside
 ## so the text does not end on a replacement glyph.

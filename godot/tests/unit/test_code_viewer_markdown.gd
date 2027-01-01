@@ -46,7 +46,8 @@ func test_invalid_path_clears_previous_content():
 	await get_tree().process_frame
 	pane.receive_content("# stale")
 	pane.load_file("not/absolute.md")
-	assert_eq(pane.file_path, "")
+	assert_eq(pane.file_path, "not/absolute.md",
+		"the failed path stays configured for the settings field and Reload")
 	assert_eq(pane._content, "")
 	assert_eq(pane._editor.text, "")
 

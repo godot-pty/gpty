@@ -23,16 +23,23 @@ func _write_file(path: String, content: String) -> String:
 
 
 func test_refuses_invalid_or_non_absolute_paths():
-	assert_false(TextRead.read_prefix("").ok, "empty path must be refused")
-	assert_false(TextRead.read_prefix("not/absolute.txt").ok, "relative path must be refused")
-	assert_false(TextRead.read_prefix("res://scenes/main.tscn").ok, "res:// scheme must be refused")
-	assert_false(TextRead.read_prefix("user://config.json").ok, "user:// scheme must be refused")
+	var refusals := [
+		["", TextRead.FAILURE_EMPTY, "empty path must be refused"],
+		["not/absolute.txt", TextRead.FAILURE_NOT_ABSOLUTE, "relative path must be refused"],
+		["res://scenes/main.tscn", TextRead.FAILURE_NOT_ABSOLUTE, "res:// scheme must be refused"],
+		["user://config.json", TextRead.FAILURE_NOT_ABSOLUTE, "user:// scheme must be refused"],
+	]
+	for refusal in refusals:
+		var r := TextRead.read_prefix(refusal[0])
+		assert_false(r.ok, refusal[2])
+		assert_eq(r.reason, refusal[1], "the refusal names its reason: %s" % refusal[0])
 
 
 func test_refuses_non_existent_file():
 	var missing := TestPaths.user_path("absent_%d.txt" % Time.get_ticks_usec())
 	var r := TextRead.read_prefix(missing)
 	assert_false(r.ok, "missing file must be refused")
+	assert_eq(r.reason, TextRead.FAILURE_MISSING, "a missing file reports why it was refused")
 	assert_eq(r.text, "")
 	assert_eq(r.size, 0)
 	assert_false(r.truncated)
@@ -44,6 +51,7 @@ func test_refuses_directory():
 	_created_paths.append(dir)
 	var r := TextRead.read_prefix(dir)
 	assert_false(r.ok, "directory path must be refused")
+	assert_eq(r.reason, TextRead.FAILURE_DIRECTORY, "a directory is named apart from a missing file")
 	assert_eq(r.text, "")
 	assert_eq(r.size, 0)
 	assert_false(r.truncated)
@@ -53,6 +61,7 @@ func test_reads_small_file_in_full():
 	var file := _write_file(TestPaths.user_path("small_%d.txt" % Time.get_ticks_usec()), "hello world\n")
 	var r := TextRead.read_prefix(file)
 	assert_true(r.ok)
+	assert_eq(r.reason, "", "a successful read carries no failure reason")
 	assert_false(r.truncated)
 	assert_eq(r.text, "hello world\n")
 	assert_eq(r.size, 12)

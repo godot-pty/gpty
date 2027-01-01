@@ -30,6 +30,9 @@ var _source := ""
 ## clears this: equal text alone cannot tell a new document from a refresh.
 var _rendered_source := ""
 var _notice := ""
+## Why the last read failed, as `{title, hint}` for the empty state; `{}` when
+## nothing failed (the pane is unset or holds a document).
+var _problem := {}
 var _show_rendered := false
 ## The two scroll chevrons over the body, rebound to whichever view is shown.
 var _scroll_hints: ScrollHints
@@ -91,11 +94,12 @@ func _ready():
 	# text, no explanation, no route to a file. It now says what it is and the
 	# two ways out (the File Tree, or the pane's own settings), on the same
 	# surface the media pane shows.
+	var unset := no_file_problem()
 	var empty := PaneBody.empty_state(
 		content_root,
 		str(PaneTypes.ALL.get("code_viewer", {}).get("icon", "{}")),
-		"No file open",
-		"Open a file from the File Tree, or set a path in pane settings.",
+		str(unset["title"]),
+		str(unset["hint"]),
 		font_size)
 	_empty = empty["host"] as Control
 	_empty.name = "EmptyState"
@@ -113,11 +117,24 @@ func _ready():
 func load_file(path: String):
 	# The read guard (regular-file gate, 1 MiB cap, torn-UTF8-safe decode)
 	# lives in TextRead so the wiki pane reads a note under the same rules.
-	var r := TextRead.read_prefix(path)
-	if not r.ok:
+	file_path = path
+	if path == "":
+		_problem = {}
 		_clear_content()
 		return
-	file_path = path
+	var r := TextRead.read_prefix(path)
+	if not r.ok:
+		var reason := str(r.get("reason", ""))
+		_problem = read_problem(path, reason)
+		# The empty state carries the reason to the reader; a debug build also
+		# echoes the path and reason (never the file's bytes) for a bug report.
+		if OS.is_debug_build():
+			print("[CodeViewerPane] cannot read %s (%s)" % [path, reason])
+		# Keep `file_path` and `_problem`: the pane still points at the file, so
+		# the layout persists it, pane settings shows it, and Reload can retry.
+		_clear_content()
+		return
+	_problem = {}
 	_source = r.text
 	_rendered_source = ""
 	_notice = (
@@ -166,8 +183,10 @@ func reload():
 		_editor.set_caret_line(mini(caret, _editor.get_line_count() - 1))
 		_editor.scroll_vertical = scroll
 
+## Clear the document without touching `file_path`: a failed read keeps the
+## configured path (persisted in the layout, shown in pane settings) so Reload
+## can retry it; the caller sets `_problem` before this refreshes the view.
 func _clear_content():
-	file_path = ""
 	_content = ""
 	_source = ""
 	_rendered_source = ""
@@ -175,6 +194,51 @@ func _clear_content():
 	if _editor != null:
 		_editor.text = ""
 	_refresh_view()
+
+## The empty-state wording when the pane has no file configured at all.
+static func no_file_problem() -> Dictionary:
+	return {
+		"title": "No file open",
+		"hint": "Open a file from the File Tree, or set a path in pane settings.",
+	}
+
+## The empty-state wording for a failed read: the reason `TextRead` gave, the
+## path that failed, and the fix. A missing file and a non-regular one (FIFO,
+## device) share `TextRead`'s regular-file gate, so the hint names both.
+static func read_problem(path: String, reason: String) -> Dictionary:
+	match reason:
+		TextRead.FAILURE_EMPTY:
+			return no_file_problem()
+		TextRead.FAILURE_NOT_ABSOLUTE:
+			return {
+				"title": "Cannot read file",
+				"hint": "Not an absolute file path: %s — set one in pane settings." % path,
+			}
+		TextRead.FAILURE_DIRECTORY:
+			return {
+				"title": "Not a file",
+				"hint": "%s is a folder — choose a file in pane settings." % path,
+			}
+		TextRead.FAILURE_MISSING:
+			return {
+				"title": "Cannot read file",
+				"hint": "%s does not exist or is not a regular file — fix the path in pane settings, or press Reload once it is back." % path,
+			}
+		TextRead.FAILURE_BAD_SIZE:
+			return {
+				"title": "Cannot read file",
+				"hint": "Could not determine the size of %s — press Reload to try again." % path,
+			}
+		TextRead.FAILURE_OPEN:
+			return {
+				"title": "Cannot read file",
+				"hint": "%s could not be opened — check its permissions, then press Reload." % path,
+			}
+		_:
+			return {
+				"title": "Cannot read file",
+				"hint": "Could not read %s — check the path in pane settings, then press Reload." % path,
+			}
 
 func _is_markdown() -> bool:
 	var effective = language.to_lower()
@@ -186,18 +250,28 @@ func _refresh_view():
 	if _editor == null or _markdown == null or _view_toggle == null or _empty == null:
 		return
 	# A routed capture is content without a file (`receive_content` clears
-	# `file_path` on purpose), so "nothing to show" is both being empty.
-	var empty := file_path == "" and _content == ""
+	# `file_path` on purpose), and a failed read keeps its path with no
+	# document, so "nothing to show" is an empty document; the surface still
+	# shows, naming the failure instead of "No file open".
+	var has_content := _content != ""
+	var has_file := file_path != ""
+	var empty := not has_content
 	var can_render = _is_markdown()
-	_show_rendered = can_render and view_mode != "source"
-	# An empty pane shows its own state and no toolbar: a disabled Reload over a
+	_show_rendered = has_content and can_render and view_mode != "source"
+	# An unset pane shows its own state and no toolbar: a disabled Reload over a
 	# blank editor was the whole empty state before, and it explains nothing.
-	_toolbar.visible = not empty
+	# A pane holding a file keeps its toolbar even when the read failed, so
+	# Reload stays an affordance to retry a transient failure.
+	_toolbar.visible = has_content or has_file
 	_empty.visible = empty
-	_editor.visible = not empty and not _show_rendered
-	_markdown.visible = not empty and _show_rendered
-	_reload_button.disabled = file_path == ""
-	_view_toggle.visible = can_render
+	if empty:
+		var problem: Dictionary = _problem if not _problem.is_empty() else no_file_problem()
+		_empty_title.text = str(problem.get("title", ""))
+		_empty_hint.text = str(problem.get("hint", ""))
+	_editor.visible = has_content and not _show_rendered
+	_markdown.visible = has_content and _show_rendered
+	_reload_button.disabled = not has_file
+	_view_toggle.visible = has_content and can_render
 	_view_toggle.text = "View source" if _show_rendered else "Render Markdown"
 	if _show_rendered:
 		_markdown.set_source_notice(_notice)
@@ -233,6 +307,7 @@ func receive_content(text: String, _event: Dictionary = {}) -> bool:
 	_source = text
 	_rendered_source = ""
 	_notice = ""
+	_problem = {}
 	# The pane now shows the capture, not a file. Keeping `file_path` would
 	# make a later "open this file" focus a viewer that no longer shows it,
 	# and would save the path into the layout as if the pane still held it.

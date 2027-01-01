@@ -143,13 +143,84 @@ func test_torn_utf8_at_the_cap_is_not_shown_as_a_replacement_glyph():
 
 ## Anything that is not a regular file is refused (the same gate covers
 ## directories, devices and FIFOs — `FileAccess.file_exists` is false for all
-## of them, which is also what keeps a blocking FIFO open out of the GUI).
+## of them, which is also what keeps a blocking FIFO open out of the GUI). The
+## refused path stays configured so the reader can see and fix it, and the
+## empty state names the folder.
 func test_non_regular_path_is_refused():
 	var pane := _make_viewer()
 	await get_tree().process_frame
 	pane.load_file(_tmp)  # a directory
-	assert_eq(pane.file_path, "", "a non-regular path must not become the pane's file")
+	assert_eq(pane.file_path, _tmp, "the refused path stays configured for a retry")
 	assert_eq(pane._content, "")
+	assert_true(pane._empty.visible, "a refused read shows the failure surface")
+	assert_eq(pane._empty_title.text, "Not a file")
+	assert_string_contains(pane._empty_hint.text, _tmp)
+	assert_true(pane._toolbar.visible, "Reload stays on screen for a retry")
+	assert_false(pane._reload_button.disabled)
+
+## A missing path is not the same as a pane that was never given one: the path
+## is kept (so the layout persists it and the settings field shows it), the
+## empty state says why the read failed, and Reload is live to retry.
+func test_a_missing_file_explains_the_failure_and_keeps_the_path():
+	var pane := _make_viewer()
+	await get_tree().process_frame
+	var missing := _tmp.path_join("later.txt")
+	pane.load_file(missing)
+
+	assert_eq(pane.file_path, missing, "a failed read keeps the configured path")
+	assert_eq(pane._content, "")
+	assert_true(pane._empty.visible, "there is nothing to show but the reason")
+	assert_eq(pane._empty_title.text, "Cannot read file")
+	assert_string_contains(pane._empty_hint.text, missing, "the hint names the path")
+	assert_string_contains(pane._empty_hint.text, "Reload", "and the way to retry")
+	assert_true(pane._toolbar.visible, "the toolbar keeps Reload reachable")
+	assert_false(pane._reload_button.disabled)
+	var layout := pane._get_layout_state()
+	assert_eq(layout.get("file_path"), missing, "a saved layout keeps the configured path")
+
+	_write(missing, "back\n")
+	pane._reload_button.pressed.emit()
+
+	assert_eq(pane._content, "back\n", "Reload reads the file once it is back")
+	assert_false(pane._empty.visible)
+	assert_true(pane._editor.visible)
+	assert_eq(pane.file_path, missing)
+
+## The row's recipe: a loaded file that disappears between reads used to clear
+## both the path and the Reload affordance, leaving only the settings field.
+func test_a_transient_reload_failure_keeps_the_path_and_the_retry_affordance():
+	var pane := _make_viewer()
+	await get_tree().process_frame
+	var path := _write(_tmp.path_join("flap.txt"), "before\n")
+	pane.load_file(path)
+	assert_eq(pane._content, "before\n")
+
+	DirAccess.remove_absolute(path)
+	pane._reload_button.pressed.emit()
+
+	assert_eq(pane.file_path, path, "a transient failure keeps the loaded path")
+	assert_eq(pane._content, "", "stale text is not shown as current")
+	assert_eq(pane._editor.text, "")
+	assert_true(pane._empty.visible)
+	assert_string_contains(pane._empty_hint.text, path)
+	assert_true(pane._toolbar.visible, "the retry affordance survives the failure")
+	assert_false(pane._reload_button.disabled)
+
+	_write(path, "after\n")
+	pane._reload_button.pressed.emit()
+	assert_eq(pane._content, "after\n", "Reload retries the same path")
+	assert_eq(pane.file_path, path)
+
+func test_a_relative_path_names_the_absolute_path_requirement():
+	var pane := _make_viewer()
+	await get_tree().process_frame
+	pane.load_file("docs/notes.md")
+	assert_eq(pane.file_path, "docs/notes.md", "the bad value is kept so it can be fixed")
+	assert_eq(pane._empty_title.text, "Cannot read file")
+	assert_string_contains(pane._empty_hint.text, "docs/notes.md")
+	assert_string_contains(pane._empty_hint.text, "absolute")
+	assert_true(pane._toolbar.visible)
+	assert_false(pane._reload_button.disabled)
 
 # ── Code viewer: Reload ────────────────────────────────────────────────
 
