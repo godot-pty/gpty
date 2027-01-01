@@ -84,6 +84,14 @@ func _requests(pane: FileTreePane) -> Array:
 	return requests
 
 
+func _decode_uri(uri: String) -> String:
+	var raw := uri.trim_prefix(FileTreePane.OPEN_SCHEME)
+	var decoded := PackedStringArray()
+	for segment in raw.split("/", true):
+		decoded.append(segment.uri_decode())
+	return "/".join(decoded)
+
+
 func _activate(pane: FileTreePane, name: String) -> TreeItem:
 	var item := _item_named(pane._tree, name)
 	if item == null:
@@ -271,6 +279,45 @@ func test_a_refused_system_open_copies_the_uri_and_warns():
 	assert_eq(str(toast["text"]), ExternalLink.refused_file_message(uri),
 		"the toast carries the file sentence for this exact URI")
 	assert_eq(str(toast["source"]), "File Tree")
+
+## A name with URI syntax in it (`#`, `%`, a space) must not make the opened
+## URI resolve a different target than the path the dialog confirms.
+func test_file_tree_system_open_percent_encodes_reserved_characters():
+	var names := ["notes#draft.txt", "50% off.txt"]
+	for file_name in names:
+		var path := _write(_tmp.path_join(file_name), "x")
+		var pane := _make_tree(_tmp)
+		pane.open_in = "system"
+		await get_tree().process_frame
+		_activate(pane, file_name)
+		var dialogs := _dialogs_of(pane)
+		assert_eq(dialogs.size(), 1, "the system route asks first for " + file_name)
+		if dialogs.is_empty():
+			continue
+		assert_string_contains(AppDialog.body_of(dialogs[0]), path,
+			"the confirmation shows the raw path")
+		dialogs[0].confirmed.emit()
+		assert_eq(_opened.size(), 1, "the confirmed open reaches the handler")
+		if _opened.is_empty():
+			continue
+		var uri: String = _opened[0]
+		assert_eq(_decode_uri(uri), path,
+			"the emitted URI round-trips to the exact confirmed path: " + file_name)
+		assert_false(uri.contains("#") or uri.contains("?") or uri.contains(" "),
+			"reserved URI syntax must be percent-encoded: " + uri)
+		assert_true(uri.ends_with("/" + file_name.uri_encode()),
+			"the file-name segment is percent-encoded: " + uri)
+		_opened.clear()
+		await get_tree().process_frame
+
+
+func test_file_uri_percent_encodes_each_segment_and_keeps_the_drive():
+	assert_eq(FileTreePane.file_uri("/a/notes#draft?.txt"),
+		"file:///a/notes%23draft%3F.txt", "# and ? are data in the last segment")
+	assert_eq(FileTreePane.file_uri("C:/Users/me/50% off.txt"),
+		"file://C:/Users/me/50%25%20off.txt", "the drive colon stays raw")
+	assert_eq(FileTreePane.file_uri("C:\\Users\\me\\50% off.txt"),
+		"file://C:/Users/me/50%25%20off.txt", "Windows backslashes become URI slashes")
 
 ## The per-tree setting can keep every file on the system path, including the
 ## types the viewer supports.

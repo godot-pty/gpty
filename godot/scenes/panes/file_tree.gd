@@ -115,17 +115,40 @@ func _open_activated(path: String) -> void:
 ## link policy:
 ##   1. Scheme allowlist: only an absolute local path is ever turned into a
 ##      `file://` URI, and that URI is constructed here — a file name cannot
-##      contain `/`, so no other scheme can be injected through the tree.
+##      contain `/`, so no other scheme can be injected through the tree, and
+##      each segment is percent-encoded so URI syntax in a name (`#`, `?`, `%`,
+##      a space) cannot resolve a different target than the confirmed path.
 ##   2. Confirmation: the user sees the exact path before anything is opened.
 ##   3. Reporting: the handoff is `ExternalLink.open`, so a handler that
 ##      refuses the URI copies it and raises a WARN toast instead of nothing.
 const OPEN_SCHEME := "file://"
 
+## `path` as a `file://` URI with every path segment percent-encoded, so a
+## desktop handler parses the URI to the same file the confirm dialog shows:
+## `#`, `?`, `%` and spaces in a name are data, not URI syntax. The scheme
+## prefix is still only ever handed an absolute real path.
+static func file_uri(path: String) -> String:
+	var drive := ""
+	var rest := path
+	if rest.length() >= 2 and rest[1] == ":":
+		var first := rest[0].unicode_at(0)
+		if (first >= 65 and first <= 90) or (first >= 97 and first <= 122):
+			drive = rest.substr(0, 2)
+			rest = rest.substr(2)
+	# A Windows drive letter or UNC share keeps the backslashes it may have;
+	# a Unix path can legally contain `\`, so only those shapes are converted.
+	if drive != "" or rest.begins_with("\\\\"):
+		rest = rest.replace("\\", "/")
+	var encoded := PackedStringArray()
+	for segment in rest.split("/", true):
+		encoded.append(segment.uri_encode())
+	return OPEN_SCHEME + drive + "/".join(encoded)
+
 func _confirm_open(path: String) -> void:
 	if not BasePersistenceManager.is_real_absolute_path(path):
 		ToastManager.warn("Refusing to open a non-filesystem path: %s" % path, 4.0, "File Tree")
 		return
-	var uri := OPEN_SCHEME + path
+	var uri := file_uri(path)
 	var dialog := AppDialog.confirm(self, "Open file", "Open")
 	AppDialog.set_body(dialog, "Open this file with the system's default application?\n\n%s" % path)
 	dialog.confirmed.connect(func():
