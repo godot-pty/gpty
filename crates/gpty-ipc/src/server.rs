@@ -52,15 +52,32 @@ const ACCEPT_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_mil
 /// ~5 s at [`ACCEPT_RETRY_INTERVAL`]: long enough for a genuinely transient
 /// failure to clear, short enough that a persistently broken listener (on
 /// Windows, a pipe name owned by another process) stops the loop instead of
-/// burning a core and flooding the log. On Windows it bounds startup creates;
+/// burning a core and flooding the log. On Windows it bounds startup creates
+/// (resource exhaustion gets a 60× larger bounded budget);
 /// on Unix it bounds consecutive fatal `accept()` errors after bind. Resource
 /// exhaustion (`EMFILE`/`ENFILE`/`ENOMEM`/`ENOBUFS`) and per-connection
-/// errors (`ECONNABORTED`, `EINTR`, `EAGAIN`) are retried without counting:
-/// they say nothing about whether the listener itself is usable, and letting
-/// them run out the cap would close the whole GUI over a temporary fd
-/// shortage.
+/// errors (`ECONNABORTED`, `EINTR`, `EAGAIN`) are retried without counting on
+/// Unix: they say nothing about whether the already-bound listener itself is
+/// usable, and letting them run out the cap would close the whole GUI over a
+/// temporary fd shortage.
 #[cfg(any(unix, windows))]
 const ACCEPT_FAILURE_ATTEMPTS: u32 = 50;
+
+/// Whether a Windows startup has failed enough creates to give up.
+///
+/// Resource exhaustion is retried far longer than other failures (about five
+/// minutes at [`ACCEPT_RETRY_INTERVAL`] versus about five seconds), but it is
+/// still bounded: a permanently resource-starved start must not keep a
+/// listener-less window alive forever.
+#[cfg(any(windows, test))]
+fn startup_failure_exceeds_cap(failures: u32, resource_exhaustion: bool) -> bool {
+    let cap = if resource_exhaustion {
+        ACCEPT_FAILURE_ATTEMPTS * 60
+    } else {
+        ACCEPT_FAILURE_ATTEMPTS
+    };
+    failures > cap
+}
 
 /// First-failure-plus-periodic logging for a retry loop that keeps running.
 ///
@@ -446,18 +463,34 @@ impl IpcServer {
                         // instance gives up rather than spinning: a first
                         // instance creating a free name does not fail fifty
                         // times in a row, and a window with no control surface
-                        // must not look alive.
-                        if !created_any && !pipe_create_is_resource_exhaustion(&e) {
+                        // must not look alive. Resource exhaustion gets a
+                        // longer (~5 min) but still bounded budget.
+                        if !created_any {
                             startup_failures += 1;
-                            if startup_failures > ACCEPT_FAILURE_ATTEMPTS {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::AlreadyExists,
-                                    format!(
-                                        "could not create the pipe {} after {startup_failures} \
-                                         attempts ({e}); another gpty instance may own it",
-                                        self.socket_path
-                                    ),
-                                ));
+                            let resource_exhaustion = pipe_create_is_resource_exhaustion(&e);
+                            if startup_failure_exceeds_cap(startup_failures, resource_exhaustion) {
+                                let (kind, reason) = if resource_exhaustion {
+                                    (
+                                        e.kind(),
+                                        format!(
+                                            "could not create the pipe {} after \
+                                             {startup_failures} attempts ({e}); the system may be \
+                                             out of resources",
+                                            self.socket_path
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        io::ErrorKind::AlreadyExists,
+                                        format!(
+                                            "could not create the pipe {} after \
+                                             {startup_failures} attempts ({e}); another gpty \
+                                             instance may own it",
+                                            self.socket_path
+                                        ),
+                                    )
+                                };
+                                return Err(io::Error::new(kind, reason));
                             }
                         }
                         if create_log.record() {
@@ -576,9 +609,9 @@ fn pipe_name_is_taken(error: &io::Error) -> bool {
 /// `ERROR_TOO_MANY_OPEN_FILES` (4), `ERROR_NOT_ENOUGH_MEMORY` (8),
 /// `ERROR_OUTOFMEMORY` (14), `ERROR_NO_SYSTEM_RESOURCES` (1450),
 /// `ERROR_COMMITMENT_LIMIT` (1455) and `ERROR_NOT_ENOUGH_QUOTA` (1816) are
-/// transient like the Unix accept-loop resource errors; counting them toward
-/// the startup cap would make a resource shortage look like another gpty
-/// instance owning the pipe.
+/// transient like the Unix accept-loop resource errors; they get a much larger
+/// startup budget and report a resource error rather than making a shortage
+/// look like another gpty instance owning the pipe.
 #[cfg(windows)]
 fn pipe_create_is_resource_exhaustion(error: &io::Error) -> bool {
     let Some(code) = error.raw_os_error() else {
@@ -1089,6 +1122,25 @@ mod tests {
         assert!(!constant_time_eq(b"s3cre", b"s3cret"));
         assert!(!constant_time_eq(b"", b"s3cret"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn startup_cap_bounds_resource_exhaustion_but_far_above_other_failures() {
+        for failures in 1..=ACCEPT_FAILURE_ATTEMPTS {
+            assert!(!startup_failure_exceeds_cap(failures, false));
+        }
+        assert!(
+            startup_failure_exceeds_cap(ACCEPT_FAILURE_ATTEMPTS + 1, false),
+            "ordinary startup failures still stop at the 5 s cap"
+        );
+        let resource_cap = ACCEPT_FAILURE_ATTEMPTS * 60;
+        for failures in 1..=resource_cap {
+            assert!(!startup_failure_exceeds_cap(failures, true));
+        }
+        assert!(
+            startup_failure_exceeds_cap(resource_cap + 1, true),
+            "resource exhaustion is retried longer but still bounded"
+        );
     }
 
     /// A failed create must not spend the claim: `first_pipe_instance` is what
