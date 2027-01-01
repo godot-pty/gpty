@@ -168,8 +168,9 @@ These are load-bearing guards. Reports that require removing one of them should 
   treat the event channel as non-confidential from your own user.
 - **Child processes**: `LD_*`/`DYLD_*`, event-channel, pane-marker, and control-credential variables
   are stripped from every child, and startup-evaluation variables (`PROMPT_COMMAND`, `BASH_ENV`,
-  `ENV`, `SHELLOPTS`, `PS4`, `ZDOTDIR`, `PERL5OPT`, `PYTHONSTARTUP`, `NODE_OPTIONS`, `RUBYOPT`,
-  `LESSOPEN`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `PAGER`) are refused from
+  `ENV`, `SHELLOPTS`, `PS4`, `ZDOTDIR`, `PERL5OPT`, `PYTHONSTARTUP`, `PYTHONPATH`, `PYTHONHOME`,
+  `NODE_OPTIONS`, `RUBYOPT`, `LESSOPEN`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`,
+  `PAGER`) are refused from
   configuration. Absolute programs restored from files must be regular files that are not
   group/other-writable, with no group/other-writable directory above them (a sticky directory such
   as `/tmp` is allowed), and must be owned by you or by root - or, inside a user namespace that

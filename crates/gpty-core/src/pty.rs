@@ -74,6 +74,12 @@ const BLOCKED_ENV_KEYS: &[&str] = &[
     "PERL5OPT",
     "PERL5LIB",
     "PYTHONSTARTUP",
+    // Python's module search path and stdlib root: site.py auto-imports
+    // sitecustomize and processes .pth files from PYTHONPATH, and PYTHONHOME
+    // relocates the stdlib itself, so either runs an attacker's code on any
+    // python3 start.
+    "PYTHONPATH",
+    "PYTHONHOME",
     "NODE_OPTIONS",
     "RUBYOPT",
     "LESSOPEN",
@@ -867,6 +873,8 @@ mod tests {
             s("ZDOTDIR=/tmp/z"),
             s("PERL5OPT=-Mevil"),
             s("PYTHONSTARTUP=/tmp/x.py"),
+            s("PYTHONPATH=/tmp/evil"),
+            s("PYTHONHOME=/tmp/evil"),
             s("NODE_OPTIONS=--require=/tmp/x.js"),
             s("RUBYOPT=-revil"),
             s("LESSOPEN=|/tmp/x %s"),
