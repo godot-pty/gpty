@@ -517,18 +517,27 @@ register the plugin in `godot-pty/gpty-plugins` and `docs/assets/registry.json`.
 
 ## PLUGIN-20
 
-**Hold a lock across plugin store read-modify-write** - upsert, remove and set_enabled each load the
-whole store via records(), mutate in memory, and rename it back
-(crates/gpty-plugin/src/store.rs:237-300), and the module contains no flock/LockFileEx usage; the
-atomic rename only prevents a torn file, so two concurrent gpty processes can read the same base and
-the second rename silently discards the first writer's entire update. Hold a sibling lockfile (flock
-on POSIX, LockFileEx on Windows) across the full read-modify-write, or explicitly document
-concurrent writers as unsupported. Add a test that races upsert on one key against
-set_enabled/remove on another from two processes and asserts both records survive; gate CI on it.
+**Hold a lock across plugin store read-modify-write** - fixed 2027-01-01 (build 0.8.9):
+`crates/gpty-plugin/src/store.rs` now serializes every store mutation across processes. `upsert`,
+`remove` and `set_enabled` each acquire an exclusive advisory lock on the sibling
+`plugins.json.lock` (`StoreLock::acquire`, appending `.lock` to the store path) before reading, and
+hold it through the atomic rename; the lock is `std::fs::File::lock` (`flock` on Unix, `LockFileEx`
+on Windows), the lock file is created 0600 and left in place (unlinking a lock file another process
+has open would let a third process lock a fresh inode). Reads stay lock-free: `records()` still
+parses the old or new complete file across the atomic rename.
 
-Reproduced 2026-12-15 on docs/ocr-triage-repro: iteration 1: LOST UPDATE — ocr/a=rev-0000000,
-ocr/b=rev-0000001, expected both rev-0000001 iterations=1000 losses=999 writer_errors=0. Command:
-`cargo test -p gpty-plugin --test ocr_repro_29 -- --nocapture`.
+Reproduced 2027-01-01 pre-fix with the new process-race test: a parent toggling `owner/b` and
+removing `owner/c` while a spawned child upserted `owner/a` saw the removed record resurrected by
+the racing writer, the same lost-update class as the row's 1000-iteration probe. After the fix the
+test passes on repeated runs. Tests: `store_lock_serializes_concurrent_writers_across_processes` and
+its child half `lock_race_child_writer` in `crates/gpty-plugin/tests/store_lock.rs` (300 iterations
+per writer, ready/go barrier, asserts `owner/a` reaches the child's final revision, `owner/b` keeps
+the parent's final enabled state and `owner/c` stays absent), plus the existing
+`store::tests::store_file_is_private` now checks the lock file is 0600 too. `cargo test -p
+gpty-plugin` passes (27 unit + 2 integration tests). Docs: `agents/plugins.md`,
+`agents/security.md`, `agents/repo-map.md`; `godot/docs.json` rebuilt.
+
+Commits: cf171f4
 
 ## PLUGIN-21
 
