@@ -861,16 +861,29 @@ Commits: 314740a
 
 ## CORE-46
 
-**Do not feed the line parser while a capture withholds output** - `engine.rs:942` calls
-`line_parser.feed(&bytes)` before the capture branch (`:949`) and consumes `take_declared_state`
-(`:947`), while the parsed `lines` are used only in the non-capture branch (`:990`, `:1029`,
-`:1051`). `LineParser` keeps `current_line`/`cr_stash` state across feeds
-(`crates/gpty-core/src/parser.rs`), so bytes withheld into a capture can be merged with the first
-line parsed after the capture ends, contaminating history `store_line` output and concept matching.
-Fix: feed the parser only in the non-capture path, or reset it when a capture finishes. Test: start
-a capture mid-line, end it, complete the line — history must not contain withheld bytes. Hosted
-deepseek-flash rescan 2026-12-14, verified 2026-12-15 by code read; consequence inferred, not
-reproduced.
+**Do not feed the line parser while a capture withholds output** - `run_terminal_task`
+(`crates/gpty-core/src/engine.rs`) now feeds `LineParser` and consumes `take_declared_state()` only
+in the non-capture branch of its PTY-read arm. An active capture buffers raw bytes and suppresses
+the grid as before, and leaves the live parser untouched, so withheld bytes never enter the
+persistent `current_line`/`cr_stash` state. A partial line printed during a capture can no longer
+merge with the first line completed after the capture ends, history `store_line` output and concept
+matching stay uncontaminated, and replayed capture bytes cannot re-declare Tier 2 state (`capture
+finalize` and `FlushCapture` already use fresh local parsers).
+
+Reproduced before the fix:
+`engine::tests::capture_withheld_bytes_do_not_merge_into_history_after_capture_ends` starts a
+`^BEGIN$` capture from a shell, prints the partial `WITHHELD_PART` inside the capture, ends the
+capture via `stop_on_input`, then prints `_TAIL\n`. Pre-fix `grid.recent_lines` was `["BEGIN",
+"WITHHELD_PART_TAIL"]` and the test failed; post-fix the tail is standalone `_TAIL` with no withheld
+bytes in history, and the full `cargo test -p gpty-core` run is green (375 unit tests plus
+integration binaries). Verified with `cargo fmt --all -- --check`, `cargo clippy -p gpty-core
+--all-targets -- -D warnings`, `cargo test -p gpty-core`, and `python3 scripts/docs-check` (273
+markdown files, 1207 roadmap rows). Doc mirrors: `docs/content/docs/agents/concept-capture.md`
+states the parser is withheld with the grid during capture; `docs/content/wiki/gpty/capture.md`
+records the same under "Starting a capture"; `godot/docs.json` and `godot/knowledge.json` were
+rebuilt via `scripts/build-docs` and `scripts/build-wiki`.
+
+Commits: c6a2c4a
 
 ## CORE-47
 
