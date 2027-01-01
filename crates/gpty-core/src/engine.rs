@@ -130,22 +130,23 @@ impl PtyTerminalHandle {
             .is_ok()
     }
 
-    /// Queue a PTY resize. `false` means the bounded control queue is full or
-    /// the terminal task has ended, so nothing was sent and the caller must
-    /// keep the grid at its old size for a later retry.
+    /// Queue a PTY resize. `false` means the bounded control queue is full, so
+    /// nothing was sent and the caller must keep the grid at its old size for a
+    /// later retry. A closed queue means the terminal task has ended: no PTY is
+    /// left to keep in step, which is not a refusal — the caller may apply the
+    /// grid half.
     pub fn resize_pty(&self, rows: u16, cols: u16) -> bool {
-        if self
-            .control_tx
-            .try_send(StdinInput::Resize { rows, cols })
-            .is_err()
-        {
-            log::debug!(
-                "[Pane {}] resize dropped: control queue not accepted",
-                self.id
-            );
-            return false;
+        match self.control_tx.try_send(StdinInput::Resize { rows, cols }) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                log::debug!("[Pane {}] resize dropped: control queue full", self.id);
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                log::debug!("[Pane {}] resize skipped: terminal task ended", self.id);
+                true
+            }
         }
-        true
     }
 
     /// Tell the terminal task to flush a captured buffer to the grid.
@@ -298,15 +299,17 @@ impl SpawnedTerminal {
     /// Apply `rows × cols` to the grid and to the PTY — all-or-nothing.
     ///
     /// Dimensions are clamped to the `1..=u16::MAX` range the PTY window size
-    /// can carry, the same range spawn uses. Returns whether both halves moved
-    /// (or already held the size), which is what the caller records: a resize
-    /// that did not happen must not be remembered as one. A poisoned grid lock
-    /// (a panic that died holding the guard) or a PTY resize that could not be
-    /// queued on the control channel skips **both** halves — the child would
-    /// otherwise reflow and take a SIGWINCH at a width the emulator never
-    /// applied (or the grid would advance while the child kept its old size),
-    /// and the equal-dimension fast path would never re-send the lost resize,
-    /// leaving the pane permanently out of sync.
+    /// can carry, the same range spawn uses. Returns whether the resize was
+    /// applied (or already held the size), which is what the caller records: a
+    /// resize that did not happen must not be remembered as one. A poisoned
+    /// grid lock (a panic that died holding the guard) or a full PTY resize
+    /// control queue skips **both** halves — the child would otherwise reflow
+    /// and take a SIGWINCH at a width the emulator never applied (or the grid
+    /// would advance while the child kept its old size), and the
+    /// equal-dimension fast path would never re-send the lost resize, leaving
+    /// the pane permanently out of sync. A terminal task that has ended is not
+    /// a refusal: no child is left to keep in step, so the grid still adopts
+    /// the new dimensions and the call returns `true`.
     ///
     /// Unchanged dimensions are a success that touches nothing: re-sending
     /// SIGWINCH makes the shell redraw (and re-echo its input line) for
@@ -320,8 +323,9 @@ impl SpawnedTerminal {
             return true;
         }
         // Queue the PTY half before touching the grid: if the control queue
-        // refuses it, the grid stays at the old size and the caller's retry
-        // does not hit the equal-dimension fast path with a stale PTY.
+        // is full, the grid stays at the old size and the caller's retry does
+        // not hit the equal-dimension fast path with a stale PTY. A closed
+        // queue (task ended) reports success: there is no PTY left to move.
         if !self.handle.resize_pty(rows as u16, cols as u16) {
             return false;
         }
@@ -1537,6 +1541,59 @@ mod tests {
         assert!(
             moved,
             "the retried resize must reach the child's window size"
+        );
+    }
+
+    /// Once the terminal task has ended (its child exited), a resize has no PTY
+    /// half left to keep in step: it must still adopt the new size in the grid
+    /// and report success, or the pane's debounce retries forever while the
+    /// grid stays frozen at its exit-time dimensions.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resize_after_the_terminal_task_ends_still_moves_the_grid() {
+        let engine = WorkspaceEngine::new(vec![]);
+        let spawned = engine
+            .spawn_terminal_with_grid(
+                TerminalConfig { id: 15 },
+                "sh",
+                &["-c", "exit 0"],
+                &[],
+                &[],
+                24,
+                80,
+            )
+            .await
+            .expect("spawn");
+
+        let ended = wait_until(Duration::from_secs(10), || spawned.task_finished()).await;
+        assert!(ended, "the child's exit must end the terminal task");
+
+        assert!(
+            spawned.resize(30, 90),
+            "a resize after the task ends must be accepted, not refused forever"
+        );
+        assert_eq!(
+            spawned
+                .grid
+                .lock()
+                .ok()
+                .map(|g| (g.num_rows(), g.num_cols())),
+            Some((30, 90)),
+            "the grid must adopt the new dimensions without a PTY to resize"
+        );
+
+        assert!(
+            spawned.resize(40, 100),
+            "every later resize must still converge after the task ended"
+        );
+        assert_eq!(
+            spawned
+                .grid
+                .lock()
+                .ok()
+                .map(|g| (g.num_rows(), g.num_cols())),
+            Some((40, 100)),
+            "the second resize must move the grid too"
         );
     }
 
