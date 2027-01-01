@@ -47,7 +47,10 @@ pub const WRITER_QUEUE_CHUNKS: usize = 16;
 /// sets one gets code execution without ever naming a command. Both classes are
 /// dropped here for *every* source — pane settings, layouts, and profiles — so
 /// this table is the single gate; users can still set them manually inside a
-/// shell, where the value comes from the user rather than from a file.
+/// shell, where the value comes from the user rather than from a file. The
+/// `GPTY_*` entries are gpty's own namespace and are also matched
+/// case-insensitively on Windows, where environment names are case-insensitive
+/// (see [`blocked_env_key`]).
 const BLOCKED_ENV_KEYS: &[&str] = &[
     // Dynamic-loader injection.
     "LD_PRELOAD",
@@ -122,11 +125,36 @@ pub const STRIPPED_INHERITED_ENV_KEYS: &[&str] = &[
     "GPTY_TEST_USER_DIR",
 ];
 
+/// Whether `key` is in [`BLOCKED_ENV_KEYS`] for the current platform.
+fn blocked_env_key(key: &str) -> bool {
+    blocked_env_key_for(key, cfg!(windows))
+}
+
+/// [`blocked_env_key`] with the platform's case rule as an argument, so the
+/// Windows behavior is testable on every platform.
+///
+/// Windows environment names compare case-insensitively, so the `GPTY_*`
+/// namespace (control credentials, event channel, pane markers) must too: a
+/// pane-env entry spelled `gpty_secret` would otherwise reach a child as
+/// `GPTY_SECRET` and re-inject the credential the inherited-env strip removed.
+/// The dynamic-loader and startup-evaluation names stay exact-case — their
+/// lowercase variants are inert.
+fn blocked_env_key_for(key: &str, windows: bool) -> bool {
+    BLOCKED_ENV_KEYS.iter().any(|blocked| {
+        if windows && blocked.starts_with("GPTY_") {
+            blocked.eq_ignore_ascii_case(key)
+        } else {
+            *blocked == key
+        }
+    })
+}
+
 /// Filter `KEY=VALUE` environment entries from settings/layouts/profiles.
 ///
 /// Drops entries without `=`, with an empty or malformed key (must match
-/// `[A-Za-z_][A-Za-z0-9_]*`), and keys in [`BLOCKED_ENV_KEYS`] (exact
-/// case match — case variants are inert for the dynamic loaders).
+/// `[A-Za-z_][A-Za-z0-9_]*`), and keys in [`BLOCKED_ENV_KEYS`] (exact case on
+/// Unix; `GPTY_*` keys match case-insensitively on Windows, where env names
+/// are case-insensitive).
 pub fn sanitize_envs(envs: &[String]) -> Vec<(String, String)> {
     let mut out = Vec::with_capacity(envs.len());
     for e in envs {
@@ -140,7 +168,7 @@ pub fn sanitize_envs(envs: &[String]) -> Vec<(String, String)> {
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !valid || BLOCKED_ENV_KEYS.contains(&k) {
+        if !valid || blocked_env_key(k) {
             continue;
         }
         out.push((k.to_string(), v.to_string()));
@@ -859,6 +887,30 @@ mod tests {
         assert_eq!(
             sanitize_envs(&envs),
             vec![("ld_preload".to_string(), "/x.so".to_string())]
+        );
+    }
+
+    #[test]
+    fn blocklist_matches_gpty_keys_case_insensitively_on_windows_only() {
+        // Windows env lookups are case-insensitive: a pane-env entry spelled
+        // `gpty_secret` would be the child's `GPTY_SECRET`.
+        assert!(blocked_env_key_for("gpty_secret", true));
+        assert!(blocked_env_key_for("gpty_socket", true));
+        assert!(blocked_env_key_for("Gpty_Pane_Id", true));
+        assert!(blocked_env_key_for("GPTY_SECRET", false));
+        assert!(!blocked_env_key_for("gpty_secret", false));
+        // Loader and startup-evaluation names stay exact-case.
+        assert!(blocked_env_key_for("LD_PRELOAD", true));
+        assert!(!blocked_env_key_for("ld_preload", true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sanitize_envs_drops_gpty_keys_case_insensitively_on_windows() {
+        let envs = vec![s("gpty_secret=x"), s("gpty_socket=y"), s("HOME=C:\\")];
+        assert_eq!(
+            sanitize_envs(&envs),
+            vec![("HOME".to_string(), "C:\\".to_string())]
         );
     }
 
